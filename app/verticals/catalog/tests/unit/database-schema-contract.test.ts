@@ -802,6 +802,7 @@ it('keeps exact-locale facts and opaque attachment references tenant-qualified',
 
 it('separates Product and Variant value sets with controlled-value ownership and immutable revisions', () => {
   expect(getTableConfig(attributeValueSets).indexes.map((index) => index.config.name)).toEqual([
+    'catalog_attribute_value_sets_product_definition_idx',
     'catalog_attribute_value_sets_product_uk',
     'catalog_attribute_value_sets_variant_uk',
   ]);

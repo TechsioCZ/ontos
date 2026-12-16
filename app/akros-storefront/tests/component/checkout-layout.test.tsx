@@ -1,4 +1,6 @@
-import { CartQuoteProvider } from "@/ontos/cart-revalidation";
+import type { CartState } from "@/features/cart/cart-state";
+import { getCartSubtotal } from "@/features/cart/cart-state";
+import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import assert from "node:assert/strict";
 import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
@@ -15,6 +17,7 @@ import { toClientBrand } from "@/brand";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import { CartContent } from "@/features/cart/cart-content";
 import { CartProvider } from "@/features/cart/cart-provider";
+import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 
@@ -24,6 +27,20 @@ let allowNavigation: () => void;
 let accountArrived: Promise<null>;
 let shippingArrived: Promise<null>;
 let navigationArrived: Promise<null>;
+let pendingQuote: {
+  cart?: CartState;
+  deliveryId?: string;
+  result: PromiseWithResolvers<number>;
+} | null = null;
+
+const holdQuote = () => {
+  const result = Promise.withResolvers<number>();
+  pendingQuote = { result };
+  return (status = 200) => {
+    pendingQuote = null;
+    result.resolve(status);
+  };
+};
 
 beforeEach(async () => {
   accountEmail = null;
@@ -47,7 +64,28 @@ beforeEach(async () => {
     }
     if (pathname === "/api/ontos/checkout") {
       shipping.resolve(null);
-      return Response.json({ shippingMethods: [] });
+      return Response.json({ shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }] });
+    }
+    if (pathname === "/api/ontos/cart") {
+      const { cart, deliveryId }: { cart: CartState; deliveryId: string } = await request.json();
+      if (pendingQuote) {
+        pendingQuote.cart = cart;
+        pendingQuote.deliveryId = deliveryId;
+        const status = await pendingQuote.result.promise;
+        if (status !== 200) {
+          return Response.json({}, { status });
+        }
+      }
+      const shippingMinor = deliveryId === "PPL" ? 12_900 : null;
+      const totalMinor = getCartSubtotal(cart) + (shippingMinor ?? 0);
+      const totalVatMinor = Math.round((totalMinor * 21) / 121);
+      return Response.json({
+        canCheckout: true,
+        cart,
+        issues: [],
+        priceChanged: false,
+        totals: { netMinor: totalMinor - totalVatMinor, shippingMinor, totalMinor, totalVatMinor },
+      });
     }
     if (pathname === "/kosik/doprava-platba") {
       destination.resolve(null);
@@ -65,17 +103,18 @@ beforeEach(async () => {
 
 afterEach(async () => {
   allowNavigation();
+  if (pendingQuote) {
+    pendingQuote.result.resolve(503);
+    pendingQuote = null;
+    await network.idle();
+  }
   cleanup();
   await network.idle();
   await network.close();
 });
 
-const renderCart = async (verifyCart = false) => {
-  const layout = (
-    <CheckoutLayout recommendations={[]}>
-      <CartContent />
-    </CheckoutLayout>
-  );
+const renderCart = async (verifyCart = false, page = <CartContent />) => {
+  const layout = <CheckoutLayout recommendations={[]}>{page}</CheckoutLayout>;
   await act(async () => {
     render(
       <BrandProvider brand={toClientBrand(akros, "cs")}>
@@ -83,7 +122,14 @@ const renderCart = async (verifyCart = false) => {
           <NextRouter>
             <CartProvider>
               <CheckoutProvider>
-                {verifyCart ? <CartQuoteProvider>{layout}</CartQuoteProvider> : layout}
+                {verifyCart ? (
+                  <CartQuoteProvider>
+                    <CartRevalidation />
+                    {layout}
+                  </CartQuoteProvider>
+                ) : (
+                  layout
+                )}
               </CheckoutProvider>
             </CartProvider>
           </NextRouter>
@@ -97,42 +143,142 @@ const renderCart = async (verifyCart = false) => {
   await settleBrowser();
 };
 
-const seedCart = () => {
-  window.localStorage.setItem(
-    "akros-demo-cart-v3",
-    JSON.stringify({
-      lines: [
-        {
-          imageAlt: "Vrut",
-          imageSrc: "/screw.jpg",
-          minimumQuantity: 1,
-          name: "Vrut",
-          priceMinor: 100,
-          productId: "screw",
-          quantity: 30,
-          sku: "A2",
-          slug: "screw",
-          stockCount: 100,
-          unit: "ks",
-        },
-      ],
-      version: 3,
-    }),
+const screw = {
+  imageAlt: "Vrut",
+  imageSrc: "/screw.jpg",
+  minimumQuantity: 1,
+  name: "Vrut",
+  priceMinor: 100,
+  productId: "screw",
+  quantity: 30,
+  sku: "A2",
+  slug: "screw",
+  stockCount: 100,
+  unit: "ks",
+};
+const nut = {
+  ...screw,
+  imageAlt: "Matice",
+  name: "Matice",
+  priceMinor: 200,
+  productId: "nut",
+  quantity: 4,
+  sku: "M4",
+  slug: "nut",
+};
+const seedCart = (lines: CartState["lines"] = [screw]) => {
+  window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify({ lines, version: 3 }));
+};
+
+const getSummary = () => screen.getByRole("complementary", { name: "Shrnutí" });
+const chooseDelivery = { name: "Vybrat dopravu a platbu" };
+const cartControls = (name: string) => {
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: `Množství: ${name}` });
+  const row = input.closest("tr");
+  assert.ok(row);
+  return { input, row };
+};
+const expectSameLine = (
+  name: string,
+  previous: ReturnType<typeof cartControls>,
+  quantity: number,
+) => {
+  const current = cartControls(name);
+  expect(current.row).toBe(previous.row);
+  expect(current.input).toBe(previous.input);
+  expect(current.input.value).toBe(String(quantity));
+};
+const expectUnverifiedCart = (originalSummary: HTMLElement) => {
+  expect(getSummary()).toBe(originalSummary);
+  expect(originalSummary.textContent).not.toContain("Kč");
+  expect(screen.getByRole("table").textContent).not.toContain("Kč");
+  expect(screen.queryByRole("link", chooseDelivery)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", chooseDelivery).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Doprava a platba" }).disabled).toBe(
+    true,
   );
 };
 
+const addressActions = () =>
+  screen.getAllByRole<HTMLButtonElement>("button", { name: "Dodací údaje" });
+
 describe("checkout cart composition", () => {
-  it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
-    seedCart();
-    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null");
-    stored.lines[0] = {
-      ...stored.lines[0],
-      cut: { cutLengthMm: 1000, pieceCount: 2 },
-      quantity: 2,
-      unit: "m",
-      variantId: "profile",
+  it("keeps both rows, quantity inputs and summary mounted through delayed + and − quotes", async () => {
+    seedCart([nut, screw]);
+    sessionStorage.setItem("sf-checkout-guest", "true");
+    const user = userEvent.setup();
+    await renderCart(true);
+    await screen.findByRole("link", chooseDelivery);
+    const originalSummary = getSummary();
+    const edited = cartControls("Vrut");
+    const untouched = cartControls("Matice");
+    expect(originalSummary.textContent).toContain("38 Kč");
+    expect(edited.row.textContent).toContain("30 Kč");
+    const changeQuantity = async (action: string, quantity: number) => {
+      const release = holdQuote();
+      await user.click(screen.getByRole("button", { name: `${action} množství: Vrut` }));
+      await waitFor(() => expect(pendingQuote?.cart?.lines[1]?.quantity).toBe(quantity));
+      expectSameLine("Vrut", edited, quantity);
+      expectSameLine("Matice", untouched, 4);
+      expectUnverifiedCart(originalSummary);
+      release();
+      await screen.findByRole("link", chooseDelivery);
+      expectSameLine("Vrut", edited, quantity);
+      expectSameLine("Matice", untouched, 4);
+      expect(edited.row.textContent).toContain(`${quantity} Kč`);
+      expect(getSummary()).toBe(originalSummary);
+      expect(originalSummary.textContent).toContain(`${quantity + 8} Kč`);
     };
-    window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify(stored));
+    await changeQuantity("Zvýšit", 31);
+    await changeQuantity("Snížit", 30);
+  });
+
+  it("keeps the surviving row and summary through removal, failed quote and retry", async () => {
+    seedCart([nut, screw]);
+    sessionStorage.setItem("sf-checkout-guest", "true");
+    const user = userEvent.setup();
+    await renderCart(true);
+    await screen.findByRole("link", chooseDelivery);
+    const originalSummary = getSummary();
+    const survivor = cartControls("Vrut");
+    const removed = cartControls("Matice");
+    const release = holdQuote();
+    await user.click(screen.getByRole("button", { name: "Odebrat Matice" }));
+    await waitFor(() =>
+      expect(pendingQuote?.cart?.lines.map((line) => line.productId)).toEqual(["screw"]),
+    );
+    expect(removed.row.isConnected).toBe(false);
+    expectSameLine("Vrut", survivor, 30);
+    expectUnverifiedCart(originalSummary);
+    release(503);
+    const retry = await screen.findByRole("button", { name: "Zkusit znovu" });
+    expectSameLine("Vrut", survivor, 30);
+    expectUnverifiedCart(originalSummary);
+    const recover = holdQuote();
+    await user.click(retry);
+    await waitFor(() => expect(pendingQuote?.cart?.lines).toHaveLength(1));
+    expectSameLine("Vrut", survivor, 30);
+    expectUnverifiedCart(originalSummary);
+    recover();
+    await screen.findByRole("link", chooseDelivery);
+    expectSameLine("Vrut", survivor, 30);
+    expect(screen.queryByRole("spinbutton", { name: "Množství: Matice" })).toBeNull();
+    expect(survivor.row.textContent).toContain("30 Kč");
+    expect(getSummary()).toBe(originalSummary);
+    expect(originalSummary.textContent).toContain("30 Kč");
+    expect(originalSummary.textContent).not.toContain("38 Kč");
+  });
+
+  it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
+    seedCart([
+      {
+        ...screw,
+        cut: { cutLengthMm: 1000, pieceCount: 2 },
+        quantity: 2,
+        unit: "m",
+        variantId: "profile",
+      },
+    ]);
     accountEmail = "customer@example.test";
     await renderCart(true);
 
@@ -214,5 +360,30 @@ describe("checkout cart composition", () => {
     expect(
       network.requests.some((request) => new URL(request.url).pathname === "/kosik/doprava-platba"),
     ).toBe(true);
+  });
+
+  it("keeps the selected carrier mounted but blocks progress until the new quote arrives", async () => {
+    seedCart();
+    sessionStorage.setItem("sf-checkout-guest", "true");
+    browserAt(`${network.origin}/kosik/doprava-platba`);
+    await renderCart(true, <DeliveryPaymentStep />);
+    await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
+    const originalSummary = getSummary();
+    expect(originalSummary.textContent).toContain("30 Kč");
+    const release = holdQuote();
+    const carrier = screen.getByRole<HTMLInputElement>("radio", { name: /PPL/u });
+    await userEvent.click(carrier);
+    await waitFor(() => expect(pendingQuote?.deliveryId).toBe("PPL"));
+    expect(carrier.isConnected).toBe(true);
+    expect(carrier.checked).toBe(true);
+    expect(addressActions()).toHaveLength(2);
+    expect(addressActions().every((button) => button.disabled)).toBe(true);
+    expect(getSummary()).toBe(originalSummary);
+    expect(originalSummary.textContent).not.toContain("Kč");
+    release();
+    await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
+    expect(carrier.isConnected).toBe(true);
+    expect(getSummary()).toBe(originalSummary);
+    expect(originalSummary.textContent).toContain("159 Kč");
   });
 });

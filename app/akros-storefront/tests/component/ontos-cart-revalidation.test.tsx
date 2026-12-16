@@ -1,7 +1,7 @@
 import { settleBrowser } from "../support/browser";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, it, expect } from "vitest";
+import { afterEach, it, expect, vi } from "vitest";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { CartNavigation } from "@/features/cart/cart-content";
@@ -46,6 +46,7 @@ const Harness = () => {
 let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
   cleanup();
+  vi.useRealTimers();
   if (network) {
     await network.idle();
     await network.close();
@@ -124,6 +125,110 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
   await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
   await screen.findByText("Ceny, množství a dostupnost byly ověřeny v OntOS.");
   expect(screen.getByRole("link", { name: "Vybrat dopravu a platbu" })).toBeTruthy();
+});
+
+const advance = async (ms: number) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+
+it("uses a slow quote only until its original deadline and starts the missed refresh without overlap", async () => {
+  const arrived = Promise.withResolvers<null>();
+  const release = Promise.withResolvers<null>();
+  const refreshing = Promise.withResolvers<null>();
+  const confirm = Promise.withResolvers<null>();
+  network = await serveHttp(async () => {
+    if (network?.requests.length === 1) {
+      arrived.resolve(null);
+      await release.promise;
+    } else {
+      refreshing.resolve(null);
+      await confirm.promise;
+    }
+    return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+  });
+  browserAt(network.origin);
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+  const next = { name: "Vybrat dopravu a platbu" };
+  try {
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Načíst" }));
+    await advance(100);
+    await arrived.promise;
+    await advance(9470);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(network.requests).toHaveLength(1);
+    expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
+    release.resolve(null);
+    await settleBrowser();
+    expect(screen.getByRole("link", next)).toBeTruthy();
+    await advance(279);
+    expect(screen.getByRole("link", next)).toBeTruthy();
+    await advance(1);
+    expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
+    await refreshing.promise;
+    confirm.resolve(null);
+    await network.idle();
+    expect(screen.getByRole("link", next)).toBeTruthy();
+    expect(network.requests).toHaveLength(2);
+  } finally {
+    release.resolve(null);
+    confirm.resolve(null);
+  }
+});
+
+it("discards an expired response even when the browser has not run the abort timer", async () => {
+  const arrived = Promise.withResolvers<null>();
+  const release = Promise.withResolvers<null>();
+  network = await serveHttp(async () => {
+    if (network?.requests.length === 1) {
+      arrived.resolve(null);
+      await release.promise;
+      const stale = { ...cart, lines: [{ ...cart.lines[0], stockCount: 400 }] };
+      return Response.json({ canCheckout: true, cart: stale, issues: [], priceChanged: false });
+    }
+    return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+  });
+  browserAt(network.origin);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Načíst" }));
+    await advance(100);
+    await arrived.promise;
+    vi.setSystemTime(Date.now() + 9750);
+    release.resolve(null);
+    await network.idle();
+    expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null")).toEqual(cart);
+    const next = { name: "Vybrat dopravu a platbu" };
+    expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    await advance(1);
+    await network.idle();
+    expect(screen.getByRole("link", next)).toBeTruthy();
+    expect(network.requests).toHaveLength(2);
+  } finally {
+    release.resolve(null);
+  }
 });
 
 it("marks a blocked line with its unavailable state and names the variant", async () => {

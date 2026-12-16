@@ -37,10 +37,15 @@ describe("source unit weights", () => {
     expect(weights).toEqual({ p1: 2.5, "v-ks": 0.2, "v-m": 0.06 });
   });
 
-  it("resolves a known feed SKU only for its sales unit", () => {
-    // Source feed: DIN 766/A4 2 mm chain, 0.001 kg per metre.
-    expect(sourceUnitWeightKg("10076604020000", "m")).toBe(0.001);
-    expect(sourceUnitWeightKg(" 10076604020000 ", "M")).toBe(0.001);
+  // Source feed: DIN 766/A4 2 mm chain, 0.001 kg per metre.
+  it.each([
+    { sku: "10076604020000", unit: "m", weightKg: 0.001 },
+    { sku: " 10076604020000 ", unit: "M", weightKg: 0.001 },
+  ])("resolves the feed weight for $sku sold by $unit", ({ sku, unit, weightKg }) => {
+    expect(sourceUnitWeightKg(sku, unit)).toBe(weightKg);
+  });
+
+  it("does not assign a weight to an unknown SKU or a different sales unit", () => {
     expect(sourceUnitWeightKg("10076604020000", "bal")).toBeUndefined();
     expect(sourceUnitWeightKg("not-a-feed-sku", "ks")).toBeUndefined();
   });

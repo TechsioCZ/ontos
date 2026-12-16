@@ -187,7 +187,7 @@ export const productRateOf = (
  * A price stored without its gross gets one at the product's rate ({@link productRateOf}).
  */
 export const toProductRecord = (
-  product: Product,
+  { symmyStock: _stock, ...product }: Product,
   stock: StockLevels,
   rates: SellableVatRates,
   held: HeldProductRates,

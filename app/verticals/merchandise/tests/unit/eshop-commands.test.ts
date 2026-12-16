@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
@@ -118,6 +119,95 @@ it.effect('PlaceStorefrontOrder saves once and replays the same order for the sa
   }),
 );
 
+it.effect('PlaceStorefrontOrder persists the billing company independently of the note and replays once', () =>
+  Effect.gen(function* companyOrder() {
+    const billingCompany = { dic: 'CZ01234567', ico: '01234567', name: 'Firma s.r.o.' };
+    const command = guestOrder({ billingCompany, note: 'Recepce' });
+    const state = yield* seeded;
+    const first = yield* apply(state, command, 'inv-company');
+    const order = EffectArray.getUnsafe(first.state.orders, 0);
+    const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, order);
+    const stored = yield* decodeOrderDocument(row.document);
+    expect(stored.billingCompany).toEqual(billingCompany);
+    expect(stored.note).toBe('Recepce');
+    const replay = yield* apply(first.state, command, 'inv-retry');
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(replay.state).toBe(first.state);
+  }),
+);
+
+it('allows a DIČ without an IČO but rejects empty company data and malformed IČO', () => {
+  const command = guestOrder({ billingCompany: { dic: 'SK0123456789' } });
+  expect(decodeCommand(command)).toMatchObject({ billingCompany: { dic: 'SK0123456789' } });
+  for (const billingCompany of [{}, { name: ' ' }, { ico: '1234567' }, { ico: 12_345_678 }]) {
+    expect(() => decodeCommand({ ...command, billingCompany })).toThrow();
+  }
+});
+
+it.effect('a dry run with a placed submission id checks current stock instead of returning the receipt', () =>
+  Effect.gen(function* recheckStock() {
+    const command = guestOrder({
+      lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 10, variantId: 'u1-v1' }],
+    });
+    const placed = yield* apply(yield* seeded, command, 'original');
+    const quote = yield* apply(placed.state, { ...command, dryRun: true }, 'quote');
+    expect(quote.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(quote.storefrontOrder?.issues[0]?.code).toBe('OUT_OF_STOCK');
+    expect(quote.storefrontOrder?.orderId).toBeUndefined();
+    expect(quote.state).toBe(placed.state);
+  }),
+);
+
+it.effect('a submission cannot replay a different regular cart, price, shipping or market', () =>
+  Effect.gen(function* changedCart() {
+    const placed = yield* apply(yield* seeded, guestOrder(), 'original');
+    const line = EffectArray.getUnsafe(guestOrder().lines, 0);
+    for (const change of [
+      { lines: [{ ...line, variantId: 'u1-v2' }] },
+      { lines: [{ ...line, expectedUnitPriceMinor: 1 }] },
+      { lines: [line, line] },
+      { shippingMethod: 'OSOBNI_ODBER' },
+      { expectedShippingPriceMinor: 0 },
+      { marketId: '20000000-0000-4000-8000-000000000003' },
+    ] as const) {
+      const failure = yield* apply(placed.state, guestOrder(change), 'retry').pipe(Effect.flip);
+      expect(isConflict(failure)).toBe(true);
+    }
+  }),
+);
+
+it.effect('checkout identity includes buyer, billing, recipient and note, but not refreshed group pricing', () =>
+  Effect.gen(function* checkoutIdentity() {
+    const billingAddress = { city: 'Brno', postalCode: '60200', street: 'Billing 1' };
+    const deliveryRecipient = { firstName: 'Alex', lastName: 'Buyer', phone: '+420777123456' };
+    const command = guestOrder({ billingAddress, customerAccountId: 'account-1', deliveryRecipient, note: 'Gate A' });
+    const placed = yield* apply(yield* seeded, command, 'original');
+    for (const change of [
+      { billingAddress: { ...billingAddress, street: 'Billing 2' } },
+      { deliveryRecipient: { ...deliveryRecipient, firstName: 'Sam' } },
+      { note: 'Gate B' },
+      { billingCompany: { ico: '01234567' } },
+      { partyId: 'another-party' },
+      { customerAccountId: 'account-2' },
+    ]) {
+      const failure = yield* apply(placed.state, { ...command, ...change }, 'retry').pipe(Effect.flip);
+      expect(isConflict(failure)).toBe(true);
+    }
+    const customerGroupPrice = { catalogVariantId: 'catalog-1', netMinor: 125, priceGroupId: 'group-2' };
+    const retry = yield* apply(
+      placed.state,
+      {
+        ...command,
+        dryRun: false,
+        lines: command.lines.map((line) => ({ ...line, customerGroupPrice })),
+      },
+      'retry',
+    );
+    expect(retry.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(retry.state).toBe(placed.state);
+  }),
+);
+
 it.effect('PlaceStorefrontOrder stores a guest order without a customer account under the guest party', () =>
   Effect.gen(function* guestWithoutAccount() {
     const state = yield* seeded;
@@ -127,6 +217,7 @@ it.effect('PlaceStorefrontOrder stores a guest order without a customer account 
     const order = EffectArray.getUnsafe(placed.state.orders, 0);
     expect(order?.partyId).toBe('storefront-guest');
     expect(order?.customerAccountId).toBeUndefined();
+    expect(order).not.toHaveProperty('billingCompany');
     expect(order?.contact?.email).toBe('tereza@example.cz');
   }),
 );

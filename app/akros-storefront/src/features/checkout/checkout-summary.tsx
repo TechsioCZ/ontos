@@ -12,9 +12,12 @@ export const CheckoutSummary = () => {
   const { cart } = useCart();
   const { draft, methods } = useCheckout();
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
-  const { totals } = server;
+  const { status, totals } = server;
+  const amount = (minor: number | null) =>
+    status === "ready" && minor !== null ? formatCheckoutPrice(minor, money) : "—";
   return (
     <aside
+      aria-busy={status === "checking"}
       aria-labelledby="checkout-summary-title"
       className="rounded-sm bg-(--color-base) px-(--dimension-32) py-(--dimension-24)"
     >
@@ -26,49 +29,42 @@ export const CheckoutSummary = () => {
       </h2>
       <dl className="grid gap-(--dimension-24) text-(length:--dimension-16) font-medium">
         <div className="grid gap-1 border-b border-(--color-border-primary) pb-4">
-          <div className="flex justify-between gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <dt>{cs.checkout.summary.goods}</dt>
-            <dd className="text-right">{formatCheckoutPrice(totals.subtotal, money)}</dd>
+            <dd className="text-right">{amount(totals.subtotal)}</dd>
           </div>
-          <div className="flex justify-between gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <dt>{cs.checkout.summary.delivery}</dt>
             <dd className="text-right">
               {totals.shipping === null
                 ? cs.checkout.summary.toBeChosen
-                : formatCheckoutPrice(totals.shipping + totals.payment, money)}
+                : amount(totals.shipping + totals.payment)}
             </dd>
           </div>
         </div>
         <div className="grid gap-1 border-b border-(--color-border-primary) pb-4">
-          <div className="flex justify-between gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <dt>{cs.checkout.summary.vat}</dt>
-            <dd className="text-right">
-              {totals.vat === null ? "—" : formatCheckoutPrice(totals.vat, money)}
-            </dd>
+            <dd className="text-right">{amount(totals.vat)}</dd>
           </div>
-          <div className="flex justify-between gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <dt>{cs.checkout.summary.net}</dt>
-            <dd className="text-right">
-              {totals.net === null ? "—" : formatCheckoutPrice(totals.net, money)}
-            </dd>
+            <dd className="text-right">{amount(totals.net)}</dd>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <dt className="text-(length:--dimension-20)">{cs.checkout.summary.totalWithVat}</dt>
           <dd
             aria-live="polite"
-            className="text-(length:--sf-checkout-total-size) leading-(--sf-checkout-heading-leading) font-extrabold"
+            className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-total-size) leading-(--sf-checkout-heading-leading) font-extrabold"
           >
-            {formatCheckoutPrice(totals.total, money)}
+            {amount(totals.total)}
           </dd>
         </div>
       </dl>
-      {totals.net === null && (
-        <p className="mt-3 text-xs text-(--color-fg-secondary)">{server.note}</p>
-      )}
-      {totals.net !== null && (
-        <p className="mt-3 text-xs text-(--color-fg-secondary)">{cs.checkout.summary.vatByOntos}</p>
-      )}
+      <p className="mt-3 min-h-[2lh] text-xs text-(--color-fg-secondary)">
+        {totals.net === null ? server.note : cs.checkout.summary.vatByOntos}
+      </p>
     </aside>
   );
 };

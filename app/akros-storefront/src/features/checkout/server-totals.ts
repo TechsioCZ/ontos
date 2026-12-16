@@ -11,10 +11,12 @@ export const useServerTotals = (local: CheckoutTotals) => {
   const cs = useDictionary();
   const quote = useCartQuote();
   if (quote?.enabled !== true) {
-    return { note: "", totals: local };
+    return { note: "", status: "ready", totals: local };
   }
   const server =
-    quote.status === "ready" && quote.quote?.canCheckout === true ? quote.quote.totals : null;
+    quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged
+      ? quote.quote.totals
+      : null;
   const pending = { ...local, net: null, vat: null };
   if (!server) {
     return {
@@ -22,6 +24,7 @@ export const useServerTotals = (local: CheckoutTotals) => {
         quote.status === "checking"
           ? cs.checkout.totalsNote.checking
           : cs.checkout.totalsNote.pending,
+      status: quote.status === "checking" ? "checking" : "unavailable",
       totals: pending,
     };
   }
@@ -29,11 +32,13 @@ export const useServerTotals = (local: CheckoutTotals) => {
   if (local.shipping !== null && server.shippingMinor === null) {
     return {
       note: cs.checkout.totalsNote.deliveryUnconfirmed,
+      status: "unavailable",
       totals: pending,
     };
   }
   return {
     note: "",
+    status: "ready",
     totals: {
       ...local,
       net: server.netMinor,

@@ -25,6 +25,7 @@ const readMessage = Schema.decodeUnknownSync(
 );
 
 demoTest.beforeEach(async ({ demoRuntime }) => {
+  // This writes a persistent order to the local demo stack, so it requires ONTOS_DEMO_ALLOW_STOREFRONT_ORDER=1.
   test.skip(
     !(await demoRuntime.runPromise(allowStorefrontOrder)),
     'Opt in to creating an order on the local demo stack',
