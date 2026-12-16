@@ -48,7 +48,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(57);
+    expect(endpoints).toHaveLength(56);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -89,7 +89,7 @@ describe('the route table the edge reads from the definition', () => {
       expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
     // The changes without a customer: a visitor's enrollment and a new Guest session of the storefront.
-    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start', 'guest-sessions.issue']);
+    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);
   });

@@ -54,7 +54,6 @@ import { counterpartyInvitationDetailChannelIngressLive } from './ingress/counte
 import { counterpartyInvitationChannelIngressLive } from './ingress/counterparty-invitation-ingress.ts';
 import { invitationAcceptanceChannelIngressLive } from './ingress/invitation-acceptance-ingress.ts';
 import { retailConsentChangeChannelIngressLive } from './ingress/retail-consent-change-ingress.ts';
-import { guestSessionsChannelIngressLive } from './ingress/guest-sessions-ingress.ts';
 import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingress.ts';
 import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
 import { hostBindingsChannelIngressLive } from './ingress/host-bindings-ingress.ts';
@@ -150,7 +149,6 @@ const apiHandlersLive = Layer.mergeAll(
   counterpartyInvitationDetailChannelIngressLive,
   retailConsentsChannelIngressLive,
   retailConsentChangeChannelIngressLive,
-  guestSessionsChannelIngressLive,
   invitationAcceptanceChannelIngressLive,
   retailPaymentTermPreferenceChannelIngressLive,
   hostBindingsChannelIngressLive,
