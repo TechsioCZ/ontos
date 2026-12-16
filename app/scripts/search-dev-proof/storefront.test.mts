@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 
 import { pollSearch, scopedBearer } from './storefront.mts';
 
+const readLatency = '500 millis';
 const issue = Effect.sync(() => Redacted.make('offline'));
 const answer = (status: number | null) => ({ body: '{"state":"suggestions","groups":[]}', elapsedMs: 0, status });
 
@@ -29,6 +30,38 @@ it.effect('reads immediately and stops on transport, redirects, client errors, s
   }),
 );
 
+it.effect('one-shot reads retain latency without a freshness deadline or a retry', () =>
+  Effect.gen(function* once() {
+    for (const route of ['full', 'suggestions'] as const) {
+      const body =
+        route === 'full'
+          ? JSON.stringify({
+              categories: { state: 'disabled' },
+              content: { state: 'disabled' },
+              products: { items: [] },
+              state: 'results',
+            })
+          : answer(200).body;
+      for (const matches of [true, false]) {
+        const fiber = yield* pollSearch(
+          route,
+          () => matches,
+          'once',
+          issue,
+          () => Effect.sleep(readLatency).pipe(Effect.as({ body, elapsedMs: 500, status: 200 })),
+        ).pipe(Effect.forkChild);
+        yield* TestClock.adjust(readLatency);
+        expect(yield* Fiber.join(fiber)).toMatchObject({
+          answer: { elapsedMs: 500 },
+          attempts: 1,
+          elapsedMs: 500,
+          passes: matches,
+        });
+      }
+    }
+  }),
+);
+
 it.effect('spaces reads after each answer and keeps availability evidence through the deadline read', () =>
   Effect.gen(function* cadence() {
     let calls = 0;
@@ -40,7 +73,7 @@ it.effect('spaces reads after each answer and keeps availability evidence throug
       () =>
         Effect.gen(function* delayedRead() {
           calls += 1;
-          yield* Effect.sleep('500 millis');
+          yield* Effect.sleep(readLatency);
           return answer(calls === 2 ? 200 : 503);
         }),
     ).pipe(Effect.forkChild);
@@ -155,5 +188,62 @@ it.effect('a refused initial credential has no Search status or attempt', () =>
       non200: 0,
       passes: false,
     });
+  }),
+);
+
+it.effect('malformed success bodies cannot supply proof diagnostics', () =>
+  Effect.gen(function* malformed() {
+    const outcome = yield* pollSearch(
+      'listing',
+      () => true,
+      'once',
+      issue,
+      () => Effect.succeed({ ...answer(200), body: JSON.stringify({ title: 'private' }) }),
+    );
+    expect(outcome).toMatchObject({ fields: { problem: 'invalid response body' }, passes: false });
+  }),
+);
+
+it.effect('never accepts empty-query replies as evidence that a nonblank search missed a Product', () =>
+  Effect.gen(function* nonblank() {
+    for (const route of ['listing', 'full', 'suggestions'] as const) {
+      const outcome = yield* pollSearch(
+        route,
+        (ids) => ids.length === 0,
+        Duration.seconds(3),
+        issue,
+        () => Effect.succeed({ ...answer(200), body: JSON.stringify({ state: 'empty_query' }) }),
+      );
+      expect(outcome).toMatchObject({ attempts: 1, passes: false });
+    }
+  }),
+);
+
+it.effect('retries a valid miss but never lets a later match hide a malformed 200', () =>
+  Effect.gen(function* freshness() {
+    for (const malformed of [true, false]) {
+      let calls = 0;
+      const fiber = yield* pollSearch(
+        'listing',
+        (ids) => ids.length > 0,
+        Duration.seconds(3),
+        issue,
+        () => {
+          calls += 1;
+          const page = { items: [], sort: 'RELEVANCE', state: 'results' };
+          const first = malformed ? { ...page, nextCursor: 'more' } : page;
+          const body =
+            calls > 1
+              ? {
+                  ...page,
+                  items: [{ matches: [], name: 'Product', productId: '10000000-0000-4000-8000-000000000001' }],
+                }
+              : first;
+          return Effect.succeed({ ...answer(200), body: JSON.stringify(body) });
+        },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust('3 seconds');
+      expect(yield* Fiber.join(fiber)).toMatchObject({ attempts: malformed ? 1 : 2, passes: !malformed });
+    }
   }),
 );

@@ -62,12 +62,19 @@ const ProblemSchema = Schema.Struct({
   type: Schema.optionalKey(Schema.String),
 });
 
+export const consistentFirstPage = (count: number, total: number | undefined, continuation: string | undefined) =>
+  continuation === undefined
+    ? total === undefined || total === count
+    : count > 0 && (total === undefined || total > count);
+
 /** The problem code of a refusal (`code`, `error`, `title` or `type`), never its free text. */
 export const problemOf = (answer: Exchange): string =>
-  Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(ProblemSchema))(answer.body), {
-    onNone: () => (answer.status === null ? 'transport' : 'no problem body'),
-    onSome: ({ code, error, title, type }) => code ?? error ?? title ?? type ?? 'problem',
-  });
+  answer.status === 200
+    ? 'invalid response body'
+    : Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(ProblemSchema))(answer.body), {
+        onNone: () => (answer.status === null ? 'transport' : 'no problem body'),
+        onSome: ({ code, error, title, type }) => code ?? error ?? title ?? type ?? 'problem',
+      });
 
 /** One signed-in browser of the Shell: its own cookie jar and the Shell origin it sends as `origin`. */
 export interface ShellBrowser {

@@ -10,9 +10,9 @@ import {
 } from '../../packages/shared-contracts/src/gateway-context.ts';
 import { StorefrontProductsDetailResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/products.ts';
 import {
-  StorefrontProductSearchResponseSchema,
-  StorefrontSearchResponseSchema,
-  StorefrontSearchSuggestionsResponseSchema,
+  StorefrontProductSearchResultsSchema,
+  StorefrontSearchResultsSchema,
+  StorefrontSearchSuggestionsSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { issueApiKeyGatewayContext } from '../../packages/shared-contracts/src/gateway-context-api-key.ts';
 import { StorefrontClientTokenResponseSchema } from '../../packages/shared-contracts/src/storefront-client-token.ts';
@@ -47,7 +47,15 @@ import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { STOREFRONT_CLIENT_NEED } from './config.mts';
 import { matchesExactCode } from './exact-codes.mts';
-import { SHELL_API, decodeAnswer, exchange, httpStatusField, problemOf, statusField } from './http.mts';
+import {
+  SHELL_API,
+  consistentFirstPage,
+  decodeAnswer,
+  exchange,
+  httpStatusField,
+  problemOf,
+  statusField,
+} from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
@@ -178,6 +186,18 @@ export const edgeRequest = (config: DevProofConfig, route: StorefrontRoute, toke
 export const questionOf = (route: StorefrontRoute, query: string) =>
   route === 'suggestions' ? { locale: STOREFRONT_LOCALE, query } : { limit: 24, locale: STOREFRONT_LOCALE, query };
 
+// These probes all submit nonblank text. Empty-query and disabled replies cannot prove absence.
+const strict = { onExcessProperty: 'error' } as const;
+const decodeListing = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResultsSchema), strict);
+const decodeFull = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontSearchResultsSchema), strict);
+const decodeSuggestions = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontSearchSuggestionsSchema), strict);
+
+const consistentTotal = (page: {
+  readonly items: readonly unknown[];
+  readonly nextCursor?: string;
+  readonly total?: number;
+}) => consistentFirstPage(page.items.length, page.total, page.nextCursor);
+
 /** The Product ids an answer of a route names, and the answer's key fields. */
 export const productsOf = (
   route: StorefrontRoute,
@@ -190,40 +210,31 @@ export const productsOf = (
     return Option.none();
   }
   if (route === 'listing') {
-    return decodeAnswer(StorefrontProductSearchResponseSchema, answer).pipe(
-      Option.map((page) =>
-        page.state === 'results'
-          ? {
-              fields: { items: page.items.length, state: page.state, total: page.total ?? null },
-              productIds: page.items.map(({ productId }) => productId),
-            }
-          : { fields: { state: page.state }, productIds: [] },
-      ),
+    return decodeListing(answer.body).pipe(
+      Option.filter(consistentTotal),
+      Option.map((page) => ({
+        fields: { items: page.items.length, state: page.state, total: page.total ?? null },
+        productIds: page.items.map(({ productId }) => productId),
+      })),
     );
   }
   if (route === 'full') {
-    return decodeAnswer(StorefrontSearchResponseSchema, answer).pipe(
-      Option.map((page) =>
-        page.state === 'results'
-          ? {
-              fields: {
-                categories: page.categories.state,
-                content: page.content.state,
-                items: page.products.items.length,
-                state: page.state,
-                total: page.products.total ?? null,
-              },
-              productIds: page.products.items.map(({ productId }) => productId),
-            }
-          : { fields: { state: page.state }, productIds: [] },
-      ),
+    return decodeFull(answer.body).pipe(
+      Option.filter((page) => consistentTotal(page.products)),
+      Option.map((page) => ({
+        fields: {
+          categories: page.categories.state,
+          content: page.content.state,
+          items: page.products.items.length,
+          state: page.state,
+          total: page.products.total ?? null,
+        },
+        productIds: page.products.items.map(({ productId }) => productId),
+      })),
     );
   }
-  return decodeAnswer(StorefrontSearchSuggestionsResponseSchema, answer).pipe(
+  return decodeSuggestions(answer.body).pipe(
     Option.map((page) => {
-      if (page.state !== 'suggestions') {
-        return { fields: { state: page.state }, productIds: [] };
-      }
       const products = page.groups.flatMap((group) => (group.group === 'PRODUCTS' ? group.items : []));
       return {
         fields: {
@@ -698,13 +709,13 @@ export const scopedBearer = <R,>(issue: Effect.Effect<Redacted.Redacted, Exchang
 export const pollSearch = <R,>(
   route: StorefrontRoute,
   holds: (productIds: readonly string[]) => boolean,
-  timeout: Duration.Duration,
+  timeout: Duration.Duration | 'once',
   issue: Effect.Effect<Redacted.Redacted, Exchange, R>,
   search: (bearer: Redacted.Redacted) => Effect.Effect<Exchange>,
 ) =>
   Effect.scoped(
     Effect.gen(function* poll() {
-      const timeoutMs = Duration.toMillis(timeout);
+      const timeoutMs = timeout === 'once' ? undefined : Duration.toMillis(timeout);
       const started = yield* Clock.currentTimeMillis;
       const progress = yield* Ref.make<
         Pick<PollOutcome, 'answer' | 'attempts' | 'non200'> & { readonly statuses: Set<string> }
@@ -724,13 +735,20 @@ export const pollSearch = <R,>(
         yield* Ref.set(progress, { answer, attempts, non200, statuses });
         const products = productsOf(route, answer);
         const elapsedMs = (yield* Clock.currentTimeMillis) - started;
-        const passes = elapsedMs <= timeoutMs && Option.exists(products, ({ productIds }) => holds(productIds));
+        const passes =
+          (timeoutMs === undefined || elapsedMs <= timeoutMs) &&
+          Option.exists(products, ({ productIds }) => holds(productIds));
         return { answer, attempts, elapsedMs, non200, passes, products, statuses };
       });
       return yield* Effect.repeat(read, {
         schedule: Schedule.spaced(POLL_INTERVAL),
-        until: ({ answer: { status }, elapsedMs, passes }) =>
-          passes || status === null || (status >= 300 && status < 500) || elapsedMs >= timeoutMs,
+        until: ({ answer: { status }, elapsedMs, passes, products }) =>
+          (status === 200 && Option.isNone(products)) ||
+          timeoutMs === undefined ||
+          passes ||
+          status === null ||
+          (status >= 300 && status < 500) ||
+          elapsedMs >= timeoutMs,
       }).pipe(
         Effect.matchEffect({
           onFailure: ({ credentialStatus, statuses, ...outcome }) =>
@@ -768,7 +786,7 @@ const pollRoute = (
   route: StorefrontRoute,
   query: string,
   holds: (productIds: readonly string[]) => boolean,
-  timeout: Duration.Duration,
+  timeout: Duration.Duration | 'once',
 ) =>
   Effect.gen(function* pollRouteWithClient() {
     const http = yield* HttpClient.HttpClient;
@@ -875,6 +893,7 @@ export interface StorefrontProofInput {
 
 export interface StorefrontProofResult {
   readonly client: StorefrontClient;
+  readonly productId: string;
   /** The run's Product's current word on the storefront, which the timings search for. */
   readonly query: string;
 }
@@ -960,8 +979,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }
       return Option.none<StorefrontProofResult>();
     }
-    const once = Duration.seconds(0);
-    const full = yield* pollRoute(config, client, 'full', product.marker, found, once);
+    const full = yield* pollRoute(config, client, 'full', product.marker, found, 'once');
     yield* recordPoll(
       `full search finds the run Product "${product.marker}"`,
       `${product.productId} among the products`,
@@ -970,7 +988,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     );
     const prefix = typedPrefix(product.marker);
     yield* openProduct(config, client, product, product.marker);
-    const suggested = yield* pollRoute(config, client, 'suggestions', prefix, found, once);
+    const suggested = yield* pollRoute(config, client, 'suggestions', prefix, found, 'once');
     yield* recordPoll(
       `suggestions name the run Product for "${prefix}"`,
       `${product.productId} in the PRODUCTS group`,
@@ -1021,7 +1039,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
     if (Option.isNone(renameDone)) {
-      return Option.some<StorefrontProofResult>({ client, query: product.marker });
+      return Option.some<StorefrontProofResult>({ client, productId: product.productId, query: product.marker });
     }
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const byNewName = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
@@ -1067,5 +1085,5 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         );
       }
     }
-    return Option.some<StorefrontProofResult>({ client, query: renamed });
+    return Option.some<StorefrontProofResult>({ client, productId: product.productId, query: renamed });
   });

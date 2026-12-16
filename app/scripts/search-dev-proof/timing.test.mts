@@ -3,8 +3,94 @@ import { TestClock } from 'effect/testing';
 import { pollSearch, scopedBearer, timedBearer } from './storefront.mts';
 import { expect, it } from 'effect-rstest';
 
+import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
-import { summarizeTiming, timeKind } from './timing.mts';
+import { recordMarker } from '../search-local/seed-data.mts';
+import { typedPrefix } from './staff.mts';
+import { staffSample, storefrontSample, summarizeTiming, timeKind } from './timing.mts';
+
+const productId = '10000000-0000-4000-8000-000000000001';
+const tenantId = '10000000-0000-4000-8000-000000000002';
+const item = { matches: [], name: 'Product', productId };
+const other = { ...item, productId: tenantId };
+const productPage = (items: readonly JsonBody[], total?: number, nextCursor?: string) => {
+  const page = total === undefined ? { items } : { items, total };
+  return nextCursor === undefined ? page : { ...page, nextCursor };
+};
+const encoded = (page: JsonBody, elapsedMs = 4) => ({ body: JSON.stringify(page), elapsedMs, status: 200 });
+const fullPage = (items: readonly JsonBody[], total?: number, nextCursor?: string) => ({
+  categories: { state: 'disabled' },
+  content: { state: 'disabled' },
+  products: productPage(items, total, nextCursor),
+  state: 'results',
+});
+
+for (const route of ['listing', 'full', 'suggestions'] as const) {
+  it.effect(`${route} retains malformed, empty and unrelated 200s as errors and accepts a later target`, () =>
+    Effect.gen(function* positiveSamples() {
+      const page = (items: readonly JsonBody[], total?: number, nextCursor?: string): JsonBody => {
+        if (route === 'listing') {
+          return { ...productPage(items, total, nextCursor), sort: 'RELEVANCE', state: 'results' };
+        }
+        if (route === 'full') {
+          return fullPage(items, total, nextCursor);
+        }
+        return { groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' };
+      };
+      const admit = storefrontSample(route, productId);
+      if (route !== 'suggestions') {
+        expect(admit(encoded(page([other, item], 1))).ok).toBe(false);
+        expect(admit(encoded(page([other, item], 2))).ok).toBe(true);
+        expect(admit(encoded(page([item], 2))).ok).toBe(false);
+        expect(admit(encoded(page([item], 1, 'more'))).ok).toBe(false);
+        expect(admit(encoded(page([item], 2, 'more'))).ok).toBe(true);
+        expect(admit(encoded(page([item], undefined, 'more'))).ok).toBe(true);
+      }
+      const pages = [page([]), page([other]), page([{ productId }]), page([other, item])];
+      let calls = 0;
+      yield* timeKind(
+        `storefront.${route}`,
+        pages.length,
+        Effect.sync(() => {
+          const pageBody = pages[calls] ?? {};
+          calls += 1;
+          return admit(encoded(pageBody, calls));
+        }),
+      );
+      expect(yield* (yield* ProofRecorder).timings).toMatchObject([
+        { errors: 3, firstMs: 1, maxMs: 4, samples: 4, statuses: { '200': 4 }, verdict: 'FAIL' },
+      ]);
+      expect(admit(encoded(page([other, item]))).ok).toBe(true);
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}
+
+it.effect('staff timings require the Category reference in its own module on both routes', () =>
+  Effect.sync(() => {
+    const ref = {
+      moduleId: 'commerce.catalog',
+      resourceId: productId,
+      resourceType: 'commerce.catalog.product-category',
+    };
+    const hit = { kind: 'resource', ref: { ...ref, tenantId } };
+    for (const mode of ['full', 'suggestions'] as const) {
+      const admit = staffSample(mode, { ...ref, kind: 'category', marker: 'category' }, tenantId);
+      const page = (row: typeof hit | typeof ref) =>
+        encoded(mode === 'full' ? { partial: false, reports: [], results: [row] } : { suggestions: [row] });
+      expect(admit(page(hit)).ok).toBe(true);
+      expect(admit(page({ ...hit, ref: { ...hit.ref, moduleId: 'party.registry' } })).ok).toBe(false);
+      expect(admit(page(ref)).ok).toBe(false);
+    }
+  }),
+);
+
+it.effect('keeps the distinguishing ordinal in DEV suggestions before and after localized renames', () =>
+  Effect.sync(() => {
+    const prefixes = [0, 1, 2, 3].map((ordinal) => typedPrefix(recordMarker('run', ordinal)));
+    const renamed = [0, 2, 12].map((ordinal) => typedPrefix(recordMarker('run', ordinal, true)));
+    expect(new Set([...prefixes, ...renamed]).size).toBe(7);
+  }),
+);
 
 const listingKind = 'storefront.listing';
 
@@ -18,7 +104,10 @@ it.effect('counts each sample once, retaining transport times and rejecting sche
       Effect.sync(() => {
         const status = statuses[calls] ?? null;
         calls += 1;
-        return { answer: { body: '', elapsedMs: status === null ? 50 : calls, status }, ok: status !== null };
+        return storefrontSample(
+          'full',
+          productId,
+        )({ ...encoded(fullPage([item]), status === null ? 50 : calls), status });
       }),
     );
     expect(calls).toBe(4);
@@ -50,7 +139,7 @@ it.effect('retains actual timings without inventing search samples when credenti
         Effect.flatMap((attempt) =>
           attempt === 2
             ? Effect.fail({ body: '', elapsedMs: 99, status: 503 })
-            : Effect.succeed({ answer: { body: '', elapsedMs: 7, status: 200 }, ok: true }),
+            : Effect.succeed(storefrontSample('full', productId)(encoded(fullPage([item]), 7))),
         ),
       ),
     );

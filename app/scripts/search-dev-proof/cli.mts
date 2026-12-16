@@ -70,10 +70,10 @@ const orHome = (flag: Option.Option<string>, relative: string) =>
 
 const timingOwner = (result: StaffProofResult) =>
   result.timedRecord.pipe(
-    Option.map(({ marker }) => ({
+    Option.map((target) => ({
       browser: result.owner,
-      query: marker,
       revision: result.ownerRevision,
+      target,
     })),
   );
 

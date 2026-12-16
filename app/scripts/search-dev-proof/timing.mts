@@ -7,15 +7,15 @@ import { exchange, statusField } from './http.mts';
 import type { Exchange } from './http.mts';
 import { check, record, recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
-import { decodeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
-import type { StaffBrowser, StaffSearchMode } from './staff.mts';
+import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
+import type { StaffBrowser, StaffProofResult, StaffSearchMode } from './staff.mts';
 import { edgeRequest, issueToken, productsOf, questionOf, scopedBearer, timedBearer } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
  * Sequential timings on DEV (rulings-perf.md budgets, the same the local harness uses): N requests per kind, each sent
  * after the previous answer arrived, no retries. The clock covers sending to the last byte of the answer as this
- * machine sees it, network included; a request that did not answer 200 with a body of the owner's schema counts as an
+ * machine sees it, network included; a request that did not answer 200 with a schema-valid body containing the seeded target counts as an
  * error and its time is kept. A kind passes when it had no error and even its slowest request met the budget.
  */
 
@@ -100,9 +100,24 @@ export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
   yield* recordTiming(refusal === undefined ? summary : { ...summary, verdict: 'BLOCKED' });
 });
 
+type StaffTarget = Option.Option.Value<StaffProofResult['timedRecord']>;
+
+export const staffSample = (mode: StaffSearchMode, target: StaffTarget, tenantId: string) => (answer: Exchange) => ({
+  answer,
+  ok: judgeStaffAnswer(mode, answer, target, 'visible', false, tenantId).passes,
+});
+export const storefrontSample = (route: StorefrontRoute, productId: string) => (answer: Exchange) => ({
+  answer,
+  ok: Option.exists(productsOf(route, answer), (page) => page.productIds.includes(productId)),
+});
+
 export interface TimingInput {
   readonly config: DevProofConfig;
-  readonly owner: Option.Option<{ readonly browser: StaffBrowser; readonly query: string; readonly revision: string }>;
+  readonly owner: Option.Option<{
+    readonly browser: StaffBrowser;
+    readonly revision: string;
+    readonly target: StaffTarget;
+  }>;
   readonly pin: { readonly buildMarker: string; readonly compositionRevision: string };
   readonly samples: number;
   readonly storefront: Option.Option<StorefrontProofResult>;
@@ -111,18 +126,18 @@ export interface TimingInput {
 export const runTimings = (input: TimingInput) =>
   Effect.gen(function* timings() {
     if (Option.isSome(input.owner)) {
-      const { browser, query, revision } = input.owner.value;
+      const { browser, revision, target } = input.owner.value;
       const staff = (mode: StaffSearchMode, text: string) =>
         staffSearchRequest(browser, revision, mode, text).pipe(
-          Effect.map((answer) => ({ answer, ok: Option.isSome(decodeStaffAnswer(mode, answer)) })),
+          Effect.map(staffSample(mode, target, browser.account.tenantId)),
         );
-      yield* timeKind('staff.full', input.samples, staff('full', query));
-      yield* timeKind('staff.suggestions', input.samples, staff('suggestions', typedPrefix(query)));
+      yield* timeKind('staff.full', input.samples, staff('full', target.marker));
+      yield* timeKind('staff.suggestions', input.samples, staff('suggestions', typedPrefix(target.marker)));
     }
     if (Option.isNone(input.storefront)) {
       return;
     }
-    const { client, query } = input.storefront.value;
+    const { client, productId, query } = input.storefront.value;
     const http = yield* HttpClient.HttpClient;
     const routes: readonly (readonly [TimingKind, StorefrontRoute, string])[] = [
       ['storefront.listing', 'listing', query],
@@ -138,7 +153,7 @@ export const runTimings = (input: TimingInput) =>
         input.samples,
         next.pipe(
           Effect.flatMap((bearer) => exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text)))),
-          Effect.map((answer) => ({ answer, ok: Option.isSome(productsOf(route, answer)) })),
+          Effect.map(storefrontSample(route, productId)),
         ),
       );
     });

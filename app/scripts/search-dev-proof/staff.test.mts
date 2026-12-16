@@ -2,12 +2,16 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { JsonBody } from './http.mts';
-import { judgeStaffAnswer, staffQuestion } from './staff.mts';
+import { existingHit, judgeStaffAnswer, staffQuestion } from './staff.mts';
 
 const absent = 'not-visible';
 const tenant = 'aee63a1e-df8b-41fd-97cf-f4b65d352329';
-const target = { resourceId: '44f69504-8550-49e3-9eb3-80673e208cf0', resourceType: 'commerce.market-catalog.market' };
-const hit = { kind: 'resource', ref: { ...target, moduleId: 'commerce.market-catalog', tenantId: tenant } };
+const target = {
+  moduleId: 'commerce.market-catalog',
+  resourceId: '44f69504-8550-49e3-9eb3-80673e208cf0',
+  resourceType: 'commerce.market-catalog.market',
+};
+const hit = { kind: 'resource', ref: { ...target, tenantId: tenant } };
 const answer = (body: JsonBody) => ({ body: JSON.stringify(body), elapsedMs: 1, status: 200 });
 
 it.effect('routes identical text by explicit search mode and sends purpose only for typeahead', () =>
@@ -64,5 +68,78 @@ it.effect('rejects foreign hits alongside authorized rows and nonzero foreign-te
       suggestions: [{ ...hit, ref: { ...hit.ref, resourceId: 'f0b04014-1c92-4193-9c86-1dd85a7b3b06' } }],
     });
     expect(judgeStaffAnswer('suggestions', unexpected, target, absent, true, tenant).passes).toBe(false);
+  }),
+);
+
+it.effect('a supplied total must cover every returned staff row', () =>
+  Effect.sync(() => {
+    const page = { partial: false, reports: [], results: [hit, { ...hit, ref: { ...hit.ref, resourceId: tenant } }] };
+    for (const total of [undefined, 1, 2]) {
+      expect(
+        judgeStaffAnswer(
+          'full',
+          answer(total === undefined ? page : { ...page, total }),
+          target,
+          'visible',
+          false,
+          tenant,
+        ).passes,
+      ).toBe(total !== 1);
+    }
+  }),
+);
+
+it.effect('a conflicting module neither proves visibility nor hides a leaked record', () =>
+  Effect.sync(() => {
+    const conflict = { ...hit, ref: { ...hit.ref, moduleId: 'party.registry' } };
+    for (const mode of ['full', 'suggestions'] as const) {
+      const page = answer(
+        mode === 'full' ? { partial: false, reports: [], results: [conflict] } : { suggestions: [conflict] },
+      );
+      for (const expectation of ['visible', absent] as const) {
+        expect(judgeStaffAnswer(mode, page, target, expectation, false, tenant).passes).toBe(false);
+      }
+      expect(judgeStaffAnswer(mode, answer({ code: 'private' }), target, absent, false, tenant)).toEqual({
+        fields: { problem: 'invalid response body' },
+        passes: false,
+      });
+    }
+  }),
+);
+
+it.effect('staff exact counts agree with the first page continuation', () =>
+  Effect.sync(() => {
+    const page = { partial: false, reports: [], results: [hit] };
+    const passes = (fields: JsonBody) =>
+      judgeStaffAnswer('full', answer({ ...page, ...fields }), target, 'visible', false, tenant).passes;
+    expect(passes({ total: 2 })).toBe(false);
+    expect(passes({ next: 'more', total: 1 })).toBe(false);
+    expect(passes({ next: 'more', total: 2 })).toBe(true);
+    expect(passes({ next: 'more' })).toBe(true);
+  }),
+);
+
+it.effect('checks the first existing hit against its owner and tenant before using it as evidence', () =>
+  Effect.sync(() => {
+    const page = { partial: false, reports: [], results: [] };
+    expect(existingHit(answer(page), tenant)).toEqual({ problem: 'no matching record' });
+    expect(existingHit(answer({ ...page, next: 'more' }), tenant)).toEqual({ problem: 'invalid response body' });
+    const project = { ...hit.ref, moduleId: 'projects.core', resourceType: 'projects.project' };
+    const first = (ref: typeof project) =>
+      existingHit(
+        answer({
+          ...page,
+          results: [
+            { ...hit, ref },
+            { ...hit, ref: project },
+          ],
+        }),
+        tenant,
+      );
+    expect(first(project).hit?.ref).toEqual(project);
+    expect(first({ ...project, moduleId: 'projects' }).hit).toBeUndefined();
+    expect(first({ ...project, tenantId: target.resourceId }).hit).toBeUndefined();
+    expect(first(hit.ref).hit).toBeUndefined();
+    expect(first({ ...project, moduleId: 'party.registry', resourceType: 'party.registry.party' }).hit).toBeDefined();
   }),
 );
