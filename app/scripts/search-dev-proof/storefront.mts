@@ -461,27 +461,34 @@ export const withOwnerApiKey = <A, E, R>(
   publish: (apiKey: Redacted.Redacted) => Effect.Effect<A, E, R>,
 ) =>
   Effect.acquireUseRelease(
-    session.client.identity
-      .issueSelfApiKey({
+    Effect.suspend(() =>
+      session.client.identity.issueSelfApiKey({
         headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key') },
         payload: { name: `dev-proof-${runId.replaceAll('-', '').slice(0, 20)}` },
-      })
-      .pipe(
-        Effect.timeout('10 seconds'),
-        Effect.mapError(() => ownerRefused(PHASE, 'owner api key', SHELL, 'API key issuance failed')),
-        Effect.tapCause(() =>
-          record(
-            check(PHASE, 'Owner API key cleanup unconfirmed', 'FAIL', {
-              expected: 'an issuance response identifying the key to revoke',
-            }),
-          ),
+      }),
+    ).pipe(
+      Effect.timeout('10 seconds'),
+      Effect.mapError(() => ownerRefused(PHASE, 'owner api key', SHELL, 'API key issuance failed')),
+      Effect.tapCause(() =>
+        record(
+          check(PHASE, 'Owner API key cleanup unconfirmed', 'FAIL', {
+            expected: 'an issuance response identifying the key to revoke',
+          }),
         ),
       ),
-    (issued) => publish(issued.secret),
+    ),
+    ({ secret }) =>
+      Effect.timeoutOrElse(
+        Effect.suspend(() => publish(secret)),
+        {
+          duration: '45 seconds',
+          orElse: () => ownerRefused(PHASE, 'storefront publication', ASSORTMENT, 'publication timed out'),
+        },
+      ),
     (issued, publication) => {
       const failure = ownerRefused(PHASE, 'owner api key revoke', SHELL, 'Owner API key revocation not confirmed');
-      return session.client.identity
-        .setSelfApiKeyStatus({
+      return Effect.suspend(() =>
+        session.client.identity.setSelfApiKeyStatus({
           headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key revoke') },
           payload: {
             authBindingId: issued.authBindingId,
@@ -489,32 +496,32 @@ export const withOwnerApiKey = <A, E, R>(
             newStatus: 'revoked',
             reason: reason({ runId }),
           },
-        })
-        .pipe(
-          Effect.timeout('10 seconds'),
-          Effect.mapError(() => failure),
-          Effect.flatMap((result) =>
-            result.authBindingId === issued.authBindingId && !result.enabled && !result.cleanupPending
-              ? Effect.void
-              : Effect.fail(failure),
-          ),
-          Effect.tapCause(() =>
-            record(
-              check(PHASE, 'Owner API key revocation not confirmed', 'FAIL', {
-                expected: 'the issued key disabled with no cleanup pending',
-              }),
-            ),
-          ),
-          Effect.matchEffect({
-            onFailure: (error) => (Exit.isFailure(publication) ? Effect.void : Effect.fail(error)),
-            onSuccess: () => Effect.void,
-          }),
-          Effect.ensuring(
-            Effect.sync(() => {
-              Redacted.wipeUnsafe(issued.secret);
+        }),
+      ).pipe(
+        Effect.timeout('10 seconds'),
+        Effect.mapError(() => failure),
+        Effect.flatMap((result) =>
+          result.authBindingId === issued.authBindingId && !result.enabled && !result.cleanupPending
+            ? Effect.void
+            : Effect.fail(failure),
+        ),
+        Effect.tapCause(() =>
+          record(
+            check(PHASE, 'Owner API key revocation not confirmed', 'FAIL', {
+              expected: 'the issued key disabled with no cleanup pending',
             }),
           ),
-        );
+        ),
+        Effect.matchEffect({
+          onFailure: (error) => (Exit.isFailure(publication) ? Effect.void : Effect.fail(error)),
+          onSuccess: () => Effect.void,
+        }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            Redacted.wipeUnsafe(issued.secret);
+          }),
+        ),
+      );
     },
   );
 

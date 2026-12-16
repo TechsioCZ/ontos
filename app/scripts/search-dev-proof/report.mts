@@ -128,24 +128,29 @@ export class ProofRecorder extends Context.Service<
   }
 >()('SearchDevProofRecorder') {}
 
-export const ProofRecorderLive = Layer.effect(
-  ProofRecorder,
-  Effect.gen(function* recorder() {
-    const checks = yield* Ref.make<readonly ProofCheck[]>([]);
-    const timings = yield* Ref.make<readonly ProofTiming[]>([]);
-    const needs = yield* Ref.make<readonly string[]>([]);
-    return {
-      add: (proof: ProofCheck) =>
-        Console.log(checkLine(proof)).pipe(Effect.andThen(Ref.update(checks, (all) => [...all, proof]))),
-      addTiming: (timing: ProofTiming) =>
-        Console.log(timingLine(timing)).pipe(Effect.andThen(Ref.update(timings, (all) => [...all, timing]))),
-      checks: Ref.get(checks),
-      needOnDev: (need: string) => Ref.update(needs, (all) => (all.includes(need) ? all : [...all, need])),
-      needsOnDev: Ref.get(needs),
-      timings: Ref.get(timings),
-    };
-  }),
-);
+export const proofRecorderLayer = (format: (proof: ProofCheck, index: number) => string) =>
+  Layer.effect(
+    ProofRecorder,
+    Effect.gen(function* recorder() {
+      const checks = yield* Ref.make<readonly ProofCheck[]>([]);
+      const timings = yield* Ref.make<readonly ProofTiming[]>([]);
+      const needs = yield* Ref.make<readonly string[]>([]);
+      return {
+        add: (proof: ProofCheck) =>
+          Ref.updateAndGet(checks, (all) => [...all, proof]).pipe(
+            Effect.flatMap((all) => Console.log(format(proof, all.length))),
+          ),
+        addTiming: (timing: ProofTiming) =>
+          Console.log(timingLine(timing)).pipe(Effect.andThen(Ref.update(timings, (all) => [...all, timing]))),
+        checks: Ref.get(checks),
+        needOnDev: (need: string) => Ref.update(needs, (all) => (all.includes(need) ? all : [...all, need])),
+        needsOnDev: Ref.get(needs),
+        timings: Ref.get(timings),
+      };
+    }),
+  );
+
+export const ProofRecorderLive = proofRecorderLayer(checkLine);
 
 export const record = (proof: ProofCheck) =>
   Effect.gen(function* recordCheck() {

@@ -2,12 +2,13 @@
 
 One rerunnable command that proves OntOS staff search and Commerce storefront search on the deployed DEV demo
 (`https://ontos.web-revolution.cz`, #1599). Every check prints one table line on stdout
-(`PASS|FAIL|MISSING|BLOCKED  phase  step | HTTP <status> | <response fields> | expected …`) and the run ends with a
-JSON report at `--out` (`kind: ontos.search-dev-proof.report`: every check with its HTTP status and fields, the
-timings, the counts and `needsOnDev`, what DEV still lacks).
+(`PASS|FAIL|MISSING|BLOCKED  phase  step | HTTP <status>`). Dynamic steps use the check number so account and
+record identifiers stay out of the console. Key cleanup warnings remain visible. Keep the JSON report at `--out`
+private: it includes each step, the HTTP status and response fields, release pins, timings, counts and `needsOnDev`.
 
 ```sh
 cd app
+umask 077
 mise exec -- node ./scripts/search-dev-proof/cli.mts --dry-run --out /tmp/search-dev-proof.json   # inputs only
 mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof.json \
   --existing-query '<a word that finds a Demo record>'                                            # the proof

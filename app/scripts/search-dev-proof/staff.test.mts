@@ -1,8 +1,10 @@
-import { Effect } from 'effect';
+import { Effect, Option, Redacted } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import type { JsonBody } from './http.mts';
-import { existingHit, judgeStaffAnswer, staffQuestion } from './staff.mts';
+import { ProofRecorderLive } from './report.mts';
+import { existingHit, judgeStaffAnswer, signInAccount, staffQuestion } from './staff.mts';
 
 const absent = 'not-visible';
 const tenant = 'aee63a1e-df8b-41fd-97cf-f4b65d352329';
@@ -13,6 +15,28 @@ const target = {
 };
 const hit = { kind: 'resource', ref: { ...target, tenantId: tenant } };
 const answer = (body: JsonBody) => ({ body: JSON.stringify(body), elapsedMs: 1, status: 200 });
+
+it.effect('signs out before switching company if sign-in returns a malformed or different identity', () =>
+  Effect.gen(function* invalidSignIn() {
+    const identity = { displayName: 'Owner', email: 'owner@example.invalid', principalId: 'owner', tenantId: tenant };
+    const account = { ...identity, expectedState: 'authenticated', password: Redacted.make('unused') } as const;
+    for (const body of [{}, { identity: { ...identity, principalId: 'other' } }]) {
+      const paths: string[] = [];
+      const client = HttpClient.make((request) => {
+        const path = new URL(request.url).pathname;
+        paths.push(path);
+        const response = Response.json(path.endsWith('/sign-in') ? body : { signedOut: true });
+        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+      });
+      const result = yield* signInAccount('https://shell.invalid', account, 'company').pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.scoped,
+      );
+      expect(Option.isNone(result)).toBe(true);
+      expect(paths).toEqual(['/shell-super-app-api/auth/sign-in', '/shell-super-app-api/auth/sign-out']);
+    }
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
 
 it.effect('routes identical text by explicit search mode and sends purpose only for typeahead', () =>
   Effect.sync(() => {

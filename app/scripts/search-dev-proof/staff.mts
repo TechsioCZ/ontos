@@ -8,6 +8,7 @@ import {
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
   ShellCompositionSchema,
+  SignInResponseSchema,
   SignOutResponseSchema,
   ShellAuthenticationApi,
   shellAuthenticationApiContract,
@@ -15,6 +16,7 @@ import {
 import type {
   OntosSearchResponse,
   OntosSearchSuggestionsResponse,
+  SafeTenantIdentity,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import type { StaffSession } from '../search-local/session.mts';
@@ -33,7 +35,7 @@ import {
 import type { Exchange, ShellBrowser } from './http.mts';
 import { seedRetiringMarket, seedSuspendingMarket } from './market.mts';
 import { check, needOnDev, record } from './report.mts';
-import type { ProofFields, ProofRecorder } from './report.mts';
+import type { ProofFields, ProofPhase, ProofRecorder } from './report.mts';
 import { LIST_ACCESS, ownerStep, seedRun } from './seed.mts';
 import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.mts';
 
@@ -63,6 +65,12 @@ export interface StaffBrowser {
   readonly legalEntityId: Option.Option<string>;
 }
 
+const matchesAccount = (identity: SafeTenantIdentity, account: ProofAccount) =>
+  identity.tenantId === account.tenantId &&
+  identity.principalId === account.principalId &&
+  identity.email === account.email &&
+  identity.impersonating !== true;
+
 export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerCompany?: string) =>
   Effect.gen(function* signInOne() {
     const step = `${account.email} signs in`;
@@ -86,10 +94,11 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerC
       email: account.email,
       password: Redacted.value(account.password),
     });
-    if (signedIn.status !== 200) {
+    const signIn = decodeAnswer(SignInResponseSchema, signedIn);
+    if (signedIn.status !== 200 || Option.isNone(signIn) || !matchesAccount(signIn.value.identity, account)) {
       yield* record(
         check(SIGN_IN, step, 'FAIL', {
-          expected: 'HTTP 200',
+          expected: 'HTTP 200 with the configured tenant and principal',
           fields: { problem: 'Sign-in failed' },
           ...statusField(signedIn),
         }),
@@ -131,12 +140,9 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerC
     const passes =
       (ownerCompany === undefined || Option.contains(legalEntityId, ownerCompany)) &&
       state === account.expectedState &&
-      tenantId === account.tenantId &&
       Option.isSome(session) &&
       'identity' in session.value &&
-      session.value.identity.principalId === account.principalId &&
-      session.value.identity.email === account.email &&
-      session.value.identity.impersonating !== true &&
+      matchesAccount(session.value.identity, account) &&
       (account.expectedState === 'access_blocked' || Option.isSome(compositionRevision));
     yield* record(
       check(SIGN_IN, step, passes ? 'PASS' : 'FAIL', {
@@ -608,6 +614,7 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
 
 export interface StaffProofInput {
   readonly config: DevProofConfig;
+  readonly enter: (stage: ProofPhase | 'timing' | 'cleanup') => void;
   readonly existingQueries: readonly string[];
   readonly runId: string;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
@@ -658,14 +665,18 @@ export const runStaffProof = (input: StaffProofInput) =>
     }
     const { value: revision } = ownerRevision;
     const actor = yield* ownerSession(owner, revision);
+    input.enter('seed');
     const seeded = yield* seedRun({ runId: input.runId, session: actor, token: input.token });
     const records = seeded.records.map((seed) => ({ ...seed, moduleId: seedModules[seed.kind] }));
     if (records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);
     }
+    input.enter(SEARCH);
     const existing = yield* findExisting(input.existingQueries, owner, revision);
+    input.enter(ACCESS);
     const oracle = yield* explainListAccess(input.config, owner, [...existing, ...records]);
     yield* partyRoleChecks(input.config, oracle, records);
+    input.enter(SEARCH);
     for (const existingRecord of existing) {
       yield* visibilityChecks({
         exactCount: false,
@@ -773,12 +784,14 @@ export const runStaffProof = (input: StaffProofInput) =>
       }
     }
     // Scheduled retirement: a Market retiring tomorrow is still current today, so staff search keeps finding it.
+    input.enter('seed');
     const market = yield* seedRetiringMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
       session: actor,
       token: input.token,
     });
+    input.enter(SEARCH);
     if (Option.isNone(market)) {
       yield* record(
         check(SEARCH, 'market retiring tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),
@@ -813,12 +826,14 @@ export const runStaffProof = (input: StaffProofInput) =>
         false,
       );
     }
+    input.enter('seed');
     const suspending = yield* seedSuspendingMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
       session: actor,
       token: input.token,
     });
+    input.enter(SEARCH);
     if (Option.isNone(suspending)) {
       yield* record(
         check(SEARCH, 'market suspending tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),

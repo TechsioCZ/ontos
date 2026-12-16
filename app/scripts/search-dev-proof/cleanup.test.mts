@@ -1,11 +1,13 @@
-import { Deferred, Effect, Fiber, Option, Redacted } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import { ownerSession, signInAccount } from './staff.mts';
 import { withOwnerApiKey } from './storefront.mts';
 
+const revocationFailed = 'Owner API key revocation not confirmed';
 const publicationFailed = 'publication failed';
 const binding = {
   authBindingId: '00000000-0000-4000-8000-000000000001',
@@ -18,16 +20,18 @@ const binding = {
 };
 const secret = 'offline-only-marker';
 const keyPath = '/shell-super-app-api/auth/identity/api-keys/self';
+type OwnerReply = () => Response | Effect.Effect<Response>;
 const mockOwner = (
   requests: string[],
-  revoke: () => Response,
-  issue = () => Response.json({ ...binding, enabled: true, secret }),
+  revoke: OwnerReply,
+  issue: OwnerReply = () => Response.json({ ...binding, enabled: true, secret }),
 ) => {
   const client = HttpClient.make((request) => {
     const path = new URL(request.url).pathname;
     requests.push(path);
     const response = path === keyPath ? issue() : revoke();
-    return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+    const reply = Effect.isEffect(response) ? response : Effect.succeed(response);
+    return reply.pipe(Effect.map((answer) => HttpClientResponse.fromWeb(request, answer)));
   });
   return ownerSession(
     {
@@ -56,6 +60,84 @@ it.effect('uses the existing browser without another sign-in and revokes even af
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+it.effect('revokes and wipes when constructing the publication throws synchronously', () =>
+  Effect.gen(function* constructionDefect() {
+    const requests: string[] = [];
+    const session = yield* mockOwner(requests, () => Response.json(binding));
+    const keys: Redacted.Redacted[] = [];
+    const exit = yield* Effect.exit(
+      withOwnerApiKey('offline', session, (key) => {
+        keys.push(key);
+        return Effect.succeed(Schema.decodeUnknownSync(Schema.String)(null));
+      }),
+    );
+    expect(Exit.hasDies(exit)).toBe(true);
+    expect(requests).toEqual([keyPath, `${keyPath}/status`]);
+    expect(keys.map(Redacted.wipeUnsafe)).toEqual([false]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('revokes and wipes on interruption or after 45 seconds of stalled publication', () =>
+  Effect.gen(function* stalledPublication() {
+    for (const scenario of ['interrupt', 'timeout'] as const) {
+      const requests: string[] = [];
+      const session = yield* mockOwner(requests, () => Response.json(binding));
+      const publishing = yield* Deferred.make<Redacted.Redacted>();
+      const fiber = yield* Effect.forkChild(
+        withOwnerApiKey('offline', session, (key) =>
+          Deferred.succeed(publishing, key).pipe(Effect.andThen(Effect.never)),
+        ),
+      );
+      const key = yield* Deferred.await(publishing);
+      if (scenario === 'interrupt') {
+        yield* Fiber.interrupt(fiber);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+      } else {
+        yield* TestClock.adjust('44 seconds');
+        expect(requests).toEqual([keyPath]);
+        yield* TestClock.adjust('1 second');
+        const failure = yield* Effect.flip(Fiber.join(fiber));
+        expect(failure.outcome).toMatchObject({ reason: 'publication timed out' });
+      }
+      expect(requests).toEqual([keyPath, `${keyPath}/status`]);
+      expect(Redacted.wipeUnsafe(key)).toBe(false);
+    }
+    expect(yield* (yield* ProofRecorder).checks).toEqual([]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('bounds masked issuance and revocation at 10 seconds without reissuing a key', () =>
+  Effect.gen(function* stalledKeyCalls() {
+    for (const scenario of ['issue', 'revoke'] as const) {
+      const requests: string[] = [];
+      const started = yield* Deferred.make<boolean>();
+      const stall = () => Deferred.succeed(started, true).pipe(Effect.andThen(Effect.never));
+      const session = yield* mockOwner(requests, stall, scenario === 'issue' ? stall : undefined);
+      const keys: Redacted.Redacted[] = [];
+      const fiber = yield* Effect.forkChild(
+        withOwnerApiKey('offline', session, (key) => {
+          keys.push(key);
+          return Effect.succeed('published');
+        }),
+      );
+      yield* Deferred.await(started);
+      yield* TestClock.adjust('9 seconds');
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust('1 second');
+      const failure = yield* Effect.flip(Fiber.join(fiber));
+      expect(failure.outcome).toMatchObject({
+        reason: scenario === 'issue' ? 'API key issuance failed' : revocationFailed,
+      });
+      expect(requests).toEqual(scenario === 'issue' ? [keyPath] : [keyPath, `${keyPath}/status`]);
+      expect(keys.map(Redacted.wipeUnsafe)).toEqual(scenario === 'issue' ? [] : [false]);
+    }
+    expect(yield* (yield* ProofRecorder).checks).toMatchObject([
+      { step: 'Owner API key cleanup unconfirmed', verdict: 'FAIL' },
+      { step: revocationFailed, verdict: 'FAIL' },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('a successful publication cannot pass after refused or unconfirmed revocation', () =>
   Effect.gen(function* checksRevocation() {
     for (const revoke of [
@@ -67,7 +149,7 @@ it.effect('a successful publication cannot pass after refused or unconfirmed rev
       const session = yield* mockOwner(requests, revoke);
       const failure = yield* Effect.flip(withOwnerApiKey('offline', session, () => Effect.succeed('published')));
       expect(requests).toEqual([keyPath, `${keyPath}/status`]);
-      expect(failure.outcome).toMatchObject({ reason: 'Owner API key revocation not confirmed' });
+      expect(failure.outcome).toMatchObject({ reason: revocationFailed });
       expect(JSON.stringify(failure)).not.toContain(secret);
     }
   }).pipe(Effect.provide(ProofRecorderLive)),
@@ -95,7 +177,7 @@ it.effect('reports refused cleanup independently without replacing the publicati
     const failure = yield* Effect.flip(withOwnerApiKey('offline', session, () => Effect.fail(publicationFailed)));
     expect(failure).toBe(publicationFailed);
     const checks = yield* (yield* ProofRecorder).checks;
-    expect(checks).toMatchObject([{ step: 'Owner API key revocation not confirmed', verdict: 'FAIL' }]);
+    expect(checks).toMatchObject([{ step: revocationFailed, verdict: 'FAIL' }]);
     expect(JSON.stringify(checks)).not.toContain(secret);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
@@ -107,8 +189,14 @@ const account = {
   principalId: 'owner',
   tenantId: 'tenant',
 } as const;
+const identity = {
+  displayName: 'Owner',
+  email: account.email,
+  principalId: account.principalId,
+  tenantId: account.tenantId,
+};
 const signOutPath = '/shell-super-app-api/auth/sign-out';
-const login = (requests: string[], session: Effect.Effect<Response>, signIn = () => Response.json({})) => {
+const login = (requests: string[], session: Effect.Effect<Response>, signIn = () => Response.json({ identity })) => {
   const client = HttpClient.make((request) => {
     const path = new URL(request.url).pathname;
     requests.push(path);
@@ -128,12 +216,6 @@ const login = (requests: string[], session: Effect.Effect<Response>, signIn = ()
 
 it.effect('accepts only the enrolled identity and signs out even on mismatch or impersonation', () =>
   Effect.gen(function* invalidSession() {
-    const identity = {
-      displayName: 'Owner',
-      email: account.email,
-      principalId: account.principalId,
-      tenantId: account.tenantId,
-    };
     const session = { identity, state: 'access_blocked' };
     expect(Option.isSome(yield* login([], Effect.succeed(Response.json(session))))).toBe(true);
     for (const body of [
