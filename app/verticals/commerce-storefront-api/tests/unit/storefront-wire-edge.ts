@@ -106,7 +106,7 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
           deadlineMillis,
           maxBodyBytes: 65_536,
           maxOwnerAttempts:
-            routeKey === 'host-bindings.resolve' && addressAttempts !== undefined
+            routeKey === 'context.read' && addressAttempts !== undefined
               ? addressAttempts
               : channelRouteOwnerAttempts(routeKey),
         },

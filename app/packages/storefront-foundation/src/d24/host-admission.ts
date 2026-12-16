@@ -66,17 +66,17 @@ export const D24HostAdmission = Layer.effect(
         }
         const result = yield* reader
           .read({
-            call: (client) => client['host-bindings'].read(),
+            call: (client) => client.context.read({ query: { view: 'routing' } }),
             context: {
               application: profile.application,
               channel: profile.d24.channel,
               host,
               language: profile.defaultLanguage ?? language,
             },
-            operation: 'host-bindings.read',
+            operation: 'context.read',
           })
           .pipe(Effect.mapError(ownerFailure));
-        if (result.outcome !== 'ANSWER') {
+        if (result.outcome !== 'ANSWER' || !('hosts' in result.value)) {
           return yield* unavailable(`The Storefront API refused the host binding read with ${result.outcome}`);
         }
         return yield* Effect.fromResult(hostResolutionFromBindings({ answer: result.value, host, profile }));

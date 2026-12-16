@@ -149,7 +149,6 @@ const pathOf = (route: Route, targets: Targets) => {
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
-    [route.routeKey === 'host-bindings.resolve', 'language=cs&host=shop.example.cz&path=%2F'],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],

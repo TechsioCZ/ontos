@@ -8,7 +8,6 @@ import { CounterpartyAccessChannelApi } from './counterparty-access.ts';
 import { CounterpartyAddressBookChannelApi } from './counterparty-address-book.ts';
 import { CounterpartyPaymentTermsChannelApi } from './counterparty-payment-terms.ts';
 import { CounterpartyProfileChannelApi } from './counterparty-profile.ts';
-import { HostBindingsChannelApi } from './host-bindings.ts';
 import { MarketsChannelApi } from './markets.ts';
 import { MeChannelApi } from './me.ts';
 import { ProductsChannelApi } from './products.ts';
@@ -50,7 +49,6 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailConsentChangeChannelApi)
   .addHttpApi(SearchChannelApi)
-  .addHttpApi(HostBindingsChannelApi)
   .addHttpApi(MarketsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi);
