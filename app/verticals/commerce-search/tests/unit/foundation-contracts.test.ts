@@ -439,7 +439,7 @@ describe('storefront read calls', () => {
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
       expect(Object.keys(calls)).toEqual(
         read === storefrontProductSearchRead
-          ? ['coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
+          ? ['catalogPricing', 'coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
           : ['coverage', 'decideNow', 'guest'],
       );
       expect(calls).toEqual(discoveryQueryCalls(entrypointKey));

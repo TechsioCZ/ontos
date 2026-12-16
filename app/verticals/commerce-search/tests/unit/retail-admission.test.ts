@@ -4,6 +4,11 @@ import {
   SignedInDiscoveryDisclosureResponseSchema,
 } from '@app/assortment-contracts/discovery-disclosure';
 import type { DiscoveryDisclosureResponse } from '@app/assortment-contracts/discovery-disclosure';
+import {
+  CatalogRetailSearchPricingRequestSchema,
+  CatalogRetailSearchPricingResponseSchema,
+} from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -377,6 +382,104 @@ it.effect('preserves explicit denials and discards all provider diagnostics at b
         expect(refused).not.toHaveProperty('cause');
         expect(String(refused)).not.toContain(selection.discoveryProof);
       }
+    }
+  }),
+);
+
+const wireUntil = (offset: number) =>
+  makeCatalogSearchPricingWire({ amount: '1', assessedAt: at(-5), tenantId, validUntil: at(offset) });
+const pricingWire = wireUntil(300);
+const pricingRequest = Schema.decodeUnknownSync(CatalogRetailSearchPricingRequestSchema)(pricingWire.request);
+const pairedAnswer = ({ expectedBasis, response }: ReturnType<typeof wireUntil>) =>
+  Schema.decodeUnknownSync(CatalogRetailSearchPricingResponseSchema)({
+    kind: 'verified',
+    pricing: response,
+    selections: { basis: expectedBasis, kind: 'verified', products: response.products },
+  });
+const verifiedPricing = pairedAnswer(pricingWire);
+const pricedAdmission = Effect.fnUntraced(function* pricedAdmission(
+  catalogPricing: NonNullable<ExecutionStandInAnswers<typeof retailQueryCalls>['catalogPricing']>,
+) {
+  const { call, steps } = fixture({ catalogPricing });
+  const { pricing } = yield* admitStorefrontRetail(
+    'cs-CZ',
+    { ...selection, pricing: 'one_unit' },
+    { call, scope: trusted },
+  );
+  if (!pricing) {
+    throw new Error('Missing one-unit relay');
+  }
+  return { pricing, steps };
+});
+
+it.effect('relays only the exact one-unit Catalog request without the discovery proof', () =>
+  Effect.gen(function* relayOneUnit() {
+    yield* TestClock.setTime(epoch);
+    const { pricing, steps } = yield* pricedAdmission(() => ok(verifiedPricing));
+    expect(yield* pricing(pricingRequest)).toEqual(verifiedPricing);
+    expect(steps.slice(1)).toEqual([{ input: pricingRequest, kind: 'call', name: 'catalogPricing' }]);
+  }),
+);
+
+it.effect('rejects foreign, non-unit and expired requests before Catalog', () =>
+  Effect.gen(function* refuseInvalidRequest() {
+    yield* TestClock.setTime(epoch);
+    const { pricing, steps } = yield* pricedAdmission(() => ok(verifiedPricing));
+    const { expectedBasis, productRefs } = pricingRequest;
+    for (const request of [
+      { ...pricingRequest, amount: '2' },
+      {
+        ...pricingRequest,
+        expectedBasis: { ...expectedBasis, tenantId: id(99) },
+        productRefs: productRefs.map((p) => ({ ...p, tenantId: id(99) })),
+      },
+      { ...pricingRequest, expectedBasis: { ...expectedBasis, locale: 'en' } },
+      {
+        ...pricingRequest,
+        expectedBasis: { ...expectedBasis, nextBoundary: DateTime.formatIso(at(0)).replace('Z', '000Z') },
+      },
+    ]) {
+      expect(yield* Effect.flip(pricing(request))).toBeInstanceOf(QueryUnavailable);
+    }
+    yield* TestClock.setTime(epoch + 500);
+    expect(yield* Effect.flip(pricing(pricingRequest))).toBeInstanceOf(QueryUnavailable);
+    expect(steps).toHaveLength(1);
+  }),
+);
+
+it.effect('rejects substituted, malformed, unavailable and expired paired Catalog answers', () =>
+  Effect.gen(function* refuseInvalidAnswer() {
+    yield* TestClock.setTime(epoch);
+    const { pricing } = yield* pricedAdmission(() => ok(verifiedPricing));
+    expect(yield* Effect.flip(pricing({ ...pricingRequest, productRefs: [product(1)] }))).toBeInstanceOf(
+      QueryUnavailable,
+    );
+    for (const answer of [{ kind: 'unavailable' } as const, { ...verifiedPricing, unexpected: true }]) {
+      const relay = yield* pricedAdmission(() => ok(answer));
+      expect(yield* Effect.flip(relay.pricing(pricingRequest))).toBeInstanceOf(QueryUnavailable);
+    }
+    for (const [offset, answer] of [
+      [300, verifiedPricing],
+      [500, pairedAnswer(wireUntil(600))],
+    ] as const) {
+      yield* TestClock.setTime(epoch);
+      const relay = yield* pricedAdmission(() => Effect.andThen(TestClock.setTime(epoch + offset), ok(answer)));
+      expect(yield* Effect.flip(relay.pricing(pricingRequest))).toBeInstanceOf(QueryUnavailable);
+    }
+  }),
+);
+
+it.effect('preserves Catalog denials without owner diagnostics', () =>
+  Effect.gen(function* preserveDenial() {
+    yield* TestClock.setTime(epoch);
+    for (const [failure, expected] of [
+      [{ _tag: 'Forbidden', reason: selection.discoveryProof }, ReadPermissionDenied],
+      [{ _tag: 'Unavailable', reason: selection.discoveryProof, retryable: true }, QueryUnavailable],
+    ] as const) {
+      const { pricing } = yield* pricedAdmission(() => Effect.succeed(failure));
+      const refused = yield* Effect.flip(pricing(pricingRequest));
+      expect(refused).toBeInstanceOf(expected);
+      expect(String(refused)).not.toContain(selection.discoveryProof);
     }
   }),
 );

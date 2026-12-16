@@ -1,3 +1,5 @@
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -167,7 +169,15 @@ export const assembleProducts: (
 export const ensureGroupRelease: (observation: Observation) => Effect.Effect<void, Unavailable> = Effect.fnUntraced(
   function* checkRelease(observation: Observation) {
     const at = yield* DateTime.now;
-    return yield* observation.proof.allowsReleaseAt(at) ? Effect.void : Effect.fail(unavailableCoreQuery());
+    const pricing = observation.retailPricing;
+    if (
+      !observation.proof.allowsReleaseAt(at) ||
+      (pricing !== undefined &&
+        (!DateTime.isLessThan(at, pricing.validUntil) || !catalogRetailSearchPricingCurrent(pricing.catalog, at)))
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    return yield* Effect.void;
   },
 );
 
@@ -424,20 +434,18 @@ export const runCompleteListingPage: <E, R>(
   },
 );
 
+type ProductListingResponse = GroupResponse & { readonly retailPricing?: RetailListingPricing };
+
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
   context: GroupQueryContext,
-) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
+) => Effect.Effect<ProductListingResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
   function* executeListing<E, R>(
     request: typeof StorefrontListingRequestSchema.Encoded,
     options: PagedProductOptions<E, R>,
     context: GroupQueryContext,
-  ): Effect.fn.Return<
-    Effect.Success<ReturnType<typeof mapDiscoveryOutcome>>,
-    E | GroupReaderError | BindingError,
-    R | GroupReaderEnv
-  > {
+  ): Effect.fn.Return<ProductListingResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> {
     const intent = yield* decodeListing(request);
     const input = productQueryInput(intent, options, 24, options.total === true);
     const listing = Effect.fnUntraced(function* listing(runContext: typeof context) {
@@ -463,7 +471,9 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
-      return response;
+      return observation.retailPricing === undefined || response.state !== 'results'
+        ? response
+        : { ...response, retailPricing: observation.retailPricing };
     });
     if (context.retail !== undefined) {
       // Neither anonymous memoization nor speculative Guest admission may run for an identified question.

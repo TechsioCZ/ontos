@@ -1,3 +1,5 @@
+import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
+import { CatalogRetailSearchPricingResponseSchema } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
@@ -18,6 +20,7 @@ import {
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
+import type { CoreSearchStructuredPage } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -107,16 +110,19 @@ const listing = {
   query: 'table',
   sort: 'TITLE_ASC',
 } as const;
-const product = (n: number): ProductRef => ({
+const assessedAt = DateTime.makeUnsafe(1_800_000_000_000);
+const deadline = DateTime.add(assessedAt, { seconds: 5 });
+const wire = makeCatalogSearchPricingWire({ amount: '1', assessedAt, tenantId, validUntil: deadline });
+const product = (resourceId: string): ProductRef => ({
   moduleId: 'commerce.catalog',
-  resourceId: id(n),
+  resourceId,
   resourceType: 'commerce.catalog.product',
   tenantId,
 });
 // One hit on this page, one on the next page, one outside the entire matching result.
-const products = [product(11), product(12), product(13)];
+const products = [product(wire.id(1)), product(wire.productRef.resourceId), product(wire.id(3))];
 const indexedResourceIds = products.map(({ resourceId }) => resourceId);
-const hidden = product(30);
+const hidden = product(wire.id(30));
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 
 const activate = Effect.fnUntraced(function* activate() {
@@ -208,12 +214,18 @@ interface Scenario {
   readonly approved?: readonly string[];
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
+  readonly duplicateHit?: boolean;
   readonly fence?: 'classification' | 'policy' | 'catch-up' | 'draft-only' | 'initial-draft';
   readonly filters?: { readonly categories?: readonly (typeof category.categoryRef)[] };
+  readonly finalEntry?: 'missing' | 'lane' | 'seal' | 'digest' | 'configuration' | 'successor';
+  readonly handoff?: 'current' | 'expires';
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
   readonly identity?: 'other-subject' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
+  readonly pageSize?: number;
+  readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
+  readonly sort?: 'TITLE_ASC' | 'TITLE_DESC';
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -233,8 +245,16 @@ const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
   });
 };
 
+const duplicateFirstHit = (page: CoreSearchStructuredPage) => {
+  const [first] = page.hits;
+  if (first === undefined || page.hits.length !== 2) {
+    throw new Error('Expected two exhaustive hits');
+  }
+  return { ...page, hits: [first, first] };
+};
+
 const fixture = Effect.fnUntraced(function* fixture() {
-  yield* TestClock.setTime(1_800_000_000_000);
+  yield* TestClock.setTime(DateTime.toEpochMillis(assessedAt));
   const now = yield* DateTime.now;
   const { generation, pin, profileFingerprint, projectionStore, structuredStore } = yield* activate();
   const { activeGenerationKey, activeRevision, invalidationRevision } = pin;
@@ -260,7 +280,37 @@ const fixture = Effect.fnUntraced(function* fixture() {
     validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
     validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
   };
-  const entry = Option.some({ configurationGeneration: 0, lane, marketId: slice.marketId, sliceState: 'ACTIVE' });
+  const sealed = {
+    analyzerIdentity: lane.analyzerIdentity,
+    catalogBasis,
+    classificationBasis: lane.classificationBasis,
+    coreActiveRevision: activeRevision,
+    coreInvalidationRevision: invalidationRevision,
+    coverageDigest: lane.coverageDigest,
+    coverageSetId: lane.coverageSetId,
+    generationKey: activeGenerationKey,
+    policyEpoch: policyGeneration,
+    releaseDeadline: null,
+    sealRevision: '1',
+    sliceBasisKey: lane.sliceBasisKey,
+    validFrom: lane.validFrom.toISOString(),
+    validUntil: lane.validUntil.toISOString(),
+  };
+  const staged = {
+    ...sealed,
+    coreActiveRevision: String(lane.coreActiveRevision + 1n),
+    coverageDigest: `v1-${'c'.repeat(64)}`,
+    coverageSetId: id(82),
+    generationKey: id(83),
+    sealRevision: '2',
+  };
+  const directoryRow = {
+    configurationGeneration: 0,
+    lane: { ...lane, successor: sealed },
+    marketId: slice.marketId,
+    sliceState: 'ACTIVE',
+  };
+  const entry = Option.some(directoryRow);
   // Ephemeral test keys, shared by every request of this storefront, including another customer.
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
@@ -285,12 +335,18 @@ const fixture = Effect.fnUntraced(function* fixture() {
     approved = indexedResourceIds,
     cursor,
     disclosure,
+    duplicateHit,
     fence,
     filters = listing.filters,
+    finalEntry,
+    handoff,
     hiddenProduct,
     identity,
     inventory,
+    pageSize = listing.pageSize,
+    pricing,
     renewed = approved,
+    sort = listing.sort,
   }: Scenario = {}) => {
     const constraint = {
       activeGenerationKey,
@@ -316,9 +372,24 @@ const fixture = Effect.fnUntraced(function* fixture() {
         if (inventory === 'missing' || (afterPage() && inventory === 'withdrawn')) {
           return Option.none();
         }
-        const productRefs = afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(99)] : observed;
+        const productRefs =
+          afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(wire.id(99))] : observed;
         return Option.some({ indexedResourceIds, pin, productRefs });
       });
+    const observedEntry =
+      finalEntry === 'missing'
+        ? Option.none()
+        : Option.some({
+            ...directoryRow,
+            configurationGeneration: finalEntry === 'configuration' ? 1 : directoryRow.configurationGeneration,
+            lane: {
+              ...lane,
+              coverageDigest: finalEntry === 'digest' ? `v1-${'b'.repeat(64)}` : lane.coverageDigest,
+              laneId: finalEntry === 'lane' ? id(81) : laneId,
+              sealRevision: finalEntry === 'seal' ? 2n : lane.sealRevision,
+              successor: finalEntry === 'successor' ? staged : { ...sealed },
+            },
+          });
     const transactionServices: DiscoveryQueryServices = {
       configuration: {
         loadActive: () => Effect.succeed(Option.none()),
@@ -364,7 +435,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
             }
             return {
               catalog: observedCatalog,
-              entry,
+              entry: afterPage() ? observedEntry : entry,
               generations: Option.none(),
               policyEpoch: Option.some(change === 'policy' ? id(27) : policyGeneration),
             };
@@ -384,6 +455,9 @@ const fixture = Effect.fnUntraced(function* fixture() {
       expect(refs).toEqual(observed);
       if (disclosure === 'refused') {
         return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Retail disclosure denied' });
+      }
+      if (afterPage() && handoff === 'expires') {
+        yield* TestClock.setTime(DateTime.toEpochMillis(deadline));
       }
       if (afterPage() && disclosure === 'revoked') {
         return yield* unavailableCoreQuery();
@@ -420,7 +494,8 @@ const fixture = Effect.fnUntraced(function* fixture() {
         Effect.suspend(() => {
           events.push('page');
           expect(args[2]).toMatchObject(constraint);
-          return structuredStore.queryPage(...args);
+          const result = structuredStore.queryPage(...args);
+          return duplicateHit === true ? result.pipe(Effect.map(duplicateFirstHit)) : result;
         }),
       readFacetDictionary: (...args) =>
         Effect.suspend(() => {
@@ -429,12 +504,40 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return structuredStore.readFacetDictionary(...args);
         }),
     });
-    const query = { ...listing, filters };
+    const selections = {
+      basis: catalogBasis,
+      kind: 'verified',
+      products: pricing?.map((productRef) => ({
+        productRef,
+        productRevision: 1,
+        selections: handoff ? [wire.bare.choice] : [],
+      })),
+    };
+    const catalog =
+      pricing !== undefined && pricing.length > 0
+        ? Schema.decodeUnknownSync(CatalogRetailSearchPricingResponseSchema.members[0])({
+            kind: 'verified',
+            pricing: { ...selections, handoffs: handoff ? [wire.bare.handoff] : [] },
+            selections,
+          })
+        : undefined;
+    const price: NonNullable<RetailAdmission['pricing']> = (input) =>
+      Effect.sync(() => {
+        events.push('catalog');
+        expect(standIn.steps.at(-1)?.kind).toBe('end');
+        expect(input).toStrictEqual({ amount: '1', expectedBasis: catalogBasis, productRefs: pricing });
+        if (!catalog) {
+          throw new Error('Unexpected Catalog call for an ineligible page');
+        }
+        return catalog;
+      });
+    const query = { ...listing, filters, pageSize, sort };
     const request = cursor === undefined ? query : { ...query, cursor };
     const options = { ...storefrontListingQueryOptions(request), requestedMarketId: context.marketId };
+    const admitted = { context, disclose };
     const result = runProductListing(request, options, {
       call: standIn.call,
-      retail: { context, disclose },
+      retail: pricing === undefined ? admitted : { ...admitted, pricing: price },
       scope,
       transaction: standIn.transaction,
     }).pipe(
@@ -446,7 +549,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }),
       ),
     );
-    return { events, result };
+    return { catalog, context, events, result };
   };
 });
 
@@ -639,4 +742,110 @@ it.effect(
         expect(read.events).toContain('page');
       }
     }),
+);
+
+it.effect('prices only approved matches in inventory order before renewing the entire Retail publication', () =>
+  Effect.gen(function* checkPricing() {
+    const attempt = yield* fixture();
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'TITLE_DESC' } as const;
+    const ordinary = yield* attempt(query).result;
+    expect(ordinary).not.toHaveProperty('retailPricing');
+    expect(ordinary).toMatchObject({ products: { hits: [{ title: 'Table 1' }, { title: 'Table 0' }] } });
+    const priced = attempt({ ...query, pricing: products.slice(0, 2) });
+    expect(yield* priced.result).toStrictEqual({
+      ...ordinary,
+      retailPricing: {
+        catalog: priced.catalog,
+        context: priced.context,
+        publication: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        validUntil: priced.context.nextApplicabilityBoundary,
+      },
+    });
+    expect(priced.events.filter((event) => event !== 'fence')).toEqual([
+      'inventory',
+      'disclose',
+      'dictionary',
+      'page',
+      'catalog',
+      'disclose',
+      'inventory',
+    ]);
+    const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
+    expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
+  }),
+);
+
+it.effect('skips Catalog for empty, partial and continuation pages', () =>
+  Effect.gen(function* checkSkipped() {
+    const attempt = yield* fixture();
+    const first = attempt({ pricing: [] });
+    const page = yield* first.result;
+    expect(page).not.toHaveProperty('retailPricing');
+    expect(first.events).not.toContain('catalog');
+    if (page.state !== 'results' || page.products.next === undefined) {
+      throw new Error('Expected a cursor');
+    }
+    for (const query of [{ cursor: page.products.next }, { approved: indexedResourceIds.slice(2) }]) {
+      const skipped = attempt({ ...query, pricing: [] });
+      expect(yield* skipped.result).toStrictEqual(yield* attempt(query).result);
+      expect(skipped.events).not.toContain('catalog');
+    }
+  }),
+);
+
+it.effect('discards Catalog results on expiry, revocation or publication change during release', () =>
+  Effect.gen(function* checkPricingRelease() {
+    const attempt = yield* fixture();
+    for (const change of [{ disclosure: 'revoked' }, { inventory: 'changed' }, { disclosure: 'expires' }] as const) {
+      const read = attempt({ ...change, pageSize: 24, pricing: products.slice(0, 2) });
+      yield* expectUnavailable(read);
+      expect(read.events.filter((event) => ['page', 'catalog', 'disclose'].includes(event))).toEqual([
+        'disclose',
+        'page',
+        'catalog',
+        'disclose',
+      ]);
+    }
+  }),
+);
+
+it.effect('rejects a missing or moved serving entry only observed at the final fence', () =>
+  Effect.gen(function* finalFence() {
+    const attempt = yield* fixture();
+    for (const finalEntry of ['missing', 'lane', 'seal', 'digest', 'configuration', 'successor'] as const) {
+      const read = attempt({ finalEntry, pageSize: 24, pricing: products.slice(0, 2) });
+      yield* expectUnavailable(read);
+      expect(read.events.filter((event) => ['fence', 'catalog'].includes(event))).toEqual([
+        'fence',
+        'catalog',
+        'fence',
+      ]);
+    }
+  }),
+);
+
+it.effect('rejects duplicate exhaustive hits before dispatching Catalog pricing', () =>
+  Effect.gen(function* duplicateHits() {
+    const attempt = yield* fixture();
+    const read = attempt({ duplicateHit: true, pageSize: 24, pricing: [] });
+    yield* expectUnavailable(read);
+    expect(read.events).toContain('page');
+    expect(read.events).not.toContain('catalog');
+  }),
+);
+
+it.effect('caps pricing at the exclusive one-unit handoff deadline and rejects renewal at that instant', () =>
+  Effect.gen(function* pricingLease() {
+    const attempt = yield* fixture();
+    const query = { approved: indexedResourceIds.slice(1), pageSize: 24, pricing: products.slice(1, 2) };
+    const current = attempt({ ...query, handoff: 'current' });
+    expect(yield* current.result).toMatchObject({ retailPricing: { catalog: current.catalog, validUntil: deadline } });
+    const expired = attempt({ ...query, handoff: 'expires' });
+    yield* expectUnavailable(expired);
+    expect(expired.events.filter((event) => ['disclose', 'catalog'].includes(event))).toEqual([
+      'disclose',
+      'catalog',
+      'disclose',
+    ]);
+  }),
 );
