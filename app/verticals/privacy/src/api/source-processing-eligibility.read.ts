@@ -128,6 +128,8 @@ const authorityEquivalent = Schema.toEquivalence(PrivacyApplicabilityAuthoritySc
 const sourcePersonRequirement = 'privacy.core.requirement.source-processing-source-person';
 const partyRegistryAppId = 'party-registry';
 const sourceProcessingWorkloadKey = 'privacy.core.source-processing-check';
+/** The non-internal workload an enrolled source integration holds to reach the source-processing checks. */
+const sourceProcessingIntakeWorkloadKey = 'privacy.core.source-processing-intake';
 const sourceProcessingEntrypointKey = 'privacy.core.api.source-processing-eligibility';
 const sourceProcessingDeclarationKey = 'privacy.core.source-processing-eligibility.read';
 const sourceProcessingSetDeclarationKey = 'privacy.core.source-processing-eligibility-set.read';
@@ -2283,7 +2285,11 @@ export const sourceProcessingEligibilityRead = defineRead(
     accessWorkload: {
       reason:
         'Only explicitly enrolled source-processing machine workers may check their exact current Privacy context',
-      workloads: [sourceProcessingWorkloadKey, communicationsSourceProcessingWorkload],
+      workloads: [
+        sourceProcessingWorkloadKey,
+        communicationsSourceProcessingWorkload,
+        sourceProcessingIntakeWorkloadKey,
+      ],
     },
     entrypoint: sourceProcessingEligibilityEntrypoint,
     evidencePolicy: {

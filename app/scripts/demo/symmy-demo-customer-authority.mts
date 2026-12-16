@@ -19,7 +19,7 @@
  * cannot reconfigure an already running owner. This script does not claim an end-to-end owner smoke passed.
  */
 import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -107,6 +107,7 @@ const sourceWriter = 'commerce.customer-context.source-write';
 const partyWriter = 'party.registry.source-write';
 const partyReaderWorkload = 'party.registry.source-read';
 const privacySourceCheck = 'privacy.core.source-processing-check';
+const privacyIntake = 'privacy.core.source-processing-intake';
 const partyApp = 'party-registry';
 const partyModule = 'party.registry';
 const privacyModule = 'privacy.core';
@@ -123,16 +124,12 @@ const customerReceiverWorkloads = [
   'integration.symmy.source-organization-facts.read',
   'pricing.price-group-catalog.source-read',
 ] as const;
-// Privacy's admission Action requires its integration subject to hold this workload; every other receiver workload
-// belongs to a native system principal and is retired from the external integration.
-const obsoleteExternalExecutorWorkloads = [
-  ...customerReceiverWorkloads.filter((key) => key !== privacySourceCheck),
-  partyWriter,
-  sourceWriter,
-] as const;
+// Every receiver workload, including the platform-internal Privacy check, belongs to a native system principal;
+// the external integration uses its own non-internal workloads and retires any bootstrap-owned receiver aliases.
+const obsoleteExternalExecutorWorkloads = [...customerReceiverWorkloads, partyWriter, sourceWriter] as const;
 export const symmyDemoReceiverWorkloadsForPhase = (phase: 'pre-owner' | 'post-registration'): readonly string[] =>
   phase === 'pre-owner' ? [partyReaderWorkload] : customerReceiverWorkloads;
-const integrationWorkloads = ['integration.symmy-admit', 'integration.symmy-poll', privacySourceCheck] as const;
+const integrationWorkloads = ['integration.symmy-admit', 'integration.symmy-poll', privacyIntake] as const;
 export const symmyDemoCustomerWorkloadRequirements = {
   existingSystemWriters: [partyWriter, sourceWriter],
   integration: integrationWorkloads,
@@ -922,8 +919,10 @@ const selectObsoleteExternalReceiverBindings = (
       row.kind === 'integration' &&
       row.status === 'active' &&
       obsoleteExternalExecutorWorkloads.some((key) => key === row.workloadKey) &&
-      row.bindingId === ids.bindingId &&
-      row.incarnation === ids.bindingIncarnation
+      // The platform-internal Privacy check must never remain on an external integration, even when an earlier
+      // bootstrap release repaired its revoked deterministic row with a fresh binding id.
+      (row.workloadKey === privacySourceCheck ||
+        (row.bindingId === ids.bindingId && row.incarnation === ids.bindingIncarnation))
     );
   });
   return owned.some(({ foreignCompany }) => foreignCompany)
@@ -1136,32 +1135,8 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
             ),
           );
         const ids = stageWorkloadBindingIds(tenantId, principalId, key);
-        let bindingId = AccessWorkloadBindingIdSchema.make(live?.bindingId ?? ids.bindingId);
-        let bindingIncarnation = AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation);
-        if (
-          mode === 'apply' &&
-          live === undefined &&
-          key === privacySourceCheck &&
-          principalId === existing.principalId
-        ) {
-          const [retired] = yield* executor
-            .select({ bindingId: accessWorkloadBindings.bindingId })
-            .from(accessWorkloadBindings)
-            .where(
-              and(
-                eq(accessWorkloadBindings.tenantId, tenantId),
-                eq(accessWorkloadBindings.principalId, principalId),
-                eq(accessWorkloadBindings.workloadKey, workloadKey),
-                eq(accessWorkloadBindings.bindingId, ids.bindingId),
-              ),
-            );
-          if (retired !== undefined) {
-            // A previous bootstrap release revoked the integration's deterministic Privacy check binding.
-            // Bind the retained workload as a fresh Core registration, never reopening the revoked row.
-            bindingId = AccessWorkloadBindingIdSchema.make(randomUUID());
-            bindingIncarnation = AccessWorkloadBindingIdSchema.make(randomUUID());
-          }
-        }
+        const bindingId = AccessWorkloadBindingIdSchema.make(live?.bindingId ?? ids.bindingId);
+        const bindingIncarnation = AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation);
         const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
         const activeCompanies = yield* executor
           .select({ legalEntityId: accessWorkloadCompanyBindings.legalEntityId })

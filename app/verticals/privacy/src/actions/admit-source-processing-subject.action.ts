@@ -59,6 +59,8 @@ type Services = Pick<PrivacyOperationRepositoryService, 'createSubject'> & {
 };
 
 const privacyModuleId = 'privacy.core' as const;
+/** The non-internal workload the enrolled source integration holds for the admission Action. */
+const sourceProcessingIntakeWorkloadKey = 'privacy.core.source-processing-intake';
 const rejected = (reason: string) => new PrivacyActionRejected({ code: 'privacy_action_rejected', reason });
 
 const intakeAuthorization = Effect.fn('AdmitSourceProcessingSubjectAction.intakeAuthorization')(
@@ -308,7 +310,7 @@ export const admitSourceProcessingSubjectAction = defineAction(
       callers: ['symmy-integration'],
       reason: 'The enrolled source integration admits the subject of the source record it relays',
       subject: 'identity',
-      subjectWorkloads: ['privacy.core.source-processing-check'],
+      subjectWorkloads: ['privacy.core.source-processing-check', sourceProcessingIntakeWorkloadKey],
     },
     accessDeclaration: {
       key: 'privacy.core.source-processing-subject.admit',
@@ -325,7 +327,7 @@ export const admitSourceProcessingSubjectAction = defineAction(
     accessWorkload: {
       reason:
         'Only the enrolled source integration admits the Privacy subject of a source record under a current standing authorization',
-      workloads: ['privacy.core.source-processing-check'],
+      workloads: ['privacy.core.source-processing-check', sourceProcessingIntakeWorkloadKey],
     },
     actionKey: 'privacy.core.admit-source-processing-subject',
     auditEvidenceSchema: PrivacyActionAuditEvidenceSchema,

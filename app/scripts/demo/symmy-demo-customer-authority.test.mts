@@ -51,6 +51,7 @@ import {
 
 const partyReaderWorkload = 'party.registry.source-read';
 const privacySourceCheckWorkload = 'privacy.core.source-processing-check';
+const privacyIntakeWorkload = 'privacy.core.source-processing-intake';
 const createPurposePath = '/privacy/actions/create-processing-purpose';
 const foreignCompany = '72000000-0000-4000-8000-000000000099';
 const PartyBindingsEnvironmentSchema = Schema.fromJsonString(
@@ -76,13 +77,13 @@ const identities = {
 };
 
 it.effect(
-  'external integrations keep admit/poll and the Privacy check and retire only exact bootstrap-owned receiver aliases',
+  'external integrations keep admit/poll and the Privacy intake and retire bootstrap-owned receiver aliases',
   () =>
     Effect.gen(function* test() {
       expect(symmyDemoCustomerWorkloadRequirements.integration).toEqual([
         'integration.symmy-admit',
         'integration.symmy-poll',
-        privacySourceCheckWorkload,
+        privacyIntakeWorkload,
       ]);
       const principalId = identities.integrationPrincipalId;
       const ids = stageWorkloadBindingIds(SYMMY_DEMO_CUSTOMER_TENANT, principalId, partyReaderWorkload);
@@ -118,8 +119,14 @@ it.effect(
             incarnation: privacyIds.bindingIncarnation,
             workloadKey: privacySourceCheckWorkload,
           },
+          {
+            ...owned,
+            bindingId: identities.partyReaderId,
+            incarnation: identities.partyWriterId,
+            workloadKey: privacySourceCheckWorkload,
+          },
         ]),
-      ).toEqual([]);
+      ).toEqual([privacyIds.bindingId, identities.partyReaderId]);
       expect(
         Result.isFailure(
           yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [{ ...owned, foreignCompany: true }]).pipe(

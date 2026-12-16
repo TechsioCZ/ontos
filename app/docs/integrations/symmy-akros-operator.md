@@ -8,12 +8,13 @@ OntOS side.
 ## Customer upload readiness
 
 `POST /api/symmy/v1/customers/batch` requires the Symmy integration principal for the AKROS company to hold the
-`privacy.core.source-processing-check` workload binding registered for that company. The customer authority bootstrap
-grants it when the demo fixtures are enabled. The bootstrap no longer retires this workload from the integration
-principal; when a previous bootstrap left its deterministic binding revoked, the next apply creates a fresh registration
-instead of reopening the revoked row. Deployments that do not run the demo bootstrap restore it through
+non-internal `privacy.core.source-processing-intake` workload binding registered for that company. The customer
+authority bootstrap grants it when the demo fixtures are enabled and retires any bootstrap-owned integration binding to
+`privacy.core.source-processing-check`. That check workload belongs to Privacy's platform-internal receiver: an
+integration bound to it is classified as an internal workload and its tenant-issued API key is refused with
+`workload_key_not_platform_issued`. Deployments that do not run the demo bootstrap register the intake workload through
 `core.identity.register-integration-workloads` in the AKROS company context with the integration principal and
-`workloadKeys: ["privacy.core.source-processing-check"]`.
+`workloadKeys: ["privacy.core.source-processing-intake"]`.
 
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
 order, once per ERP item. The one-time Akros setup (unit `ks`, warehouse location with its `LOCATION` correlation,

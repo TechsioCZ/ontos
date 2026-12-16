@@ -135,10 +135,13 @@ describe('#1396 the Communications consumer of the source processing contract', 
     expect(sourceProcessingEligibilityRead.descriptor.accessActor?.subjectWorkloads).toEqual([
       'privacy.core.source-processing-check',
     ]);
-    // Communications asks as its own registered workload, as it asks the pre-verification Read (AD-1)
+    // Communications asks as its own registered workload, as it asks the pre-verification Read (AD-1); the
+    // non-internal intake workload lets an enrolled source integration hold a binding without the platform's
+    // internal Privacy check workload.
     expect(sourceProcessingEligibilityRead.descriptor.accessWorkload?.workloads).toEqual([
       'privacy.core.source-processing-check',
       'privacy.core.communications-source-processing-check',
+      'privacy.core.source-processing-intake',
     ]);
     expect(sourceProcessingEligibilityRead.descriptor.accessDeclaration?.key).toBe(
       'privacy.core.source-processing-eligibility.read',

@@ -42,6 +42,11 @@ const membershipId = 'b0000000-0000-4000-8000-000000000003';
 const productSourceId = 'b0000000-0000-4000-8000-000000000004';
 const productReadRouteId = 'b0000000-0000-4000-8000-000000000005';
 const revision = 'v1';
+// An earlier bootstrap release repaired a revoked deterministic Privacy check binding with a fresh active row.
+const stalePrivacy = {
+  bindingId: 'b0000000-0000-4000-8000-0000000000aa',
+  incarnation: 'b0000000-0000-4000-8000-0000000000ab',
+};
 
 const seedScope = Effect.fn('SymmyDemoBootstrap.seedScope')(function* seedScope(admin: PgClient.PgClient) {
   yield* admin`insert into core.tenants (tenant_id,name,slug,status,default_locale)
@@ -56,6 +61,11 @@ const seedScope = Effect.fn('SymmyDemoBootstrap.seedScope')(function* seedScope(
     (binding_id,incarnation,tenant_id,principal_id,workload_key,status,revoked_at)
     values (${retiredPrivacy.bindingId},${retiredPrivacy.bindingIncarnation},${tenantId},${principalId},
       'privacy.core.source-processing-check','revoked',clock_timestamp())`;
+  // This release must retire a stale active binding too, so the integration is not classified as internal.
+  yield* admin`insert into core.access_workload_bindings
+    (binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+    values (${stalePrivacy.bindingId},${stalePrivacy.incarnation},${tenantId},${principalId},
+      'privacy.core.source-processing-check','active')`;
   yield* admin`insert into core.access_scopes (scope_id,tenant_id,tenant_context_id)
     values (${scopeId},${tenantId},${tenantId})`;
   yield* admin`insert into core.access_scope_fences (scope_id,tenant_id,state,revision)
@@ -200,13 +210,19 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       // Run their entry-point effects in host order, sharing the memo map to exercise the collision case.
       const firstInventory = yield* inventoryBoot;
       const firstCustomer = yield* customerBoot;
-      const retiredPrivacy = stageWorkloadBindingIds(tenantId, principalId, 'privacy.core.source-processing-check');
       const activePrivacy = yield* admin`select binding_id as "bindingId"
         from core.access_workload_bindings
         where tenant_id=${tenantId} and principal_id=${principalId}
           and workload_key='privacy.core.source-processing-check' and status='active'`;
-      expect(activePrivacy).toHaveLength(1);
-      expect(activePrivacy[0]?.['bindingId']).not.toBe(retiredPrivacy.bindingId);
+      expect(activePrivacy).toHaveLength(0);
+      const activePrivacyIntake = yield* admin`select binding_id as "bindingId"
+        from core.access_workload_bindings
+        where tenant_id=${tenantId} and principal_id=${principalId}
+          and workload_key='privacy.core.source-processing-intake' and status='active'`;
+      expect(activePrivacyIntake).toHaveLength(1);
+      const [staleBinding] = yield* admin`select status from core.access_workload_bindings
+        where tenant_id=${tenantId} and binding_id=${stalePrivacy.bindingId}`;
+      expect(staleBinding?.['status']).toBe('revoked');
       // The next boot discovers the writers this boot's post-migration enrollment registered.
       const firstDiscovery = yield* discover;
       expect(firstDiscovery.identities.integrationPrincipalId).toBe(principalId);
