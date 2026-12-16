@@ -3,7 +3,7 @@ import { WebCrypto } from 'effect/crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Fiber, Match, Option, Redacted, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 
@@ -199,6 +199,37 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
     }),
   );
+
+  suite.effect('never follows a provider redirect or sends ambient headers with signed file requests', () => {
+    const requests: RequestInit[] = [];
+    const redirect: typeof globalThis.fetch = (_input, options) => {
+      requests.push(options ?? {});
+      return Promise.resolve(new Response(null, { headers: { location: 'https://other.example.test/' }, status: 307 }));
+    };
+    return Effect.gen(function* refusedRedirect() {
+      const service = yield* makeS3ObjectStorage(configWith());
+      const upload = service.put({ body: Stream.make(new Uint8Array(3)), contentType: 'application/pdf', key });
+      expect(Schema.is(ObjectStorageServerError)(yield* failureOf(upload))).toBe(true);
+      expect(Schema.is(ObjectStorageServerError)(yield* failureOf(service.stat(key)))).toBe(true);
+      expect(Schema.is(ObjectStorageServerError)(yield* failureOf(service.get(key)))).toBe(true);
+      expect(requests.map(({ method }) => method)).toStrictEqual(['PUT', 'HEAD', 'GET']);
+      for (const request of requests) {
+        expect(request.redirect).toBe('manual');
+        expect(request.cache).toBe('no-store');
+        const headers = new Headers(request.headers);
+        expect(headers.has('x-ambient')).toBe(false);
+        expect(headers.has('authorization')).toBe(true);
+      }
+    }).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, redirect),
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        cache: 'force-cache',
+        headers: { 'x-ambient': 'unrelated' },
+        redirect: 'follow',
+      }),
+    );
+  });
 
   suite.effect('builds a signed, path-style request and sends no credential but the signature', () =>
     Effect.gen(function* pathStyle() {
