@@ -57,6 +57,8 @@ test('initialization creates fresh private credentials without overwriting an ex
     assert.ok(owners['shell-super-app'].ONTOS_EMAIL_DISPATCH_SECRET.length >= 32);
     for (const key of ['REF', 'VERSION', 'LINEAGE_REF']) assert.ok(owners.pricing[`ONTOS_PRICING_CONFIRMATION_KEY_${key}`]);
     assert.equal(Buffer.from(owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY, 'base64').length, 32);
+    assert.equal(Buffer.from(owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY, 'base64').length, 32);
+    assert.notEqual(owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY, owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY);
     assert.deepEqual(Object.keys(a.services).sort(), ['app', 'spicedb']);
     for (const key of ['PARTY_REGISTRY_DATABASE_PASSWORD', 'PARTY_REGISTRY_WORKER_DATABASE_PASSWORD', 'SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD']) {
       assert.ok(a.services.app[key].length >= 32, key);

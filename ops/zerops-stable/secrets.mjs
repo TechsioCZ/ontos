@@ -86,6 +86,9 @@ export async function initializeSecrets({ config, generateTls = generateTlsMater
         COMMERCE_PORTAL_AUTH_SECRET: secret(),
         ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
       },
+      'commerce-storefront-api': {
+        ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),
+      },
       pricing: {
         ...gateway.owners.pricing,
         ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET: secret(),
@@ -167,7 +170,7 @@ export async function readSecretBundle(file, config) {
   return validateSecretBundle(value, config);
 }
 
-const ownerRecord = (encoded) => {
+export const ownerRecord = (encoded) => {
   let owners;
   try { owners = JSON.parse(encoded); } catch { throw new Error('Owner secret envelope must be JSON'); }
   if (!isRecord(owners) || Object.entries(owners).some(([owner, values]) =>

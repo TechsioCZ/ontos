@@ -3,6 +3,30 @@
 The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
 See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
+## Preserved STABLE: upgrade the storefront owner map before the next app release
+
+Use the verified, complete private JSON owner map for `stage-edge` (not DEV's bootstrap file).
+The purchasing key seals Customer Context references used by `GET /storefront/v1/markets`;
+the independent cursor key protects Product list pagination, not the markets request.
+After the presentation, with no release in flight, check the app for direct settings of either key.
+Preserve any such value under its owner in the private source before extending it. The preflight rejects
+conflicting or ambiguous direct settings. Prepare and retain one upgraded copy:
+
+```sh
+node ops/zerops-stable/stage-storefront-keys.mjs extend /private/current.json /private/extended.json
+# Only after checking the source against the installed STABLE app and approving the release:
+gh secret set DEMO_IMMUTABLE_RELEASE_SECRETS -R TechsioCZ/ontos --env stage-edge < /private/extended.json
+```
+
+Keep both files outside the checkout with mode 0600. The offline command adds only missing keys,
+never overwrites a file and rejects malformed or shared keys. Retry from the extended copy, not the old one.
+Do not edit Zerops separately: the existing app delivery syncs the whole GitHub value, then restarts the host.
+The dispatch checks both keys before VPN/login changes and refuses a migration that would replace an installed
+setting. Later releases must retain every setting and both storefront key values. After app delivery it checks
+B2C markets as each storefront, including an active, priced AKROS market. This server-to-server proof
+uses no browser Origin and does not check or change CORS grants.
+A green website or legacy catalog relay alone is not proof. No accounts, bindings or orders are created by this check.
+
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.

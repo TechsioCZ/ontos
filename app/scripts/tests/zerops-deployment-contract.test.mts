@@ -866,8 +866,8 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
 
   // Storefront-only plans skip the whole block: only a join that allocated state can trigger cleanup.
   const provisioning = steps.slice(mark + 1, push);
-  assert(Predicate.isTupleOf(provisioning, 5), 'Expected install, tools, VPN, logins and cleanup before push');
-  const [install, tools, vpn, logins, clear] = provisioning;
+  assert(Predicate.isTupleOf(provisioning, 6), 'Expected install, keys, tools, VPN, logins and cleanup before push');
+  const [install, keys, tools, vpn, logins, clear] = provisioning;
   for (const step of provisioning) {
     expect(step['continue-on-error'], step.name).toBeUndefined();
     if (step !== clear) {
@@ -880,6 +880,13 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
   expect(tools.run).toContain('npm install --global @zerops/zcli@1.1.3');
   expect(tools.env).toBeUndefined();
   const token = `\${{ secrets.ZEROPS_TOKEN }}`;
+  expect(keys.run).toBe('node ops/zerops-stable/stage-storefront-keys.mjs verify');
+  expect(keys.env).toEqual({ OWNER_SECRETS: `\${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}`, ZEROPS_TOKEN: token });
+  const markets = steps[push + 1];
+  expect(markets?.run).toBe('node ops/zerops-stable/stage-markets.mjs');
+  expect(markets?.if).toBe(keys.if);
+  expect(markets?.env).toEqual({ ZEROPS_TOKEN: token });
+  expect(markets?.['continue-on-error']).toBeUndefined();
   expect(vpn.id).toBe('vpn');
   expect(vpn.env).toEqual({ ZEROPS_TOKEN: token });
   expect(vpn.run).toContain('mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX"');
