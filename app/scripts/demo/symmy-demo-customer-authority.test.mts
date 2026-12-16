@@ -50,6 +50,7 @@ import {
 } from './symmy-demo-customer-authority.mts';
 
 const partyReaderWorkload = 'party.registry.source-read';
+const privacySourceCheckWorkload = 'privacy.core.source-processing-check';
 const createPurposePath = '/privacy/actions/create-processing-purpose';
 const foreignCompany = '72000000-0000-4000-8000-000000000099';
 const PartyBindingsEnvironmentSchema = Schema.fromJsonString(
@@ -74,45 +75,59 @@ const identities = {
   privacyReceiverId: '72000000-0000-4000-8000-000000000026',
 };
 
-it.effect('external integrations keep admit/poll only and retire only exact bootstrap-owned receiver aliases', () =>
-  Effect.gen(function* test() {
-    expect(symmyDemoCustomerWorkloadRequirements.integration).toEqual([
-      'integration.symmy-admit',
-      'integration.symmy-poll',
-    ]);
-    const principalId = identities.integrationPrincipalId;
-    const ids = stageWorkloadBindingIds(SYMMY_DEMO_CUSTOMER_TENANT, principalId, partyReaderWorkload);
-    const owned = {
-      bindingId: ids.bindingId,
-      foreignCompany: false,
-      incarnation: ids.bindingIncarnation,
-      kind: 'integration',
-      principalId,
-      status: 'active',
-      tenantId: SYMMY_DEMO_CUSTOMER_TENANT,
-      workloadKey: partyReaderWorkload,
-    };
-    expect(
-      yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [
-        owned,
-        { ...owned, kind: 'service' },
-        { ...owned, kind: 'system' },
-        { ...owned, principalId: identities.partyWriterId },
-        { ...owned, tenantId: identities.partyWriterId },
-        { ...owned, workloadKey: 'integration.symmy-admit' },
-        { ...owned, bindingId: identities.partyReaderId },
-        { ...owned, incarnation: identities.partyReaderId },
-        { ...owned, status: 'revoked' },
-      ]),
-    ).toEqual([ids.bindingId]);
-    expect(
-      Result.isFailure(
-        yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [{ ...owned, foreignCompany: true }]).pipe(
-          Effect.result,
+it.effect(
+  'external integrations keep admit/poll and the Privacy check and retire only exact bootstrap-owned receiver aliases',
+  () =>
+    Effect.gen(function* test() {
+      expect(symmyDemoCustomerWorkloadRequirements.integration).toEqual([
+        'integration.symmy-admit',
+        'integration.symmy-poll',
+        privacySourceCheckWorkload,
+      ]);
+      const principalId = identities.integrationPrincipalId;
+      const ids = stageWorkloadBindingIds(SYMMY_DEMO_CUSTOMER_TENANT, principalId, partyReaderWorkload);
+      const owned = {
+        bindingId: ids.bindingId,
+        foreignCompany: false,
+        incarnation: ids.bindingIncarnation,
+        kind: 'integration',
+        principalId,
+        status: 'active',
+        tenantId: SYMMY_DEMO_CUSTOMER_TENANT,
+        workloadKey: partyReaderWorkload,
+      };
+      expect(
+        yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [
+          owned,
+          { ...owned, kind: 'service' },
+          { ...owned, kind: 'system' },
+          { ...owned, principalId: identities.partyWriterId },
+          { ...owned, tenantId: identities.partyWriterId },
+          { ...owned, workloadKey: 'integration.symmy-admit' },
+          { ...owned, bindingId: identities.partyReaderId },
+          { ...owned, incarnation: identities.partyReaderId },
+          { ...owned, status: 'revoked' },
+        ]),
+      ).toEqual([ids.bindingId]);
+      const privacyIds = stageWorkloadBindingIds(SYMMY_DEMO_CUSTOMER_TENANT, principalId, privacySourceCheckWorkload);
+      expect(
+        yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [
+          {
+            ...owned,
+            bindingId: privacyIds.bindingId,
+            incarnation: privacyIds.bindingIncarnation,
+            workloadKey: privacySourceCheckWorkload,
+          },
+        ]),
+      ).toEqual([]);
+      expect(
+        Result.isFailure(
+          yield* symmyDemoExternalReceiverBindingsToRevoke(principalId, [{ ...owned, foreignCompany: true }]).pipe(
+            Effect.result,
+          ),
         ),
-      ),
-    ).toBe(true);
-  }),
+      ).toBe(true);
+    }),
 );
 
 it.effect('retires exact bootstrap-owned source-writer aliases without touching foreign writer registrations', () =>

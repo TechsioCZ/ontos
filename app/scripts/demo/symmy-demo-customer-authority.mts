@@ -123,10 +123,16 @@ const customerReceiverWorkloads = [
   'integration.symmy.source-organization-facts.read',
   'pricing.price-group-catalog.source-read',
 ] as const;
-const obsoleteExternalExecutorWorkloads = [...customerReceiverWorkloads, partyWriter, sourceWriter] as const;
+// Privacy's admission Action requires its integration subject to hold this workload; every other receiver workload
+// belongs to a native system principal and is retired from the external integration.
+const obsoleteExternalExecutorWorkloads = [
+  ...customerReceiverWorkloads.filter((key) => key !== privacySourceCheck),
+  partyWriter,
+  sourceWriter,
+] as const;
 export const symmyDemoReceiverWorkloadsForPhase = (phase: 'pre-owner' | 'post-registration'): readonly string[] =>
   phase === 'pre-owner' ? [partyReaderWorkload] : customerReceiverWorkloads;
-const integrationWorkloads = ['integration.symmy-admit', 'integration.symmy-poll'] as const;
+const integrationWorkloads = ['integration.symmy-admit', 'integration.symmy-poll', privacySourceCheck] as const;
 export const symmyDemoCustomerWorkloadRequirements = {
   existingSystemWriters: [partyWriter, sourceWriter],
   integration: integrationWorkloads,
