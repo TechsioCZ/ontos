@@ -93,6 +93,7 @@ export const changeStorefrontLanguageAction = defineAction(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-language.change',
       kind: 'action',
+      meaningVersion: 'scope.forbidden',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'storefront-applications', level: 'manage' },
       risk: 'sensitive',

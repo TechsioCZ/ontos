@@ -83,6 +83,7 @@ export const changeStorefrontAddressAction = defineAction(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-address.change',
       kind: 'action',
+      meaningVersion: 'scope.forbidden',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'storefront-applications', level: 'manage' },
       risk: 'sensitive',

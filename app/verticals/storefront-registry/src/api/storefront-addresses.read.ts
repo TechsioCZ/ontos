@@ -126,6 +126,7 @@ export const storefrontAddressesRead = defineRead(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-addresses.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'storefront-addresses', level: 'basic' },
       risk: 'sensitive',

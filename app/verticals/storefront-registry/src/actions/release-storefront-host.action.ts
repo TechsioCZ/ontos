@@ -94,6 +94,7 @@ export const releaseStorefrontHostAction = defineAction(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-host.release',
       kind: 'action',
+      meaningVersion: 'scope.optional',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'storefront-applications', level: 'manage' },
       risk: 'critical',
