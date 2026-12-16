@@ -5,11 +5,6 @@ import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { client, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
 import type { Owners } from './storefront-wire-edge.ts';
 
-/*
- * The host binding read (#1568): `GET /storefront/v1/context?view=routing` answers a storefront backend which application,
- * Tenant and Current hosts its own credential belongs to. Run on the real edge over a scripted Registry.
- */
-
 const storefrontApplicationId = '44444444-4444-4444-8444-444444444444';
 
 const bound = (overrides: Record<string, Schema.Json> = {}) => ({
@@ -28,8 +23,20 @@ const bound = (overrides: Record<string, Schema.Json> = {}) => ({
 
 const registryAnswering =
   (answer: Schema.Json): Owners =>
-  (request) =>
-    request.pathname.endsWith('/reads/storefront-application-hosts') ? json(200, answer) : undefined;
+  (request) => {
+    if (request.pathname.endsWith('/reads/market-bootstrap-resolution')) {
+      const tuple = {
+        channel: 'B2C',
+        marketRef: { resourceId: client.tenantId },
+        sellingLegalEntityRef: { resourceId: client.sellingLegalEntityId },
+      };
+      return json(200, {
+        eligibleMarketResponse: { outcome: 'ELIGIBLE_MARKET_TUPLES', tuples: [tuple] },
+        marketResolution: { outcome: 'MARKET_RESOLVED', selectedTuple: tuple, selectionSource: 'SOLE_ELIGIBLE' },
+      });
+    }
+    return request.pathname.endsWith('/reads/storefront-application-hosts') ? json(200, answer) : undefined;
+  };
 
 const registryDown: Owners = (request) =>
   request.pathname.endsWith('/reads/storefront-application-hosts')
@@ -43,116 +50,25 @@ const registryDown: Owners = (request) =>
       })
     : undefined;
 
-const readHosts = { channel: 'B2C', method: 'GET', path: '/context?view=routing' } as const;
-
-const DelegationSchema = Schema.Struct({
-  audience: Schema.String,
-  legalEntityScope: Schema.optionalKey(Schema.String),
-});
-const decodeDelegation = Schema.decodeUnknownSync(DelegationSchema);
+const readHosts = { channel: 'B2C', method: 'GET', path: '/pages?host=obchod.example.cz&path=/cs' } as const;
+const pageOf = (text: string) => Schema.decodeUnknownSync(Schema.Struct({ page: Schema.Json }))(decodeJson(text)).page;
 const decodeCode = Schema.decodeUnknownSync(
   Schema.Struct({ code: Schema.String, storefrontLifecycle: Schema.optionalKey(Schema.String) }),
 );
 const codeOf = (text: string) => decodeCode(decodeJson(text)).code;
 const lifecycleOf = (text: string) => decodeCode(decodeJson(text)).storefrontLifecycle;
 
-describe('Host bindings read (#1568)', () => {
-  it.live('answers the own application, its Tenant and only its Current hosts, ordered', () =>
-    Effect.gen(function* own() {
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound()));
-      const answer = yield* wire.send(readHosts);
-      expect(answer.status).toBe(200);
-      expect(decodeJson(answer.text)).toStrictEqual({
-        hosts: [
-          { host: 'a.example.cz', revision: 1 },
-          { host: 'obchod.example.cz', revision: 3 },
-        ],
-        storefrontAppId: client.storefrontAppId,
-        storefrontApplicationId,
-        tenantId: client.tenantId,
-      });
-      // The request names nothing: the owner is asked with an empty body, as the verified client of the token.
-      expect(wire.calls.map(({ body }) => body)).toStrictEqual([{}]);
-      expect(
-        wire.delegations
-          .map((body) => decodeDelegation(body))
-          .filter(({ audience }) => audience === 'storefront-registry')
-          .map(({ legalEntityScope }) => legalEntityScope),
-      ).toStrictEqual(['subject', 'tenant']);
-    }),
-  );
-
-  it.live('only exposes enabled routes on current hosts and never substitutes another default', () =>
-    Effect.gen(function* routing() {
-      const route = {
-        catalogLocale: 'cs-CZ',
-        language: 'cs',
-        namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
-        preferredHost: 'obchod.example.cz',
-      };
-      const languages = [
-        { ...route, enabled: true, language: 'sk', urlSegment: 'sk' },
-        { ...route, enabled: false },
-        { ...route, enabled: true, language: 'de', preferredHost: 'stary.example.cz', urlSegment: 'de' },
-      ];
-      const owner = registryAnswering(
-        bound({ routing: { defaultLanguage: 'cs', indexable: true, languages, xDefaultLanguage: 'sk' } }),
-      );
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-      const answer = yield* wire.send(readHosts);
-      expect(answer.status).toBe(200);
-      expect(decodeJson(answer.text)).toMatchObject({
-        routing: {
-          indexable: true,
-          languages: [{ ...route, language: 'sk', urlSegment: 'sk' }],
-          xDefaultLanguage: 'sk',
-        },
-      });
-      expect(answer.text).not.toContain('defaultLanguage');
-      expect(answer.text).not.toContain('enabled');
-      const hidden = yield* makeWire(
-        makeCommerceStorefrontApiApiRuntime,
-        registryAnswering(
-          bound({ routing: { defaultLanguage: 'cs', indexable: true, languages, xDefaultLanguage: 'cs' } }),
-        ),
-      );
-      const disabled = yield* hidden.send(readHosts);
-      expect(disabled.status).toBe(200);
-      expect(disabled.text).not.toContain('xDefaultLanguage');
-    }),
-  );
-
-  it.live('is available to the B2B Channel with the same answer', () =>
-    Effect.gen(function* business() {
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound()));
-      const answer = yield* wire.send({ ...readHosts, channel: 'B2B' });
-      const refused = yield* wire.send({
-        ...readHosts,
-        channel: 'B2B',
-        path: '/context?view=routing&language=cs&target=homepage',
-      });
-      expect([refused.status, codeOf(refused.text)]).toStrictEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
-      expect(answer.status).toBe(200);
-    }),
-  );
-
-  it.live('refuses a host, application or Tenant a request names, as every Content route does, before any owner', () =>
-    Effect.gen(function* selectors() {
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound()));
-      for (const query of [
-        '?host=other.example.cz',
-        '?tenantId=1',
-        '?storefrontAppId=shop-b',
-        '?contentScope=TENANT',
-      ]) {
-        const answer = yield* wire.send({ ...readHosts, path: `/context?view=routing&${query.slice(1)}` });
-        expect([query, answer.status, codeOf(answer.text)]).toStrictEqual([query, 400, 'REQUEST_INVALID']);
+describe('Page authorization', () => {
+  it.live('retires all three discovery and issuance paths', () =>
+    Effect.gen(function* retired() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryDown);
+      for (const path of ['/host-bindings', '/addresses', '/guest-sessions']) {
+        const response = yield* wire.send({ ...readHosts, method: path === '/guest-sessions' ? 'POST' : 'GET', path });
+        expect(response.status).toBe(404);
       }
       expect(wire.calls).toStrictEqual([]);
-      expect((yield* wire.send(readHosts)).status).toBe(200);
     }),
   );
-
   it.live('answers an application that does not serve as not Current, and an unreadable Registry as unavailable', () =>
     Effect.gen(function* outcomes() {
       const cases = [
@@ -196,96 +112,6 @@ describe('Host bindings read (#1568)', () => {
       const sent = yield* wire.send(readHosts);
       expect(sent.status).toBe(503);
       expect(sent.text).not.toContain('"hosts"');
-    }),
-  );
-});
-
-describe('Address resolution (#2244)', () => {
-  it.live('checks the public routing snapshot again before disclosing an alternate', () =>
-    Effect.gen(function* snapshotCheck() {
-      const language = {
-        catalogLocale: 'cs-CZ',
-        enabled: true,
-        language: 'cs',
-        namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
-        preferredHost: 'obchod.example.cz',
-      };
-      const address = {
-        _tag: 'FOUND',
-        disposition: 'CANONICAL',
-        host: language.preferredHost,
-        path: '/',
-        revision: 1,
-        target: { kind: 'HOMEPAGE' },
-      };
-      const routing = { indexable: true, languages: [language] };
-      let designated = true;
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
-        registryAnswering(
-          bound({
-            address,
-            routing: designated ? { ...routing, xDefaultLanguage: 'cs' } : routing,
-          }),
-        )(request),
-      );
-      const snapshot = Schema.decodeUnknownSync(
-        Schema.Struct({ routing: Schema.Struct({ bindingSnapshot: Schema.String }) }),
-      )(decodeJson((yield* wire.send(readHosts)).text)).routing.bindingSnapshot;
-      const ask = () =>
-        wire.send({
-          ...readHosts,
-          path: `/context?view=routing&target=homepage&language=cs&bindingSnapshot=${snapshot}`,
-        });
-      expect((yield* ask()).status).toBe(200);
-      designated = false;
-      const stale = yield* ask();
-      expect(stale.status).toBe(503);
-      expect(codeOf(stale.text)).toBe('STOREFRONT_CONFIGURATION_UNAVAILABLE');
-    }),
-  );
-
-  it.live('returns one hop to the preferred host and withholds disabled languages', () =>
-    Effect.gen(function* addresses() {
-      const route = {
-        catalogLocale: 'cs-CZ',
-        enabled: true,
-        language: 'cs',
-        namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
-        preferredHost: 'obchod.example.cz',
-      };
-      const address = {
-        _tag: 'FOUND',
-        disposition: 'TEMPORARY',
-        host: route.preferredHost,
-        path: '/',
-        revision: 1,
-        target: { kind: 'HOMEPAGE' },
-      };
-      const wire = yield* makeWire(
-        makeCommerceStorefrontApiApiRuntime,
-        registryAnswering(bound({ address, routing: { indexable: true, languages: [route] } })),
-      );
-      const send = (query: string) => wire.send({ ...readHosts, path: `/context?view=routing&${query}` });
-      const answer = yield* send('host=a.example.cz&path=%2Fakce&language=cs');
-      expect(answer.status).toBe(200);
-      expect(decodeJson(answer.text)).toStrictEqual({ ...address, language: 'cs' });
-      expect(wire.calls.map(({ body }) => body)).toStrictEqual([
-        {
-          lookup: {
-            channel: 'B2C',
-            language: 'cs',
-            selector: { _tag: 'ADDRESS', host: 'a.example.cz', path: '/akce' },
-          },
-        },
-      ]);
-      const choice = '5f75101b-8a33-423d-8589-b1c3244710ba';
-      expect((yield* send(`target=homepage&language=cs&variantId=${choice}&hintVariantId=${choice}`)).status).toBe(400);
-      const invalid = decodeJson((yield* send(`target=homepage&language=cs&variantId=${choice}`)).text);
-      expect(Predicate.isTagged(invalid, 'UNKNOWN')).toBe(true);
-      const missing = decodeJson((yield* send('host=a.example.cz&path=%2Fakce&language=en')).text);
-      expect(Predicate.isTagged(missing, 'UNKNOWN')).toBe(true);
-      expect((yield* send('target=homepage&host=a.example.cz&path=%2F&language=cs')).status).toBe(400);
-      expect((yield* send('target=homepage&language=cs&tenantId=foreign')).status).toBe(400);
     }),
   );
 });
@@ -390,24 +216,21 @@ const scopedPageOwner: Owners = (request) => {
 };
 
 describe('address disclosure on the public wire', () => {
-  it.live('measures all 47 owner attempts and discards an incomplete set one attempt below the cap', () =>
+  it.live('measures all 49 owner attempts and discards an incomplete set one attempt below the cap', () =>
     Effect.gen(function* maximum() {
-      for (const addressAttempts of [47, 46]) {
+      for (const addressAttempts of [49, 48]) {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, scopedPageOwner, { addressAttempts });
-        const path = `/context?view=routing&language=cs&target=content:${productId}/about-us/tenant/product:${productId}`;
-        const plain = yield* wire.send({ ...readHosts, path });
-        expect(plain.status).toBe(200);
-        expect(wire.delegations).toHaveLength(7);
-        const answer = yield* wire.send({ ...readHosts, path: `${path}&alternates=true` });
-        expect(decodeJson(answer.text)).toMatchObject({
+        const answer = yield* wire.send({ ...readHosts, path: '/pages?host=obchod.example.cz&path=/cs/page' });
+        expect(answer.status, answer.text).toBe(200);
+        expect(pageOf(answer.text)).toMatchObject({
           alternates: {
-            entries: addressAttempts === 47 ? assigned : [],
+            entries: addressAttempts === 49 ? assigned : [],
             revision: 7,
-            status: addressAttempts === 47 ? 'COMPLETE' : 'LIMIT_REACHED',
+            status: addressAttempts === 49 ? 'COMPLETE' : 'LIMIT_REACHED',
           },
           path: '/cs/page',
         });
-        expect(wire.delegations).toHaveLength(7 + addressAttempts);
+        expect(wire.delegations).toHaveLength(addressAttempts);
       }
     }),
   );
@@ -430,20 +253,16 @@ describe('address disclosure on the public wire', () => {
         target: { kind: 'HOMEPAGE' },
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound({ address, routing })));
-      const send = (flag: string) =>
-        wire.send({ ...readHosts, path: `/context?view=routing&language=cs&target=homepage&alternates=${flag}` });
-      expect((yield* send('false')).status).toBe(400);
-      expect((yield* send('true&alternates=true')).status).toBe(400);
-      const response = yield* send('true');
-      expect(decodeJson(response.text)).toMatchObject({
+      const response = yield* wire.send(readHosts);
+      expect(pageOf(response.text)).toMatchObject({
         alternates: { entries: [], revision: 7, status: 'LIMIT_REACHED' },
         path: '/cs',
       });
-      expect(wire.calls).toHaveLength(1);
+      expect(wire.calls).toHaveLength(3);
     }),
   );
 
-  it.live('verifies opt-in translations without exposing an unavailable language or losing the primary', () =>
+  it.live('verifies translations without exposing an unavailable language or losing the primary', () =>
     Effect.gen(function* optIn() {
       const language = { ...route, catalogLocale: 'sk-SK', language: 'sk', urlSegment: 'sk' };
       const alternate = { host: route.preferredHost, language: 'sk', path: '/sk/produkt/vrtacka' };
@@ -476,26 +295,21 @@ describe('address disclosure on the public wire', () => {
         );
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-      const send = (suffix: string) =>
-        wire.send({ ...readHosts, path: `/context?view=routing&language=cs&target=product:${productId}${suffix}` });
-      const plain = yield* send('');
-      expect(plain.status).toBe(200);
-      expect(plain.text).not.toContain('alternates');
-      expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/customer-product-detail'))).toHaveLength(1);
-      const lookup = () => send('&alternates=true');
-      expect(decodeJson((yield* lookup()).text)).toMatchObject({
+      const lookup = () => wire.send({ ...readHosts, path: '/pages?host=obchod.example.cz&path=/cs/produkt/vrtacka' });
+      expect(pageOf((yield* lookup()).text)).toMatchObject({
         alternates: { entries: [alternate], revision: 4, status: 'COMPLETE' },
         path: '/cs/produkt/vrtacka',
+        product: { locale: 'cs-CZ', name: 'Test', productId },
       });
       translated = false;
       const hidden = yield* lookup();
-      expect(decodeJson(hidden.text)).toMatchObject({
+      expect(pageOf(hidden.text)).toMatchObject({
         alternates: { entries: [], revision: 4, status: 'COMPLETE' },
         path: '/cs/produkt/vrtacka',
       });
       expect(hidden.text).not.toContain(alternate.path);
       down = true;
-      expect(decodeJson((yield* lookup()).text)).toMatchObject({
+      expect(pageOf((yield* lookup()).text)).toMatchObject({
         alternates: { entries: [], revision: 4, status: 'UNAVAILABLE' },
         path: '/cs/produkt/vrtacka',
       });
@@ -508,15 +322,17 @@ describe('address disclosure on the public wire', () => {
         bound({ address: { _tag: 'UNKNOWN' }, routing: { indexable: true, languages: [route] } }),
       );
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-      for (const selector of [
-        `target=product:${productId}`,
-        'host=a.example.cz&path=/cs/favicon.ico',
-        'host=a.example.cz&path=/en/produkt/item',
-      ]) {
-        const answer = yield* wire.send({ ...readHosts, path: `/context?view=routing&language=cs&${selector}` });
-        expect(Predicate.isTagged(decodeJson(answer.text), 'UNKNOWN')).toBe(true);
+      for (const selector of ['host=a.example.cz&path=/cs/favicon.ico', 'host=a.example.cz&path=/en/produkt/item']) {
+        const answer = yield* wire.send({ ...readHosts, path: `/pages?${selector}` });
+        expect(Predicate.isTagged(pageOf(answer.text), 'UNKNOWN')).toBe(true);
       }
-      expect(wire.calls.every(({ pathname }) => pathname.endsWith('/reads/storefront-application-hosts'))).toBe(true);
+      expect(
+        wire.calls.every(
+          ({ pathname }) =>
+            pathname.endsWith('/reads/storefront-application-hosts') ||
+            pathname.endsWith('/reads/market-bootstrap-resolution'),
+        ),
+      ).toBe(true);
     }),
   );
 
@@ -552,7 +368,7 @@ describe('address disclosure on the public wire', () => {
           const read = () =>
             wire.send({
               ...readHosts,
-              path: `/context?view=routing&host=a.example.cz&path=${encodeURIComponent(path)}&language=cs`,
+              path: `/pages?host=a.example.cz&path=${encodeURIComponent(path)}`,
             });
           for (const down of [false, true]) {
             offline = down;
@@ -567,7 +383,7 @@ describe('address disclosure on the public wire', () => {
             if (down) {
               expect(codeOf(unknown.text)).toBe(codeOf(hidden.text));
             } else {
-              expect(Predicate.isTagged(decodeJson(hidden.text), 'UNKNOWN')).toBe(true);
+              expect(Predicate.isTagged(pageOf(hidden.text), 'UNKNOWN')).toBe(true);
               expect(unknown.text).toBe(hidden.text);
               const calls = wire.calls.map(({ pathname }) => pathname);
               expect(calls.slice(middle).toSorted()).toStrictEqual(calls.slice(start, middle).toSorted());
@@ -583,3 +399,68 @@ describe('address disclosure on the public wire', () => {
     }
   }
 });
+
+it.live('fails closed when the binding changes between admission and the Registry address answer', () =>
+  Effect.gen(function* revision() {
+    let calls = 0;
+    const owner: Owners = (request) => {
+      if (request.pathname.endsWith('/reads/storefront-application-hosts')) {calls += 1;}
+      return registryAnswering(
+        bound({
+          address: { _tag: 'GONE' },
+          routing: { indexable: calls === 1, languages: [route] },
+        }),
+      )(request);
+    };
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
+    const response = yield* wire.send(readHosts);
+    expect(response.status).toBe(503);
+    expect(codeOf(response.text)).toBe('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+    expect(response.text).not.toContain('GONE');
+  }),
+);
+
+it.live('returns the same identity and each exact translation from two independent page requests', () =>
+  Effect.gen(function* translations() {
+    const sk = { ...route, catalogLocale: 'sk-SK', language: 'sk', urlSegment: 'sk' };
+    const owner: Owners = (request) => {
+      if (request.pathname.endsWith('/reads/customer-product-detail')) {
+        const { locale } = Schema.decodeUnknownSync(Schema.Struct({ locale: Schema.String }))(request.body);
+        return json(200, {
+          locale,
+          name: locale === 'cs-CZ' ? 'Vrtačka' : 'Vŕtačka',
+          productId,
+          translationStatus: 'PRESENT',
+          variants: [],
+        });
+      }
+      if (request.pathname.endsWith('/reads/storefront-product-visibility')) {return scopedPageOwner(request);}
+      const slovak = JSON.stringify(request.body).includes('/sk/');
+      const address = {
+        _tag: 'FOUND',
+        alternates: [],
+        disposition: 'CANONICAL',
+        host: route.preferredHost,
+        path: slovak ? '/sk/vrtacka' : '/cs/vrtacka',
+        revision: 4,
+        target: product,
+      };
+      return registryAnswering(bound({ address, routing: { indexable: true, languages: [route, sk] } }))(request);
+    };
+    for (const [language, locale, name] of [
+      ['cs', 'cs-CZ', 'Vrtačka'],
+      ['sk', 'sk-SK', 'Vŕtačka'],
+    ] as const) {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
+      const path = `/${language}/vrtacka`;
+      const response = yield* wire.send({ ...readHosts, path: `/pages?host=obchod.example.cz&path=${path}` });
+      expect(response.status, response.text).toBe(200);
+      expect(pageOf(response.text)).toMatchObject({
+        canonicalUrl: `https://obchod.example.cz${path}`,
+        language,
+        product: { locale, name, productId },
+      });
+      expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/customer-product-detail'))).toHaveLength(1);
+    }
+  }),
+);

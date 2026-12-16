@@ -51,7 +51,7 @@ export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
 // Registration and inventory cost two reads. Each language can require Assortment,
 // Catalog, Content and up to two Product visibility batches.
 export const routingOwnerAttempts = (alternates: boolean) =>
-  2 + (alternates ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1) * (3 + CONTENT_VISIBILITY_BATCH_BUDGET);
+  6 + (alternates ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1) * (3 + CONTENT_VISIBILITY_BATCH_BUDGET);
 
 /**
  * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
@@ -76,7 +76,8 @@ const ownerAttemptsOf = {
   'markets.list': (ownerCalls: number) => ownerCalls - 1 + STOREFRONT_MARKETS_BUDGET,
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': () => 2,
-  'products.list': () => 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
+  'pages.read': () => routingOwnerAttempts(false),
+  'products.list': () => 2 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
 } as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
 
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
@@ -119,6 +120,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),
+      'pages.read': declared('pages.read'),
       'products.availability': declared('products.availability'),
       'products.detail': declared('products.detail'),
       'products.list': declared('products.list'),

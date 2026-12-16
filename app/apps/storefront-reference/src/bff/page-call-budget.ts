@@ -1,6 +1,6 @@
 import { STOREFRONT_API_RATE } from '@app/storefront-foundation/d24';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
-import { homepageAlternateLimit, MAXIMUM_CHECKED_LINKS } from '@app/storefront-foundation/render';
+import { homepageAlternateLimit } from '@app/storefront-foundation/render';
 
 /**
  * The most calls of the Storefront API one page may spend, retries included, whatever a deployment states: a sixth of
@@ -15,40 +15,27 @@ export const PAGE_CALL_HARD_LIMIT = Math.floor(STOREFRONT_API_RATE.requests / 6)
  */
 export const RETRY_HEADROOM = 4;
 
-/**
- * The entrypoint reads host bindings on its own budget. Inside the page the visitor can cost two
- * Market reads (choices and selection). A Registry address read already verifies disclosure for
- * an internal link. Rendering a target also needs its disclosure gate and its complete owner facts.
- */
+/** A page includes canonical and alternate links. A scoped text includes its own destinations. */
 const MARKET_CALLS = 2;
 const TARGET_CALLS = 2;
-const TEXT_CALLS = 1 + MAXIMUM_CHECKED_LINKS;
+const targetPageCalls = MARKET_CALLS + 1 + 2 * TARGET_CALLS;
 
-/**
- * Both articles and deep-linked products resolve the path, prove its revision and look up a home
- * breadcrumb. The breadcrumb verifies each mandatory homepage use. The revision proof includes all verified alternates. The current target is checked at resolution and at rendering.
- */
-const targetPageCalls = (profile: StorefrontDeploymentProfile) =>
-  MARKET_CALLS + 3 + profile.contentUses.homepage.length + 2 * TARGET_CALLS;
-
-/** Exact Variant pages add price and availability to the configured Content reads. */
 export const fullProductPageCalls = (profile: StorefrontDeploymentProfile): number =>
-  targetPageCalls(profile) + 2 + profile.contentUses.product.length * TEXT_CALLS;
+  targetPageCalls + 2 + profile.contentUses.product.length;
 
 /** Path and revision each verify mandatory homepage texts. Each assigned alternate also needs those texts. */
 export const fullHomepageCalls = (profile: StorefrontDeploymentProfile): number => {
   const uses = profile.contentUses.homepage.length;
   const alternates = Math.min(Math.max(0, profile.languages.length - 1), homepageAlternateLimit(uses));
-  return MARKET_CALLS + 2 + (2 + alternates) * uses + uses * TEXT_CALLS;
+  return MARKET_CALLS + 1 + (3 + alternates) * uses;
 };
 
 /** The article itself is included in the target reads. */
-export const fullContentPageCalls = (profile: StorefrontDeploymentProfile): number =>
-  targetPageCalls(profile) + MAXIMUM_CHECKED_LINKS;
+export const fullContentPageCalls = (): number => targetPageCalls;
 
 /** The most calls any page of the deployment needs when every read is answered the first time. */
 export const fullPageCalls = (profile: StorefrontDeploymentProfile): number =>
-  Math.max(fullProductPageCalls(profile), fullHomepageCalls(profile), fullContentPageCalls(profile));
+  Math.max(fullProductPageCalls(profile), fullHomepageCalls(profile), fullContentPageCalls());
 
 /**
  * Allow retries up to the hard limit. When live alternates make the worst case more expensive,

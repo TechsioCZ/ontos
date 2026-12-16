@@ -1,4 +1,4 @@
-import { StorefrontAddressResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
+import { StorefrontPageResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { Effect, Match, Predicate, Schema } from 'effect';
 import { StorefrontAddressesResponseSchema } from '../../../../../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
 import { commandScopeOf } from '../addresses.ts';
@@ -44,52 +44,55 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
   ) {
     const target = targetOf(route, query);
     const variant = route.split('/').at(4);
-    const resolve = Effect.fnUntraced(function* resolve(language: string) {
-      const params = new URLSearchParams({ language, marketId: deployment.client.marketId, target });
-      if (variant !== undefined) {
-        params.set('variantId', variant);
-      }
-      if (query['hint'] !== undefined) {
-        params.set('hintVariantId', query['hint'].slice('variant:'.length));
-      }
-      const path = `context?view=routing&${params.toString()}`;
-      const response = yield* timed(world.storefrontCall({ bearer, path }));
-      const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
-      if (response.status !== 200) {
-        return yield* Effect.fail(`D24 address returned ${response.status} for ${note}`);
-      }
-      const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontAddressResponseSchema))(
-        response.text,
-      ).pipe(Effect.mapError(() => 'Invalid D24 address'));
-      if (!Predicate.isTagged(result, 'FOUND')) {
-        return { answer: { outcome: 'NOT_RESOLVED', reason: result._tag } satisfies Lookup, artifact };
-      }
-      if (result.variantId !== variant || result.language !== language) {
-        return yield* Effect.fail('Mismatched exact selection or language');
-      }
-      const link = new URL(result.path, `https://${result.host}`);
-      if (result.variantId !== undefined) {
-        link.searchParams.set('variant', result.variantId);
-      }
-      return {
-        answer: { navigationHint: result.navigationHint, outcome: 'RESOLVED', url: link.href } satisfies Lookup,
-        artifact,
-      };
+    const language = query['language'] ?? '';
+    const params = new URLSearchParams({
+      host: deployment.fixture.hosts[0] ?? '',
+      language,
+      marketId: deployment.client.marketId,
+      resource: target,
+      sellingLegalEntityId: deployment.client.sellingLegalEntityId,
     });
-    const primary = yield* resolve(query['language'] ?? '');
-    const alternates: { language: string; url: string }[] = [];
-    if (query['alternates'] === 'true') {
-      for (const { language } of deployment.fixture.languages) {
-        if (language !== query['language']) {
-          const { answer } = yield* resolve(language);
-          if (answer.url !== undefined) {
-            alternates.push({ language, url: answer.url });
-          }
-        }
-      }
+    if (variant !== undefined) {
+      params.set('variantId', variant);
     }
-    const answer: Lookup = { ...primary.answer, alternates: { alternates } };
-    return { answer, artifact: primary.artifact };
+    if (query['hint'] !== undefined) {
+      params.set('hintVariantId', query['hint'].slice('variant:'.length));
+    }
+    const path = `pages?${params.toString()}`;
+    const response = yield* timed(world.storefrontCall({ bearer, path }));
+    const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
+    if (response.status !== 200) {
+      return yield* Effect.fail(`D24 address returned ${response.status} for ${note}`);
+    }
+    const { page: result } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontPageResponseSchema))(
+      response.text,
+    ).pipe(Effect.mapError(() => 'Invalid D24 address'));
+    if (!Predicate.isTagged(result, 'FOUND')) {
+      return { answer: { outcome: 'NOT_RESOLVED', reason: result._tag } satisfies Lookup, artifact };
+    }
+    if (result.variantId !== variant || result.language !== language) {
+      return yield* Effect.fail('Mismatched exact selection or language');
+    }
+    const link = new URL(result.path, `https://${result.host}`);
+    if (result.variantId !== undefined) {
+      link.searchParams.set('variant', result.variantId);
+    }
+    const alternates =
+      query['alternates'] === 'true' && result.alternates?.status === 'COMPLETE'
+        ? result.alternates.entries.map((entry) => ({
+            language: entry.language,
+            url: new URL(entry.path, `https://${entry.host}`).href,
+          }))
+        : [];
+    return {
+      answer: {
+        alternates: { alternates },
+        navigationHint: result.navigationHint,
+        outcome: 'RESOLVED',
+        url: link.href,
+      } satisfies Lookup,
+      artifact,
+    };
   });
   const read = Effect.fn('Acceptance.inventory')(function* read(
     host: string,

@@ -81,7 +81,7 @@ const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${routeKey === 'context.read' ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${routeKey === 'pages.read' ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

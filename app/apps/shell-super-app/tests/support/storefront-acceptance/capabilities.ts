@@ -174,7 +174,7 @@ export const detectors = {
   'd1.public-lookup': {
     describe: 'D24 serves public address lookup',
     lane: 'd1',
-    rules: [matches('verticals/commerce-storefront-api/api/ingress/host-bindings-ingress.ts', /resolveAddress/u)],
+    rules: [matches('verticals/commerce-storefront-api/api/application/read-page.ts', /readPage/u)],
   },
   'd1.registry-reader': {
     describe: 'Registry mounts the protected address Read for scoped workloads',

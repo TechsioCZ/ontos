@@ -1,3 +1,4 @@
+import { channelRouteKeys, channelRouteOwnerAttempts, routingOwnerAttempts } from './deployment.ts';
 import { Context, Effect, Layer, Option, Record } from 'effect';
 import type { Scope } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -31,6 +32,12 @@ export const StorefrontDocumentationApi = HttpApi.make('StorefrontDocumentationA
 type OpenApiDocument = ReturnType<typeof OpenApi.fromApi>;
 
 /** A mounted group as documented: each endpoint carries its stated facts as its description and extensions. */
+const operationBudgets = new Map<string, number>(
+  channelRouteKeys.map((key) => [
+    key,
+    key === 'pages.read' ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(key),
+  ]),
+);
 const documentedGroup = (group: HttpApiGroup.Top): HttpApiGroup.Top => {
   const stated = Context.getOption(group.annotations, StorefrontEndpointsAnnotation);
   const endpoints = Object.values(group.endpoints).map((endpoint) =>
@@ -40,7 +47,14 @@ const documentedGroup = (group: HttpApiGroup.Top): HttpApiGroup.Top => {
         onNone: () => endpoint,
         onSome: (annotations) =>
           endpoint
-            .annotateMerge(storefrontOpenApiAnnotations(annotations))
+            .annotateMerge(
+              storefrontOpenApiAnnotations(
+                annotations,
+                Option.getOrThrow(
+                  Option.fromNullishOr(operationBudgets.get(`${group.identifier}.${endpoint.identifier}`)),
+                ),
+              ),
+            )
             .annotateMerge(storefrontRequestHeaderAnnotations(endpoint.method, annotations)),
       }),
       (documentedEndpoint) => documentedEndpoint.middleware(StorefrontBearerSecurity),

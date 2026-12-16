@@ -1,14 +1,7 @@
 import { Schema } from 'effect';
-import { StorefrontContentUseKeySchema } from './product-content.ts';
-/**
- * The hosts the storefront's own application is bound to now (ADR-0037, amendment of 11 December 2026). A storefront
- * backend reads it with its own credential to prove that the hostname it serves, its configuration and the client
- * credential the API verified all name the same application and Tenant. The Storefront Registry answers it for the
- * credential's own binding; no parameter names another application, host or Tenant, so no other one can be read.
- */
-
-/** The Registry's read of the hosts of the calling client's own application. */
-export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';
+import { StorefrontContentUseKeySchema, StorefrontContentSchema } from './product-content.ts';
+import { StorefrontProductsDetailResponseSchema } from './products.ts';
+import { StorefrontContextResponseSchema } from './context.ts';
 
 const storefrontAppId = Schema.toEncoded(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)).pipe(Schema.brand('StorefrontAppId')),
@@ -96,18 +89,17 @@ const publicTarget = Schema.Union([
 
 const variantId = Schema.toEncoded(identifier.pipe(Schema.brand('VariantId')));
 export const MAXIMUM_ADDRESS_ALTERNATES = 8;
-export const StorefrontAddressQuerySchema = Schema.Struct({
-  alternates: Schema.optionalKey(Schema.Literal('true')),
-  bindingSnapshot: Schema.optionalKey(bindingSnapshot),
+export const StorefrontPageQuerySchema = Schema.Struct({
   hintVariantId: Schema.optionalKey(variantId),
-  host: Schema.optionalKey(StorefrontHostBindingSchema.fields.host),
-  language: addressLanguage,
+  host: StorefrontHostBindingSchema.fields.host,
+  language: Schema.optionalKey(addressLanguage),
   marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
   path: Schema.optionalKey(addressPath),
-  target: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+  resource: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+  sellingLegalEntityId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('SellingLegalEntityId')))),
   variantId: Schema.optionalKey(variantId),
 });
-export type StorefrontAddressQuery = typeof StorefrontAddressQuerySchema.Type;
+export type StorefrontPageQuery = typeof StorefrontPageQuerySchema.Type;
 export const StorefrontAddressResponseSchema = Schema.Union([
   Schema.TaggedStruct('UNKNOWN', {}),
   Schema.TaggedStruct('GONE', {}),
@@ -119,20 +111,31 @@ export const StorefrontAddressResponseSchema = Schema.Union([
             host: StorefrontHostBindingSchema.fields.host,
             language: addressLanguage,
             path: addressPath,
+            url: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
           }),
         ).check(Schema.isMaxLength(MAXIMUM_ADDRESS_ALTERNATES)),
         revision: Schema.Int.check(Schema.isGreaterThan(0)),
         status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
       }),
     ),
+    canonicalUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
+    content: Schema.optionalKey(StorefrontContentSchema),
     disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
     host: StorefrontHostBindingSchema.fields.host,
     language: addressLanguage,
     navigationHint: Schema.optionalKey(Schema.Literals(['APPLIED', 'NOT_APPLIED'])),
     path: addressPath,
+    product: Schema.optionalKey(StorefrontProductsDetailResponseSchema),
     revision: Schema.Int.check(Schema.isGreaterThan(0)),
     target: publicTarget,
     variantId: Schema.optionalKey(variantId),
   }),
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
+
+export const StorefrontPageResponseSchema = Schema.Struct({
+  binding: StorefrontHostBindingsResponseSchema,
+  context: StorefrontContextResponseSchema,
+  page: StorefrontAddressResponseSchema,
+});
+export type StorefrontPageResponse = typeof StorefrontPageResponseSchema.Type;

@@ -163,6 +163,13 @@ export const resolveContentLinks = Effect.fn('StorefrontRender.resolveContentLin
             return;
           }
         }
+        if (route.kind === 'PRODUCT' && content.destinations !== undefined) {
+          const destination = content.destinations.find((item) => item.productId === route.productRef.resourceId);
+          if (destination !== undefined && isHttpsAddress(destination.url)) {
+            index.set(key, destination.url);
+          }
+          return;
+        }
         const url = yield* links.canonicalUrl(route, context.language);
         if (Option.isSome(url) && isSafeHref(url.value.url)) {
           index.set(key, url.value.url);

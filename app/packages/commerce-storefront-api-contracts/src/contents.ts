@@ -5,6 +5,8 @@ import { storefrontEndpoints } from './annotations.ts';
 import type { StorefrontEndpointFacts } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
+  STOREFRONT_APPLICATION_HOSTS,
+  CATALOG_PRODUCT_PAGE,
   anonymousVisitor,
   CATALOG_PRODUCT_DETAIL,
   composed,
@@ -181,19 +183,19 @@ export const contentsGroupDefinition = HttpApiGroup.make('contents')
       }),
       'product-read': contentRead({
         errorCodes: subjectTextCodes,
-        ownerOperations: subjectOperations,
+        ownerOperations: [...subjectOperations, STOREFRONT_APPLICATION_HOSTS, CATALOG_PRODUCT_PAGE],
         purpose:
           'The published Content of one use about a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent). A hidden and an absent Product are the same answer.',
       }),
       read: contentRead({
         errorCodes: textCodes,
-        ownerOperations: [PUBLISHED_CONTENT],
+        ownerOperations: [PUBLISHED_CONTENT, STOREFRONT_APPLICATION_HOSTS, CATALOG_PRODUCT_PAGE],
         purpose:
           'The published Content of one shop-wide use (for example `about-us`) in exactly the asked language, for the asked `contentScope`: the Tenant’s when it is absent or `TENANT`, the Channel’s or this storefront’s own for `CHANNEL` and `STOREFRONT`. A scope reads its own target only and never falls back to another. Units about a Product the storefront does not show are left out.',
       }),
       'variant-read': contentRead({
         errorCodes: subjectTextCodes,
-        ownerOperations: subjectOperations,
+        ownerOperations: [...subjectOperations, STOREFRONT_APPLICATION_HOSTS, CATALOG_PRODUCT_PAGE],
         purpose:
           'The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent).',
       }),

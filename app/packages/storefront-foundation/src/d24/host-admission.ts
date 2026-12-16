@@ -54,7 +54,7 @@ const ownerFailure = (error: OwnerFactsError) =>
 export const D24HostAdmission = Layer.effect(
   HostAdmission,
   Effect.gen(function* makeHostAdmission() {
-    const { profile } = yield* StorefrontDeployment;
+    const { profile, response } = yield* StorefrontDeployment;
     const reader = yield* D24Reader;
     const [{ language }] = profile.languages;
     return HostAdmission.of({
@@ -64,22 +64,25 @@ export const D24HostAdmission = Layer.effect(
         if (!isApprovedHost(profile, host)) {
           return { outcome: 'UNKNOWN_HOST' } satisfies HostResolution;
         }
+        if (response !== undefined) {
+          return yield* Effect.fromResult(hostResolutionFromBindings({ answer: response.binding, host, profile }));
+        }
         const result = yield* reader
           .read({
-            call: (client) => client.context.read({ query: { view: 'routing' } }),
+            call: (client) => client.pages.read({ query: { host, path: '/' } }),
             context: {
               application: profile.application,
               channel: profile.d24.channel,
               host,
               language: profile.defaultLanguage ?? language,
             },
-            operation: 'context.read',
+            operation: 'pages.read',
           })
           .pipe(Effect.mapError(ownerFailure));
-        if (result.outcome !== 'ANSWER' || !('hosts' in result.value)) {
+        if (result.outcome !== 'ANSWER') {
           return yield* unavailable(`The Storefront API refused the host binding read with ${result.outcome}`);
         }
-        return yield* Effect.fromResult(hostResolutionFromBindings({ answer: result.value, host, profile }));
+        return yield* Effect.fromResult(hostResolutionFromBindings({ answer: result.value.binding, host, profile }));
       }),
     });
   }),

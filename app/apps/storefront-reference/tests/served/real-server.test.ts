@@ -120,6 +120,21 @@ const serving = Effect.gen(function* start() {
   };
   let enabled = true;
   const paths: string[] = [];
+  const pageReply = (page: Schema.Json) =>
+    HttpServerResponse.json({
+      binding: {
+        ...connection.application,
+        hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
+        routing: { indexable: false, languages: enabled ? languages : [] },
+      },
+      context: {
+        channel: 'B2C',
+        choices: [{ channel: 'B2C', ...market }],
+        market: { ...market, selectionSource: 'SOLE_ELIGIBLE' },
+        status: 'RESOLVED',
+      },
+      page,
+    });
   yield* owner.serve(
     HttpServerRequest.HttpServerRequest.use((request) =>
       Effect.gen(function* reply() {
@@ -128,33 +143,18 @@ const serving = Effect.gen(function* start() {
         if (url.pathname === '/token') {
           return yield* HttpServerResponse.json({ access_token: 'test-only', expires_in: 300, token_type: 'Bearer' });
         }
-        if (url.pathname.endsWith('/context') && url.search === '?view=routing') {
-          return yield* HttpServerResponse.json({
-            ...connection.application,
-            hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
-            routing: { indexable: false, languages: enabled ? languages : [] },
-          });
-        }
-        if (url.pathname.endsWith('/context') && !url.searchParams.has('view')) {
-          return yield* HttpServerResponse.json({
-            channel: 'B2C',
-            choices: [{ channel: 'B2C', ...market }],
-            market: { ...market, selectionSource: 'SOLE_ELIGIBLE' },
-            status: 'RESOLVED',
-          });
-        }
-        if (url.pathname.endsWith('/context') && url.searchParams.get('view') === 'routing') {
+        if (url.pathname.endsWith('/pages')) {
           const path = url.searchParams.get('path');
           if (path === '/cs/outage') {
             return HttpServerResponse.empty({ status: 503 });
           }
           if (path === '/cs/gone') {
-            return yield* HttpServerResponse.json({ _tag: 'GONE' });
+            return yield* pageReply({ _tag: 'GONE' });
           }
           if (path !== null && !['/cs', '/cs/old', '/cs/promo'].includes(path)) {
-            return yield* HttpServerResponse.json({ _tag: 'UNKNOWN' });
+            return yield* pageReply({ _tag: 'UNKNOWN' });
           }
-          return yield* HttpServerResponse.json({
+          return yield* pageReply({
             _tag: 'FOUND',
             disposition:
               new Map([
@@ -282,7 +282,7 @@ it.effect(
         expect(reserved.headers.get('cache-control')).toBe('no-store');
         expect(log.join('')).not.toContain(SECRET);
         expect(log.join('')).not.toMatch(/unhandled|UnhandledPromiseRejection/iu);
-        expect(paths.some((path) => path.includes('view=routing') && path.includes('language='))).toBe(true);
+        expect(paths.some((path) => path.includes('/pages?') && path.includes('path='))).toBe(true);
         expect((yield* fetchOnce(port, '/cs/missing')).status).toBe(404);
         expect((yield* fetchOnce(port, '/cs/gone')).status).toBe(410);
         const promo = yield* fetchOnce(port, '/cs/promo');

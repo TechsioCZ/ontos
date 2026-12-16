@@ -88,18 +88,11 @@ export const channelRoutePath = (routeKey: ChannelRouteKey) => channelEndpoints[
 export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['body'] =>
   channelRoutes[routeKey].body;
 
-// Registration and address inventory cost two calls. A Product-scoped Content page
-// needs Assortment, Catalog, Content and up to two visibility batches per language.
-export const requestOwnerAttempts = (route: ChannelRouteKey, configured: number, url: string) => {
-  if (route !== 'context.read') {
-    return configured;
-  }
-  const params = new URLSearchParams(url.split('?')[1]);
-  if (params.get('view') !== 'routing' || !params.has('language')) {
+export const requestOwnerAttempts = (route: ChannelRouteKey, configured: number) => {
+  if (route === 'context.read') {
     return Math.min(configured, 2);
   }
-  const optIn = params.get('alternates') === 'true';
-  return Math.min(configured, routingOwnerAttempts(optIn));
+  return route === 'pages.read' ? Math.min(configured, routingOwnerAttempts(true)) : configured;
 };
 
 /**

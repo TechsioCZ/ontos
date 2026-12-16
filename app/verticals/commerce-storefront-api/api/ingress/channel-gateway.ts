@@ -785,10 +785,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const claimAttempt = yield* makeAttemptBudget(
-        requestOwnerAttempts(routeKey, limits.maxOwnerAttempts, request.url),
-        fail,
-      );
+      const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
       const delegation = { claimAttempt, owners, refuse: fail, retryAfter, searchRead: isSearchRead(routeKey), token };
       const delegate = yield* makeDelegate(delegation);
       const application = {

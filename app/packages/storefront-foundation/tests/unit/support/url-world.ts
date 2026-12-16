@@ -83,13 +83,19 @@ export const world = (options: WorldOptions = {}) => {
   const owners = recordedOwners({ gate: open, ...options });
   const marketQueries: MarketFactsQuery[] = [];
   const addresses: SeenRequest[] = [];
+  const pageReply = (page: Schema.Json) =>
+    json(200, {
+      binding: {
+        ...deployment.application,
+        hosts: deployment.approvedHosts.map(({ host }) => ({ host, revision: 1 })),
+      },
+      context: { channel: 'B2C', choices: [], ...resolvedMarket },
+      page,
+    });
   const network = fakeNetwork([
     [(seen) => seen.url.pathname.endsWith('/token'), referenceTokenIssued('test-token')],
     [
-      (seen) =>
-        seen.url.pathname.endsWith('/context') &&
-        seen.url.searchParams.get('view') === 'routing' &&
-        seen.url.searchParams.has('language'),
+      (seen) => seen.url.pathname.endsWith('/pages'),
       (seen: SeenRequest) => {
         addresses.push(seen);
         if (options.unavailable === true) {
@@ -97,11 +103,11 @@ export const world = (options: WorldOptions = {}) => {
         }
         const path = seen.url.searchParams.get('path');
         if (path === options.gone) {
-          return json(200, { _tag: 'GONE' });
+          return pageReply({ _tag: 'GONE' });
         }
         const matched = options.addresses?.find((address) => address.path === path);
         if (options.hidden === true || matched === undefined) {
-          return json(200, { _tag: 'UNKNOWN' });
+          return pageReply({ _tag: 'UNKNOWN' });
         }
         const current =
           matched.revision === null
@@ -110,9 +116,9 @@ export const world = (options: WorldOptions = {}) => {
               )
             : matched;
         if (current === undefined || current.revision === null) {
-          return json(200, { _tag: 'UNKNOWN' });
+          return pageReply({ _tag: 'UNKNOWN' });
         }
-        return json(200, {
+        return pageReply({
           _tag: 'FOUND',
           disposition: matched === current ? 'CANONICAL' : 'PERMANENT',
           host: czechHost,

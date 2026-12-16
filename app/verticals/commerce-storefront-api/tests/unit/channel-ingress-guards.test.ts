@@ -19,7 +19,7 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
 
-const contextOwners = [
+const pageOwners = [
   'commerce.storefront-registry.api.current-storefront-application',
   'commerce.customer-context.api.market-bootstrap-resolution',
   'commerce.storefront-registry.api.storefront-application-hosts',
@@ -27,12 +27,13 @@ const contextOwners = [
   'commerce.catalog.api.customer-product-detail',
   'commerce.content.api.published-content',
   'commerce.assortment.api.storefront-product-listing',
+  'commerce.catalog.api.customer-product-page',
 ];
 
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
-  if (routeKey === 'context.read') {
-    return contextOwners.length;
+  if (routeKey === 'pages.read') {
+    return pageOwners.length;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
@@ -44,6 +45,9 @@ const maximumOwnerCalls = (routeKey: string): number => {
   }
   // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
   if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
+    return 7;
+  }
+  if (routeKey === 'contents.read') {
     return 5;
   }
   return 4;
@@ -71,7 +75,8 @@ describe('Commerce Storefront route table', () => {
   });
 
   it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
-    expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(contextOwners);
+    expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
+    expect(channelRoutes['pages.read'].ownerCalls).toStrictEqual(pageOwners);
     expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 
@@ -80,6 +85,7 @@ describe('Commerce Storefront route table', () => {
       const { channels, form } = channelRoutes[routeKey];
       if (
         routeKey.startsWith('retail-') ||
+        routeKey === 'pages.read' ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('search.') ||

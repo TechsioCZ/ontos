@@ -1060,6 +1060,7 @@ describe('Commerce Storefront edge diagnostics', () => {
 
 /** The owner capability each probe call stands for: Customer Context's market read, asked after the Registry. */
 const marketRead = 'commerce.customer-context.api.market-bootstrap-resolution';
+const registryRead = 'commerce.storefront-registry.api.current-storefront-application';
 
 /** A read that asks Customer Context and fails there, as an owner that cannot answer. */
 const failsAtCustomerContext = (channel: StorefrontChannelRequestContext) =>
@@ -1106,9 +1107,9 @@ describe('Commerce Storefront owner record', () => {
       const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
       expect(record).toMatchObject({
         failedOwner: 'storefront-registry',
+        ownerCapability: registryRead,
         ownersCalled: ['storefront-registry'],
       });
-      expect(record?.['ownerCapability']).toBeUndefined();
     }),
   );
 
@@ -1121,9 +1122,9 @@ describe('Commerce Storefront owner record', () => {
       expect(record).toMatchObject({
         failedOwner: 'storefront-registry',
         outcomeClass: 'owner_unavailable',
+        ownerCapability: registryRead,
         ownersCalled: ['storefront-registry'],
       });
-      expect(record?.['ownerCapability']).toBeUndefined();
     }),
   );
 

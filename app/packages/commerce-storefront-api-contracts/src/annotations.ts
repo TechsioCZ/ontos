@@ -140,13 +140,14 @@ export const storefrontEndpoints = <const Endpoints extends readonly HttpApiEndp
 };
 
 /** The OpenAPI annotations of one Storefront API endpoint: its purpose as the description, its facts as extensions. */
-export const storefrontOpenApiAnnotations = ({ purpose, ...facts }: StorefrontEndpointAnnotations) =>
+export const storefrontOpenApiAnnotations = ({ purpose, ...facts }: StorefrontEndpointAnnotations, budget: number) =>
   Context.make(OpenApi.Description, purpose).pipe(
     Context.add(OpenApi.Override, {
       'x-ontos-acceptance': facts.acceptance,
       'x-ontos-audience': facts.audience,
       'x-ontos-availability': facts.availability,
       'x-ontos-error-codes': facts.errorCodes,
+      'x-ontos-owner-attempt-budget': budget,
       'x-ontos-owner-operations': facts.ownerOperations,
       'x-ontos-permission': facts.permission,
     }),

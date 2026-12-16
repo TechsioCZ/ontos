@@ -1,4 +1,5 @@
 import '../d24/server-only.ts';
+import type { StorefrontPageResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { Config, Context, Effect, Layer, Redacted, Schema } from 'effect';
 
 import {
@@ -22,6 +23,8 @@ export interface StorefrontDeploymentValue {
     readonly clientSecret: Redacted.Redacted;
   };
   readonly profile: StorefrontDeploymentProfile;
+  /** The authenticated response belongs exclusively to this inbound request. */
+  readonly response?: StorefrontPageResponse;
 }
 
 const invalid = (reason: string) => (cause: unknown) =>

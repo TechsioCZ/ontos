@@ -2,9 +2,7 @@ import { StorefrontProductListingRequestSchema } from '@app/assortment-storefron
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
-import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
-import type { CustomerProductPageRequest } from '@app/catalog-customer-product-contracts/customer-product-page';
-import { executeCustomerProductPageWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-page/client';
+import { askCatalogList, productDestinations } from './product-destinations.ts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_PRODUCT_PAGE_DEFAULT } from '@app/commerce-storefront-api-contracts/products';
 import type {
@@ -21,11 +19,7 @@ import { Aead } from 'effect/crypto';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { PRODUCT_SCAN_PAGE_SIZE } from './channel-routes.ts';
-import {
-  mapAssortmentReadFailure,
-  mapCatalogProductPageFailure,
-  productVisibilityRefusals,
-} from './owner-outcome-mapping.ts';
+import { mapAssortmentReadFailure, productVisibilityRefusals } from './owner-outcome-mapping.ts';
 import { readProductAvailability } from './product-availability.ts';
 import { readOptionalPrice } from './product-price.ts';
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
@@ -39,14 +33,7 @@ import {
 } from './product-projection.ts';
 import { scanProducts } from './product-scan.ts';
 import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
-import {
-  assortmentCredential,
-  catalogCredential,
-  finishByOf,
-  ownerCall,
-  ownerRequest,
-  readVisibleProduct,
-} from './visible-product.ts';
+import { assortmentCredential, finishByOf, ownerCall, ownerRequest, readVisibleProduct } from './visible-product.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -54,20 +41,6 @@ export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   entrypointKey: 'commerce.storefront-api.api.products',
   moduleKey: 'commerce.storefront-api',
   role: 'api',
-});
-
-/** One question to Catalog's customer Product list read, under its own single-use credential. */
-const askCatalogList = Effect.fnUntraced(function* askCatalogList(
-  channel: StorefrontChannelRequestContext,
-  request: CustomerProductPageRequest['request'],
-) {
-  const payload = yield* ownerRequest(channel, CustomerProductPageRequestSchema, { request });
-  const [credential, options] = ownerCall(yield* catalogCredential(channel));
-  return yield* callStorefrontOwner(
-    channel,
-    executeCustomerProductPageWithAuthorization(payload, credential, channel.correlationId, options),
-    mapCatalogProductPageFailure,
-  );
 });
 
 /** Which Products of one candidate page may be disclosed, and the Market that was decided. */
@@ -160,7 +133,20 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
     }),
   );
   const nextCursor = next === undefined ? undefined : yield* sealProductCursor(key, binding, { after: next, marketId });
-  return projectProductList(items, nextCursor);
+  const page = projectProductList(items, nextCursor);
+  const links = yield* productDestinations(
+    channel,
+    { locale: query.locale },
+    page.items.flatMap((item) => (item.name === undefined ? [] : [item.productId])),
+  );
+  const byId = new Map(links.map(({ productId, url }) => [productId, url]));
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      const url = byId.get(item.productId);
+      return url === undefined ? item : { ...item, url };
+    }),
+  };
 });
 
 const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(

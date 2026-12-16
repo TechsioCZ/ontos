@@ -3,7 +3,7 @@ import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { registryRead, serviceKey } from '../support/storefront-acceptance/consumers.ts';
-import { StorefrontHostBindingsResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
+import { StorefrontPageResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -34,7 +34,7 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  */
 
 const SECOND_APP = 'shop-eu';
-const HostBindingsSchema = Schema.fromJsonString(StorefrontHostBindingsResponseSchema);
+const HostBindingsSchema = Schema.fromJsonString(StorefrontPageResponseSchema);
 
 const reserve = Effect.fn(function* reserve(
   world: World,
@@ -57,7 +57,7 @@ const hostsOf = Effect.fn(function* hostsOf(world: World, answer: Answer) {
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(HostBindingsSchema)(answer.text);
+  return Schema.decodeUnknownSync(HostBindingsSchema)(answer.text).binding;
 });
 
 const scopedReads = Effect.fn('RegistryFixture.scopedReads')(function* scoped(
@@ -314,39 +314,19 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
 
       const firstToken = yield* world.accessToken(world.storefront);
       const secondToken = yield* world.accessToken(second);
-      const ask = (bearer: string) => world.storefrontCall({ bearer, path: 'context?view=routing' });
-
-      // Each credential reads its own application, its Tenant and its Current hosts, ordered, and nothing of the other.
-      const own = yield* hostsOf(world, yield* ask(firstToken));
-      expect(own).toStrictEqual({
-        hosts: [
-          { host: 'a.obchod.example.cz', revision: 1 },
-          { host: 'obchod.example.cz', revision: 2 },
-        ],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: 'shop-cz',
-        storefrontApplicationId: world.applicationId,
-        tenantId: world.tenantA,
-      });
-      const other = yield* hostsOf(world, yield* ask(secondToken));
-      expect(other).toStrictEqual({
-        hosts: [{ host: 'shop-eu.example.cz', revision: 1 }],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: SECOND_APP,
-        storefrontApplicationId: secondApplicationId,
-        tenantId: world.tenantA,
-      });
-
-      // Nothing of the request can name another application, host or Tenant: a query member is refused, with none of
-      // the other application's hosts in the answer.
-      const named = yield* world.storefrontCall({
-        bearer: firstToken,
-        path: `context?view=routing&host=shop-eu.example.cz&storefrontAppId=${SECOND_APP}`,
-      });
-      yield* expectProblem(world, named, 400, 'REQUEST_INVALID');
-      expect(named.text).not.toContain('shop-eu.example.cz');
-      expect(yield* hostsOf(world, yield* ask(firstToken))).toStrictEqual(own);
-
+      const ask = (bearer: string, host = 'obchod.example.cz') =>
+        world.storefrontCall({ bearer, path: `pages?host=${host}&path=/` });
+      // These hosts have no enabled language yet. Foreign bindings must fail before routing.
+      yield* expectProblem(world, yield* ask(firstToken, 'shop-eu.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(secondToken), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(firstToken, 'stary.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(firstToken), 503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      yield* expectProblem(
+        world,
+        yield* ask(yield* world.accessToken(world.foreignShop)),
+        403,
+        'STOREFRONT_NOT_CURRENT',
+      );
       yield* scopedReads(world, secondApplicationId);
       const refreshed = yield* ask(firstToken);
       expect(refreshed.text).not.toContain('readers');
@@ -361,16 +341,6 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
         { host: 'obchod.example.cz', revision: 2 },
       ]);
 
-      // Another Tenant's credential reads that Tenant's own application, never this Tenant's hosts.
-      const foreign = yield* hostsOf(world, yield* ask(yield* world.accessToken(world.foreignShop)));
-      expect(foreign).toStrictEqual({
-        hosts: [{ host: 'cizi.example.cz', revision: 1 }],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: 'shop-sk',
-        storefrontApplicationId: foreignApplication.storefront_application_id,
-        tenantId: world.foreignShop.tenantId,
-      });
-
       // A suspended application and a revoked credential read nothing, and the other application is untouched.
       yield* world.sql(
         `insert into storefront_registry.storefront_application_revisions
@@ -383,7 +353,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
         `update storefront_registry.storefront_applications set current_revision = 2
          where storefront_application_id = '${secondApplicationId}'`,
       );
-      const suspended = yield* ask(secondToken);
+      const suspended = yield* ask(secondToken, 'shop-eu.example.cz');
       yield* expectProblem(world, suspended, 403, 'STOREFRONT_NOT_CURRENT');
       expect(suspended.text).not.toContain('shop-eu.example.cz');
       expect((yield* hostsOf(world, yield* ask(firstToken))).storefrontAppId).toBe('shop-cz');
