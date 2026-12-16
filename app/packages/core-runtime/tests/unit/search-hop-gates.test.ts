@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Exit, Layer, Redacted } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Redacted } from 'effect';
 import { constVoid } from 'effect/Function';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -15,7 +15,11 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import type { PersistReadEvidenceInput } from '../../src/reads/repository.ts';
 import { ReadRunEvidence } from '../../src/reads/run-evidence.ts';
 import { ReadRunEvidenceLive } from '../../src/reads/run-evidence-live.ts';
-import { settleStaffSearchEvidence } from '../../src/search/foundation/staff-access-fence.ts';
+import {
+  readStaffAccessFence,
+  settleStaffSearchEvidence,
+  StaffAccessFenceRefused,
+} from '../../src/search/foundation/staff-access-fence.ts';
 import { ontosSearchCorpusDeployment } from '../../src/search/foundation/staff-corpus.ts';
 import { makePostgresCoreSearchStaffCorpus } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -264,6 +268,7 @@ const discovery = Effect.gen(function* ontosDiscovery() {
 /* The warm OntOS discovery (staff search fast path) ---------------------------------------------- */
 
 const FENCE_DIGEST = 'd'.repeat(32);
+const oneMillisecondLater = DateTime.makeUnsafe('2026-12-09T09:00:00.001Z');
 const memoEnd = DateTime.makeUnsafe('2026-12-09T09:15:00.000Z');
 
 /** The staff access fence statement answers the memo's own digest, every scope fence Ready. */
@@ -274,8 +279,8 @@ const warmResponder =
       ? searchGateRows([
           {
             digest: text(FENCE_DIGEST),
-            next_edge: timestamptz(null),
-            observed_at: timestamptz(operationAt),
+            // The later fence statement must not replace the governed opener's operation time.
+            observed_at: timestamptz(DateTime.toDateUtc(oneMillisecondLater)),
             ready: bool(true),
           },
         ])
@@ -537,21 +542,92 @@ it.effect('a warm OntOS discovery costs two transactions, one evidence row and n
   }),
 );
 
-it.effect('a warm discovery whose fence moved writes no evidence and releases nothing', () =>
-  Effect.gen(function* staleWarmDiscovery() {
+const edgeTables = ['access_assignments', 'access_memberships', 'access_delegations', 'access_agent_connections'];
+const staffFenceSql = (backend: SearchGateBackend) => {
+  const statements = backend.cycles.filter((statement) => statement.includes('access_intent_generations'));
+  expect(statements).toHaveLength(1);
+  const sql = statements.join('');
+  expect(backend.cycles.join(' ').match(/access_scope_fences/gu)).toHaveLength(1);
+  expect(sql).toContain("coalesce(bool_and(f.state = 'Ready'), true) as ready");
+  return sql;
+};
+
+it.effect('cold staff admission reads the next access edge across all four time-bounded relations', () =>
+  Effect.gen(function* coldFence() {
+    const backend = yield* searchGateBackend(
+      (statement) =>
+        statement.includes('access_intent_generations')
+          ? searchGateRows([
+              {
+                digest: text(FENCE_DIGEST),
+                next_edge: timestamptz(DateTime.toDateUtc(memoEnd)),
+                observed_at: timestamptz(operationAt),
+                ready: bool(true),
+              },
+            ])
+          : discoveryResponder('')(statement),
+      8,
+    );
+    const client = yield* searchGateClient(backend);
+    const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+    const fence = yield* readStaffAccessFence(executor, searchGateScope);
+    expect(fence.nextEdge).toEqual(Option.some(memoEnd));
+    const sql = staffFenceSql(backend);
+    expect(sql).toContain('(select min(e.edge) from (');
+    expect(sql).toContain(') e) as next_edge');
+    for (const table of edgeTables) {
+      const until = table === 'access_delegations' ? 'until' : 'valid_until';
+      expect(sql).toContain(`"valid_from" as edge from core."${table}"`);
+      expect(sql).toContain(`"${until}" from core."${table}"`);
+    }
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+);
+
+const settleAtBoundary = (endsAt: DateTime.Utc, digest = FENCE_DIGEST) =>
+  Effect.gen(function* settleBoundary() {
     const backend = yield* searchGateBackend(warmResponder(''), 8);
     const client = yield* searchGateClient(backend);
     const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
     const settled = yield* recordSearchCost(
       settleStaffSearchEvidence(executor, {
         admittedRevision: ADMITTED_REVISION,
-        basis: { digest: 'moved', endsAt: memoEnd },
+        basis: { digest, endsAt },
         row: evidenceRow(searchGateScope, 'core.shell.search', discoveryHits),
       }),
     );
-    expect(Exit.isFailure(settled.exit)).toBe(true);
+    const sql = staffFenceSql(backend);
+    expect(sql).not.toContain('next_edge');
+    for (const table of edgeTables) {
+      expect(sql).not.toContain(table);
+    }
+    const writes = backend.cycles.filter((statement) => /insert into .*data_access_events/iu.test(statement));
+    return { ...settled, writes };
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+
+it.effect('warm settlement writes once one millisecond before expiry and never at expiry', () =>
+  Effect.gen(function* strictMemoEnd() {
+    const atEnd = yield* settleAtBoundary(DateTime.makeUnsafe(operationAt));
+    const refusal = Option.getOrThrow(Exit.findErrorOption(atEnd.exit));
+    expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
+    expect(refusal).toMatchObject({ reason: 'stale' });
+    expect(atEnd.writes).toHaveLength(0);
+    expect(atEnd.ledger.commits).toBe(0);
+    const beforeEnd = yield* settleAtBoundary(oneMillisecondLater);
+    expect(beforeEnd.exit).toEqual(Exit.void);
+    expect(beforeEnd.writes).toHaveLength(1);
+    expect(beforeEnd.ledger.commits).toBe(1);
+  }),
+);
+
+it.effect('a warm discovery whose fence moved writes no evidence and releases nothing', () =>
+  Effect.gen(function* staleWarmDiscovery() {
+    const settled = yield* settleAtBoundary(memoEnd, 'moved');
+    const refusal = Option.getOrThrow(Exit.findErrorOption(settled.exit));
+    expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
+    expect(refusal).toMatchObject({ reason: 'stale' });
+    expect(settled.writes).toHaveLength(0);
     expect(settled.ledger.commits).toBe(0);
-  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  }),
 );
 
 /** P-8 as amended 2026-12-11: a warm storefront read pays at most this many statements, in two transactions. */
