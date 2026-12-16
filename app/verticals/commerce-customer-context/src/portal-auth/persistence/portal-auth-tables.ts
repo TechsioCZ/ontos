@@ -261,11 +261,10 @@ export const recoveryReconciliation = commercePortalAuthSchema.table(
  * `tokenDigest` is the primary key: one row per live token. Until one of them completes a reset,
  * every unexpired reset token Better Auth issued stays valid, so keying by identifier would let a
  * second request overwrite the first token's binding and leave that still-acceptable token with no
- * ledger row to reconcile against.
- * `identifierDigest` is indexed rather than unique for the same reason. Re-registering the *same*
- * token upserts its own row, which keeps a retried issuance idempotent. A terminal row — `expired`
- * by the sweep or by a reset completed with another link, `consumed` by a successful reset —
- * clears `providerSubjectId` and `email`, retaining only that it existed.
+ * ledger row to reconcile against. Re-registering the same token upserts its own row, which keeps
+ * a retried issuance idempotent. A terminal row (`expired` after a sweep or reset with another
+ * link, `consumed` after a successful reset) clears `providerSubjectId` and `email`. Looking up
+ * a token needs no email fingerprint.
  *
  * `dispatched` is the one non-terminal state that is not `pending`: the row was claimed in its own
  * transaction immediately before the provider was asked to spend the token, and the provider's
@@ -280,16 +279,14 @@ export const recoveryResetLedger = commercePortalAuthSchema.table(
     dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
     email: text('email'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-    identifierDigest: text('identifier_digest').notNull(),
+    // Retired. Allow old writers during rollout/rollback; drop in a later release once they are gone.
+    identifierDigest: text('identifier_digest'),
     providerSubjectId: text('provider_subject_id'),
     state: text('state').notNull().default('pending'),
     tokenDigest: text('token_digest').primaryKey(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [
-    index('commerce_auth_recovery_reset_ledger_identifier_digest_idx').on(table.identifierDigest),
-    index('commerce_auth_recovery_reset_ledger_state_expires_at_idx').on(table.state, table.expiresAt),
-  ],
+  (table) => [index('commerce_auth_recovery_reset_ledger_state_expires_at_idx').on(table.state, table.expiresAt)],
 );
 
 /**

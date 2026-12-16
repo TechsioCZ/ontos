@@ -4,7 +4,7 @@ import { CommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
 import type { Scope } from 'effect';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import type { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
@@ -36,8 +36,6 @@ const recoveryCrypto = SecureRandom.make((size) => new Uint8Array(randomBytes(si
 const recoveryDigest = CommerceAuthSha256.of({
   hash: (text) => Effect.sync(() => new Uint8Array(createHash('sha256').update(text, 'utf-8').digest())),
 });
-
-const identifierDigestFor = (email: string) => recoveryDigest.hash(email).pipe(Effect.map(bytesToHex));
 
 const tokenDigestFor = (token: Redacted.Redacted) =>
   recoveryDigest.hash(Redacted.value(token)).pipe(Effect.map(bytesToHex));
@@ -143,10 +141,8 @@ const makeReconciliationFixture = Effect.fn('CommercePortalAuthRecoveryReconcili
     };
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* cleanup() {
-        const identifierDigest = yield* recoveryDigest.hash(originalEmail).pipe(Effect.map(bytesToHex));
-        yield* database.executor
-          .delete(recoveryResetLedger)
-          .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+        const tokenDigest = yield* tokenDigestFor(token);
+        yield* database.executor.delete(recoveryResetLedger).where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
         yield* database.executor.delete(recoveryReconciliation).where(eq(recoveryReconciliation.email, originalEmail));
         yield* database.executor.delete(session).where(eq(session.id, sessionId));
         yield* database.executor.delete(user).where(eq(user.id, originalUserId));
@@ -280,13 +276,12 @@ it.live(
         const expiresAt = DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds: 3600 }));
         const firstToken = Redacted.make(`recon-per-token-a-${randomUUID()}`);
         const secondToken = Redacted.make(`recon-per-token-b-${randomUUID()}`);
-        const identifierDigest = yield* identifierDigestFor(email);
         const firstDigest = yield* tokenDigestFor(firstToken);
         const secondDigest = yield* tokenDigestFor(secondToken);
         yield* Effect.addFinalizer(() =>
           database.executor
             .delete(recoveryResetLedger)
-            .where(eq(recoveryResetLedger.identifierDigest, identifierDigest))
+            .where(inArray(recoveryResetLedger.tokenDigest, [firstDigest, secondDigest]))
             .pipe(Effect.orDie),
         );
 
@@ -297,16 +292,23 @@ it.live(
         // acceptable, so the ledger must keep both bindings: a row keyed by identifier alone would
         // let the second registration erase the first token's evidence while that token still
         // works, and submitting it would then skip reconciliation entirely.
-        const firstRegistered = yield* registerToken({ email, expiresAt, providerSubjectId, token: firstToken });
-        expect(firstRegistered).toBe(true);
+        // A pending row issued by the previous writer must still resolve across the rolling deployment.
+        yield* database.executor.insert(recoveryResetLedger).values({
+          email,
+          expiresAt,
+          identifierDigest: yield* recoveryDigest.hash(email).pipe(Effect.map(bytesToHex)),
+          providerSubjectId,
+          tokenDigest: firstDigest,
+        });
         const secondRegistered = yield* registerToken({ email, expiresAt, providerSubjectId, token: secondToken });
         expect(secondRegistered).toBe(true);
 
         const rows = yield* database.executor
           .select()
           .from(recoveryResetLedger)
-          .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+          .where(inArray(recoveryResetLedger.tokenDigest, [firstDigest, secondDigest]));
         expect(rows).toHaveLength(2);
+        expect(rows.find((row) => row.tokenDigest === secondDigest)?.identifierDigest).toBeNull();
 
         const firstPeek = yield* peekLedger({ token: firstToken });
         expect(Option.isSome(firstPeek)).toBe(true);
@@ -332,11 +334,11 @@ it.live('proves a repeated PostgreSQL registration of one password-reset token r
       const providerSubjectId = `recon-idempotent-subject-${randomUUID()}`;
       const expiresAt = DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds: 3600 }));
       const token = Redacted.make(`recon-idempotent-token-${randomUUID()}`);
-      const identifierDigest = yield* identifierDigestFor(email);
+      const tokenDigest = yield* tokenDigestFor(token);
       yield* Effect.addFinalizer(() =>
         database.executor
           .delete(recoveryResetLedger)
-          .where(eq(recoveryResetLedger.identifierDigest, identifierDigest))
+          .where(eq(recoveryResetLedger.tokenDigest, tokenDigest))
           .pipe(Effect.orDie),
       );
 
@@ -350,9 +352,10 @@ it.live('proves a repeated PostgreSQL registration of one password-reset token r
       const rows = yield* database.executor
         .select()
         .from(recoveryResetLedger)
-        .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+        .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
       expect(rows).toHaveLength(1);
       expect(rows[0]?.state).toBe('pending');
+      expect(rows[0]?.identifierDigest).toBeNull();
       return null;
     }),
   ),
@@ -370,13 +373,11 @@ it.live('proves a spent PostgreSQL password-reset token becomes terminal and is 
       const providerSubjectId = `recon-consumed-subject-${randomUUID()}`;
       const expiresAt = DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds: 3600 }));
       const token = Redacted.make(`recon-consumed-token-${randomUUID()}`);
-      const identifierDigest = yield* identifierDigestFor(email);
+      const tokenDigest = yield* tokenDigestFor(token);
       yield* database.executor.insert(user).values({ email, id: providerSubjectId, name: 'Consumed ledger owner' });
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* cleanup() {
-          yield* database.executor
-            .delete(recoveryResetLedger)
-            .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+          yield* database.executor.delete(recoveryResetLedger).where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
           yield* database.executor.delete(recoveryReconciliation).where(eq(recoveryReconciliation.email, email));
           yield* database.executor
             .delete(portalAuthAuditEvent)
@@ -386,6 +387,8 @@ it.live('proves a spent PostgreSQL password-reset token becomes terminal and is 
       );
 
       expect(yield* store.registerPasswordResetToken({ email, expiresAt, providerSubjectId, token })).toBe(true);
+      expect(yield* store.dispatchPasswordResetLedger({ token })).toBe('claimed');
+      expect(yield* store.dispatchPasswordResetLedger({ token })).toBe('already-dispatched');
       // The provider accepted the token; the ledger must record that it is spent, together with
       // the completion row the same transaction writes.
       yield* store.consumePasswordResetLedgerWithAudit({
@@ -402,8 +405,9 @@ it.live('proves a spent PostgreSQL password-reset token becomes terminal and is 
       const rows = yield* database.executor
         .select()
         .from(recoveryResetLedger)
-        .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+        .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
       expect(rows[0]?.state).toBe('consumed');
+      expect(rows[0]?.identifierDigest).toBeNull();
       expect(rows[0]?.providerSubjectId).toBeNull();
       expect(rows[0]?.email).toBeNull();
       expect(Option.isNone(yield* store.peekPasswordResetLedger({ token }))).toBe(true);
@@ -482,11 +486,11 @@ it.live(
         const providerSubjectId = `recon-expiring-subject-${randomUUID()}`;
         const token = Redacted.make(`recon-expiring-token-${randomUUID()}`);
         const alreadyExpired = DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds: -5 }));
-        const identifierDigest = yield* identifierDigestFor(email);
+        const tokenDigest = yield* tokenDigestFor(token);
         yield* Effect.addFinalizer(() =>
           database.executor
             .delete(recoveryResetLedger)
-            .where(eq(recoveryResetLedger.identifierDigest, identifierDigest))
+            .where(eq(recoveryResetLedger.tokenDigest, tokenDigest))
             .pipe(Effect.orDie),
         );
 
@@ -503,7 +507,7 @@ it.live(
         const rowsBeforeSweep = yield* database.executor
           .select()
           .from(recoveryResetLedger)
-          .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+          .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
         expect(rowsBeforeSweep[0]?.state).toBe('pending');
 
         // Trigger the bounded, opportunistic sweep the same way production does: another
@@ -512,11 +516,11 @@ it.live(
         const sweepTriggerSubject = `recon-sweep-trigger-subject-${randomUUID()}`;
         const sweepTriggerToken = Redacted.make(`recon-sweep-trigger-token-${randomUUID()}`);
         const sweepTriggerExpiresAt = DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds: 3600 }));
-        const sweepTriggerDigest = yield* identifierDigestFor(sweepTriggerEmail);
+        const sweepTriggerDigest = yield* tokenDigestFor(sweepTriggerToken);
         yield* Effect.addFinalizer(() =>
           database.executor
             .delete(recoveryResetLedger)
-            .where(eq(recoveryResetLedger.identifierDigest, sweepTriggerDigest))
+            .where(eq(recoveryResetLedger.tokenDigest, sweepTriggerDigest))
             .pipe(Effect.orDie),
         );
         yield* registerToken({
@@ -529,9 +533,10 @@ it.live(
         const rowsAfterSweep = yield* database.executor
           .select()
           .from(recoveryResetLedger)
-          .where(eq(recoveryResetLedger.identifierDigest, identifierDigest));
+          .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
         const [swept] = rowsAfterSweep;
         expect(swept?.state).toBe('expired');
+        expect(swept?.identifierDigest).toBeNull();
         // #6: a terminal row retains only what reconciliation needs to know it existed — never the
         // account subject or the email it named.
         expect(swept?.providerSubjectId).toBeNull();
