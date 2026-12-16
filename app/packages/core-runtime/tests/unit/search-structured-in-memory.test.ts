@@ -698,6 +698,29 @@ describe('structured reads of the active generation', () => {
 });
 
 describe('fences', () => {
+  it.effect('pages a pinned rebuild in staged order only for its registered worker', () =>
+    Effect.gen(function* readRebuildPages() {
+      const search = yield* stores();
+      yield* rebuild(search, generationOne, [shelf, { ...holder, sourceRevision: 'rev-2' }, phone]);
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 2, offset: 0, unit };
+      const context = worker();
+      const readPage = (overrides: Partial<typeof page>, reader = context) =>
+        search.projectionStore.readRebuildPageForWorker({ ...page, ...overrides }, reader);
+      expect(yield* readPage({})).toEqual([
+        { resourceId: 'p-shelf', sourceRevision: 'rev-1' },
+        { resourceId: 'p-holder', sourceRevision: 'rev-2' },
+      ]);
+      expect(yield* readPage({ offset: 2 })).toEqual([{ resourceId: 'p-phone', sourceRevision: 'rev-1' }]);
+      expect(yield* readPage({ offset: 3 })).toEqual([]);
+      for (const bounds of [{ limit: 201 }, { limit: 0 }, { offset: -1 }, { offset: 0.5 }, { offset: 2_147_483_648 }]) {
+        expect(yield* failureTag(readPage(bounds))).toBe(INVALID);
+      }
+      yield* Effect.flip(readPage({ expectedActiveRevision: '0' }));
+      yield* Effect.flip(readPage({ expectedInvalidationRevision: '1' }));
+      expect(yield* failureTag(readPage({}, worker({ workerKey: 'test.discovery.other' })))).toBe(INVALID);
+    }),
+  );
+
   it.effect('serves a staged generation only after activation and then only that generation', () =>
     Effect.gen(function* activation() {
       const search = yield* stores();

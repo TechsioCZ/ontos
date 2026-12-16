@@ -926,6 +926,21 @@ const proveEmptyActivation = Effect.fn('CatchUpProof.emptyActivation')(function*
   const promoted = yield* both(({ catchUpStore }) => catchUpStore.activateCovered(activation, context));
   expect(promoted).toMatchObject({ documentCount: 0, generationKey: generationTwo, status: 'active' });
   expect(yield* both(pageOf(fixture))).toMatchObject(empty);
+  const state = yield* both(generationOf(fixture));
+  expect(state.latestProjectionVersion).toBe(state.rebuildVersion);
+  const request = {
+    expectedActiveRevision: state.activeRevision,
+    expectedInvalidationRevision: state.invalidationRevision,
+    limit: 1,
+    offset: 0,
+    unit,
+  };
+  yield* both(({ projectionStore }) =>
+    Effect.gen(function* assertUnavailable() {
+      const failure = yield* Effect.flip(projectionStore.readRebuildPageForWorker(request, context));
+      expect(failure).toBeInstanceOf(CoreSearchProjectionUnavailable);
+    }),
+  );
 });
 
 const proveWithdrawals = Effect.fn('CatchUpProof.withdrawals')(function* proveWithdrawals({ fixture, live }: Proof) {

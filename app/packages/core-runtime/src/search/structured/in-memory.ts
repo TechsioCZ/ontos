@@ -1335,6 +1335,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
             ? { ...state, facetDictionaryBinding: manifest.binding }
             : state;
         }),
+        readRebuildPageForWorker: inner.readRebuildPageForWorker,
         rebuildGeneration,
         replace: inner.replace,
       }),

@@ -94,6 +94,14 @@ export interface CoreSearchProjectionStoreService {
     input: UnparsedCoreSearchInput,
     context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<CoreSearchGenerationState, CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableInstance>;
+  /** Reconcile an ordinary dense public rebuild under writer authority, never a storefront query grant. */
+  readonly readRebuildPageForWorker: (
+    input: UnparsedCoreSearchInput,
+    context: OutboxWorkerHandlerContext,
+  ) => Effect.Effect<
+    readonly { readonly resourceId: string; readonly sourceRevision: string | null }[] | 'drift',
+    CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableInstance
+  >;
   /** Pages are staged invisibly; only registered owner-validated coverage may activate them. */
   readonly rebuildGeneration: (
     input: UnparsedCoreSearchInput,

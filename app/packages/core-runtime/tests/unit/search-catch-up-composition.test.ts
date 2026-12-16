@@ -139,6 +139,7 @@ const unstructuredPort = [
   'queryPage',
   'readGeneration',
   'readGenerationForWorker',
+  'readRebuildPageForWorker',
   'rebuildGeneration',
   'replace',
 ];
