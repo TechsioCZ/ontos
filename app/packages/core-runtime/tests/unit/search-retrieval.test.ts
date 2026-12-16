@@ -629,6 +629,74 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     }),
   );
 
+  suite.effect('admits unchanged invoice evidence only while the owner confirms an outstanding balance', () =>
+    Effect.gen(function* invoiceSettlement() {
+      const csv = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...evidence('invoice-csv', 'direct'),
+        basis: { ...sourceBasis('invoice-csv'), field: 'balance', representationId: 'csv-cells' },
+        locator: { column: 'B', kind: 'table-cell', row: 3, table: 'invoice-totals' },
+      });
+      const ocr = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        basis: { ...sourceBasis('invoice-document'), field: 'balance', origin: 'ocr' },
+        kind: 'semantic',
+        locator: { column: 'B', kind: 'table-cell', page: 1, row: 3, table: 'invoice-totals' },
+      });
+      for (const [path, cell] of [
+        ['document', csv],
+        ['semantic', ocr],
+      ] as const) {
+        const invoice = candidate('invoice-42', [cell]);
+        const input = request({
+          hardPredicates: [
+            {
+              id: 'outstanding',
+              kind: 'owner-rule',
+              ownerModuleId: 'test.owner',
+              rule: 'invoice-outstanding',
+              ruleRevision: 'v1',
+            },
+          ],
+          paths: [path],
+        });
+        const batches = [batch([invoice], input)];
+        const snapshot = authority([invoice], input);
+        const settlements = new Map<string, 'outstanding' | 'settled'>([[invoice.ref.resourceId, 'outstanding']]);
+        const currentDecision = (result: RetrievalAuthoritySnapshot['reads'][number]['predicateResults'][number]) => {
+          const { predicate } = result;
+          const settlement = settlements.get(result.coherentSubject.resourceId);
+          if (settlement === undefined || predicate.kind !== 'owner-rule' || predicate.rule !== 'invoice-outstanding') {
+            return { ...result, status: 'unavailable' as const };
+          }
+          return {
+            ...result,
+            status: settlement === 'outstanding' ? ('satisfied' as const) : ('not-satisfied' as const),
+          };
+        };
+        const retrieve = () =>
+          mergeCurrent({
+            authority: {
+              ...snapshot,
+              reads: snapshot.reads.map((read) => ({
+                ...read,
+                predicateResults: read.predicateResults.map(currentDecision),
+              })),
+            },
+            batches,
+            policies: [],
+            request: input,
+          });
+
+        const outstanding = ready(yield* retrieve());
+        expect(ids(outstanding)).toEqual(['invoice-42']);
+        expect(outstanding.groups[0]?.hits[0]).toMatchObject({ evidence: [cell], ref: invoice.ref });
+        settlements.set(invoice.ref.resourceId, 'settled');
+        expect(ids(yield* retrieve())).toEqual([]);
+        settlements.delete(invoice.ref.resourceId);
+        expect(ids(yield* retrieve())).toEqual([]);
+      }
+    }),
+  );
+
   suite.effect('keeps real document/table/image locators and derived origin without asserting owner truth', () =>
     Effect.gen(function* exerciseRetrievalCase15() {
       const tableEvidence = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({

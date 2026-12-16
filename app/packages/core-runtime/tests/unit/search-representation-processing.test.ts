@@ -184,6 +184,49 @@ it.effect('publishes the text and exact loci from TXT, CSV and HTML', () =>
   Effect.forEach(textFixtures, checkTextFixture, { discard: true }),
 );
 
+it.effect('skips a ready TXT replay but processes a new projection generation', () =>
+  Effect.gen(function* readyReplay() {
+    const bytes = encode('document');
+    const identity = identityFor(bytes);
+    const memory = processingStore();
+    let publications = 0;
+    const store: RepresentationProcessingStore = {
+      ...memory,
+      publish: (...args) => {
+        publications += 1;
+        return memory.publish(...args);
+      },
+    };
+    let reads = 0;
+    const reader = readerFor(identity, Stream.make(bytes));
+    const counted: GovernedRepresentationByteReader = {
+      read: (...args) => {
+        reads += 1;
+        return reader.read(...args);
+      },
+    };
+    const input = inputFor(identity, store, counted);
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'published' });
+    const ready = yield* read(store, identity);
+    expect(ready).toMatchObject({ content: { fragments: [{ text: 'document' }] }, identity, kind: 'ready' });
+    const snapshot = coreSearchStableJson(ready);
+    expect({ publications, reads }).toEqual({ publications: 1, reads: 1 });
+
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'unready', reason: 'already_ready' });
+    expect({ publications, reads }).toEqual({ publications: 1, reads: 1 });
+    expect(coreSearchStableJson(yield* read(store, identity))).toBe(snapshot);
+
+    const next = identityFor(bytes, 'txt', 'v2');
+    expect(yield* processRepresentation(inputFor(next, store, counted))).toEqual({ kind: 'published' });
+    expect({ publications, reads }).toEqual({ publications: 2, reads: 2 });
+    expect(yield* read(store, next)).toMatchObject({
+      content: { fragments: [{ text: 'document' }] },
+      identity: next,
+      kind: 'ready',
+    });
+  }),
+);
+
 it.effect('marks all eight other formats unsupported without opening bytes', () => {
   const formats = REPRESENTATION_FORMATS.filter((format) => !textFixtures.some((fixture) => fixture.format === format));
   expect(formats).toHaveLength(8);

@@ -2,7 +2,7 @@ import { commerceConsumer, coreConsumer } from './inventory-h.mts';
 
 export const ontosConsumer = 'ontos';
 export const evaluationConsumers = [coreConsumer, commerceConsumer, ontosConsumer] as const;
-export const acceptanceInventoryJRevision = 'd26-j-v6';
+export const acceptanceInventoryJRevision = 'd26-j-v7';
 const fixtureRevision = 'd26-j-v1';
 
 const operationProfiles = [

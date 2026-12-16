@@ -344,7 +344,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v6');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v7');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -395,7 +395,7 @@ describe('Branch J acceptance inventory', () => {
         const tenant = { subjectClass: 'authorized-fixture-reader', tenant: cohort?.scopedFixtureRefs.tenant };
         if (planning) {
           expect(entry.scopedFixtureRefs).toEqual({ ...tenant, legalEntity: cohort?.scopedFixtureRefs.legalEntity });
-        } else if ([modePolicyScenario, 'J3-02', 'J3-05'].includes(entry.scenarioId)) {
+        } else if ([modePolicyScenario, 'J3-02', 'J3-05', 'J6-04'].includes(entry.scenarioId)) {
           expect(entry.scopedFixtureRefs).toEqual({ ...tenant, locale: 'cs-CZ' });
         } else {
           expect(entry.scopedFixtureRefs).toEqual(tenant);
@@ -476,9 +476,12 @@ describe('Branch J acceptance inventory', () => {
     [modePolicyScenario, [retrievalFile]],
     ['J3-02', [retrievalFile]],
     ['J3-05', [retrievalFile]],
+    ['J5-03', ['search-representation-processing.test.ts']],
     ['J5-05', ['search-representations.test.ts']],
+    ['J6-04', [retrievalFile]],
     ['J7-04', [coverageFile]],
     ['J7-07', [coverageFile]],
+    ['J8-02', [relationsFile]],
     ['J8-06', [relationsFile]],
     ['J8-07', [relationsFile]],
     ['J8-08', [relationsFile]],
@@ -488,6 +491,20 @@ describe('Branch J acceptance inventory', () => {
     expect(scenarios.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
     for (const { entry, proof } of scenarios) {
       expect(proof).toEqual(entry.consumer === 'core' ? { files, suiteId: 'core-search-unit' } : { files: [] });
+    }
+  });
+
+  it('distinguishes the Core predicate control from native Current settlement', () => {
+    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J6-04');
+    for (const { blocker, entry } of rows) {
+      if (entry.consumer === 'core') {
+        expect(blocker).toBeUndefined();
+        expect(entry.expectedRef).toContain('fixture owner');
+      } else {
+        expect(entry.boundary).toBe('NATIVE_COMPOSITION');
+        expect(blocker).toMatchObject({ dependencyIssue: 1820, dependencyOwner: 'Current settlement owner' });
+        expect(blocker?.unblocksWhen).toContain('same invoice');
+      }
     }
   });
 

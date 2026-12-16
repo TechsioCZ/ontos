@@ -591,6 +591,7 @@ describe('Search acceptance evidence runner', () => {
         expect(native?.proof).toEqual({ files: [] });
         const coreCases = [
           ['J2-07', 'search-coverage.test.ts'],
+          ['J5-03', 'search-representation-processing.test.ts'],
           ['J5-05', 'search-representations.test.ts'],
         ] as const;
         const coreKeys = yield* Effect.forEach(([id, file]: (typeof coreCases)[number]) =>

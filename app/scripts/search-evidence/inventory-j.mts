@@ -81,6 +81,9 @@ type IssueCases = readonly [issue: number, cases: readonly Case[]];
 const clarificationScenario = 'J1-04';
 const unsupportedScenario = 'J1-05';
 const annCompletenessScenario = 'J2-07';
+const replayScenario = 'J5-03';
+const settlementScenario = 'J6-04';
+const inferenceScenario = 'J8-02';
 const lateExtractionScenario = 'J5-05';
 const representationsProofFile = 'search-representations.test.ts';
 const consistencyScenario = 'J7-03';
@@ -218,7 +221,7 @@ const gold: readonly IssueCases[] = [
         'pdf-partial',
         'Scoped lookup requires only READY text evidence from the PDF; PENDING visual evidence is not used or claimed.',
       ],
-      ['J5-03', lifecycleOperation, 'Replayed source revision does not create duplicate effects.'],
+      [replayScenario, lifecycleOperation, 'Replayed source revision does not create duplicate effects.'],
       ['J5-04', lifecycleOperation, 'An owner change during inventory survives replacement with verified coverage.'],
       [lateExtractionScenario, lifecycleOperation, 'Revocation fences a late extraction completion.'],
       ['J5-06', lifecycleOperation, 'Rebuild uses only currently eligible owner sources.'],
@@ -236,7 +239,7 @@ const gold: readonly IssueCases[] = [
       ],
       ['J6-02', 'pdf-cell', 'A verified 120000 CZK document cell satisfies a content predicate above 100000 CZK.'],
       ['J6-03', 'pdf-scan', 'Uncertain OCR amount or currency does not satisfy a hard numeric predicate.', ocr],
-      ['J6-04', documentOperation, 'Extracted content cannot overrule Current owner settlement.'],
+      [settlementScenario, documentOperation, 'Extracted content cannot overrule Current owner settlement.'],
       ['J6-05', 'pdf-cell', 'Similar values retain distinct source rows and cells.'],
       ['J6-06', 'pdf-compare-text', 'Measure text/OCR against the authorized PDF comparison corpus.', ocr],
       ['J6-06', 'pdf-compare-visual', 'Measure actual visual results against the same authorized PDF corpus.', visual],
@@ -284,7 +287,7 @@ const gold: readonly IssueCases[] = [
         relationsOperation,
         'A trusted validator composes two compatible registered reads and authorizes both hops.',
       ],
-      ['J8-02', relationsOperation, 'An unconfirmed inferred relationship is not a business edge.'],
+      [inferenceScenario, relationsOperation, 'An unconfirmed inferred relationship is not a business edge.'],
       ['J8-03', relationsOperation, 'A forbidden intermediate node is neither traversed nor disclosed.'],
       ['J8-04', relationsOperation, 'An authorized cycle terminates within the declared budget.'],
       ['J8-05', relationsOperation, 'A shared result is deduplicated without losing either authorized path.'],
@@ -402,7 +405,26 @@ const formats: readonly Case[] = formatCases.map(([operation, format, blocker]) 
   blocker,
 ]);
 
+const coreReferenceAssertions = new Map([
+  [
+    replayScenario,
+    'Replaying a READY TXT revision in the same generation neither reads nor publishes it again. A new generation processes it once.',
+  ],
+  [
+    settlementScenario,
+    'A permitted document cell cannot satisfy an outstanding-invoice rule when the fixture owner reports settlement or lacks a Current answer.',
+  ],
+  [
+    inferenceScenario,
+    'An inferred edge and its descendants cannot influence traversal before the fixture owner confirms the exact source basis.',
+  ],
+]);
+
 const typedOutcome = (consumer: string, scenarioId: string, expected: string) => {
+  const reference = coreReferenceAssertions.get(scenarioId);
+  if (consumer === coreConsumer && reference !== undefined) {
+    return { expected: reference, outcomeCodes: [] };
+  }
   if (consumer === coreConsumer && scenarioId === 'J3-02') {
     // Core accepts only the resulting permutation, never a provider's raw scores.
     return {
@@ -486,6 +508,14 @@ const caseBlocker = (
       `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation, and verify the source and ${locus} with a scoped native read.`,
     );
   }
+  if (consumer !== coreConsumer && scenarioId === settlementScenario) {
+    return {
+      dependencyIssue: 1820,
+      dependencyOwner: 'Current settlement owner',
+      unblocksWhen:
+        'Link permitted stale document evidence to the same invoice and verify exclusion using the real Current settlement read.',
+    };
+  }
   if (consumer !== coreConsumer && scenarioId === ownerSetScenario) {
     return ownerRead;
   }
@@ -525,12 +555,13 @@ const coreProof = new Map<string, readonly string[]>([
   ...['J1-01', 'J1-03', clarificationScenario, unsupportedScenario, 'J1-07'].map((id) => [id, [planningFile]] as const),
   // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
   ['J1-02', [planningFile, retrievalFile]],
-  ...['J2-MODE-POLICY', 'J3-02', 'J3-05'].map((id) => [id, [retrievalFile]] as const),
+  ...['J2-MODE-POLICY', 'J3-02', 'J3-05', settlementScenario].map((id) => [id, [retrievalFile]] as const),
+  [replayScenario, ['search-representation-processing.test.ts']],
   [lateExtractionScenario, [representationsProofFile]],
   ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J7-07', 'J9-04'].map(
     (id) => [id, ['search-coverage.test.ts']] as const,
   ),
-  ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-06', 'J8-07', traversalLimitScenario].map(
+  ...['J8-01', inferenceScenario, 'J8-03', 'J8-04', 'J8-05', 'J8-06', 'J8-07', traversalLimitScenario].map(
     (id) => [id, ['search-relations.test.ts']] as const,
   ),
 ]);
