@@ -3772,6 +3772,11 @@
           "required": false,
           "type": "string"
         },
+        "query.homepageUses": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "query.host": {
           "enum": [],
           "required": true,
@@ -4085,6 +4090,30 @@
             "CANONICAL",
             "PERMANENT",
             "TEMPORARY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.page.homepage": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.page.homepage[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.page.homepage[].content": {
+          "enum": [],
+          "required": false,
+          "type": ""
+        },
+        "200.page.homepage[].contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
           ],
           "required": false,
           "type": "string"

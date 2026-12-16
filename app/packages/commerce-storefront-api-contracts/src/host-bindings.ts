@@ -68,6 +68,7 @@ export type StorefrontHostBindingsResponse = typeof StorefrontHostBindingsRespon
 const identifier = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const addressPath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048));
 const addressLanguage = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64));
+const contentScope = Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']);
 const publicTarget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('HOMEPAGE') }),
   Schema.Struct({
@@ -80,7 +81,7 @@ const publicTarget = Schema.Union([
   }),
   Schema.Struct({
     contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
-    contentScope: Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']),
+    contentScope,
     kind: Schema.Literal('CONTENT'),
     productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
     useKey: StorefrontContentUseKeySchema,
@@ -89,8 +90,10 @@ const publicTarget = Schema.Union([
 
 const variantId = Schema.toEncoded(identifier.pipe(Schema.brand('VariantId')));
 export const MAXIMUM_ADDRESS_ALTERNATES = 8;
+export const MAXIMUM_HOMEPAGE_USES = 14;
 export const StorefrontPageQuerySchema = Schema.Struct({
   hintVariantId: Schema.optionalKey(variantId),
+  homepageUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1847))),
   host: StorefrontHostBindingSchema.fields.host,
   language: Schema.optionalKey(addressLanguage),
   marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
@@ -121,6 +124,14 @@ export const StorefrontAddressResponseSchema = Schema.Union([
     canonicalUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
     content: Schema.optionalKey(StorefrontContentSchema),
     disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
+    homepage: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          content: StorefrontContentSchema,
+          contentScope,
+        }),
+      ).check(Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES)),
+    ),
     host: StorefrontHostBindingSchema.fields.host,
     language: addressLanguage,
     navigationHint: Schema.optionalKey(Schema.Literals(['APPLIED', 'NOT_APPLIED'])),
@@ -133,9 +144,13 @@ export const StorefrontAddressResponseSchema = Schema.Union([
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
 
-export const StorefrontPageResponseSchema = Schema.Struct({
+const pageResponse = Schema.Struct({
   binding: StorefrontHostBindingsResponseSchema,
   context: StorefrontContextResponseSchema,
   page: StorefrontAddressResponseSchema,
 });
-export type StorefrontPageResponse = typeof StorefrontPageResponseSchema.Type;
+export type StorefrontPageResponse = typeof pageResponse.Type;
+export interface StorefrontPageCodec extends Schema.Codec<StorefrontPageResponse, typeof pageResponse.Encoded> {
+  readonly fields: typeof pageResponse.fields;
+}
+export const StorefrontPageResponseSchema: StorefrontPageCodec = pageResponse;

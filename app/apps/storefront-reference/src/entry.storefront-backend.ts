@@ -77,7 +77,9 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
     visitor?.sellingLegalEntityId === profile.d24.sellingLegalEntityId && visitor !== undefined
       ? visitor
       : visitorSelection(profile.d24);
-  return { host: host.success, path: normalized.path, ...selection };
+  const page = { host: host.success, path: normalized.path, ...selection };
+  const uses = profile.contentUses.homepage.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
+  return uses.length === 0 ? page : { ...page, homepageUses: [...new Set(uses)].join(',') };
 };
 export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(function* serve(
   context: GuardContext,
