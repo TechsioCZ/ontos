@@ -195,6 +195,50 @@ const record: ChannelRequestRecord = {
   tenantId: 'tenant-1',
 };
 
+describe('Guest Search request diagnostics', () => {
+  const search: ChannelRequestRecord = {
+    actorKind: 'guest',
+    channel: 'B2C',
+    correlationId: 'support-42',
+    latencyMillis: 60_015,
+    outcomeCode: 'SUCCESS',
+    routeKey: 'search.full',
+    status: 200,
+  };
+
+  it.effect('logs only the four declared search timings, including both bounds', () =>
+    Effect.gen(function* allowedTimings() {
+      const logs = captureLogs();
+      const timings = {
+        searchDelegationMillis: 5,
+        searchOwnerMillis: 60_000,
+        searchPreRegistryMillis: 0,
+        searchRegistryMillis: 10,
+      };
+      const input = { ...search, ...timings, searchOtherMillis: 1, searchQuery: 'person-secret' };
+      yield* recordChannelRequest(input).pipe(Effect.provide(logs.layer));
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
+        { ...search, ...timings, outcomeClass: 'success' },
+      ]);
+    }),
+  );
+
+  it.effect('omits invalid timings independently without losing the guest request', () =>
+    Effect.gen(function* invalidTimings() {
+      const logs = captureLogs();
+      const invalid = [-1, 0.5, 60_001, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1];
+      for (const searchOwnerMillis of invalid) {
+        yield* recordChannelRequest({ ...search, searchOwnerMillis, searchRegistryMillis: 10 }).pipe(
+          Effect.provide(logs.layer),
+        );
+      }
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual(
+        invalid.map(() => ({ ...search, outcomeClass: 'success', searchRegistryMillis: 10 })),
+      );
+    }),
+  );
+});
+
 describe('Commerce Storefront safe telemetry', () => {
   it.effect('records the declared metadata with its outcome class and nothing else', () =>
     Effect.gen(function* declaredMetadata() {

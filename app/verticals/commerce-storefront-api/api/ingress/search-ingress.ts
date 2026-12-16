@@ -81,6 +81,7 @@ import {
   publicRead,
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
+  timeGuestSearch,
 } from './channel-gateway.ts';
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
@@ -451,7 +452,8 @@ export const projectSuggestionsAnswer = (
   );
 
 /** Commerce Search decides for the storefront and selling company of the token. */
-const searchCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('commerce-search');
+const searchCredential = (channel: StorefrontChannelRequestContext) =>
+  timeGuestSearch('searchDelegationMillis', channel.delegate('commerce-search'));
 
 /**
  * Check each mapped question against its owner's published codec before taking that owner's credential.
@@ -493,7 +495,10 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
       onSuccess: Effect.succeed,
     }),
   );
-  return yield* callStorefrontOwner(channel, read, (cause) => cause);
+  return yield* timeGuestSearch(
+    'searchOwnerMillis',
+    callStorefrontOwner(channel, read, (cause) => cause),
+  );
 });
 
 /**

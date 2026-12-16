@@ -28,6 +28,12 @@ import type { Owners, Sent, Wire } from './storefront-wire-edge.ts';
 const query = 'd26-search-canary-8d921b';
 const digest = hash('sha256', query);
 const deadlineMillis = 5000;
+const timingFields = [
+  'searchPreRegistryMillis',
+  'searchRegistryMillis',
+  'searchDelegationMillis',
+  'searchOwnerMillis',
+] as const;
 const question = {
   body: { locale: 'cs-CZ', query },
   channel: 'B2C',
@@ -135,7 +141,21 @@ const observe = Effect.fnUntraced(function* observe(owners: Owners) {
     const outbound = wire.calls.map(({ headers, pathname }) => ({ headers, pathname }));
     const surfaces = { answer, delegations: wire.delegations, logs, metrics, outbound, traces };
     expect(Object.entries(surfaces).flatMap(leaksOn)).toEqual([]);
-    return records[0]?.annotations;
+    const external = JSON.stringify({ answer, calls: wire.calls, delegations: wire.delegations, metrics })
+      .toLowerCase()
+      .replaceAll(/[-_]/gu, '');
+    expect(timingFields.filter((field) => external.includes(field.toLowerCase()))).toEqual([]);
+    const annotations = records[0]?.annotations;
+    if (outcomeCode === 'REQUEST_INVALID') {
+      expect(annotations).not.toHaveProperty('searchDelegationMillis');
+      expect(annotations).not.toHaveProperty('searchOwnerMillis');
+    } else {
+      for (const field of timingFields) {
+        const millis = annotations?.[field];
+        expect(Predicate.isNumber(millis) && Number.isInteger(millis) && millis >= 0, field).toBe(true);
+      }
+    }
+    return annotations;
   });
   return { ...wire, verify };
 });
@@ -207,7 +227,10 @@ describe('Storefront search diagnostics (D26 H6)', () => {
       yield* Deferred.await(reached);
       yield* TestClock.adjust(deadlineMillis);
       const answer = yield* Fiber.join(request);
-      expect(yield* edge.verify(answer, 504, 'OWNER_SERVICE_TIMEOUT')).toMatchObject({ outcomeClass: 'limit' });
+      expect(yield* edge.verify(answer, 504, 'OWNER_SERVICE_TIMEOUT')).toMatchObject({
+        outcomeClass: 'limit',
+        searchOwnerMillis: deadlineMillis,
+      });
     }),
   );
 
