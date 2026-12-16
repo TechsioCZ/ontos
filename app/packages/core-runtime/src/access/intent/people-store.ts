@@ -1,4 +1,5 @@
 import { configuredCell } from '../catalog/compatibility.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Match, Option, Schema } from 'effect';
 
@@ -711,7 +712,7 @@ const readRelease = Effect.fn('AccessPeopleStore.readRelease')(function* readRel
     return Option.none();
   }
   const entries = yield* transaction
-    .select({ entryJson: accessCatalogEntries.entryJson })
+    .select({ entryJson: reviewedEntryJson })
     .from(accessCatalogEntries)
     .where(eq(accessCatalogEntries.catalogSnapshotId, header.catalogSnapshotId));
   return Option.some({ entries, snapshot: header });
@@ -729,7 +730,7 @@ const readRetiredEntries = Effect.fn('AccessPeopleStore.readRetiredEntries')(fun
   pinned: ReadonlySet<string>,
 ) {
   const rows = yield* transaction
-    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: accessCatalogEntries.entryJson })
+    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: reviewedEntryJson })
     .from(accessRoleRevisions)
     .innerJoin(accessCatalogEntries, eq(accessCatalogEntries.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId))
     .innerJoin(

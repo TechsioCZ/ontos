@@ -24,6 +24,7 @@ import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import type { DatabaseConfigValue } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 
 /*
@@ -234,6 +235,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration.split('--> statement-breakpoint'),
+      ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
       'grant execute on all functions in schema core to ontos_runtime',

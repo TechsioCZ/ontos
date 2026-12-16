@@ -71,7 +71,8 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * published before releases carried field paths, the paths the build that published them declared; without
  * them every read with field groups of those parents stays unavailable. Pass the catalog file of that
  * build, once for every build that served such a release. A release is recorded only when the file
- * reproduces its stored digest.
+ * reproduces its stored digest, which covers everything but the paths: add `--check` to list the paths
+ * without recording them.
  */
 
 class AccessCatalogPublishError extends Schema.TaggedError<AccessCatalogPublishError>()('AccessCatalogPublishError', {
@@ -129,7 +130,11 @@ const catalogFailures = {
 };
 
 const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFieldPaths')(
-  function* runHistoricalFieldPathsEffect(input: { readonly databaseAdminUrl: string; readonly file: string }) {
+  function* runHistoricalFieldPathsEffect(input: {
+    readonly check: boolean;
+    readonly databaseAdminUrl: string;
+    readonly file: string;
+  }) {
     const modules = yield* readAccessCatalogArtifact(input.file).pipe(
       Effect.mapError((error) => publishFailure(error.reason)),
     );
@@ -137,7 +142,9 @@ const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFi
     const report = yield* Deferred.make<HistoricalFieldPathReport>();
     yield* Layer.build(
       Layer.effectDiscard(
-        recordHistoricalFieldPaths(modules).pipe(Effect.flatMap((recorded) => Deferred.succeed(report, recorded))),
+        recordHistoricalFieldPaths({ check: input.check, modules }).pipe(
+          Effect.flatMap((recorded) => Deferred.succeed(report, recorded)),
+        ),
       ).pipe(Layer.provide(stores)),
     ).pipe(Effect.catchTags(catalogFailures));
     return yield* Deferred.await(report);
@@ -222,11 +229,15 @@ const command = Command.make(
       if (Option.isSome(historicalDeclarations)) {
         const url = yield* Config.Redacted('DATABASE_ADMIN_URL');
         const recorded = yield* runHistoricalFieldPaths({
+          check,
           databaseAdminUrl: Redacted.value(url),
           file: historicalDeclarations.value,
         });
+        for (const { capabilityKey, catalogSnapshotId, fieldPath } of recorded.paths) {
+          yield* Console.log(`Release ${catalogSnapshotId}: ${capabilityKey} governs ${fieldPath}`);
+        }
         return yield* Console.log(
-          `Recorded ${recorded.recordedPaths} field path(s) for release(s) ${recorded.matchedReleases.join(', ')}. Releases still without paths: ${recorded.unrecordedReleases.join(', ') || 'none'}.`,
+          `${check ? 'Would record' : 'Recorded'} ${recorded.paths.length} field path(s) for release(s) ${recorded.matchedReleases.join(', ')}. Releases still without paths: ${recorded.unrecordedReleases.join(', ') || 'none'}.`,
         );
       }
       if (!check && !applicationLive) {
