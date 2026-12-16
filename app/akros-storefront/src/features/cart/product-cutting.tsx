@@ -10,6 +10,7 @@ import { readCutPreset } from "@/lib/product-variant-links";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { Tooltip } from "@techsio/ui-kit/atoms/tooltip";
 import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { FormNumericInput } from "@techsio/ui-kit/molecules/form-numeric-input";
 import { Slider } from "@techsio/ui-kit/molecules/slider";
@@ -460,36 +461,37 @@ export const ProductCutting = ({
     <div
       className={
         inVariantRow
-          ? "min-w-0 @max-sf-variant-table/sf-variants:w-full"
-          : "col-span-full justify-self-end"
+          ? "grid min-w-0 @max-sf-variant-table/sf-variants:w-full"
+          : "col-span-full grid justify-self-end"
       }
     >
-      <Button
-        appearance="outline"
-        aria-haspopup="dialog"
-        aria-label={cs.product.cutting.title}
-        className={
-          inVariantRow
-            ? "h-form-control-sm w-(--height-form-control-sm) shrink-0 px-(--dimension-0) [--color-button-border-secondary:var(--color-border-primary)] @max-sf-variant-table/sf-variants:w-full"
-            : "[--color-button-border-secondary:var(--color-border-primary)]"
-        }
-        icon="icon-[mdi--ruler]"
-        onClick={() => {
-          setCutOffer(undefined);
-          dispatch({ length: cutting.minimumLengthMm, type: "open" });
-        }}
-        ref={cuttingTrigger}
-        severity="secondary"
-        size="sm"
-        title={inVariantRow ? cs.product.cutting.title : undefined}
-        type="button"
-      >
-        <span
-          className={inVariantRow ? "hidden @max-sf-variant-table/sf-variants:inline" : undefined}
+      <Tooltip closeOnClick content={cs.product.cutting.title} placement="top">
+        <Button
+          appearance="outline"
+          aria-haspopup="dialog"
+          aria-label={cs.product.cutting.title}
+          className={
+            inVariantRow
+              ? "h-form-control-sm w-(--height-form-control-sm) shrink-0 px-(--dimension-0) [--color-button-border-secondary:var(--color-border-primary)] @max-sf-variant-table/sf-variants:w-full"
+              : "[--color-button-border-secondary:var(--color-border-primary)]"
+          }
+          icon="icon-[mdi--ruler]"
+          onClick={() => {
+            setCutOffer(undefined);
+            dispatch({ length: cutting.minimumLengthMm, type: "open" });
+          }}
+          ref={cuttingTrigger}
+          severity="secondary"
+          size="sm"
+          type="button"
         >
-          {cs.product.cutting.title}
-        </span>
-      </Button>
+          <span
+            className={inVariantRow ? "hidden @max-sf-variant-table/sf-variants:inline" : undefined}
+          >
+            {cs.product.cutting.title}
+          </span>
+        </Button>
+      </Tooltip>
       <Dialog
         className="max-w-6xl! [--color-dialog-content-bg:var(--color-base)] [--height-dialog-center-h-max:calc(100dvh_-_var(--dimension-32))] max-lg:[--padding-dialog-content:var(--dimension-16)] max-lg:[--spacing-dialog-content:var(--dimension-8)]"
         closeLabel={cs.variants.close}
