@@ -107,23 +107,36 @@ export const loadHomePageWith = Effect.fn('HomePageModel.loadHomePageModel')(
       if (session.state !== 'authenticated') {
         return null;
       }
+      const documentRevision = request.headers.get('x-ontos-composition-revision') ?? undefined;
       const requestedRevision = yield* getDocumentCompositionRevision().pipe(
         Effect.catchTag('DocumentCompositionRevisionError', (error) =>
           error.reason === 'uninitialized' || error.reason === 'document-unavailable'
-            ? Effect.succeed(request.headers.get('x-ontos-composition-revision') ?? undefined)
+            ? Effect.succeed(documentRevision)
             : Effect.fail(error),
         ),
       );
-      const composition = yield* shellComposition(
-        requestedRevision === undefined ? {} : { compositionRevision: requestedRevision },
-        options,
-      );
-      if (composition.state !== 'available') {
-        return yield* Effect.fail({ _tag: 'CompositionUnavailable' as const });
+      const navigation = Effect.gen(function* readNavigation() {
+        const composition = yield* shellComposition(
+          requestedRevision === undefined ? {} : { compositionRevision: requestedRevision },
+          options,
+        );
+        if (composition.state !== 'available') {
+          return yield* Effect.fail({ _tag: 'CompositionUnavailable' as const });
+        }
+        if ('document' in globalThis) {
+          yield* pinDocumentCompositionRevision(composition.compositionRevision, globalThis.document);
+        }
+        return composition;
+      });
+      // A host-pinned document already knows the revision. Both reads authorize independently;
+      // never return the page if navigation fails or the release changed.
+      if (documentRevision !== undefined && documentRevision === requestedRevision) {
+        return yield* Effect.all(
+          { composition: navigation, page: loadPage(documentRevision, options) },
+          { concurrency: 2 },
+        );
       }
-      if ('document' in globalThis) {
-        yield* pinDocumentCompositionRevision(composition.compositionRevision, globalThis.document);
-      }
+      const composition = yield* navigation;
       const page = yield* loadPage(composition.compositionRevision, options);
       return { composition, page };
     });
