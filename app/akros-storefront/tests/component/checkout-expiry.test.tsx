@@ -152,6 +152,9 @@ const orderCalls = () =>
 const savedDraft = () => JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
 const stepHeading = (step: keyof typeof steps) =>
   screen.queryByRole("heading", { level: 1, name: cs.checkout.steps[step] });
+const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const methodsPage = (shippingMethods: (typeof ppl)[]) =>
+  Response.json({ paymentMethods, shippingMethods });
 const submitButton = () => screen.getByRole("button", { name: cs.checkout.review.submit });
 /** Refreshes the way a returning customer does: the window regains focus. */
 const refocus = () => act(async () => window.dispatchEvent(new Event("focus")));
@@ -166,7 +169,7 @@ describe("checkout shipping-method expiry", () => {
   it.each(["address", "summary"] as const)(
     "keeps the %s step and its draft while an expired list's refresh is in flight and then fails",
     async (step: keyof typeof steps) => {
-      shipping.call(0).reply.resolve(Response.json({ shippingMethods: [ppl] }));
+      shipping.call(0).reply.resolve(methodsPage([ppl]));
       await openCheckout(step);
       await network.idle();
       expect(stepHeading(step)).not.toBeNull();
@@ -188,7 +191,7 @@ describe("checkout shipping-method expiry", () => {
   );
 
   it("refuses to place an order with an expired list and accepts it once a fresh list confirms the method", async () => {
-    shipping.call(0).reply.resolve(Response.json({ shippingMethods: [ppl] }));
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
     await openCheckout("summary");
     await network.idle();
     await withRetryClock(async () => {
@@ -203,7 +206,7 @@ describe("checkout shipping-method expiry", () => {
       expect(sessionStorage.getItem("akros-ontos-pending:default")).toBeNull();
       expect(route()).toBe(steps.summary.path);
 
-      shipping.call(2).reply.resolve(Response.json({ shippingMethods: [ppl] }));
+      shipping.call(2).reply.resolve(methodsPage([ppl]));
       await refocus();
       await network.idle();
       await act(async () => submitButton().click());
@@ -221,11 +224,11 @@ describe("checkout shipping-method expiry", () => {
   });
 
   it("sends the customer back to delivery when a successful refresh no longer offers the chosen method", async () => {
-    shipping.call(0).reply.resolve(Response.json({ shippingMethods: [ppl] }));
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
     await openCheckout("summary");
     await network.idle();
     expect(navigations()).toEqual([]);
-    shipping.call(1).reply.resolve(Response.json({ shippingMethods: [dpd] }));
+    shipping.call(1).reply.resolve(methodsPage([dpd]));
     await refocus();
     await waitFor(() => expect(route()).toBe("/cs/kosik/doprava-platba"));
     await network.idle();
@@ -242,7 +245,7 @@ describe("checkout shipping-method expiry", () => {
     expect(route()).toBe(steps.summary.path);
     expect(navigations()).toEqual([]);
 
-    shipping.call(1).reply.resolve(Response.json({ shippingMethods: [ppl] }));
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
     await refocus();
     await network.idle();
     expect(stepHeading("summary")).not.toBeNull();

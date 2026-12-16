@@ -80,7 +80,10 @@ beforeEach(async () => {
   network = await serveHttp((request) => {
     const { pathname } = new URL(request.url);
     if (request.method === "GET" && pathname === "/api/ontos/checkout") {
-      return Response.json({ shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }] });
+      return Response.json({
+        paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+        shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+      });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
       return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
