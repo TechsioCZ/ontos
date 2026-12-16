@@ -236,8 +236,35 @@ export const StorefrontSearchTargetSchema = Schema.Union([
 ]);
 export type StorefrontSearchTarget = typeof StorefrontSearchTargetSchema.Type;
 
+/**
+ * The public address of what a hit names, as the storefront application that owns it confirmed it for this answer, or why
+ * there is none. Search composes no address: an address is `available` only when that application confirmed it now. A hit
+ * that names one Variant carries that Variant's own address when the application confirmed it (the URL then selects the
+ * Variant and there is no `navigationHint`). Otherwise the address is the Product's, and `navigationHint` says whether the
+ * application used the Variant or package option the match named (`applied`) or opened the Product without it
+ * (`not_applied`); it is a hint for the page, never a selection or a purchase grant. `NO_ROUTE` is a settled absence (the
+ * application serves nothing for it in this language); `TEMPORARILY_UNAVAILABLE` is an absence of proof: try again later.
+ * A Content hit always answers it, because no Content address can be confirmed for Search yet.
+ */
+export const StorefrontSearchLinkSchema = Schema.Union([
+  Schema.Struct({
+    navigationHint: Schema.optionalKey(Schema.Literals(['applied', 'not_applied'])),
+    state: Schema.Literal('available'),
+    url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  }),
+  Schema.Struct({
+    reason: Schema.Literals(['NO_ROUTE', 'TEMPORARILY_UNAVAILABLE']),
+    state: Schema.Literal('unavailable'),
+  }),
+]).annotate({
+  description:
+    "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet.",
+});
+export type StorefrontSearchLink = typeof StorefrontSearchLinkSchema.Type;
+
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
@@ -245,13 +272,18 @@ export const StorefrontSearchProductSchema = Schema.Struct({
 });
 export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 
-export const StorefrontSearchCategorySchema = Schema.Struct({ categoryId, name });
+export const StorefrontSearchCategorySchema = Schema.Struct({
+  categoryId,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
+  name,
+});
 export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Type;
 
 /** One published Content unit: the use (`useKey`) and language it is published for. */
 export const StorefrontSearchContentSchema = Schema.Struct({
   contentId: Schema.toEncoded(name.pipe(Schema.brand('ContentId'))),
   language: name,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   name,
   useKey: Schema.toEncoded(name.pipe(Schema.brand('ContentUseKey'))),
 });

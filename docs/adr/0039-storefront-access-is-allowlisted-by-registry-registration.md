@@ -6,8 +6,8 @@ status: proposed
 
 > **Status, 10 December 2026.** `proposed`. Extends [ADR-0034](0034-commerce-storefront-api-edge.md) and
 > [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md); supersedes neither. The browser origins listed
-> here admit calls to the Storefront API; they are not the public addresses each Storefront Application owns under
-> [ADR-0038](0038-storefront-applications-own-public-addresses.md).
+> here admit calls to the Storefront API. Registry manages public routes separately under
+> [ADR-0038](0038-storefront-registry-owns-public-addresses.md).
 
 ## Context
 

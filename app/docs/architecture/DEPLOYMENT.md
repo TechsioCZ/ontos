@@ -182,6 +182,25 @@ Codesmith or another approved generator must update these surfaces atomically. U
 
 Change planning must fail closed when a changed path under `apps/*`, `packages/*`, or `verticals/*` cannot be mapped to known delivery units. An unknown new vertical must never produce a no-op deploy.
 
+### Storefront applications
+
+A Storefront Application is a delivery unit of its own kind
+([ADR-0040](../../../docs/adr/0040-storefront-applications-are-separate-delivery-units.md)). It is
+declared under `storefrontApplications` in `topology/reference-topology.json` and in
+`topology/ownership.json`, never as a vertical or a shared package, and its path is a direct child of
+`apps/`. CI builds and tests it with the workspace. The OntOS deployment plan never deploys it: its
+sources and the packages only storefront applications consume change no OntOS unit,
+migrator or SpiceDB step. The plan refuses a storefront application that depends on the Shell or a
+vertical, and any workspace package that depends on a storefront application.
+
+Release each storefront independently. Apply routing migrations with Storefront Registry through
+the OntOS migrator. The storefront needs no database, migration step or address recovery files.
+Configure its Storefront Client binding and D24 connection, then claim the approved hosts, revise
+the application's languages and assign addresses through Registry Actions. After a restart verify
+the same canonical URLs, withdrawn aliases and disabled-language responses. See the
+[internal consumer handoff](STOREFRONT_ADDRESS_CONSUMER_API.md) before enabling downstream publication.
+No stage or production release pipeline for storefront applications exists yet.
+
 ### Change-impact rules
 
 The generated plan must conservatively include:
@@ -315,6 +334,7 @@ Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensur
 | `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below); `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64); `ONTOS_GUEST_SESSION_LIFETIME` (how long a Guest session stays Current, for example `24 hours`; no default, without it no Guest session is issued) |
 | `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `commerce-search`           | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_SEARCH`           | See [Registry reader credentials](STOREFRONT_ADDRESS_CONSUMER_API.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook                                                                                                                                                                                                                                                                                                                                                    |
 | `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)                                                                                                                                                                                                                                                                                                                            |
 | `content`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT`                   | Verify the Core Media integrity principal per Tenant ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); Content does not create it                                                                                                                                                                                                                                                                                                                                                                         |
@@ -350,6 +370,13 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
+The host binding read (#1568) adds `host-bindings.read` (at least 2 owner attempts: Storefront Registry's Current
+application, then its hosts of the client's own application). **A deployment must add that entry to
+`ONTOS_STOREFRONT_ROUTE_LIMITS` before or with the release**: without it the one route answers 503
+`STOREFRONT_CONFIGURATION_UNAVAILABLE` and no storefront backend can prove its host. The environment template and the
+local generator carry it; an existing value, a local `.env` included, does not get it by itself.
+`ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
+and cursor a storefront holds, and storefronts restart their Content feeds from `0`.
 The Search release adds `search.list`, `search.full` and `search.suggestions` (at least 2 owner
 attempts each: Storefront Registry, then Commerce Search).
 
@@ -622,6 +649,7 @@ never revives it. The accepted keys are `STAGE_DECLARED_WORKLOAD_KEYS` in
 ```text
 commerce.storefront-client
 commerce.storefront-registry.storefront-client
+commerce.storefront-registry.address-reader
 commerce.search.discovery-projection
 core.identity-provider
 core.media.ingest

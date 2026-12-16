@@ -18,6 +18,8 @@ import {
 } from '@app/commerce-search-contracts/storefront-product-search';
 import { runProductListing } from '../query/listing.ts';
 
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
+
 const entrypointKey = 'commerce.search.api.storefront-product-search';
 
 const storefrontProductSearchCalls = {
@@ -50,7 +52,11 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
   context: StorefrontQueryContext,
 ) {
   return yield* answerStorefrontQuery(
-    runProductListing(input, storefrontListingQueryOptions(input), context),
+    withRelayedStorefrontLinks(
+      context,
+      input.languageTag,
+      LINK_DEADLINES.listing,
+    )((linked) => runProductListing(input, storefrontListingQueryOptions(input), linked)),
     StorefrontProductSearchResponseSchema,
   );
 });

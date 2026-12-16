@@ -77,6 +77,12 @@ import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts'
 import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
 import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
+import { storefrontAddressConsumer } from '../src/integrations/storefront-addresses/consumer-configuration.ts';
+import { StorefrontLinkLookupDiagnosticLive } from '../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
+import {
+  StorefrontAddressesLookupService,
+  StorefrontAddressesLookupServiceLive,
+} from '../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const corePersistenceLive = CorePersistenceLive.pipe(
@@ -92,6 +98,21 @@ const runtimeObservabilityLive = Layer.mergeAll(
 const nativeHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
 );
+/**
+ * Search's address lookup, installed only when the deployment gives it an identity and the Shell to ask; otherwise it
+ * only says so, and the storefront reads serve their pages with every link "temporarily unavailable".
+ */
+export const storefrontAddressLookupLayer = Layer.unwrap(
+  storefrontAddressConsumer.pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => StorefrontLinkLookupDiagnosticLive,
+        onSome: (credential) => StorefrontAddressesLookupServiceLive.pipe(Layer.provide(credential)),
+      }),
+    ),
+  ),
+);
+const storefrontAddressLookupLive = storefrontAddressLookupLayer.pipe(Layer.provide(nativeHttpClientLive));
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(nativeHttpClientLive));
 const compositionLive = ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
@@ -137,7 +158,8 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
  * Group layers produce route values; the shared router supplies the services when executing them. The storefront
  * reads share one effective configuration cache for the host's lifetime. The cursor keyring of the host's provisioned
  * module credential reaches the storefront reads only when the host has one, the same installation
- * `CommerceSearchCapabilities` reports.
+ * `CommerceSearchCapabilities` reports. The storefront address lookup reaches them only when the deployment gives Search
+ * its consumer identity.
  */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
   Effect.all(
@@ -147,18 +169,22 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
       DiscoveryReadStores,
       CoreSearchProjectionStore,
       moduleCursorKeyring,
+      Effect.serviceOption(StorefrontAddressesLookupService),
     ],
-    { concurrency: 5 },
+    { concurrency: 6 },
   ).pipe(
-    Effect.map(([service, configurationCache, readStores, generations, keyring]) => (request) => {
+    Effect.map(([service, configurationCache, readStores, generations, keyring, addresses]) => (request) => {
       const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
         Effect.provideService(EffectiveConfigurationCache, configurationCache),
         Effect.provideService(DiscoveryReadStores, readStores),
         Effect.provideService(CoreSearchProjectionStore, generations),
       );
-      return Option.isSome(keyring)
-        ? Effect.provideService(withCapabilities, CursorKeyring, keyring.value)
+      const withAddresses = Option.isSome(addresses)
+        ? Effect.provideService(withCapabilities, StorefrontAddressesLookupService, addresses.value)
         : withCapabilities;
+      return Option.isSome(keyring)
+        ? Effect.provideService(withAddresses, CursorKeyring, keyring.value)
+        : withAddresses;
     }),
   ),
   { global: true },
@@ -250,6 +276,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
             // Each storefront read checks the published generation of the lane it pages.
             DiscoveryGenerationStoreLive.pipe(Layer.provide(DiscoveryGenerationRegistrationsLive)),
+            storefrontAddressLookupLive,
           ),
         ),
       ),

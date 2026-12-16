@@ -3,6 +3,8 @@ import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/pro
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import { Schema } from 'effect';
 
+import { StorefrontSearchLinkSchema } from './storefront-link.ts';
+
 const nonemptyText = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
 
 export const CommerceSearchLanguageSchema = nonemptyText;
@@ -55,12 +57,14 @@ export type CommerceSearchProductHit = typeof CommerceSearchProductHitSchema.Typ
 
 export const CommerceSearchCategoryHitSchema = Schema.Struct({
   identity: CommerceSearchCategoryIdentitySchema,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   title: nonemptyText,
 });
 export type CommerceSearchCategoryHit = typeof CommerceSearchCategoryHitSchema.Type;
 
 export const CommerceSearchContentHitSchema = Schema.Struct({
   identity: CommerceSearchContentIdentitySchema,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   title: nonemptyText,
 });
 export type CommerceSearchContentHit = typeof CommerceSearchContentHitSchema.Type;

@@ -417,12 +417,16 @@ const withPaymentTerms = (
 const withContent = (
   setup: ReturnType<typeof withPaymentTerms>,
   options: WorldOptions,
+  contentModule: { readonly providerKeyId: string },
 ): ReturnType<typeof withPaymentTerms> =>
   options.content === true
     ? {
         ...setup,
         installedApps: [...setup.installedApps, content],
         moduleKeys: [...setup.moduleKeys, 'commerce.content'],
+        // Content confirms the Storefront of a Channel or Storefront selection with Storefront Registry as the staff
+        // requester, relayed under Content's own module credential.
+        relayingModules: [...setup.relayingModules, { appId: content, key: contentModule }],
         units: [...setup.units, content],
       }
     : setup;
@@ -656,7 +660,7 @@ interface StockOwners<Key> {
   readonly units: readonly Unit[];
 }
 
-/** The Shell's own read of a storefront client's binding while it mints; not a module call of an owner. */
+/** The Shell's own Registry reads while it mints (a client's binding); not module calls. */
 const SHELL_OWN_OWNER_READS: ReadonlySet<string> = new Set([
   '/storefront-registry-api/reads/resolve-storefront-client-binding',
 ]);
@@ -1019,10 +1023,11 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
   const privacyModule = yield* principal(tenantA, 'module');
+  const contentModule = yield* principal(tenantA, 'module');
   const delegation = withInvitations(
     withPricing(
       withPrivacy(
-        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions, contentModule),
         worldOptions,
         {
           privacyModule,
@@ -1355,6 +1360,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (unit === privacy) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
+    }
+    if (unit === content) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: contentModule.secret };
     }
     return unit === customerContext
       ? {

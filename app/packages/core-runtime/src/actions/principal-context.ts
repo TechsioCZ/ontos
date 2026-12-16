@@ -16,6 +16,8 @@ const TrustedStorefrontIdSchema = decodedStringBrand(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
   'TrustedStorefrontId',
 );
+/** Storefront Registry's own identity of the registration a Storefront id named when the client was verified. */
+const TrustedStorefrontResourceIdSchema = decodedStringBrand(uuid, 'TrustedStorefrontResourceId');
 
 const TrustedPrincipalContextFieldsSchema = Schema.Struct({
   authBindingId: Schema.optionalKey(AuthBindingIdSchema),
@@ -34,6 +36,7 @@ const TrustedPrincipalContextFieldsSchema = Schema.Struct({
   tenantContextOnly: Schema.optionalKey(Schema.Literal(true)),
   tenantId: TenantIdSchema,
   trustedStorefrontId: Schema.optionalKey(TrustedStorefrontIdSchema),
+  trustedStorefrontResourceId: Schema.optionalKey(TrustedStorefrontResourceIdSchema),
 });
 
 type TrustedPrincipalContextFields = typeof TrustedPrincipalContextFieldsSchema.Type;
@@ -96,6 +99,14 @@ export const TrustedPrincipalContextSchema = TrustedPrincipalContextFieldsSchema
       : []),
     ...(context.tenantActionKey !== undefined && context.tenantContextOnly !== true
       ? [{ issue: 'a principal bound to an Action is Tenant-context-only', path: ['tenantActionKey'] }]
+      : []),
+    ...(context.trustedStorefrontResourceId !== undefined && context.trustedStorefrontId === undefined
+      ? [
+          {
+            issue: 'a trusted Storefront registration requires its trusted Storefront',
+            path: ['trustedStorefrontResourceId'],
+          },
+        ]
       : []),
   ]),
 );

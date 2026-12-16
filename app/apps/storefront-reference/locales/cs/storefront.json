@@ -1,0 +1,70 @@
+{
+  "page": {
+    "homeLabel": "Domů",
+    "homeTitle": "Referenční obchod",
+    "breadcrumb": "Drobečková navigace"
+  },
+  "content": {
+    "author": "Autor",
+    "authorExperience": "Zkušenost autora",
+    "comparisonRows": "Položka",
+    "conditions": "Podmínky",
+    "factualUpdatedOn": "Fakta ověřena",
+    "findings": "Zjištění",
+    "legalContext": "Souvislosti",
+    "legalPurpose": "Účel",
+    "mediaUnavailable": "Soubor tohoto obrázku nebo videa není dostupný.",
+    "method": "Postup",
+    "otherPhrasings": "Také se ptají",
+    "reviewer": "Zkontroloval",
+    "sources": "Zdroje",
+    "testedOn": "Testováno"
+  },
+  "product": {
+    "availability": {
+      "AVAILABLE": "Dostupné",
+      "INDETERMINATE": "Dostupnost není jistá",
+      "UNAVAILABLE": "Nedostupné",
+      "informational": "Pouze informativně; nic se nerezervuje.",
+      "notRead": {
+        "OUTAGE": "Dostupnost se nepodařilo načíst.",
+        "RATE_LIMITED": "Příliš mnoho požadavků. Dostupnost se nepodařilo načíst.",
+        "REFUSED": "Dostupnost se v tomto zobrazení nezobrazuje.",
+        "SESSION_REFUSED": "Dostupnost nelze zobrazit."
+      }
+    },
+    "cannotBeAsked": "Cenu a dostupnost této varianty nelze zobrazit.",
+    "choose": "Vyberte variantu, aby se zobrazila její cena a dostupnost.",
+    "noVariants": "Tento produkt nemá žádné varianty k výběru.",
+    "quantity": {
+      "label": "Množství",
+      "fewer": "Snížit množství",
+      "more": "Zvýšit množství"
+    },
+    "pending": "Načítá se cena a dostupnost",
+    "unavailable": "Cenu a dostupnost se nepodařilo načíst. Vyberte variantu znovu.",
+    "variants": "Varianta",
+    "price": {
+      "totalBeforeTax": "Celkem bez daně",
+      "forQuantity": "za {quantity} {unit}",
+      "forQuantityOnly": "za množství {quantity}",
+      "outcome": {
+        "NO_PRICE": "Pro tuto variantu není cena uvedena.",
+        "INDETERMINATE": "Cenu se teď nepodařilo ověřit.",
+        "STALE": "Evidovaná cena není aktuální, proto se nezobrazuje.",
+        "CONFIGURATION_ERROR": "Cena pro tuto variantu není nastavena.",
+        "CONFLICT": "Cena této varianty není jednoznačná, proto se nezobrazuje."
+      },
+      "notRead": {
+        "OUTAGE": "Cenu se nepodařilo načíst. Vyberte variantu znovu.",
+        "RATE_LIMITED": "Příliš mnoho požadavků. Zkuste to za chvíli znovu.",
+        "REFUSED": "Cena se v tomto zobrazení nezobrazuje.",
+        "SESSION_REFUSED": "Cenu pro váš účet nelze zobrazit."
+      }
+    }
+  },
+  "market": {
+    "title": "Vyberte, kde nakupujete",
+    "legend": "Trh"
+  }
+}

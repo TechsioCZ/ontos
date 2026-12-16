@@ -1,0 +1,2 @@
+DROP TABLE "storefront_registry"."storefront_host_noop_invocations";--> statement-breakpoint
+ALTER TABLE "storefront_registry"."storefront_host_reservations" DROP CONSTRAINT "storefront_registry_host_reservations_host_ck", ADD CONSTRAINT "storefront_registry_host_reservations_host_ck" CHECK (length("host") between 1 and 253 and "host" ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*(?=[a-z0-9-]*[a-z])(?!0x[0-9a-f]*$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');

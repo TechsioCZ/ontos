@@ -62,7 +62,8 @@ export type ContentChangeEntry = typeof ContentChangeEntrySchema.Type;
  * signals is at-least-once, unordered and without backfill; this feed is how a consumer finds what it missed.
  *
  * Continue from `nextPosition`, which also passes the changes left out. `complete` is false while more changes up to
- * the committed position remain.
+ * the committed position remain. A position names no context, so the feed cannot tell one context's position from
+ * another's: keep one for each context read.
  *
  * While the feed does not answer, what changed is unknown, withdrawals included. What a consumer then does:
  *

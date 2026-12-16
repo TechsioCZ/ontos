@@ -3756,7 +3756,7 @@ const ownerReleaseFetch = Effect.fn('ShellGateway.ownerReleaseFetch')(function* 
 });
 /** The scoped Fetch edge for generated Symmy clients. */
 const symmyOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardSymmyOwnerRelease));
-/** The scoped Fetch edge for the generated Storefront Registry client that resolves a client's binding. */
+/** The scoped Fetch edge for the generated Storefront Registry clients: the client's binding. */
 const storefrontRegistryReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
   ownerReleaseFetch(forwardStorefrontRegistryRelease),
@@ -4014,6 +4014,7 @@ export const makeShellAuthenticationApiRuntime = (
               'principalId',
               'tenantId',
               'trustedStorefrontId',
+              'trustedStorefrontResourceId',
             ]),
           })
           .pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())));

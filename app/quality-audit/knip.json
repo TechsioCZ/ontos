@@ -111,6 +111,7 @@
         "src/routes/**/route.{meta,sitemap}.{ts,mjs}",
         "*.config.{ts,mts,js,mjs}",
         "src/modern.runtime.ts",
+        "src/modern.routes.ts",
         "server/modern.server.ts",
         "src/worker-host/entry.ts",
         "api/backend-federation.ts",

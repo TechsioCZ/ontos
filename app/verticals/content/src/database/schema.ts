@@ -98,6 +98,13 @@ const exactScope = ({ channel, kind, storefrontAppId }: ScopeColumns): SQL =>
     else false
   end`;
 
+/**
+ * A determination of a Storefront target is made for one registration of its application id, the Storefront owner's own
+ * identity of it; the other targets have none. An id registered again is another registration.
+ */
+const storefrontRegistration = (name: string, storefrontAppId: AnyPgColumn, storefrontApplicationId: AnyPgColumn) =>
+  check(name, sql`(${storefrontAppId} is null) = (${storefrontApplicationId} is null)`);
+
 /** Stable Content identity. Kind and subject never change; only the internal name does. */
 export const contents = contentSchema.table.withRLS(
   'content',
@@ -253,6 +260,7 @@ export const contentChanges = contentSchema.table.withRLS(
     recordedAt: recordedAt(),
     revisionId: uuid('revision_id'),
     storefrontAppId: text('storefront_app_id'),
+    storefrontApplicationId: uuid('storefront_application_id'),
     subjectKey: text('subject_key'),
     targetKind: text('target_kind'),
     tenantId: tenantId(),
@@ -305,6 +313,11 @@ export const contentChanges = contentSchema.table.withRLS(
         when ${table.targetKind} is null then ${table.channel} is null and ${table.storefrontAppId} is null
         else ${exactScope({ channel: table.channel, kind: table.targetKind, storefrontAppId: table.storefrontAppId })}
       end`,
+    ),
+    storefrontRegistration(
+      'content_change_storefront_registration_ck',
+      table.storefrontAppId,
+      table.storefrontApplicationId,
     ),
     languageTag('content_change_language_ck', table.language),
     slug('content_change_use_key_ck', table.useKey, 120),
@@ -360,6 +373,7 @@ export const useSelections = contentSchema.table.withRLS(
     id: entityId(),
     language: text('language').notNull(),
     storefrontAppId: text('storefront_app_id'),
+    storefrontApplicationId: uuid('storefront_application_id'),
     subjectKey: text('subject_key').notNull().default(''),
     targetKind: text('target_kind').notNull(),
     tenantId: tenantId(),
@@ -393,6 +407,11 @@ export const useSelections = contentSchema.table.withRLS(
       'use_selection_target_ck',
       exactScope({ channel: table.channel, kind: table.targetKind, storefrontAppId: table.storefrontAppId }),
     ),
+    storefrontRegistration(
+      'use_selection_storefront_registration_ck',
+      table.storefrontAppId,
+      table.storefrontApplicationId,
+    ),
     oneOf('use_selection_choice_ck', table.choice, ['VARIANT', 'NONE', 'UNSET']),
     check('use_selection_variant_choice_ck', sql`(${table.choice} = 'VARIANT') = (${table.variantId} is not null)`),
     check('use_selection_version_ck', sql`${table.version} >= 1`),
@@ -415,6 +434,7 @@ export const selectionEvents = contentSchema.table.withRLS(
     principalId: uuid('principal_id').notNull(),
     recordedAt: recordedAt(),
     storefrontAppId: text('storefront_app_id'),
+    storefrontApplicationId: uuid('storefront_application_id'),
     subjectKey: text('subject_key').notNull().default(''),
     targetKind: text('target_kind').notNull(),
     tenantId: tenantId(),
@@ -447,6 +467,11 @@ export const selectionEvents = contentSchema.table.withRLS(
     check(
       'selection_event_target_ck',
       exactScope({ channel: table.channel, kind: table.targetKind, storefrontAppId: table.storefrontAppId }),
+    ),
+    storefrontRegistration(
+      'selection_event_storefront_registration_ck',
+      table.storefrontAppId,
+      table.storefrontApplicationId,
     ),
     oneOf('selection_event_previous_choice_ck', table.previousChoice, ['VARIANT', 'NONE', 'UNSET']),
     oneOf('selection_event_new_choice_ck', table.newChoice, ['VARIANT', 'NONE', 'UNSET']),

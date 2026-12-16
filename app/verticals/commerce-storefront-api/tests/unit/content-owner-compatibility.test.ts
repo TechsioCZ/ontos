@@ -11,7 +11,7 @@ import { PublishedContentResponseSchema } from '@app/content-contracts/published
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Ref, Schema, Struct } from 'effect';
-import { Aead, SecureRandom } from 'effect/crypto';
+import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -408,7 +408,9 @@ const answered = <Answer, Failure, Requirements>(
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, scriptedFetch(owners))),
       Effect.provide(ConfigProvider.layer(config)),
-      Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))),
+      Effect.provide(
+        Layer.mergeAll(Aead.layerWebCrypto, Mac.layerWebCrypto).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)),
+      ),
     );
   });
 

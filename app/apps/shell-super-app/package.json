@@ -24,6 +24,7 @@
     "db:verify": "node scripts/verify-auth-db-schema.mts",
     "stage:bootstrap-accounts": "node scripts/bootstrap-stage-accounts.mts",
     "test:e2e": "playwright test",
+    "test:e2e:storefront": "playwright test --config playwright-storefront.config.mts",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit"
   },
@@ -77,7 +78,9 @@
   "devDependencies": {
     "@app/catalog-customer-product-contracts": "workspace:*",
     "@app/customer-market-retirement-contracts": "workspace:*",
+    "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/storefront-foundation": "workspace:*",
     "@cloudflare/workers-types": "5.20260923.1",
     "@effect/platform-node": "4.1.4",
     "@modern-js/adapter-rstest": "catalog:ultramodern",

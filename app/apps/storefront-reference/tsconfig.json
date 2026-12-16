@@ -1,0 +1,33 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/apps__storefront-reference",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/apps__storefront-reference.tsbuildinfo",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src",
+    "server",
+    "locales/**/*.json",
+    "tests",
+    "scripts",
+    "package.json",
+    "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../../packages/storefront-url-contracts"
+    },
+    {
+      "path": "../../packages/storefront-foundation"
+    }
+  ]
+}

@@ -54,7 +54,10 @@ const requireClientCredentialsGrant = (payload: TokenRequest) => {
   if (payload.grant_type !== 'client_credentials') {
     return Effect.fail(refuse('unsupported_grant_type'));
   }
-  return payload.scope === undefined ? Effect.void : Effect.fail(refuse('invalid_scope'));
+  if (payload.scope === undefined) {
+    return payload.storefront_application_id === undefined ? Effect.undefined : Effect.fail(refuse('invalid_request'));
+  }
+  return Effect.fail(refuse('invalid_scope'));
 };
 
 const principalRefusal = (error: PrincipalResolutionError) =>
@@ -171,6 +174,7 @@ export const issueStorefrontClientToken = Effect.fn('StorefrontClientToken.issue
       principalId: identity.principalId,
       tenantId: identity.tenantId,
       trustedStorefrontId: client.storefrontAppId,
+      trustedStorefrontResourceId: client.storefrontApplicationId,
     },
   }).pipe(Effect.catchTag('GatewayIssuerError', unavailable));
   return {

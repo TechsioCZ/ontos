@@ -50,6 +50,8 @@ export const ReviseStorefrontApplicationActionConflictProblemSchema = makeProble
       'action_invocation_state_invalid',
       'application_already_registered',
       'retired_lifecycle_terminal',
+      'routing_address_conflict',
+      'routing_host_not_current',
       'revision_conflict',
     ]),
   },

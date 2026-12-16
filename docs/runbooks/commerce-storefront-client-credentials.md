@@ -359,6 +359,14 @@ The route limit keys of these routes begin with `counterparty-profile.`, `counte
 existing `ONTOS_STOREFRONT_ROUTE_LIMITS` value, a local `.env` included, needs the new keys **before or
 with** the release.
 
+The host binding read adds the route key `host-bindings.read` (at least 2 owner attempts), and a deployment that
+serves a storefront through it must add the entry before or with the release; without it that one route answers 503
+`STOREFRONT_CONFIGURATION_UNAVAILABLE`. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
+`ONTOS_STOREFRONT_CURSOR_KEY`: rotating it makes every scoped position a storefront holds refused, and the storefront
+restarts its Content feed from `0`. Publishing Content for a Channel or Storefront also needs the staff capability
+`commerce.storefront-registry.storefront-application.read-current` for the publisher, because Content confirms the
+Storefront through the Registry when a selection changes.
+
 The payment term routes need `payment.term-catalog` in the release and active in the Tenant: the edge
 asks its Current catalog read as the storefront workload to name the held terms. Their route limit
 keys begin with `retail-payment-terms.` and
@@ -503,6 +511,33 @@ The local development seed also binds its own `service` client. Do not declare t
 the stage accounts file: its `workloads` entry binds only that file's account Principals, which are
 `human`. Such a binding makes no working client, turns the account's API keys token-only, and
 `revoke` refuses it. Use this command in stage too.
+
+## Grant and revoke Registry address reads
+
+Use a separate service principal for Search and for Channel Publication in each Tenant.
+Each needs an active API key and the Core workload `commerce.storefront-registry.address-reader`.
+This checkout has no supported service-workload enrollment command. If the binding is missing,
+stop and request enrollment from the Core identity owner. The acceptance fixture creates test
+identities directly and is unsuitable for deployment. Never substitute a Storefront Client key.
+
+1. Confirm the application and principal belong to the same Tenant. Use distinct principal
+   UUIDs for Search and Publication. Record the approved host and path prefix pairs under
+   `routing.siteScopes` for Publication.
+2. With the `commerce.storefront-registry.storefront-reader.manage` capability, invoke the
+   Registry `manage-storefront-reader` Action with a fresh idempotency key. Supply
+   `application` (tenantId, storefrontAppId, storefrontApplicationId), `readerPrincipalId`,
+   `purpose` (`SEARCH` or `PUBLICATION`), `operation` (`GRANT`), `reason` and `expectedRevision`.
+   Use zero for the first grant. Retain the returned revision separately for each application
+   and purpose. Revoke the active grant before replacing its principal.
+3. After commit, obtain a fresh Registry assertion through Shell.
+   Follow the [Registry read contract](../../app/docs/architecture/STOREFRONT_ADDRESS_CONSUMER_API.md).
+   Confirm Search can read `LINKS` but cannot read inventory. Confirm Publication sees only
+   approved current areas in `PROFILE`. Test denial for an unrelated application and an
+   unapproved inventory prefix. Never log keys, assertions or private inventory.
+4. To withdraw access, use the same Action with `REVOKE`, the current principal, the last
+   returned revision and a new idempotency key. Verify immediate denial with a fresh assertion.
+   Retain the invocation ID, revision and audit record. For a compromised key, also have the
+   identity owner revoke the credential. Revoking one application grant leaves others intact.
 
 ## Allow the browser origins of a storefront
 
