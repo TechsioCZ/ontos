@@ -353,6 +353,22 @@ bootstrap and one display currency for each of up to 10 Markets), `customer-enro
 The Search release adds `search.list`, `search.full` and `search.suggestions` (at least 2 owner
 attempts each: Storefront Registry, then Commerce Search).
 
+**Isolated MAIN demo (`zerops-demo.yml`).** Before running `scripts/deploy-demo.sh`, check the target
+`topology/application-release-intent.json` and set these runtime variables directly on Zerops service `app`,
+not in the build archive or on a separate migrator. Use independent, stable secrets (each 32 random bytes in
+canonical base64). The host checks them before migration and startup; correct the named variable and restart
+if validation fails. It never generates replacements.
+
+- `commerce-customer-context` requires `ONTOS_PURCHASING_CONTEXT_KEY`. Its hosted Outbox Worker shares that key
+  only when the release runs that owner.
+- Only `commerce-storefront-api` requires `ONTOS_STOREFRONT_CURSOR_KEY` and `ONTOS_STOREFRONT_ROUTE_LIMITS`.
+  Supply the exact route set for that release, including `markets.list`, with measured limits as above.
+  The default MAIN release includes Customer Context but not this edge. To serve `/storefront/v1/markets`,
+  select the edge in the release intent for both build and runtime, provision the module credentials and
+  matching Shell bindings above, and activate it for the tenant as described in the
+  [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md).
+  Configuring the keys does not grant access or change release membership.
+
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
 Each binding is `{compositionRevision, providerKeyId, sourceAppId, sourceBuildMarker}`: the module key's Better Auth ID, the module's topology app ID, and the composition revision and build that module runs. The Shell refuses module and API-key issuance (as unavailable) while the value is absent or malformed, so a deployment with no module enrolled sets `[]`.

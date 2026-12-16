@@ -19,6 +19,7 @@ import {
   prepareApplicationMigrationPlan,
   readApplicationMigrationRequirements,
 } from './application-migration-runtime.mts';
+import { withoutDemoMarketSettings } from './demo-market-environment.mts';
 
 const operator = Layer.merge(
   ApplicationCompositionAuthorityAdminDatabaseLive,
@@ -36,6 +37,7 @@ const run = Effect.fn('Demo.databaseScript')(function* run(
   const path = yield* Path.Path;
   const command = ChildProcess.make('pnpm', [script], {
     cwd: yield* path.fromFileUrl(new URL('../', import.meta.url)),
+    env: withoutDemoMarketSettings,
     extendEnv: true,
     stderr: 'inherit',
     stdin: 'ignore',
