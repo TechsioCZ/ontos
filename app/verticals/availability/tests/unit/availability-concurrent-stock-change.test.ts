@@ -43,7 +43,7 @@ const scope = {
   correlationId: 'availability-concurrent-stock',
 };
 const request = Schema.decodeUnknownSync(AvailabilityConsumerRequestSchema)({
-  contextResolutionRef: 'context-request',
+  contextResolutionRef: decidedSubject.purchasingContext.contextVerification.request.purchasingContext.contextRef,
   quantity: decidedSubject.quantity,
   representedInBundle: false,
   requestedUse: 'INFORMATIONAL',
