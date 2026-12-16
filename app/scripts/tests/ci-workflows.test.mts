@@ -2387,8 +2387,9 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
     .map((entry) => path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)));
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
-  './apps/shell-super-app': integrationFiles('apps/shell-super-app/tests/integration', '.test.ts').filter((file) =>
-    path.basename(file).startsWith('core-media-e2e-'),
+  './apps/shell-super-app': integrationFiles('apps/shell-super-app/tests/integration', '.test.ts').filter(
+    (file) =>
+      path.basename(file).startsWith('core-media-e2e-') || path.basename(file) === 'storefront-e0-acceptance.test.ts',
   ),
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/core-media-s3-storage.test.ts',
@@ -2431,6 +2432,7 @@ const NATIVE_TOPOLOGY_PROOFS = [
 const WHOLE_PROOFS = [
   ...NATIVE_TOPOLOGY_PROOFS,
   'whole:content-acceptance',
+  'whole:storefront-acceptance',
   'whole:core-media',
   'whole:migrations',
   'whole:party-worker',

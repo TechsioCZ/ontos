@@ -205,6 +205,7 @@ it('narrows a storefront application source to its own unit tests and never narr
   expect(storefront.affectedPackages).toEqual(['@app/storefront-reference']);
   // The storefront project of the browser suite runs against this application, so a storefront-only change keeps it.
   expect(storefront.integration.map(({ suite }) => suite)).toContain('browser');
+  expect(storefront.integration.flatMap(({ tasks }) => tasks ?? [])).toContain('whole:storefront-acceptance');
   expect(storefront.unit.flatMap(({ commands }) => selectedDirectories(commands.split('\n')[0] ?? ''))).toEqual([
     'apps/storefront-reference',
   ]);
