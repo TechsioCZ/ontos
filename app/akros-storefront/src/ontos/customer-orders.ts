@@ -60,6 +60,16 @@ const customerOrder = Schema.Struct({
     Schema.Struct({ currency: Schema.String, marketCode: Schema.String, marketId: Schema.String }),
   ),
   number: orderText,
+  payment: Schema.optional(
+    Schema.Struct({
+      label: Schema.String,
+      method: Schema.String,
+      priceMinor: Schema.Number,
+      status: Schema.optional(
+        Schema.Literals(["UNPAID", "PENDING", "PAID", "FAILED", "CANCELLED"]),
+      ),
+    }),
+  ),
   pricesIncludeVat: Schema.optional(Schema.Boolean),
   shipping: Schema.optional(
     Schema.Struct({

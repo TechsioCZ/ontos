@@ -9280,6 +9280,35 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.paymentMethods": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.paymentMethods[].id": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.paymentMethods[].priceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.paymentMethods[].title": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.checkout.shippingMethods": {
           "enum": [],
           "required": true,
@@ -9387,6 +9416,26 @@
         "200.orders[].billingAddress.street": {
           "enum": [],
           "required": true,
+          "type": "string"
+        },
+        "200.orders[].billingCompany": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].billingCompany.dic": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].billingCompany.ico": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].billingCompany.name": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "200.orders[].channel": {
@@ -9564,6 +9613,7 @@
             "CREATED",
             "LINES",
             "NOTE",
+            "PAYMENT",
             "SHIPPING",
             "STATUS"
           ],
@@ -9820,6 +9870,58 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].payment.label": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.method": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.priceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].payment.provider": {
+          "enum": [
+            "MOCK_HOSTED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.updatedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].pricesIncludeVat": {
           "enum": [],
           "required": false,
@@ -9894,6 +9996,36 @@
         },
         "200.orderStatus.number": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.payment.label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment.method": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
           "required": false,
           "type": "string"
         },
@@ -10744,6 +10876,36 @@
           "type": "integer"
         },
         "200.products[].symmyLinkRefusedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.products[].symmyStock": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].symmyStock[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.products[].symmyStock[].catalogVariantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].symmyStock[].observations": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].symmyStock[].onHand": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.products[].symmyStock[].variantId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -11810,6 +11972,35 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.paymentMethods": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.paymentMethods[].id": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.paymentMethods[].priceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.paymentMethods[].title": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.checkout.shippingMethods": {
           "enum": [],
           "required": true,
@@ -11917,6 +12108,26 @@
         "200.orders[].billingAddress.street": {
           "enum": [],
           "required": true,
+          "type": "string"
+        },
+        "200.orders[].billingCompany": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].billingCompany.dic": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].billingCompany.ico": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].billingCompany.name": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "200.orders[].channel": {
@@ -12094,6 +12305,7 @@
             "CREATED",
             "LINES",
             "NOTE",
+            "PAYMENT",
             "SHIPPING",
             "STATUS"
           ],
@@ -12350,6 +12562,58 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].payment.label": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.method": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.priceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].payment.provider": {
+          "enum": [
+            "MOCK_HOSTED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.updatedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].pricesIncludeVat": {
           "enum": [],
           "required": false,
@@ -12424,6 +12688,36 @@
         },
         "200.orderStatus.number": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.payment.label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment.method": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
           "required": false,
           "type": "string"
         },
@@ -13278,6 +13572,36 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].symmyStock": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].symmyStock[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.products[].symmyStock[].catalogVariantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].symmyStock[].observations": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].symmyStock[].onHand": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.products[].symmyStock[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.products[].taxClassificationCode": {
           "enum": [
             "cz.vat.reduced",
@@ -13926,7 +14250,8 @@
         },
         "body.command._tag": {
           "enum": [
-            "PlaceStorefrontOrder"
+            "PlaceStorefrontOrder",
+            "RecordStorefrontPayment"
           ],
           "required": true,
           "type": "string"
@@ -13938,7 +14263,7 @@
         },
         "body.command.billingAddress.city": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.billingAddress.country": {
@@ -13948,17 +14273,37 @@
         },
         "body.command.billingAddress.postalCode": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.billingAddress.street": {
           "enum": [],
-          "required": true,
+          "required": false,
+          "type": "string"
+        },
+        "body.command.billingCompany": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.command.billingCompany.dic": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.billingCompany.ico": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.billingCompany.name": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "body.command.clientRequestId": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.contact": {
@@ -13968,12 +14313,12 @@
         },
         "body.command.contact.email": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.contact.name": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.contact.phone": {
@@ -13993,7 +14338,7 @@
         },
         "body.command.deliveryAddress.city": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.deliveryAddress.country": {
@@ -14003,12 +14348,12 @@
         },
         "body.command.deliveryAddress.postalCode": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.deliveryAddress.street": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.deliveryRecipient": {
@@ -14018,17 +14363,17 @@
         },
         "body.command.deliveryRecipient.firstName": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.deliveryRecipient.lastName": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.deliveryRecipient.phone": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.dryRun": {
@@ -14043,12 +14388,12 @@
         },
         "body.command.lines": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "array"
         },
         "body.command.lines[]": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "object"
         },
         "body.command.lines[].customerGroupPrice": {
@@ -14058,17 +14403,17 @@
         },
         "body.command.lines[].customerGroupPrice.catalogVariantId": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.lines[].customerGroupPrice.netMinor": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].customerGroupPrice.priceGroupId": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.lines[].cut": {
@@ -14078,12 +14423,12 @@
         },
         "body.command.lines[].cut.cutLengthMm": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].cut.pieceCount": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedCutGrossMinor": {
@@ -14103,12 +14448,12 @@
         },
         "body.command.lines[].expectedCutProfile.cuttingNetMinorPerCut": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedCutProfile.enabled": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "boolean"
         },
         "body.command.lines[].expectedCutProfile.freeCutsPerBar": {
@@ -14116,42 +14461,42 @@
             "0",
             "1"
           ],
-          "required": true,
+          "required": false,
           "type": "number"
         },
         "body.command.lines[].expectedCutProfile.kerfMm": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedCutProfile.minimumLengthMm": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedCutProfile.productionLengthMm": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedCutProfile.stepMm": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].expectedUnitPriceMinor": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "integer"
         },
         "body.command.lines[].productId": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.command.lines[].quantity": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "number"
         },
         "body.command.lines[].variantId": {
@@ -14169,7 +14514,35 @@
           "required": false,
           "type": "string"
         },
+        "body.command.orderId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.outcome": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "body.command.partyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.paymentMethod": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.providerRef": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -14181,7 +14554,7 @@
             "PPL",
             "ZASILKOVNA"
           ],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.expectedRevision": {
@@ -14487,12 +14860,81 @@
         },
         "200.outcome": {
           "enum": [
+            "PAYMENT_RECORDED",
             "PLACED",
             "REJECTED",
             "REPLAYED",
             "VALID"
           ],
           "required": true,
+          "type": "string"
+        },
+        "200.payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.payment.label": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.payment.method": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_ON_DELIVERY",
+            "ONLINE_GATEWAY"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.payment.priceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.payment.provider": {
+          "enum": [
+            "MOCK_HOSTED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.payment.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.payment.updatedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.paymentStatus": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
           "type": "string"
         },
         "200.shippingPriceMinor": {

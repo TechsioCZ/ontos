@@ -11,6 +11,7 @@ import type { StorefrontRouteRefusal } from "./edge";
 import { randomUUID } from "node:crypto";
 import { cache } from "react";
 import { DateTime, Effect, Match, Schema, Struct } from "effect";
+import type { ApplyPlaceStorefrontOrderCommandSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import {
   PlaceStorefrontOrderPayloadSchema,
   StorefrontOrderLineRequestSchema,
@@ -98,7 +99,7 @@ const scopedContext = (config: StorefrontConfiguration, locale: string, scope: C
   });
 
 type NativeCheckoutOrder = typeof StorefrontOrderResultSchema.Type;
-type GuestCommand = (typeof PlaceStorefrontOrderPayloadSchema.Encoded)["command"];
+type GuestCommand = typeof ApplyPlaceStorefrontOrderCommandSchema.Encoded;
 type MutableGuestCommand = { -readonly [Key in keyof GuestCommand]: GuestCommand[Key] };
 
 const buyerFailure = (

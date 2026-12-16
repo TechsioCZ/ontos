@@ -16,6 +16,7 @@ import {
   getDelivery,
   getDeliveryAddress,
   getDeliveryLocation,
+  getPayment,
 } from "@/features/checkout/checkout-state";
 import { formatPrice } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
@@ -23,13 +24,13 @@ import { useServerTotals } from "./server-totals";
 
 const submitReview = async (
   completeOrder: ReturnType<typeof useCheckout>["completeOrder"],
-  onPlaced: (orderId: string) => void,
+  onPlaced: (orderId: string, redirectUrl?: string) => void,
   onSettled: () => void,
 ) => {
   try {
     const order = await completeOrder();
     if (order) {
-      onPlaced(order.orderId);
+      onPlaced(order.orderId, order.redirectUrl);
     }
   } catch (error) {
     globalThis.reportError(error);
@@ -44,12 +45,13 @@ export const ReviewStep = () => {
   const { checkout } = cs;
   const copy = checkout.review;
   const { cart } = useCart();
-  const { accountEmail, completeOrder, draft, methods, storageError, submitted } = useCheckout();
+  const { accountEmail, completeOrder, draft, methods, paymentMethods, storageError, submitted } =
+    useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
+  const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { totals } = server;
   const quote = useCartQuote();
   const verified = server.status === "ready";
@@ -81,8 +83,11 @@ export const ReviewStep = () => {
         setSending(true);
         void submitReview(
           completeOrder,
-          (orderId) =>
-            router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`)),
+          (orderId, redirectUrl) =>
+            router.push(
+              redirectUrl ??
+                storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`),
+            ),
           () => {
             sendingRef.current = false;
             setSending(false);
@@ -114,7 +119,7 @@ export const ReviewStep = () => {
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
-            <dd>{checkout.delivery.noOnlinePayment}</dd>
+            <dd>{getPayment(draft, paymentMethods)?.title ?? checkout.delivery.noOnlinePayment}</dd>
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>

@@ -11,22 +11,34 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { RadioGroup } from "@techsio/ui-kit/molecules/radio-group";
 import { RadioGroupLabel } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
-import { selectDelivery, validateMethods } from "@/features/checkout/checkout-state";
+import { selectDelivery, selectPayment, validateMethods } from "@/features/checkout/checkout-state";
 import { formatCheckoutPrice } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
+
+const methodErrorSelector = (invalid: { deliveryId?: string; paymentMethodId?: string }) => {
+  if (invalid.deliveryId !== undefined && invalid.deliveryId !== "") {
+    return 'input[name="delivery"]';
+  }
+  if (invalid.paymentMethodId !== undefined && invalid.paymentMethodId !== "") {
+    return 'input[name="payment"]';
+  }
+  return '[role="combobox"]';
+};
 
 export const DeliveryPaymentStep = () => {
   const money = useMoney();
   const { checkout } = useDictionary();
   const copy = checkout.delivery;
-  const { draft, methods, methodsError, updateDraft } = useCheckout();
+  const { draft, methods, methodsError, paymentMethods, updateDraft } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const formRef = useRef<HTMLFormElement>(null);
   const [attempted, setAttempted] = useState(false);
-  const errors = attempted ? validateMethods(draft, methods, checkout.validation) : {};
+  const errors = attempted
+    ? validateMethods(draft, methods, paymentMethods, checkout.validation)
+    : {};
   const quote = useCartQuote();
-  const blocked = !methods.length || (quote ? !quote.canContinue : true);
+  const blocked = !methods.length || !paymentMethods.length || (quote ? !quote.canContinue : true);
   return (
     <form
       noValidate
@@ -36,9 +48,9 @@ export const DeliveryPaymentStep = () => {
           return;
         }
         setAttempted(true);
-        const invalid = validateMethods(draft, methods, checkout.validation);
+        const invalid = validateMethods(draft, methods, paymentMethods, checkout.validation);
         if (Object.keys(invalid).length) {
-          const selector = invalid.deliveryId ? 'input[name="delivery"]' : '[role="combobox"]';
+          const selector = methodErrorSelector(invalid);
           requestAnimationFrame(() =>
             formRef.current?.querySelector<HTMLElement>(selector)?.focus(),
           );
@@ -63,7 +75,7 @@ export const DeliveryPaymentStep = () => {
             }}
             required
             size="sm"
-            validateStatus={errors.deliveryId ? "error" : "default"}
+            validateStatus={errors.deliveryId === undefined ? "default" : "error"}
             value={draft.deliveryId}
           >
             <RadioGroupLabel className="sr-only">{copy.methodLabel}</RadioGroupLabel>
@@ -91,7 +103,7 @@ export const DeliveryPaymentStep = () => {
                 );
               })}
             </RadioGroup.ItemGroup>
-            {errors.deliveryId && (
+            {errors.deliveryId !== undefined && (
               <RadioGroup.StatusText status="error">{errors.deliveryId}</RadioGroup.StatusText>
             )}
           </RadioGroup>
@@ -105,7 +117,45 @@ export const DeliveryPaymentStep = () => {
             {copy.paymentTitle}
           </h2>
           <div data-sf-checkout-payment-note>
-            <strong>{copy.noOnlinePayment}</strong>
+            <RadioGroup
+              id="checkout-payment"
+              name="payment"
+              onValueChange={(id) => {
+                if (id !== null && id !== "") {
+                  updateDraft((current) => selectPayment(current, id));
+                }
+              }}
+              required
+              size="sm"
+              validateStatus={errors.paymentMethodId === undefined ? "default" : "error"}
+              value={draft.paymentMethodId}
+            >
+              <RadioGroupLabel className="sr-only">{copy.paymentMethodLabel}</RadioGroupLabel>
+              <RadioGroup.ItemGroup>
+                {paymentMethods.map((method) => (
+                  <RadioGroup.Item
+                    data-sf-checkout-payment-method
+                    key={method.id}
+                    value={method.id}
+                  >
+                    <RadioGroup.ItemHiddenInput />
+                    <RadioGroup.ItemControl />
+                    <RadioGroup.ItemContent>
+                      <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
+                    </RadioGroup.ItemContent>
+                    {method.priceMinor > 0 && (
+                      <span>{formatCheckoutPrice(method.priceMinor, money)}</span>
+                    )}
+                  </RadioGroup.Item>
+                ))}
+              </RadioGroup.ItemGroup>
+              {errors.paymentMethodId !== undefined && (
+                <RadioGroup.StatusText status="error">
+                  {errors.paymentMethodId}
+                </RadioGroup.StatusText>
+              )}
+            </RadioGroup>
+            {!paymentMethods.length && <output>{methodsError || copy.loading}</output>}
             <StatusText size="sm">{copy.paymentNote}</StatusText>
           </div>
         </section>

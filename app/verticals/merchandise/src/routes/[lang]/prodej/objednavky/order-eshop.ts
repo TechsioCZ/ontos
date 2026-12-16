@@ -42,6 +42,7 @@ export const historyKindKeys = {
   CREATED: eshopKey('history.CREATED'),
   LINES: eshopKey('history.LINES'),
   NOTE: eshopKey('history.NOTE'),
+  PAYMENT: eshopKey('history.PAYMENT'),
   SHIPPING: eshopKey('history.SHIPPING'),
   STATUS: eshopKey('history.STATUS'),
 } as const satisfies Readonly<Record<OrderHistoryKind, string>>;

@@ -20,12 +20,16 @@ import {
   OrderCutSnapshotSchema,
   OrderDeliveryRecipientSchema,
   OrderIdReferenceSchema,
+  OrderIdSchema,
+  OrderPaymentSchema,
+  OrderPaymentStatusSchema,
   OrderStatusSchema,
   PartyIdSchema,
   ProductIdReferenceSchema,
   ProductIdSchema,
   ProfileCuttingSchema,
   ShippingMethodSchema,
+  StorefrontPaymentMethodSchema,
   VariantIdReferenceSchema,
   VariantIdSchema,
 } from './domain/merchandise-model.ts';
@@ -72,6 +76,7 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   marketId: Schema.optionalKey(MarketIdSchema),
   note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
   partyId: Schema.optionalKey(PartyIdSchema),
+  paymentMethod: Schema.optionalKey(StorefrontPaymentMethodSchema),
   shippingMethod: ShippingMethodSchema,
 });
 
@@ -118,6 +123,23 @@ export const StorefrontOrderLineResultSchema = Schema.Struct({
   variantName: Schema.optionalKey(Schema.String),
 });
 
+export const StorefrontPaymentOutcomeSchema = Schema.Literals(['PAID', 'FAILED', 'CANCELLED']);
+export type StorefrontPaymentOutcome = typeof StorefrontPaymentOutcomeSchema.Type;
+
+/** Records only a confirmed hosted-provider outcome; no card data ever crosses this boundary. */
+export const RecordStorefrontPaymentCommandSchema = Schema.TaggedStruct('RecordStorefrontPayment', {
+  orderId: OrderIdSchema,
+  outcome: StorefrontPaymentOutcomeSchema,
+  providerRef: Schema.String.check(Schema.isPattern(/^mock-[a-f0-9-]{36}$/u)),
+});
+export type RecordStorefrontPaymentCommand = typeof RecordStorefrontPaymentCommandSchema.Type;
+
+export const StorefrontOrderCommandSchema = Schema.Union([
+  ApplyPlaceStorefrontOrderCommandSchema,
+  RecordStorefrontPaymentCommandSchema,
+]);
+export type StorefrontOrderCommand = typeof StorefrontOrderCommandSchema.Type;
+
 export const StorefrontOrderResultSchema = Schema.Struct({
   issues: Schema.Array(StorefrontIssueSchema),
   lines: Schema.Array(StorefrontOrderLineResultSchema),
@@ -125,7 +147,10 @@ export const StorefrontOrderResultSchema = Schema.Struct({
   market: Schema.optionalKey(StorefrontMarketSchema),
   orderId: Schema.optionalKey(OrderIdReferenceSchema),
   orderNumber: Schema.optionalKey(Schema.String),
-  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID']),
+  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID', 'PAYMENT_RECORDED']),
+  payment: Schema.optionalKey(OrderPaymentSchema),
+  paymentMinor: Schema.optionalKey(MinorAmountSchema),
+  paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
   shippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   status: Schema.optionalKey(OrderStatusSchema),
   totalMinor: Schema.optionalKey(MinorAmountSchema),
@@ -134,6 +159,6 @@ export const StorefrontOrderResultSchema = Schema.Struct({
 export type StorefrontOrderResult = typeof StorefrontOrderResultSchema.Type;
 
 export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
-  command: ApplyPlaceStorefrontOrderCommandSchema,
+  command: StorefrontOrderCommandSchema,
   expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });

@@ -845,3 +845,68 @@ it.effect('owner checkout uses variant-only minimum and package constraints, ind
     return yield* Effect.void;
   }),
 );
+
+it.effect('online gateway orders start pending and record only confirmed mock payment outcomes idempotently', () =>
+  Effect.gen(function* onlinePayment() {
+    const state = yield* seeded;
+    const placed = yield* apply(
+      state,
+      guestOrder({ clientRequestId: 'online-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+      'online-order',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    expect(placed.storefrontOrder?.paymentStatus).toBe('PENDING');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.payment).toMatchObject({
+      label: 'Platba kartou (demo)',
+      method: 'ONLINE_GATEWAY',
+      priceMinor: 0,
+      status: 'PENDING',
+    });
+    const providerRef = 'mock-00000000-0000-0000-0000-000000000001';
+    const paid = yield* apply(
+      placed.state,
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      'payment-paid',
+    );
+    expect(paid.storefrontOrder).toMatchObject({
+      orderId: order.id,
+      orderNumber: order.number,
+      outcome: 'PAYMENT_RECORDED',
+      payment: { provider: 'MOCK_HOSTED', providerRef, status: 'PAID' },
+      paymentStatus: 'PAID',
+    });
+    const paidOrder = EffectArray.getUnsafe(paid.state.orders, 0);
+    expect(paidOrder.payment).toMatchObject({ provider: 'MOCK_HOSTED', providerRef, status: 'PAID' });
+    expect(paidOrder.history?.at(-1)).toMatchObject({
+      after: 'Platba zaplacena',
+      before: 'Platba čeká na provedení',
+      kind: 'PAYMENT',
+    });
+    const replay = yield* apply(
+      paid.state,
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      'payment-replay',
+    );
+    expect(replay.state).toBe(paid.state);
+    const conflict = yield* apply(
+      paid.state,
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'FAILED', providerRef },
+      'payment-conflict',
+    ).pipe(Effect.flip);
+    expect(isConflict(conflict)).toBe(true);
+    const cash = yield* apply(
+      state,
+      guestOrder({ clientRequestId: 'cash-request-0001', paymentMethod: 'CASH_ON_DELIVERY' }),
+      'cash-order',
+    );
+    const cashOrder = EffectArray.getUnsafe(cash.state.orders, 0);
+    expect(cashOrder.payment?.status).toBe('UNPAID');
+    const refused = yield* apply(
+      cash.state,
+      { _tag: 'RecordStorefrontPayment', orderId: cashOrder.id, outcome: 'PAID', providerRef },
+      'cash-refused',
+    ).pipe(Effect.flip);
+    expect(isConflict(refused)).toBe(true);
+  }),
+);

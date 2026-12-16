@@ -14,12 +14,14 @@ import {
   MinorAmountSchema,
   OrderIdReferenceSchema,
   OrderIdSchema,
+  OrderPaymentStatusSchema,
   OrderSchema,
   OrderStatusSchema,
   ProductIdReferenceSchema,
   ProductRecordSchema,
   ShippingMethodSchema,
   StorefrontAppIdSchema,
+  StorefrontPaymentMethodSchema,
   VariantIdReferenceSchema,
 } from './domain/merchandise-model.ts';
 
@@ -71,6 +73,13 @@ export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
 export const StorefrontOrderStatusSchema = Schema.Struct({
   id: OrderIdReferenceSchema,
   number: Schema.String,
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      label: Schema.String,
+      method: StorefrontPaymentMethodSchema,
+      status: OrderPaymentStatusSchema,
+    }),
+  ),
   status: OrderStatusSchema,
   statusLabel: Schema.String,
   updatedAt: Schema.DateTimeUtcFromString,
@@ -134,10 +143,17 @@ export const StorefrontPublicRecordsRequestSchema = Schema.Struct({
 });
 export type StorefrontPublicRecordsRequest = typeof StorefrontPublicRecordsRequestSchema.Type;
 
+export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
+  id: StorefrontPaymentMethodSchema,
+  priceMinor: MinorAmountSchema,
+  title: Schema.String,
+});
+
 /** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
 export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
   paymentAvailable: Schema.Boolean,
+  paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
   shippingMethods: Schema.Array(
     Schema.Struct({ id: ShippingMethodSchema, priceMinor: MinorAmountSchema, title: Schema.String }),
   ),

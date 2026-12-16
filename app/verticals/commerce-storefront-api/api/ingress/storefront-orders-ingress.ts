@@ -1,5 +1,8 @@
 import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import {
+  ApplyPlaceStorefrontOrderCommandSchema,
+  StorefrontOrderResultSchema,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import type { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -45,7 +48,9 @@ const ProposalAnswerSchema = Schema.TaggedStruct('ActionProposalAccepted', {});
 /** A placed order is one of the records the Action wrote; any other outcome wrote none. */
 const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerSchema.Type) => {
   const written: readonly string[] = entityIds;
-  return storefrontOrder.outcome === 'PLACED' || storefrontOrder.outcome === 'REPLAYED'
+  return storefrontOrder.outcome === 'PLACED' ||
+    storefrontOrder.outcome === 'REPLAYED' ||
+    storefrontOrder.outcome === 'PAYMENT_RECORDED'
     ? storefrontOrder.orderId !== undefined && written.includes(storefrontOrder.orderId)
     : written.length === 0 && storefrontOrder.orderId === undefined;
 };
@@ -56,6 +61,9 @@ const admitCustomer = (
   request: HttpServerRequest.HttpServerRequest,
   channel: StorefrontPublicChangeChannelContext,
 ) => {
+  if (!Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command)) {
+    return Effect.void;
+  }
   const namedAccount: string | undefined = command.customerAccountId;
   const namedParty: string | undefined = command.partyId;
   if (namedAccount === undefined && namedParty === undefined) {

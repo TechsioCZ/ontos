@@ -149,6 +149,7 @@ interface QuoteLineIssue {
 /** Totals computed by OntOS itself (PlaceStorefrontOrder dry run): the browser never recomputes VAT. */
 interface QuoteTotals {
   netMinor: number;
+  paymentMinor: number;
   /** null = no supported shipping method chosen yet, so the totals cover goods only. */
   shippingMinor: number | null;
   totalMinor: number;
@@ -179,6 +180,7 @@ const dryRunVerdict = Schema.Struct({
     ),
   ),
   outcome: Schema.Literals(["VALID", "REJECTED"]),
+  paymentMinor: Schema.optional(Schema.Number),
   shippingPriceMinor: Schema.optional(Schema.Number),
   totalMinor: Schema.optional(Schema.Unknown),
   totalVatMinor: Schema.optional(Schema.Unknown),
@@ -225,8 +227,12 @@ interface OwnerQuoteCommand {
   dryRun: true;
   lines: OwnerQuoteLine[];
   marketId?: string;
+  paymentMethod?: "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
   shippingMethod: string;
 }
+const paymentMethodDecoder = Schema.decodeUnknownOption(
+  Schema.Literals(["BANK_TRANSFER_ADVANCE", "CASH_ON_DELIVERY", "ONLINE_GATEWAY"]),
+);
 
 const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   // The customer's group price as this server read it from Pricing, never a price from the browser.
@@ -247,17 +253,20 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
 };
 
 /** The owner validates the exact cart and computes totals without storing an order. */
+type QuotePaymentMethod = "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
+
 const ownerDryRun = async (
   cart: CartState,
   snapshot: ProductPage,
   method: typeof shippingMethod.Type | undefined,
+  paymentMethod: QuotePaymentMethod | undefined,
   marketId: string | undefined,
   options: OperationOptions,
 ) => {
   const { revision } = snapshot;
   const lines = cart.lines.map((line) => ownerLine(line, snapshot));
   const digest = createHash("sha256")
-    .update(JSON.stringify({ lines, marketId, method, revision }))
+    .update(JSON.stringify({ lines, marketId, method, paymentMethod, revision }))
     .digest("hex")
     .slice(0, 32);
   const command: OwnerQuoteCommand = {
@@ -269,6 +278,9 @@ const ownerDryRun = async (
   };
   if (marketId !== undefined) {
     command.marketId = marketId;
+  }
+  if (paymentMethod !== undefined) {
+    command.paymentMethod = paymentMethod;
   }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
   const result = await storefrontAction(
@@ -543,11 +555,18 @@ const quoteTotals = (
   shippingIncluded: boolean,
 ): QuoteTotals | null => {
   const { totalMinor, totalVatMinor } = order;
-  if (order.outcome !== "VALID" || !isSafeInteger(totalMinor) || !isSafeInteger(totalVatMinor)) {
+  const paymentMinor = order.paymentMinor ?? 0;
+  if (
+    order.outcome !== "VALID" ||
+    !isSafeInteger(totalMinor) ||
+    !isSafeInteger(totalVatMinor) ||
+    !isSafeInteger(paymentMinor)
+  ) {
     return null;
   }
   return {
     netMinor: totalMinor - totalVatMinor,
+    paymentMinor,
     shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
     totalMinor,
     totalVatMinor,
@@ -560,6 +579,7 @@ export const quoteCart = async <DeliveryId>(
   deliveryId?: DeliveryId,
   t: Dictionary = cs,
   options: OperationOptions = {},
+  paymentMethodId?: string,
 ): Promise<CartQuote> => {
   const standalone = options.operation === undefined && !hasRenderLifetime();
   const base =
@@ -585,10 +605,12 @@ export const quoteCart = async <DeliveryId>(
     if (!priceChanged && lineIssues.length === 0) {
       // Same lines the order will send; OntOS has the final word on availability and totals.
       const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
+      const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
       const { order, shippingIncluded } = await ownerDryRun(
         cart,
         snapshot,
         method,
+        paymentMethod,
         market.marketId,
         lifetime,
       );

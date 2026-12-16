@@ -66,6 +66,39 @@ describe('Storefront orders (demo)', () => {
     }),
   );
 
+  it.live('records a confirmed mock payment result through the storefront order route without a shopper session', () =>
+    Effect.gen(function* paymentRecorded() {
+      const paymentCommand = {
+        _tag: 'RecordStorefrontPayment',
+        orderId: 'order-1',
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+      } as const;
+      const recorded = {
+        issues: [],
+        lines: [],
+        orderId: 'order-1',
+        orderNumber: '2026-0001',
+        outcome: 'PAYMENT_RECORDED',
+        paymentStatus: 'PAID',
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH ? json(200, { entityIds: ['order-1'], storefrontOrder: recorded }) : undefined,
+      );
+      const answer = yield* wire.send({
+        body: { command: paymentCommand, expectedRevision: 3 },
+        channel: 'B2C',
+        headers: { 'idempotency-key': 'payment-1', origin: STOREFRONT_ORIGIN },
+        method: 'POST',
+        path: '/orders',
+      });
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual(recorded);
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
+      expect(wire.calls[0]?.body).toStrictEqual({ command: paymentCommand, expectedRevision: 3 });
+    }),
+  );
+
   it.live('ACT-01 places a guest order once with Merchandise and answers its result', () =>
     Effect.gen(function* guestOrder() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);

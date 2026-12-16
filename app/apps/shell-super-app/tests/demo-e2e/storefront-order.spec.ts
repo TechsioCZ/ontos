@@ -11,7 +11,14 @@ const productPath = '/cs/produkt/vruty-se-zapustnou-hlavou-s-krizovou-drazkou-di
 const shippingMethod = 'PPL – doručení na adresu';
 
 const readPlacedOrder = Schema.decodeUnknownSync(
-  Schema.Struct({ orderNumber: Schema.String.check(Schema.isMinLength(1)), outcome: Schema.Literal('PLACED') }),
+  Schema.Struct({
+    orderNumber: Schema.String.check(Schema.isMinLength(1)),
+    outcome: Schema.Literal('PLACED'),
+    payment: Schema.Struct({
+      method: Schema.Literal('CASH_ON_DELIVERY'),
+      status: Schema.Literal('UNPAID'),
+    }),
+  }),
 );
 const readSearch = Schema.decodeUnknownSync(
   Schema.Struct({ messages: Schema.Array(Schema.Struct({ ID: Schema.String, Subject: Schema.String })) }),
@@ -33,7 +40,7 @@ demoTest.beforeEach(async ({ demoRuntime }) => {
 });
 
 demoTest(
-  'ŠroubShop guest places a legacy order without payment and receives its confirmation in test Mailpit',
+  'ŠroubShop guest places an order with a selected payment method and receives its confirmation in test Mailpit',
   async ({ page, request }) => {
     test.setTimeout(90_000);
 
@@ -63,9 +70,9 @@ demoTest(
     await addPack.click();
     await page.getByRole('link', { exact: true, name: 'Košík, 1 položka' }).click();
     await page.getByRole('button', { exact: true, name: 'Objednat bez registrace' }).click();
-    await expect(page.getByRole('region', { exact: true, name: 'Platba' })).toContainText(
-      'Objednávka bez online platby',
-    );
+    const payment = page.getByRole('region', { exact: true, name: 'Platba' });
+    await payment.getByRole('radio', { name: 'Platba v hotovosti' }).click();
+    await expect(payment.getByRole('radio', { name: 'Platba v hotovosti' })).toBeChecked();
     const shipping = page.getByRole('region', { exact: true, name: 'Doprava' });
     await shipping.getByText(shippingMethod, { exact: true }).click();
     await expect(shipping.getByRole('radio', { name: shippingMethod })).toBeChecked();
@@ -90,7 +97,6 @@ demoTest(
     await expect(
       page.getByText(`Objednáváte bez registrace. Potvrzení a změny stavu pošleme na ${recipient}.`),
     ).toBeVisible();
-    await expect(page.getByText('Objednávka bude uložena do OntOS. Platba se zde neprovádí.')).toBeVisible();
     const [submitted] = await Promise.all([
       page.waitForResponse(
         (response) => response.url() === `${storefront}/api/ontos/orders` && response.request().method() === 'POST',
@@ -98,6 +104,10 @@ demoTest(
       page.getByRole('button', { exact: true, name: 'Odeslat objednávku' }).click(),
     ]);
     expect(submitted.ok(), `Order submission returned HTTP ${submitted.status()}`).toBe(true);
+    const submittedBody = Schema.decodeUnknownSync(
+      Schema.Struct({ draft: Schema.Struct({ paymentMethodId: Schema.Literal('CASH_ON_DELIVERY') }) }),
+    )(submitted.request().postDataJSON());
+    expect(submittedBody.draft.paymentMethodId).toBe('CASH_ON_DELIVERY');
     const { orderNumber } = readPlacedOrder(await submitted.json());
     await expect(
       page.getByRole('heading', { name: `Objednávka č. ${orderNumber} byla uložena do OntOS` }),

@@ -10,8 +10,8 @@ export const CheckoutSummary = () => {
   const cs = useDictionary();
   const money = useMoney();
   const { cart } = useCart();
-  const { draft, methods } = useCheckout();
-  const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
+  const { draft, methods, paymentMethods } = useCheckout();
+  const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { status, totals } = server;
   const amount = (minor: number | null) =>
     status === "ready" && minor !== null ? formatCheckoutPrice(minor, money) : "—";

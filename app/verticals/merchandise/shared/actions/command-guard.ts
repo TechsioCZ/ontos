@@ -103,7 +103,8 @@ export const isStorefrontAdmission = (decision: Pick<AccessDecision, 'outcome' |
 
 /**
  * Wraps the apply-command handler: the guard runs before any state is loaded. The Storefront BFF needs no command
- * guard of its own: Core admits its workload only on `place-storefront-order`, whose payload is the guest order alone.
+ * guard of its own: Core admits its workload only on `place-storefront-order`, whose payload is the storefront order
+ * lifecycle (placing an order or recording a confirmed hosted payment outcome).
  */
 export const withCommandGuard =
   <

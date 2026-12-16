@@ -1,6 +1,6 @@
 import { outboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Effect, Layer, Schema } from 'effect';
+import { Config, Duration, Effect, FileSystem, Layer, Option, Schedule, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { holdC14ModuleCredential } from './symmy-c14-module-credential-channel.mts';
@@ -13,6 +13,20 @@ const run = Effect.gen(function* runActualSymmyWorker() {
     type: 'ready',
   });
   yield* Effect.sync(() => process.stdout.write(`${line}\n`));
+  const startGate = yield* Config.option(Config.String('ONTOS_C14_WORKER_START_GATE'));
+  yield* Option.match(startGate, {
+    onNone: () => Effect.void,
+    onSome: (gate) =>
+      Effect.gen(function* awaitStartGate() {
+        const files = yield* FileSystem.FileSystem;
+        yield* files
+          .exists(gate)
+          .pipe(
+            Effect.repeat({ schedule: Schedule.spaced('25 millis'), until: (exists) => exists }),
+            Effect.timeout(Duration.minutes(2)),
+          );
+      }),
+  });
   return yield* outboxWorkerEntry.runLoop({ config: { claimOwner, maxDeliveries: 1, pollIntervalMs: 100 } });
 });
 NodeRuntime.runMain(

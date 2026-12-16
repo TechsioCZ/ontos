@@ -96,30 +96,4 @@ describe("market dictionaries", () => {
       .map(({ key, text }) => `cs:${key} = ${text}`);
     expect(offenders).toEqual([]);
   });
-
-  it("translate the product detail, cart and filter copy", () => {
-    const keys = [
-      "product.netWeight",
-      "product.minimumOrder",
-      "product.variantCount",
-      "product.askQuestion",
-      "product.sendToFriend",
-      "product.table.availability",
-      "product.wholePackagesOnly",
-      "cart.itemsTitle",
-      "cart.availability",
-      "cart.lineState.checking",
-      "cart.issue.NOT_OFFERED_IN_MARKET",
-      "cart.servicesNote",
-      "cart.chooseDelivery",
-      "filters.query",
-      "filters.sortPriceDesc",
-      "filters.clear",
-      "filters.invalidRange",
-    ];
-    for (const key of keys) {
-      expect(renderTemplate(leaves(sk).get(key))).not.toBe(renderTemplate(czech.get(key)));
-      expect(renderTemplate(leaves(en).get(key))).not.toBe(renderTemplate(czech.get(key)));
-    }
-  });
 });

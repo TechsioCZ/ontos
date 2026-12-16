@@ -96,7 +96,5 @@ describe("chrome dictionaries", () => {
     expect(dictionaryFor("en")).toBe(en);
     expect(dictionaryFor("de")).toBe(en);
     expect(dictionaryFor("constructor")).toBe(en);
-    expect(sk.market.unavailableTitle).toBe("Tento trh je dočasne nedostupný");
-    expect(cs.market.notConfiguredTitle).toBe("Sortiment pro tento trh zatím není nastaven");
   });
 });

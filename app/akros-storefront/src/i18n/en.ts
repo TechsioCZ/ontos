@@ -55,10 +55,11 @@ export const en: Dictionary = {
       lines: "Ordered items",
       lineTotal: "Total",
       orderState: orderStatusLabel,
+      payment: "Payment",
       product: "Product",
       quantity: "Quantity",
       savedAmounts:
-        "Amounts are those saved when you ordered. Online payment and payment status are not available in OntOS for this order.",
+        "Amounts are saved when you order. Payment shows the selected method and current payment status.",
       status: "Status",
       summary: orderSummary,
       title: (orderNumber: string) => `Order ${orderNumber}`,
@@ -141,6 +142,13 @@ export const en: Dictionary = {
       savedSeparately: "Password changes are saved separately.",
       submit: "Change password",
       title: "Change password",
+    },
+    paymentStatus: {
+      CANCELLED: "Payment cancelled",
+      FAILED: "Payment failed",
+      PAID: "Paid",
+      PENDING: "Awaiting payment",
+      UNPAID: "Unpaid",
     },
     profile: {
       contactEmail: "Contact e-mail",
@@ -514,9 +522,10 @@ export const en: Dictionary = {
       loading: "Loading current shipping options from OntOS…",
       methodLabel: "Shipping method",
       next: "Delivery details",
-      noOnlinePayment: "Order without online payment",
+      noOnlinePayment: "No payment selected",
+      paymentMethodLabel: "Payment method",
       paymentNote:
-        "We will pass the order to the shop for processing. You will find its status in your account. Placing the order does not make a payment.",
+        "The chosen payment method is saved with the order. Card payment opens a test payment gateway; do not enter any payment details here.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
       title: "Shipping",
@@ -553,7 +562,7 @@ export const en: Dictionary = {
       enableStorage: "Allow storage for this website.",
       marketClosed:
         "This market is not accepting orders right now. Your cart has been kept; please try again later.",
-      methodsUnavailable: "Shipping options cannot be verified in OntOS right now.",
+      methodsUnavailable: "Shipping and payment options cannot be verified in OntOS right now.",
       notOfferedInMarket:
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
       ownerPriceChanged:
@@ -591,18 +600,28 @@ export const en: Dictionary = {
       error: "The current order status could not be loaded. We will try again.",
       loading: "Loading the current order status…",
       missing: "The order status is not available yet.",
+      payment: "Payment:",
       updated: "Updated",
     },
     name: "Full name",
+    paymentMock: {
+      amount: "Amount to pay",
+      cancel: "Cancel payment",
+      intro: "This is a test payment gateway. No real payment or card is used.",
+      note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
+      order: "Order number",
+      pay: "Pay with a test card",
+      title: "Card payment (demo)",
+    },
     phone: "Phone",
     placed: {
       accountPrompt: "Would you like to see all your orders in one place?",
       accountText:
-        "We have passed the order to the shop for processing. You will find its status in your account. No payment was made when the order was placed.",
+        "We have passed the order to the shop for processing. You will find its status and payment details in your account.",
       backToShop: "Back to the shop",
       createAccount: "Create a customer account",
       guestText:
-        "We have passed the order to the shop for processing. You can track its status in this tab. No payment was made when the order was placed.",
+        "We have passed the order to the shop for processing. You can track its status and payment progress in this tab.",
       loading: "Loading confirmation…",
       myOrders: "My orders",
       saved: (orderNumber: string) => `Order no. ${orderNumber} has been saved to OntOS`,
@@ -625,7 +644,8 @@ export const en: Dictionary = {
         `You are ordering without an account. We will send the confirmation and status updates to ${email}.`,
       netPending: "Calculated by OntOS once the cart is verified",
       netPrice: "Price excl. VAT",
-      ontosNote: "The order will be saved to OntOS. No payment is taken here.",
+      ontosNote:
+        "The order will be saved to OntOS. Card payment redirects you to a test payment gateway.",
       sending: "Sending to OntOS…",
       submit: "Place order",
       totalWithVat: "Total price incl. VAT",
@@ -682,6 +702,7 @@ export const en: Dictionary = {
       country: "Delivery is only available in the Czech Republic.",
       deliveryRequired: "Choose a shipping method from the OntOS options.",
       email: "Enter a valid e-mail address.",
+      paymentRequired: "Choose a payment method from the OntOS options.",
       phone: "Enter a valid Czech phone number.",
       postalCode: "Enter the postcode in the format 123 45.",
       required: "Please fill in this field.",
@@ -1182,6 +1203,7 @@ export const en: Dictionary = {
       cartChanged: "Your cart has changed. Check prices and availability.",
       invalidDelivery: "Invalid delivery details.",
       invalidPage: "Invalid page.",
+      invalidPayment: "Invalid payment method.",
       signIn: "Sign in to your account.",
     },
     orderStatus: {

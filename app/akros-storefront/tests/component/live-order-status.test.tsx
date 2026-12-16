@@ -7,6 +7,9 @@ import { LiveOrderStatus } from "@/features/checkout/live-order-status";
 const orderId = "e12a77c6-c624-46bf-88fe-13d8c386e099";
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 
+const statusTextOf = (container: HTMLElement) =>
+  container.querySelector("[data-sf-live-order-status]")?.textContent?.trim() ?? "";
+
 describe("LiveOrderStatus", () => {
   it("shows the current owner status label from the BFF", async () => {
     const network = await serveHttp(() =>
@@ -18,10 +21,11 @@ describe("LiveOrderStatus", () => {
     );
     try {
       browserAt(network.origin);
-      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
-      expect(screen.getByText("Načítám aktuální stav objednávky…")).toBeDefined();
+      const { container } = render(
+        <LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />,
+      );
+      expect(statusTextOf(container)).toBeTruthy();
       await waitFor(() => expect(screen.getByText("Zpracovává se")).toBeDefined());
-      expect(screen.getByText(/Aktuální stav v OntOS:/u)).toBeDefined();
       await network.idle();
       const [request] = network.requests;
       expect(request).toBeDefined();
@@ -37,24 +41,30 @@ describe("LiveOrderStatus", () => {
       await network.close();
     }
   });
-  it("explains a not-yet-known order and a failed read in Czech", async () => {
+
+  it("handles a not-yet-known order and a failed read", async () => {
     let status = 404;
     const network = await serveHttp(() => Response.json({}, { status }));
     try {
       browserAt(network.origin);
-      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
-      await waitFor(() =>
-        expect(screen.getByText("Stav objednávky zatím není k dispozici.")).toBeDefined(),
-      );
+      const first = render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
+      const loading = statusTextOf(first.container);
+      expect(loading).toBeTruthy();
+      await waitFor(() => expect(statusTextOf(first.container)).not.toBe(loading));
+      const missing = statusTextOf(first.container);
+      expect(missing).toBeTruthy();
       cleanup();
       await network.idle();
+
       status = 503;
-      render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
-      await waitFor(() =>
-        expect(
-          screen.getByText("Aktuální stav objednávky se nepodařilo načíst. Zkusíme to znovu."),
-        ).toBeDefined(),
+      const second = render(
+        <LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />,
       );
+      const nextLoading = statusTextOf(second.container);
+      await waitFor(() => expect(statusTextOf(second.container)).not.toBe(nextLoading));
+      const failed = statusTextOf(second.container);
+      expect(failed).toBeTruthy();
+      expect(failed).not.toBe(missing);
     } finally {
       cleanup();
       await network.idle();

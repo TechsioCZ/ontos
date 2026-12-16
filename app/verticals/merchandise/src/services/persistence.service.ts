@@ -70,6 +70,7 @@ import {
   sameSku,
   shippingMethodFor,
   shippingMethods,
+  storefrontPaymentMethods,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   Availability,
@@ -78,6 +79,7 @@ import type {
   Order,
   OrderHistoryEntry,
   OrderLine,
+  OrderPayment,
   OrderShipping,
   OrderStatus,
   Product,
@@ -2355,7 +2357,16 @@ const storefrontResultOf = (order: Order, outcome: 'PLACED' | 'REPLAYED'): Store
     totalVatMinor: order.totalVatMinor,
   } satisfies StorefrontOrderResult;
   const shipped = order.shipping === undefined ? result : { ...result, shippingPriceMinor: order.shipping.priceMinor };
-  return order.market === undefined ? shipped : { ...shipped, market: storefrontMarketOf(order.market) };
+  const withPayment =
+    order.payment === undefined
+      ? shipped
+      : {
+          ...shipped,
+          payment: order.payment,
+          paymentMinor: order.payment.priceMinor,
+          paymentStatus: order.payment.status ?? 'UNPAID',
+        };
+  return order.market === undefined ? withPayment : { ...withPayment, market: storefrontMarketOf(order.market) };
 };
 
 interface PricedUnit {
@@ -2780,6 +2791,13 @@ const checkedStorefrontUnit = (
   return { ...resolved, ...cutCheck };
 };
 
+const checkoutPaymentMethods = () =>
+  (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const).map((id) => ({
+    id,
+    priceMinor: storefrontPaymentMethods[id].priceMinor,
+    title: storefrontPaymentMethods[id].label,
+  }));
+
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
 const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
   // No pickup-point registry exists. Do not offer a pickup method without real locations.
@@ -2887,6 +2905,93 @@ const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<
     })),
   });
 
+const paymentFeeOf = (payment: OrderPayment | undefined) => payment?.priceMinor ?? 0;
+
+const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined =>
+  method === undefined
+    ? undefined
+    : {
+        label: storefrontPaymentMethods[method].label,
+        method,
+        priceMinor: storefrontPaymentMethods[method].priceMinor,
+        status: method === 'ONLINE_GATEWAY' ? 'PENDING' : 'UNPAID',
+      };
+
+const paymentStatusLabel = {
+  CANCELLED: 'Platba zrušena',
+  FAILED: 'Platba selhala',
+  PAID: 'Platba zaplacena',
+  PENDING: 'Platba čeká na provedení',
+  UNPAID: 'Platba neuhrazena',
+} as const satisfies Record<NonNullable<OrderPayment['status']>, string>;
+
+const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')(function* recordPayment(
+  state: MerchandiseState,
+  value: CommandOf<'RecordStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+) {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  if (order === undefined) {
+    return yield* notFound('Objednávka neexistuje');
+  }
+  if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
+    return yield* conflict('Objednávka nemá online platbu');
+  }
+  const current = order.payment.status ?? 'UNPAID';
+  if (current === value.outcome) {
+    return { entityIds: [yield* entityIdOf(order.id)], state };
+  }
+  if (current === 'PAID') {
+    return yield* conflict('Platba už byla potvrzena');
+  }
+  const payment: OrderPayment = {
+    ...order.payment,
+    provider: 'MOCK_HOSTED',
+    providerRef: value.providerRef,
+    status: value.outcome,
+    updatedAt: input.now,
+  };
+  const paymentHistory: OrderHistoryEntry = {
+    after: paymentStatusLabel[value.outcome],
+    at: input.now,
+    before: paymentStatusLabel[current],
+    kind: 'PAYMENT',
+  };
+  const updated: StoredOrder = {
+    ...order,
+    history: [...(order.history ?? []), paymentHistory],
+    payment,
+    updatedAt: input.now,
+  };
+  const storefrontOrder = {
+    issues: [],
+    lines: storefrontLines(updated),
+    orderId: updated.id,
+    orderNumber: updated.number,
+    outcome: 'PAYMENT_RECORDED',
+    payment,
+    paymentMinor: payment.priceMinor,
+    paymentStatus: value.outcome,
+    status: updated.status,
+    totalMinor: updated.totalMinor,
+    totalVatMinor: updated.totalVatMinor,
+  } satisfies StorefrontOrderResult;
+  return {
+    entityIds: [yield* entityIdOf(order.id)],
+    state: {
+      ...state,
+      orders: state.orders.map((entry) => (entry.id === updated.id ? updated : entry)),
+    },
+    storefrontOrder:
+      updated.shipping === undefined
+        ? storefrontOrder
+        : { ...storefrontOrder, shippingPriceMinor: updated.shipping.priceMinor },
+  };
+});
+
+const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
+  payment === undefined ? order : { ...order, payment };
+
 const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(function* replayStorefrontOrder(
   replay: StoredOrder,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -2986,7 +3091,8 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const draftTotals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
+  const payment = storefrontPaymentOf(value.paymentMethod);
+  const draftTotals = fullOrderTotals({ lines, payment, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
   const plannedDebits = debits.toSorted(
@@ -3003,6 +3109,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
       issues,
       lines: draftLines,
       outcome: issues.length > 0 ? 'REJECTED' : 'VALID',
+      paymentMinor: paymentFeeOf(payment),
       shippingPriceMinor: shipping.priceMinor,
       ...draftTotals,
       ...storefrontMarketField(market),
@@ -3052,8 +3159,10 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     value.deliveryRecipient === undefined
       ? withAccount
       : { ...withAccount, deliveryRecipient: value.deliveryRecipient };
-  const order: StoredOrder =
-    value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note };
+  const order: StoredOrder = withOrderPayment(
+    value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note },
+    payment,
+  );
   const entity = yield* entityIdOf(order.id);
   // Atomic with the order: the same save writes one ORDER movement per line; cancelling returns it.
   const placedMovements = yield* Effect.forEach(
@@ -3456,6 +3565,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'SetSymmyLink')) {
     return setSymmyLink(state, command, input);
   }
+  if (Predicate.isTagged(command, 'RecordStorefrontPayment')) {
+    return recordStorefrontPayment(state, command, input);
+  }
   // Outside the matcher because its pipe() is typed for at most 20 steps. Keeping the state reference when the value is
   // already in force makes the command a no-op without a new revision.
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
@@ -3832,6 +3944,7 @@ export const workingSetRequestOf = (
           : { ...stock, lastOrderNumber: true, orderClientRequestId: value.clientRequestId, orderIds: [resourceId] };
       },
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
+      RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
       RestoreProduct: (value): WorkingSetRequest => ({ productCategoryMemberships: true, productIds: [value.id] }),
@@ -4224,6 +4337,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   isVersionedProductEdit(command) ||
   isMarketCommand(command) ||
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
+  Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||
   // An idempotent source upsert compares against the locked rows themselves; a replay writes nothing.
   Predicate.isTagged(command, 'UpsertSourceProduct') ||
@@ -4625,7 +4739,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               ...withCustomerOrders,
               checkout: {
                 carrierTrackingAvailable: false,
-                paymentAvailable: false,
+                paymentAvailable: true,
+                paymentMethods: checkoutPaymentMethods(),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing),
               },
             }

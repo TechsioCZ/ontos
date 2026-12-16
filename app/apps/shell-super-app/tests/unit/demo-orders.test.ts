@@ -83,7 +83,20 @@ it('exports persisted order/customer IDs, address snapshots, quantity, totals, s
 it('preserves AKROS billing company, delivery, shipping and the editable note in list and detail responses', () => {
   const billingCompany = { dic: 'CZ01234567', ico: '01234567', name: 'Firma s.r.o.' };
   const note = 'Recepce';
-  const document = Schema.decodeUnknownSync(OrderSchema)({ ...stored, billingCompany, channel: 'STOREFRONT', note });
+  const payment = {
+    label: 'Platba kartou (demo)',
+    method: 'ONLINE_GATEWAY',
+    priceMinor: 0,
+    provider: 'MOCK_HOSTED',
+    status: 'PAID',
+  } as const;
+  const document = Schema.decodeUnknownSync(OrderSchema)({
+    ...stored,
+    billingCompany,
+    channel: 'STOREFRONT',
+    note,
+    payment,
+  });
   const order = mapSymmyDemoOrder(decodeOrder(Schema.encodeSync(OrderSchema)(document)));
   const detail = Schema.encodeSync(SymmyDemoOrderResponseSchema)({ order });
   const page = Schema.encodeSync(SymmyDemoOrdersResponseSchema)({ count: 1, limit: 1, offset: 0, orders: [order] });
@@ -95,7 +108,7 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.deliveryAddress, stored.deliveryAddress);
   assert.deepEqual(detail.order.shipping, stored.shipping);
   assert.equal(detail.order.note, note);
-  assert.equal('paymentMethod' in detail.order, false);
+  assert.deepEqual(detail.order.payment, payment);
 });
 
 it('does not infer billing company data from a legacy note', () => {

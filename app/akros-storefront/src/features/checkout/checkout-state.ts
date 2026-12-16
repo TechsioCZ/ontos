@@ -14,6 +14,12 @@ export interface DeliveryMethod {
   title: string;
 }
 
+export interface PaymentMethod {
+  id: string;
+  priceMinor: number;
+  title: string;
+}
+
 /** Steps of the cart and the order; the title comes from the market dictionary (`checkout.steps`). */
 export const checkoutSteps = [
   {
@@ -56,6 +62,7 @@ export interface CheckoutDraft {
   deliveryId: string;
   differentDeliveryAddress: boolean;
   email: string;
+  paymentMethodId: string;
   vatId: string;
 }
 
@@ -63,6 +70,8 @@ export type CheckoutErrors = Record<string, string>;
 export const createCheckoutDraft = (): CheckoutDraft => ({
   deliveryId: "",
   email: "",
+  // Cash is the only currently offered method; keep it explicitly selected in the draft.
+  paymentMethodId: "CASH_ON_DELIVERY",
   // Business details follow the delivery choice and contact in persisted drafts.
   company: "",
   companyId: "",
@@ -95,6 +104,8 @@ export const createCheckoutDraft = (): CheckoutDraft => ({
 
 export const getDelivery = (draft: CheckoutDraft, methods: readonly DeliveryMethod[]) =>
   methods.find((method) => method.id === draft.deliveryId);
+export const getPayment = (draft: CheckoutDraft, methods: readonly PaymentMethod[]) =>
+  methods.find((method) => method.id === draft.paymentMethodId);
 export const getDeliveryAddress = (draft: CheckoutDraft) =>
   draft.differentDeliveryAddress ? draft.delivery : draft.billing;
 
@@ -107,12 +118,30 @@ export const selectDelivery = (draft: CheckoutDraft, deliveryId: string): Checko
   ...draft,
   deliveryId,
 });
+export const selectPayment = (draft: CheckoutDraft, paymentMethodId: string): CheckoutDraft => ({
+  ...draft,
+  paymentMethodId,
+});
 
 export const validateMethods = (
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
+  paymentMethods: readonly PaymentMethod[],
   messages: CheckoutValidationMessages = cs.checkout.validation,
-): CheckoutErrors => (getDelivery(draft, methods) ? {} : { deliveryId: messages.deliveryRequired });
+) => {
+  const deliveryMissing = !getDelivery(draft, methods);
+  const paymentMissing = !getPayment(draft, paymentMethods);
+  if (deliveryMissing && paymentMissing) {
+    return { deliveryId: messages.deliveryRequired, paymentMethodId: messages.paymentRequired };
+  }
+  if (deliveryMissing) {
+    return { deliveryId: messages.deliveryRequired };
+  }
+  if (paymentMissing) {
+    return { paymentMethodId: messages.paymentRequired };
+  }
+  return {};
+};
 
 export const validateAddresses = (
   draft: CheckoutDraft,
@@ -153,11 +182,12 @@ export const getReachableStep = (
   cart: CartState,
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
+  paymentMethods: readonly PaymentMethod[],
 ): number => {
   if (cart.lines.length === 0) {
     return 0;
   }
-  if (target > 1 && Object.keys(validateMethods(draft, methods)).length) {
+  if (target > 1 && Object.keys(validateMethods(draft, methods, paymentMethods)).length) {
     return 1;
   }
   if (target > 2 && Object.keys(validateAddresses(draft)).length) {
@@ -180,10 +210,11 @@ export const getCheckoutTotals = (
   cart: CartState,
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
+  paymentMethods: readonly PaymentMethod[] = [],
 ): CheckoutTotals => {
   const subtotal = getCartSubtotal(cart);
   const shipping = getDelivery(draft, methods)?.priceMinor ?? null;
-  const payment = 0;
+  const payment = getPayment(draft, paymentMethods)?.priceMinor ?? 0;
   return {
     subtotal,
     // Keep subtotal, shipping, payment, total, then tax in the public totals order.
@@ -208,7 +239,14 @@ const addressKeys = [
   "country",
   "phone",
 ] as const;
-const draftKeys = ["deliveryId", "email", "company", "companyId", "vatId"] as const;
+const draftKeys = [
+  "deliveryId",
+  "email",
+  "paymentMethodId",
+  "company",
+  "companyId",
+  "vatId",
+] as const;
 
 // Draft guards accept structural objects, including arrays with the required named fields.
 const checkoutAddressSchema = Schema.declare<CheckoutAddress>(

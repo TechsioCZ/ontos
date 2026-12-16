@@ -64,7 +64,10 @@ beforeEach(async () => {
     }
     if (pathname === "/api/ontos/checkout") {
       shipping.resolve(null);
-      return Response.json({ shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }] });
+      return Response.json({
+        paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+        shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+      });
     }
     if (pathname === "/api/ontos/cart") {
       const { cart, deliveryId }: { cart: CartState; deliveryId: string } = await request.json();

@@ -418,6 +418,7 @@ describe("server cart quote", () => {
     expect(quote.canCheckout).toBe(true);
     expect(quote.totals).toEqual({
       netMinor: 45_041,
+      paymentMinor: 0,
       shippingMinor: 0,
       totalMinor: 54_500,
       totalVatMinor: 9459,

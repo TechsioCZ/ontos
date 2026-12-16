@@ -8,12 +8,40 @@ import { AccountHeading, AccountPanel } from "./account-content";
 import { ReorderAction } from "./reorder-action";
 import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
+import type { MoneyFormat } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
 import { orderMoney } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) =>
   (variantName ?? "") === "" ? productName : `${productName} – ${variantName}`;
+
+const AccountPaymentRow = ({
+  money,
+  order,
+  paymentLabel,
+  statusLabels,
+}: {
+  money: MoneyFormat;
+  order: CustomerOrder;
+  paymentLabel: string;
+  statusLabels: ReturnType<typeof useDictionary>["account"]["paymentStatus"];
+}) => {
+  if (order.payment === undefined) {
+    return null;
+  }
+  const status = order.payment.status ?? "UNPAID";
+  return (
+    <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+      <dt>{paymentLabel}</dt>
+      <dd>
+        {order.payment.label}
+        {order.payment.priceMinor > 0 ? ` · ${formatPrice(order.payment.priceMinor, money)}` : null}
+        {` · ${statusLabels[status]}`}
+      </dd>
+    </div>
+  );
+};
 
 export const AccountOrderDetail = ({
   cutReorders,
@@ -121,6 +149,12 @@ export const AccountOrderDetail = ({
               <dt>{text.lineCount}</dt>
               <dd className="tabular-nums">{order.lines.length}</dd>
             </div>
+            <AccountPaymentRow
+              money={money}
+              order={order}
+              paymentLabel={text.payment}
+              statusLabels={cs.account.paymentStatus}
+            />
             {order.shipping && (
               <div className="flex flex-wrap justify-between gap-(--dimension-16)">
                 <dt>{order.shipping.label}</dt>

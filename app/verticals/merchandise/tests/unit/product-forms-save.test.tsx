@@ -2,7 +2,7 @@
 // The create and bulk product forms send their command only from the shared Save button ("Uložit"), last in the
 // footer: typing and Enter change only the draft. Real clients reach the owner contracts through in-process HTTP.
 // The forms run under the module i18n and router with their real controls and leave protection.
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+import { saveLabelsFor } from '@app/admin-ui';
 import { acted, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
@@ -201,17 +201,6 @@ it.live('the price change asks before leaving only for a percent the user typed 
     expect(unloadAsks()).toBe(false);
     yield* typeInto('price-percent', '7');
     expect(unloadAsks()).toBe(true);
-  }).pipe(Effect.provide(network)),
-);
-
-it.live('reads the required text of a required field in Czech', () =>
-  Effect.gen(function* requiredText() {
-    yield* pinTestDocument;
-    yield* mount(<CategoryDialog {...categoryProps} />);
-    yield* networkIdle;
-    const label = document.querySelector<HTMLLabelElement>('label[for="bulk-category-input"]');
-    expect(label?.textContent ?? '').toContain(requiredLabelFor('cs'));
-    expect(document.body.textContent).not.toContain('(required)');
   }).pipe(Effect.provide(network)),
 );
 

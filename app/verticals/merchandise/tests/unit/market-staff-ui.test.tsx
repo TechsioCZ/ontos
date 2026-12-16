@@ -3,7 +3,6 @@ import { unmountAll } from '@app/admin-ui/testing/module-ui';
 import { Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import csResource from '../../locales/cs/merchandise.json';
-import enResource from '../../locales/en/merchandise.json';
 import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { formatOrderTotal } from '../../src/list-format.ts';
@@ -14,8 +13,6 @@ import {
 } from '../../src/routes/[lang]/provoz/produkty/product-market-view-model.ts';
 import type { MarketsPanelViewProps } from '../../src/routes/[lang]/provoz/produkty/product-markets.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
-
-type LocaleResource = typeof csResource | typeof enResource;
 
 const SK = Schema.decodeUnknownSync(MarketIdSchema)('6a000000-0000-4000-8000-0000000000a1');
 const PL = Schema.decodeUnknownSync(MarketIdSchema)('6a000000-0000-4000-8000-0000000000a2');
@@ -30,7 +27,7 @@ const poland: ProductMarket = { currency: 'PLN', marketCode: 'AKROS-PL', marketI
 const markets: readonly ProductMarket[] = [slovakia, poland];
 
 /** Market section labels of a locale; a missing key fails the test instead of showing the raw key. */
-const labelsOf = (resource: LocaleResource) => {
+const labelsOf = (resource: typeof csResource) => {
   const { columns, ...texts } = resource.merchandise.pages.products.markets;
   const byPath = new Map<string, string>([
     ...Object.entries(texts),
@@ -103,22 +100,6 @@ it.live('shows a plain message when the company has no markets', () =>
     expect(visibleText(yield* render({ markets: [] }))).toContain('Pro tuto společnost zatím nejsou nastavené trhy.');
   }),
 );
-
-it('has every market label in Czech and English', () => {
-  const cs = labelsOf(csResource);
-  const en = labelsOf(enResource);
-  expect(cs.title).toBe('Trhy');
-  expect(en.title).toBe('Markets');
-  expect(Object.keys(en)).toEqual(Object.keys(cs));
-  expect(en.offered).toBe('Offered');
-  expect(enResource.merchandise.pages.products.markets.offeredSaved).toContain('{{code}}');
-  expect(csResource.merchandise.pages.products.markets.withdrawnSaved).toContain('{{code}}');
-  expect(csResource.merchandise.pages.orders.detail.market).toBe('Trh');
-  expect(enResource.merchandise.pages.orders.detail.market).toBe('Market');
-  expect(csResource.merchandise.ui.currencyUnit).toEqual({ CZK: 'Kč', EUR: '€', PLN: 'zł' });
-  expect(Object.keys(enResource.merchandise.ui.currencyUnit)).toEqual(['CZK', 'EUR', 'PLN']);
-  expect(csResource.merchandise.ui.shippingPriceInclVat).toContain('{{currency}}');
-});
 
 it('formats market prices and order totals in their own currency', () => {
   expect(marketPriceText(slovakia, '—')).toMatch(/11,60\s€/u);

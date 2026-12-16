@@ -53,10 +53,11 @@ export const cs = {
       lines: "Objednané položky",
       lineTotal: "Celkem",
       orderState: orderStatusLabel,
+      payment: "Platba",
       product: "Produkt",
       quantity: "Množství",
       savedAmounts:
-        "Částky jsou uložené při objednání. Online platba ani stav úhrady nejsou v OntOS pro tuto objednávku dostupné.",
+        "Částky jsou uložené při objednání. Platba ukazuje zvolený způsob a aktuální stav úhrady.",
       status: "Stav",
       summary: "Přehled objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -139,6 +140,13 @@ export const cs = {
       savedSeparately: "Změna hesla se ukládá samostatně.",
       submit: "Změnit heslo",
       title: "Změna hesla",
+    },
+    paymentStatus: {
+      CANCELLED: "Platba zrušena",
+      FAILED: "Platba selhala",
+      PAID: "Zaplaceno",
+      PENDING: "Čeká na zaplacení",
+      UNPAID: "Neuhrazeno",
     },
     profile: {
       contactEmail: "Kontaktní e-mail",
@@ -511,9 +519,10 @@ export const cs = {
       loading: "Načítám aktuální dopravu z OntOS…",
       methodLabel: "Způsob dopravy",
       next: "Dodací údaje",
-      noOnlinePayment: "Objednávka bez online platby",
+      noOnlinePayment: "Platba není vybrána",
+      paymentMethodLabel: "Způsob platby",
       paymentNote:
-        "Objednávku předáme obchodu k vyřízení. Její stav najdete ve svém účtu. Odesláním objednávky neprovádíte platbu.",
+        "Zvolený způsob platby se uloží k objednávce. U platby kartou se otevře testovací platební brána; platební údaje zde nezadáváte.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       title: "Doprava",
@@ -551,7 +560,7 @@ export const cs = {
       enableStorage: "Povolte úložiště pro tento web.",
       marketClosed:
         "Tento trh teď objednávky nepřijímá. Košík zůstává zachovaný, zkuste to prosím později.",
-      methodsUnavailable: "Možnosti dopravy nyní nelze ověřit v OntOS.",
+      methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
       ownerPriceChanged:
@@ -588,18 +597,29 @@ export const cs = {
       error: "Aktuální stav objednávky se nepodařilo načíst. Zkusíme to znovu.",
       loading: "Načítám aktuální stav objednávky…",
       missing: "Stav objednávky zatím není k dispozici.",
+      payment: "Platba:",
       updated: "Aktualizováno",
     },
     name: "Jméno a příjmení",
+    paymentMock: {
+      amount: "Částka k zaplacení",
+      cancel: "Zrušit platbu",
+      intro:
+        "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
+      note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
+      order: "Číslo objednávky",
+      pay: "Zaplatit testovací kartou",
+      title: "Platba kartou (demo)",
+    },
     phone: "Telefon",
     placed: {
       accountPrompt: "Chcete mít přehled o objednávkách na jednom místě?",
       accountText:
-        "Objednávku jsme předali obchodu k vyřízení. Její stav najdete ve svém účtu. Odesláním objednávky nebyla provedena platba.",
+        "Objednávku jsme předali obchodu k vyřízení. Její stav a údaje o platbě najdete ve svém účtu.",
       backToShop: "Zpět do obchodu",
       createAccount: "Vytvořte si zákaznický účet",
       guestText:
-        "Objednávku jsme předali obchodu k vyřízení. Její stav můžete sledovat v této kartě. Odesláním objednávky nebyla provedena platba.",
+        "Objednávku jsme předali obchodu k vyřízení. Její stav a průběh platby můžete sledovat v této kartě.",
       loading: "Načítám potvrzení…",
       myOrders: "Moje objednávky",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} byla uložena do OntOS`,
@@ -622,7 +642,8 @@ export const cs = {
         `Objednáváte bez registrace. Potvrzení a změny stavu pošleme na ${email}.`,
       netPending: "Spočítá OntOS po ověření košíku",
       netPrice: "Cena bez DPH",
-      ontosNote: "Objednávka bude uložena do OntOS. Platba se zde neprovádí.",
+      ontosNote:
+        "Objednávka bude uložena do OntOS. U platby kartou budete přesměrováni do testovací platební brány.",
       sending: "Odesílám do OntOS…",
       submit: "Odeslat objednávku",
       totalWithVat: "Celková cena s DPH",
@@ -679,6 +700,7 @@ export const cs = {
       country: "Doručení je podporováno pouze v České republice.",
       deliveryRequired: "Vyberte způsob dopravy z nabídky OntOS.",
       email: "Zadejte platný e-mail.",
+      paymentRequired: "Vyberte způsob platby z nabídky OntOS.",
       phone: "Zadejte platné české telefonní číslo.",
       postalCode: "Zadejte PSČ ve tvaru 123 45.",
       required: "Vyplňte toto pole.",
@@ -1173,6 +1195,7 @@ export const cs = {
       cartChanged: "Košík se změnil. Zkontrolujte ceny a dostupnost.",
       invalidDelivery: "Neplatné dodací údaje.",
       invalidPage: "Neplatná stránka.",
+      invalidPayment: "Neplatný způsob platby.",
       signIn: "Přihlaste se ke svému účtu.",
     },
     orderStatus: {

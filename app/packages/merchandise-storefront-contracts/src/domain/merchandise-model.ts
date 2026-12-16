@@ -580,6 +580,34 @@ export const shippingMethods = {
   ZASILKOVNA: { grossPriceMinor: 7900, label: 'Zásilkovna – výdejní místo' },
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
+/** Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. */
+export const StorefrontPaymentMethodSchema = Schema.Literals([
+  'BANK_TRANSFER_ADVANCE',
+  'CASH_ON_DELIVERY',
+  'ONLINE_GATEWAY',
+]);
+export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
+export const storefrontPaymentMethods = {
+  BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
+  CASH_ON_DELIVERY: { label: 'Platba v hotovosti', priceMinor: 0 },
+  ONLINE_GATEWAY: { label: 'Platba kartou (demo)', priceMinor: 0 },
+} satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
+
+export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);
+export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
+
+export const OrderPaymentSchema = Schema.Struct({
+  label: Schema.String,
+  method: StorefrontPaymentMethodSchema,
+  priceMinor: MinorAmountSchema,
+  provider: Schema.optionalKey(Schema.Literal('MOCK_HOSTED')),
+  providerRef: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(160))),
+  /** Absent only on orders recorded before payment outcomes existed; those orders are unpaid. */
+  status: Schema.optionalKey(OrderPaymentStatusSchema),
+  updatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+});
+export type OrderPayment = typeof OrderPaymentSchema.Type;
+
 /**
  * Keep pickup identity consistent across storefront placement, staff editing and audit snapshots. A branded e-shop
  * (`storefrontBrandOf`) names its own pickup point; without a brand pickup stays unnamed.
@@ -638,6 +666,7 @@ export const OrderHistoryKindSchema = Schema.Literals([
   'STATUS',
   'LINES',
   'SHIPPING',
+  'PAYMENT',
   'ADDRESS',
   'CONTACT',
   'NOTE',
@@ -690,6 +719,8 @@ export const OrderSchema = Schema.Struct({
   number: TextSchema(40),
   opportunityId: Schema.optionalKey(OpportunityIdSchema),
   partyId: PartyIdSchema,
+  /** Storefront payment selection captured when the order was placed. */
+  payment: Schema.optionalKey(OrderPaymentSchema),
   /** When true, line `unitPriceMinor` is gross (incl. VAT) and totals are summed from gross lines. */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(OrderShippingSchema),

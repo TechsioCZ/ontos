@@ -11,6 +11,15 @@ import { storefrontRuntime } from "./runtime";
 const CheckoutOptions = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
   paymentAvailable: Schema.Boolean,
+  paymentMethods: Schema.mutable(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        title: Schema.String,
+      }),
+    ),
+  ),
   shippingMethods: Schema.mutable(
     Schema.Array(
       Schema.Struct({

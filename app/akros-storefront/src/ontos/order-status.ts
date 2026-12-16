@@ -18,6 +18,11 @@ export interface LiveOrderStatus {
   final: boolean;
   id: string;
   number: string;
+  payment?: {
+    label: string;
+    method: string;
+    status: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
+  };
   status: OntosOrderStatus;
   statusLabel: string;
   updatedAt: string;
@@ -33,6 +38,13 @@ const decodeStatus = Schema.decodeUnknownOption(
     orderStatus: Schema.Struct({
       id: Schema.String,
       number: Schema.String,
+      payment: Schema.optionalKey(
+        Schema.Struct({
+          label: Schema.String,
+          method: Schema.String,
+          status: Schema.Literals(["UNPAID", "PENDING", "PAID", "FAILED", "CANCELLED"]),
+        }),
+      ),
       status: Schema.Literals(orderStatuses),
       updatedAt: Schema.String,
     }),
@@ -58,8 +70,8 @@ export const readOrderStatus = async (
   if (value === undefined || value.id !== request.orderId) {
     return null;
   }
-  const { number, status, updatedAt } = value;
-  return {
+  const { number, payment, status, updatedAt } = value;
+  const result: LiveOrderStatus = {
     final: status === "DELIVERED" || status === "CANCELLED",
     id: request.orderId,
     number,
@@ -67,4 +79,8 @@ export const readOrderStatus = async (
     statusLabel: orderStatusLabels[status],
     updatedAt,
   };
+  if (payment !== undefined) {
+    result.payment = payment;
+  }
+  return result;
 };

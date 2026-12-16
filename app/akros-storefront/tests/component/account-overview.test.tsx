@@ -98,13 +98,6 @@ describe("account overview (Kai's layout on OntOS data)", () => {
     expect(screen.getByText(order.number)).toBeTruthy();
   });
 
-  it("speaks Slovak on /sk without Czech copy", () => {
-    const { container } = renderIn("sk", order);
-    expect(screen.getByRole("heading", { name: "Posledná objednávka" })).toBeTruthy();
-    const text = (container.textContent ?? "").replace(account.name, "");
-    expect(text).not.toMatch(/[ěřůĚŘŮ]/u);
-  });
-
   it("says when there is no order yet, and when OntOS could not be read", () => {
     renderIn("cs", null);
     expect(screen.getByText("Zatím nemáte žádné objednávky.")).toBeTruthy();

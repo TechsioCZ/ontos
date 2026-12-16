@@ -33,7 +33,10 @@ const UnconfirmedOrder = () => {
     try {
       const order = await completeOrder();
       if (order) {
-        router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`));
+        router.push(
+          order.redirectUrl ??
+            storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
+        );
       }
     } catch (error) {
       sendingRef.current = false;
@@ -215,14 +218,15 @@ const reachableCheckoutStep = (
   cart: ReturnType<typeof useCart>["cart"],
   draft: ReturnType<typeof useCheckout>["draft"],
   methods: ReturnType<typeof useCheckout>["navigationMethods"],
+  paymentMethods: ReturnType<typeof useCheckout>["navigationPaymentMethods"],
 ): number | null => {
   if (!canCheckout || cart.lines.length === 0) {
     return 0;
   }
-  if (methods === null && step > 1) {
+  if ((methods === null || paymentMethods === null) && step > 1) {
     return null;
   }
-  return getReachableStep(step, cart, draft, methods ?? []);
+  return getReachableStep(step, cart, draft, methods ?? [], paymentMethods ?? []);
 };
 
 export const CheckoutLayout = ({
@@ -248,6 +252,7 @@ export const CheckoutLayout = ({
     guestCheckout,
     hasUnconfirmedOrder,
     navigationMethods,
+    navigationPaymentMethods,
     ready,
     storageError,
     submitted,
@@ -259,7 +264,15 @@ export const CheckoutLayout = ({
     checkoutSteps.findIndex((item) => item.href === pathname),
   );
   const navigable = navigationMethods ?? [];
-  const reachable = reachableCheckoutStep(canCheckout, step, cart, draft, navigationMethods);
+  const navigablePayments = navigationPaymentMethods ?? [];
+  const reachable = reachableCheckoutStep(
+    canCheckout,
+    step,
+    cart,
+    draft,
+    navigationMethods,
+    navigationPaymentMethods,
+  );
   const steps = useSteps({
     count: 4,
     onStepChange: ({ step: next }) => {
@@ -268,7 +281,9 @@ export const CheckoutLayout = ({
       }
       router.push(
         storeHref(
-          checkoutSteps[canCheckout ? getReachableStep(next, cart, draft, navigable) : 0].href,
+          checkoutSteps[
+            canCheckout ? getReachableStep(next, cart, draft, navigable, navigablePayments) : 0
+          ].href,
         ),
       );
     },
@@ -305,7 +320,7 @@ export const CheckoutLayout = ({
                       !ready ||
                       (!canCheckout && index > 0) ||
                       (index > step && !canAdvance) ||
-                      getReachableStep(index, cart, draft, navigable) !== index
+                      getReachableStep(index, cart, draft, navigable, navigablePayments) !== index
                     }
                   >
                     <Steps.Indicator>

@@ -42,6 +42,7 @@ export const SymmyDemoOrderSchema = Schema.Struct({
     'note',
     'number',
     'partyId',
+    'payment',
     'shipping',
     'status',
     'totalMinor',
