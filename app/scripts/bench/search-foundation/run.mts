@@ -25,6 +25,8 @@ import { judgeCapacity } from './acceptance.mts';
 import { readPasswords } from './accounts.mts';
 import { cpuMarkdown, layoutOf, segmentCpu, takeSnapshot } from './cpu.mts';
 import type { SegmentCpu } from './cpu.mts';
+import { confirmDeployment, installationProbe } from './deployment.mts';
+import type { DeploymentPin, InstallationProbe } from './deployment.mts';
 import { CAPACITY_CLIENT_LIMITS } from './fixture.mts';
 import { capacityClasses, catalogEvidence, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
@@ -50,7 +52,6 @@ import {
 import type {
   CapacityClients,
   CapacityTarget,
-  EdgePin,
   RegisterSignOut,
   StaffSession,
   StorefrontClientCredentials,
@@ -77,6 +78,7 @@ import type {
  * question text enters the report: attempts are reported by question identifier.
  */
 
+const DEV_ORIGIN = 'https://ontos.web-revolution.cz';
 /** The storefront access token lives 300 s; it is renewed well inside that, beside the schedule. */
 const TOKEN_RENEWAL = Duration.seconds(120);
 
@@ -132,6 +134,7 @@ interface RunOptions {
   readonly accountsPath: string;
   readonly catalogProof: Option.Option<string>;
   readonly cpuSnapshot: Option.Option<string>;
+  readonly deploymentSshDir: Option.Option<string>;
   readonly dryRun: boolean;
   readonly expectedSha: string;
   readonly interleaveSeed: number;
@@ -246,16 +249,18 @@ const renewTokens = (
 
 /**
  * Runs the windows, each segment after the previous one drained, with the app's CPU snapshotted around each segment.
- * Check the original edge before and after each window. A gap or a rebuild of the same SHA can change what runs.
+ * Check the installed release and edge before and after each window. A gap or a rebuild of the same SHA can change what runs.
  */
 export const runWindows = (
   target: CapacityTarget,
   clients: CapacityClients,
   schedule: CapacitySchedule,
   options: Pick<RunOptions, 'cpuSnapshot' | 'windowGapSeconds'>,
-  edge: EdgePin,
+  deployed: DeploymentPin,
+  installation: InstallationProbe,
 ) =>
   Effect.gen(function* windows() {
+    const unverified = Effect.isFailure(confirmDeployment(target, deployed, installation));
     const dispatch = capacityDispatcher(target, clients);
     const records: MeasuredAttempt[] = [];
     const cpu: SegmentCpu[] = [];
@@ -271,7 +276,7 @@ export const runWindows = (
       if (window > 0) {
         yield* Effect.sleep(Duration.seconds(options.windowGapSeconds));
       }
-      if (yield* Effect.isFailure(observeEdge(target, edge))) {
+      if (yield* unverified) {
         return finish({ boundary: 'before', outcome: 'edge-unverified', window });
       }
       for (const segment of segments) {
@@ -307,7 +312,7 @@ export const runWindows = (
           }
         }
       }
-      if (yield* Effect.isFailure(observeEdge(target, edge))) {
+      if (yield* unverified) {
         return finish({ boundary: 'after', outcome: 'edge-unverified', window });
       }
     }
@@ -330,7 +335,7 @@ interface CapacityPlan {
 
 interface CapacityReport {
   readonly cpu: readonly SegmentCpu[];
-  readonly deployed: Effect.Success<ReturnType<typeof observeEdge>>['marker'];
+  readonly deployed: DeploymentPin & { readonly path: string };
   readonly endedAtEpochMs: number;
   readonly failedSignOuts: number;
   readonly failedTokenRenewals: number;
@@ -372,7 +377,15 @@ const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(func
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
 ) {
-  const { marker: deployed } = yield* observeEdge(target, { sourceRevision: options.expectedSha });
+  if (Option.isNone(options.deploymentSshDir)) {
+    return yield* new CapacityTargetError({
+      reason: 'load requires --deployment-ssh-dir for the DEV installation proof',
+    });
+  }
+  const installation = yield* installationProbe(options.deploymentSshDir.value, options.expectedSha);
+  const pin = yield* installation;
+  const { marker } = yield* observeEdge(target, pin);
+  const deployed = { ...pin, path: marker.path };
   const credentials = yield* storefrontCredentials(manifest);
   const passwords = yield* readPasswords(options.accountsPath);
   const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(register, target, manifest, passwords);
@@ -387,7 +400,7 @@ const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(func
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
   const { cpu, records, stop, throughput } = yield* Effect.scoped(
     Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals)).pipe(
-      Effect.andThen(runWindows(target, clients, schedule, options, deployed)),
+      Effect.andThen(runWindows(target, clients, schedule, options, deployed, installation)),
     ),
   );
   const failedTokenRenewals = yield* Ref.get(failedRenewals);
@@ -401,7 +414,12 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   schedule: CapacitySchedule,
   pins: CapacityPins,
 ) {
-  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
+  if (options.origin !== DEV_ORIGIN) {
+    return yield* new CapacityTargetError({
+      reason: 'the installation proof is only available for the DEV Shell origin',
+    });
+  }
+  const target: CapacityTarget = { origin: new URL(DEV_ORIGIN), timeout: Duration.millis(options.timeoutMs) };
   const { failedSignOuts, value } = yield* withStaffSessions((register) =>
     collectMeasurements(register, target, options, manifest, schedule),
   );
@@ -418,7 +436,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
-    `DEV storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${pins.fixture.digest.slice(0, 12)}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}. Unconfirmed staff sign-outs: ${String(failedSignOuts)}.`,
+    `DEV app SHA ${deployed.deploymentSha} (release digest ${deployed.releaseDigest}), storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker}, ${deployed.path}), fixture ${pins.fixture.digest.slice(0, 12)}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}. Unconfirmed staff sign-outs: ${String(failedSignOuts)}.`,
     'D24 p95: use the sustained storefront rows (suggestions ≤300 ms, full and filtered listing with facets ≤800 ms). The uncached p99 gate is stricter.',
     ...windows.map(({ complete, completed, omitted, segments, window }) => {
       const overlap = segments.map(
@@ -556,12 +574,16 @@ const cli = Command.make(
         "A shell command printing one proc-cpu.sh snapshot of the app container (CI: ssh app 'sh -l -s' < proc-cpu.sh)",
       ),
     ),
+    deploymentSshDir: Flag.String('deployment-ssh-dir').pipe(
+      Flag.optional,
+      Flag.withDescription('Directory with the DEV app SSH key and pinned known_hosts, required for load'),
+    ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDefault(false),
       Flag.withDescription('Decode the manifest, build the schedule and record the pins; send nothing'),
     ),
     expectedSha: Flag.String('sha').pipe(
-      Flag.withDescription('The expected commit; a different storefront edge SHA is not proof of installation'),
+      Flag.withDescription('The expected full DEV installation commit, independent of the storefront build revision'),
     ),
     interleaveSeed: integerFlag('interleave-seed', 1599),
     load: Flag.Boolean('load').pipe(
@@ -570,7 +592,7 @@ const cli = Command.make(
     ),
     manifestPath: Flag.String('manifest').pipe(Flag.withDescription('The seeded fixture manifest with its oracles')),
     operatorAttempts: integerFlag('operator-attempts', CAPACITY_MINIMUM.operator),
-    origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
+    origin: Flag.String('origin').pipe(Flag.withDefault(DEV_ORIGIN)),
     reportPath: Flag.String('report').pipe(Flag.withDescription('Where the JSON report is written')),
     searchAttempts: integerFlag('search-attempts', CAPACITY_MINIMUM.search),
     summaryPath: Flag.String('summary').pipe(

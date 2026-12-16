@@ -9,7 +9,12 @@ import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
 import type { CapacityStop, MeasuredAttempt } from '../bench/search-foundation/measure.mts';
 import { runWindows } from '../bench/search-foundation/run.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
-import { capacityDispatcher, observeEdge, runAttempt } from '../bench/search-foundation/targets.mts';
+import {
+  CapacityTargetError,
+  capacityDispatcher,
+  observeEdge,
+  runAttempt,
+} from '../bench/search-foundation/targets.mts';
 
 const question: CapacityQuestion = {
   account: 'staff',
@@ -22,7 +27,9 @@ const question: CapacityQuestion = {
 const responseDelay = '100 millis';
 const halfSecond = '500 millis';
 const target = { origin: new URL('https://offline.invalid'), timeout: Duration.seconds(1) };
-const pin = { buildMarker: 'build-1', sourceRevision: 'a'.repeat(40) };
+const pin = { buildMarker: '1'.repeat(64), sourceRevision: 'a'.repeat(40) };
+const deployed = { ...pin, deploymentSha: 'c'.repeat(40), releaseDigest: 'a'.repeat(64) };
+const rebuilt = { build: '2'.repeat(64), buildMarker: '2'.repeat(64) };
 const ready = (patch: Readonly<Record<string, string>> = {}) => ({
   checks: { api: 'ready', moduleFederation: 'ready', ssr: 'ready', translations: 'ready' },
   marker: {
@@ -30,9 +37,9 @@ const ready = (patch: Readonly<Record<string, string>> = {}) => ({
     appId: 'commerce-storefront-api',
     build: pin.buildMarker,
     deployProfile: 'test',
-    packageName: 'test',
+    packageName: '@app/commerce-storefront-api',
     surface: 'api',
-    unitId: 'test',
+    unitId: 'app/commerce-storefront-api',
     version: 'test',
     ...patch,
   },
@@ -92,7 +99,7 @@ const clientsFor = (http: HttpClient.HttpClient) =>
 it.effect('pins only a fresh ready storefront API build from the expected revision', () =>
   Effect.gen(function* pinReadiness() {
     const observe = (body: ReturnType<typeof ready> | { readonly marker: typeof pin }, headers: HeadersInit = {}) =>
-      observeEdge(target, { sourceRevision: pin.sourceRevision }).pipe(
+      observeEdge(target, pin).pipe(
         Effect.provideService(
           HttpClient.HttpClient,
           HttpClient.make((request) => {
@@ -107,7 +114,11 @@ it.effect('pins only a fresh ready storefront API build from the expected revisi
       { ...ready(), versionSkew: 'mixed' },
       ready({ appId: 'shell-super-app' }),
       ready({ surface: 'web' }),
+      ready({ unitId: 'app/other' }),
+      ready({ packageName: '@app/other' }),
       ready({ buildMarker: ' ' }),
+      ready({ build: 'different' }),
+      ready(rebuilt),
       ready({ sourceRevision: 'b'.repeat(40) }),
     ]) {
       expect(yield* Effect.isFailure(observe(body))).toBe(true);
@@ -116,7 +127,7 @@ it.effect('pins only a fresh ready storefront API build from the expected revisi
   }),
 );
 
-it.effect('refuses same-SHA rebuilds at each window boundary, including the first probe after a gap', () =>
+it.effect('checks installation before public readiness at every boundary, including after a gap', () =>
   Effect.gen(function* checkBoundaries() {
     const small = buildCapacitySchedule({
       attemptsPerClass: { ...schedule.attemptsPerClass, 'staff.suggestions': 1 },
@@ -124,7 +135,25 @@ it.effect('refuses same-SHA rebuilds at each window boundary, including the firs
       questions: [question],
       sustainedAttemptsPerClass: 0,
     });
-    for (const changedAt of [1, 2, 3, 6, null]) {
+    for (const { changedAt, privateChange } of [
+      ...[1, 2, 3, 6, null].map((boundary) => ({ changedAt: boundary, privateChange: null })),
+      { changedAt: 1, privateChange: { deploymentSha: 'd'.repeat(40) } },
+      { changedAt: 2, privateChange: { buildMarker: rebuilt.buildMarker } },
+      { changedAt: 4, privateChange: { releaseDigest: 'f'.repeat(64) } },
+      { changedAt: 3, privateChange: { sourceRevision: 'b'.repeat(40) } },
+      { changedAt: 6, privateChange: 'unavailable' },
+    ] as const) {
+      let installations = 0;
+      const installation = Effect.suspend(() => {
+        installations += 1;
+        if (installations !== changedAt || privateChange === null) {
+          return Effect.succeed(deployed);
+        }
+        if (privateChange === 'unavailable') {
+          return Effect.fail(new CapacityTargetError({ reason: 'SSH unavailable' }));
+        }
+        return Effect.succeed({ ...deployed, ...privateChange });
+      });
       let sends = 0;
       let probes = 0;
       const http = HttpClient.make((request) => {
@@ -133,7 +162,8 @@ it.effect('refuses same-SHA rebuilds at each window boundary, including the firs
       });
       const readiness = HttpClient.make((request) => {
         probes += 1;
-        const body = probes === changedAt ? ready({ buildMarker: 'rebuilt' }) : ready();
+        expect(installations).toBe(probes);
+        const body = privateChange === null && probes === changedAt ? ready(rebuilt) : ready();
         return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
       });
       const fiber = yield* runWindows(
@@ -144,7 +174,8 @@ it.effect('refuses same-SHA rebuilds at each window boundary, including the firs
           cpuSnapshot: Option.none(),
           windowGapSeconds: 1,
         },
-        pin,
+        deployed,
+        installation,
       ).pipe(Effect.provideService(HttpClient.HttpClient, readiness), noSnapshots, Effect.forkChild);
       yield* TestClock.adjust('3 seconds');
       const { records, stop } = yield* Fiber.join(fiber);
@@ -157,7 +188,8 @@ it.effect('refuses same-SHA rebuilds at each window boundary, including the firs
               window: Math.floor((changedAt - 1) / 2),
             },
       );
-      expect(probes).toBe(changedAt ?? 6);
+      expect(installations).toBe(changedAt ?? 6);
+      expect(probes).toBe(installations - (privateChange === null ? 0 : 1));
       expect(sends).toBe(Math.floor((changedAt ?? 6) / 2));
       expect(records).toHaveLength(sends);
     }
@@ -273,6 +305,7 @@ it.effect(
       });
       const clients = yield* clientsFor(http);
       let probes = 0;
+      let installations = 0;
       const fiber = yield* runWindows(
         target,
         clients,
@@ -281,7 +314,11 @@ it.effect(
           cpuSnapshot: Option.none(),
           windowGapSeconds: 0,
         },
-        pin,
+        deployed,
+        Effect.sync(() => {
+          installations += 1;
+          return deployed;
+        }),
       ).pipe(
         Effect.provideService(
           HttpClient.HttpClient,
@@ -301,6 +338,7 @@ it.effect(
       const { records, stop, throughput } = yield* Fiber.join(fiber);
       expect(sent).toBe(sentAtStop);
       expect(probes).toBe(1);
+      expect(installations).toBe(1);
       expect(throughput).toHaveLength(1);
       expect(throughput[0]?.answeredPerSecond).toBe(0);
       expect(throughput[0]?.attemptsPerSecond).toBeGreaterThan(0);

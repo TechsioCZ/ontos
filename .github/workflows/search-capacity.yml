@@ -120,7 +120,7 @@ jobs:
             --legal-entity-id 00000000-0000-4000-8000-000000000030 \
             --out "$RUNNER_TEMP/search-capacity-manifest.json"
 
-      - name: Join the DEV project VPN for the private inputs and CPU snapshots
+      - name: Join the DEV project VPN for private inputs, installation proof and CPU snapshots
         id: vpn
         if: ${{ !inputs.dry_run }}
         env:
@@ -217,7 +217,7 @@ jobs:
           if [[ "$INPUT_DRY_RUN" == 'true' ]]; then
             flags+=(--dry-run)
           elif [[ "$INPUT_DRY_RUN" == 'false' ]]; then
-            flags+=(--load --catalog-proof "$RUNNER_TEMP/search-capacity-catalog-proof.json")
+            flags+=(--load --deployment-ssh-dir "$RUNNER_TEMP/capacity-ssh" --catalog-proof "$RUNNER_TEMP/search-capacity-catalog-proof.json")
             if [[ -n "${CPU_SNAPSHOT:-}" ]]; then
               flags+=(--cpu-snapshot "$CPU_SNAPSHOT")
             fi

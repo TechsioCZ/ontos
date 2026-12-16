@@ -302,11 +302,10 @@ export interface EdgePin {
   readonly sourceRevision: string;
 }
 
-// A reusable edge can identify its own build, not the installed revision of other units. Until there is
-// independent install evidence, do not accept even a legitimate reuse whose source differs from --sha.
+// A reusable edge confirms its own build, not the revision of the rest of the installed app.
 export const observeEdge = Effect.fn('SearchCapacity.observeEdge')(function* observeEdge(
   target: CapacityTarget,
-  expected: { readonly buildMarker?: string; readonly sourceRevision: string },
+  expected: EdgePin,
 ) {
   const client = yield* HttpClient.HttpClient;
   const request = HttpClientRequest.get(urlOf(target, edge.readinessPath));
@@ -318,14 +317,17 @@ export const observeEdge = Effect.fn('SearchCapacity.observeEdge')(function* obs
   if (Result.isFailure(decoded)) {
     return yield* new CapacityTargetError({ reason: 'storefront did not confirm readiness' });
   }
-  const { appId, buildMarker, sourceRevision, surface } = decoded.success.marker;
+  const { appId, build, buildMarker, packageName, sourceRevision, surface, unitId } = decoded.success.marker;
   if (
     appId !== edge.ownerId ||
+    unitId !== `app/${edge.ownerId}` ||
+    packageName !== `@app/${edge.ownerId}` ||
     surface !== 'api' ||
     !/^[a-f0-9]{40}$/u.test(sourceRevision) ||
-    !/^[\w.-]{1,128}$/u.test(buildMarker) ||
+    !/^[a-f0-9]{64}$/u.test(buildMarker) ||
     sourceRevision !== expected.sourceRevision ||
-    (expected.buildMarker !== undefined && buildMarker !== expected.buildMarker)
+    build !== buildMarker ||
+    buildMarker !== expected.buildMarker
   ) {
     return yield* new CapacityTargetError({
       reason: 'storefront edge identity, revision or build does not match the pin',

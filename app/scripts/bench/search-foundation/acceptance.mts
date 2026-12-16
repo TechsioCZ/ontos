@@ -101,7 +101,9 @@ const missingWindowEvidence = (windows: ReturnType<typeof windowEvidence>, stop:
     missing.push(`Expected ${String(CAPACITY_WINDOWS)} measurement windows`);
   }
   if (stop?.outcome === 'edge-unverified') {
-    missing.push(`Storefront edge pin not confirmed ${stop.boundary} window ${String(stop.window + 1)}`);
+    missing.push(
+      `DEV installation and storefront edge not confirmed ${stop.boundary} window ${String(stop.window + 1)}`,
+    );
   } else if (stop !== null) {
     missing.push(
       `Safety stop after ${String(stop.failureCount)} failures in window ${String(stop.window + 1)} ${stop.label} (${stop.outcome}); no post-window SHA check`,

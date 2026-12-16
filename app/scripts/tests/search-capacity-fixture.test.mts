@@ -460,7 +460,7 @@ it.effect('requires a complete population, measured opens and sustained windows 
     );
     expect(changed.outcome).toBe('FAIL');
     expect(changed.windows.map(({ complete: verified }) => verified)).toEqual([true, true, false]);
-    expect(changed.missing).toContain('Storefront edge pin not confirmed after window 3');
+    expect(changed.missing).toContain('DEV installation and storefront edge not confirmed after window 3');
     expect(judgeCapacity(complete, schedule, records, null, { ...evidence, failedSignOuts: 1 }).outcome).toBe('FAIL');
     for (const omitted of ['identity', 'total', 'both'] as const) {
       const questions = fixture.questions.map((question): CapacityQuestion => {
