@@ -1,7 +1,10 @@
+import { StorefrontSuggestionsResponseSchema } from '@app/commerce-search-contracts/domain/storefront-search';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { StorefrontApplicationIdentitySchema } from '@app/storefront-url-contracts';
 import { StorefrontAddressesResponseSchema } from '@app/storefront-url-contracts/storefront-addresses';
 import type { StorefrontAddressesRequest } from '@app/storefront-url-contracts/storefront-addresses';
-import { Duration, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   linkTargetOfProduct,
@@ -9,13 +12,21 @@ import {
   TEMPORARILY_UNAVAILABLE,
   NO_ROUTE,
 } from '../../src/integrations/storefront-addresses/link-mapping.ts';
-import { SearchConsumerCredential } from '../../src/integrations/storefront-addresses/search-consumer-credential.ts';
+import {
+  SearchConsumerCredential,
+  searchConsumerCredentialLayer,
+} from '../../src/integrations/storefront-addresses/search-consumer-credential.ts';
 import {
   StorefrontAddressesLookupService,
   StorefrontAddressesLookupServiceLive,
   StorefrontLinkComposition,
   StorefrontLinkCorrelation,
 } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { unavailableCoreQuery } from '../../src/query/order.ts';
+import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { StorefrontReleaseGuard } from '../../src/query/release.ts';
+import { withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
+import { registryNetwork } from '../support/fake-network.ts';
 
 const id = (n: number) => `0198c000-0000-7000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -60,6 +71,7 @@ const confirm = (responses: readonly unknown[], seen: StorefrontAddressesRequest
       StorefrontAddressesLookupServiceLive.pipe(
         Layer.provide(
           Layer.succeed(SearchConsumerCredential, {
+            hasUniqueKey: () => true,
             read: ({ payload }) => {
               seen.push(payload);
               return Effect.succeed(decode(responses[seen.length - 1]));
@@ -71,6 +83,98 @@ const confirm = (responses: readonly unknown[], seen: StorefrontAddressesRequest
     Effect.updateService(StorefrontLinkComposition, () => Option.some('b'.repeat(64))),
     Effect.updateService(StorefrontLinkCorrelation, () => Option.some(id(10))),
   );
+
+const scope = trustVerifiedGatewayPrincipalContext(
+  {
+    authBindingId: id(6),
+    authContextRef: 'unit:shop',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
+    correlationId: id(7),
+    legalEntityId: id(8),
+    principalId: id(9),
+    tenantId,
+    trustedStorefrontId: application.storefrontAppId,
+    trustedStorefrontResourceId: application.storefrontApplicationId,
+  },
+  'b'.repeat(64),
+  undefined,
+  { appId: 'commerce-storefront-api', buildMarker: 'lookup-test', principalId: id(9) },
+);
+
+const ref = (resourceType: string) => ({ moduleId: 'commerce.catalog', resourceId: id(3), resourceType, tenantId });
+const suggestions = (category: boolean) =>
+  Schema.decodeUnknownSync(StorefrontSuggestionsResponseSchema)({
+    groups: [
+      category
+        ? {
+            group: 'CATEGORIES',
+            hits: [
+              {
+                identity: { categoryRef: ref('commerce.catalog.product-category'), kind: 'category' },
+                title: 'Kategorie',
+              },
+            ],
+          }
+        : {
+            group: 'PRODUCTS',
+            hits: [
+              {
+                identity: { kind: 'product', productRef: ref('commerce.catalog.product') },
+                matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'direct' }],
+                title: 'Produkt',
+              },
+            ],
+          },
+    ],
+    state: 'suggestions',
+  });
+
+it.effect('checks only the original deadline for a local skip, but rechecks even a failed assertion attempt', () =>
+  Effect.gen(function* localOnly() {
+    const key = { apiKey: Redacted.make('search-key'), principalId: id(10), tenantId };
+    const wire = registryNetwork([]);
+    const checks: string[] = [];
+    const record = (kind: string) =>
+      Effect.sync(() => {
+        checks.push(kind);
+      });
+    const read = (keys: readonly (typeof key)[], { category = false, expired = false, language = 'cs' } = {}) =>
+      withRelayedStorefrontLinks(
+        { scope },
+        language,
+        Duration.seconds(1),
+      )(() =>
+        Effect.gen(function* page() {
+          const capture = yield* StorefrontReleaseGuard;
+          yield* capture(record('fresh'), expired ? Effect.fail(unavailableCoreQuery()) : record('local'));
+          return suggestions(category);
+        }),
+      ).pipe(
+        Effect.provide(
+          StorefrontAddressesLookupServiceLive.pipe(
+            Layer.provide(searchConsumerCredentialLayer({ keys, shellUrl: 'https://shell.example.test' })),
+          ),
+        ),
+        Effect.provide(wire.layer),
+      );
+    for (const local of [
+      read([key], { category: true }),
+      read([{ ...key, tenantId: id(11) }]),
+      read([key, key]),
+      read([key], { language: '' }),
+    ]) {
+      expect(yield* local).toMatchObject({ groups: [{ hits: [{ link: TEMPORARILY_UNAVAILABLE }] }] });
+    }
+    const failure = yield* Effect.flip(read([key], { category: true, expired: true }));
+    expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
+    expect(wire.seen).toHaveLength(0);
+    expect(checks).toEqual(['local', 'local', 'local', 'local']);
+    yield* read([key], { language: 'cs-cz' });
+    expect(wire.seen).toHaveLength(1);
+    expect(checks.at(-1)).toBe('fresh');
+  }),
+);
 
 it.effect('confirms only the verified products of this page and keeps absence distinct from an outage', () =>
   Effect.gen(function* verified() {

@@ -21,6 +21,7 @@ import {
   StorefrontLinkComposition,
 } from '../integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { storefrontEdgeRelay } from '../services/guest-admission.ts';
+import { canonicalLanguage } from './context.ts';
 import type { DiscoveryResponse, QueryUnavailable } from './outcome.ts';
 import { unavailableCoreQuery } from './order.ts';
 import { StorefrontReleaseGuard } from './release.ts';
@@ -151,7 +152,10 @@ const linkedResponse = (tenantId: string, links: Links, response: DiscoveryRespo
   );
 };
 
-const confirmPage = <E>(page: StorefrontLinkPage, afterLookup: Effect.Effect<void, E>) =>
+const confirmPage = <E>(
+  page: StorefrontLinkPage,
+  guards: { readonly afterLookup: Effect.Effect<void, E>; readonly local: Effect.Effect<void, E> },
+) =>
   Effect.fn('StorefrontLinks.confirmPage')(function* confirmed(response: DiscoveryResponse) {
     const { categories, products } = pageHitsOf(response);
     const targets = [
@@ -165,16 +169,27 @@ const confirmPage = <E>(page: StorefrontLinkPage, afterLookup: Effect.Effect<voi
     if (Option.isNone(service)) {
       return linkedResponse(page.tenantId, new Map(), response);
     }
-    const links = yield* service.value.confirm({
+    // Registry requires the canonical spelling used to select the admitted lane, not the visitor's casing.
+    const language = canonicalLanguage(page.languageTag);
+    if (language === undefined) {
+      yield* guards.local;
+      return linkedResponse(page.tenantId, new Map(), response);
+    }
+    const request = {
       deadline: page.deadline,
-      language: page.languageTag,
+      language,
       market: page.market,
       storefrontAppId: page.storefrontAppId,
       storefrontApplicationId: page.storefrontApplicationId,
       targets,
       tenantId: page.tenantId,
-    });
-    yield* afterLookup;
+    };
+    if (service.value.isLocal?.(request, yield* StorefrontLinkComposition, yield* StorefrontLinkCorrelation) === true) {
+      yield* guards.local;
+      return linkedResponse(page.tenantId, new Map(), response);
+    }
+    const links = yield* service.value.confirm(request);
+    yield* guards.afterLookup;
     return linkedResponse(page.tenantId, links, response);
   });
 
@@ -187,7 +202,7 @@ const confirmPage = <E>(page: StorefrontLinkPage, afterLookup: Effect.Effect<voi
 export const withStorefrontLinks =
   (page: StorefrontLinkPage) =>
   <E, R>(query: Effect.Effect<DiscoveryResponse, E, R>): Effect.Effect<DiscoveryResponse, E, R> =>
-    query.pipe(Effect.flatMap(confirmPage(page, Effect.void)));
+    query.pipe(Effect.flatMap(confirmPage(page, { afterLookup: Effect.void, local: Effect.void })));
 
 /** How long the confirmation of a page may take; past it the page is served with every link "temporarily unavailable". */
 export const LINK_DEADLINES = {
@@ -211,9 +226,10 @@ const linkedRead = Effect.fn('StorefrontLinks.withRelayedStorefrontLinks')(funct
   const { scope } = context;
   const relay = storefrontEdgeRelay(scope);
   const servedMarket = yield* Ref.make(Option.none<string>());
-  const guard = yield* Ref.make<ReleaseGuard>(Effect.fail(unavailableCoreQuery()));
+  const unavailable: ReleaseGuard = Effect.fail(unavailableCoreQuery());
+  const guard = yield* Ref.make({ afterLookup: unavailable, local: unavailable });
   const response = yield* run({ ...context, servedMarket }).pipe(
-    Effect.updateService(StorefrontReleaseGuard, () => (check) => Ref.set(guard, check)),
+    Effect.updateService(StorefrontReleaseGuard, () => (afterLookup, local) => Ref.set(guard, { afterLookup, local })),
   );
   if (relay === undefined) {
     return response;

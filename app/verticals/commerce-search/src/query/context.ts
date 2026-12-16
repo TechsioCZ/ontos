@@ -110,7 +110,7 @@ const decodeLaneKey = Schema.decodeUnknownOption(
   }),
 );
 
-const canonicalLanguage = (languageTag: string): string | undefined => {
+export const canonicalLanguage = (languageTag: string): string | undefined => {
   try {
     return Intl.getCanonicalLocales(languageTag)[0];
   } catch {

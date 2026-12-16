@@ -36,9 +36,10 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
  * keeps, per storefront slice key, the Guest admission Customer Context answered (with the three owner generations
  * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
  * snapshot and ONE governed Search transaction with ONE fence statement (beside the Category and Content routine
- * reads and a Catalog source stamp for Category titles); the verdict is decided here. Where Assortment's policy moved past the seal,
- * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Only that path takes a second
- * fence after the call to check for changes during the owner round trip. Where the fence cannot decide
+ * reads and a Catalog source stamp for Category titles); the verdict is decided here. Where Assortment's policy
+ * moved past the seal, Assortment decides the page again live (`decide-guest-discovery-now`, one hop), followed
+ * by a fresh fence. An attempted Registry address lookup also requires a fresh check after that round trip,
+ * even if the lookup failed (see `storefront-links.ts`). Where the fence cannot decide
  * (Catalog stale without a keyed suffix, an owner function unavailable, no live decision at the observed generation)
  * the read takes the full path of today's release check instead.
  */

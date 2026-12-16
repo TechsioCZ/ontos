@@ -54,11 +54,10 @@ export interface DiscoveryReleaseIdentity {
 
 export type ReleaseGuard = Effect.Effect<void, InstanceType<typeof QueryUnavailable>>;
 
-/** Request-local: every verified attempt replaces the previous attempt's guard. */
-export const StorefrontReleaseGuard = Context.Reference<(guard: ReleaseGuard) => Effect.Effect<void>>(
-  '@app/commerce-search/query/release/StorefrontReleaseGuard',
-  { defaultValue: () => () => Effect.void },
-);
+/** Request-local: replace both checks together. Only a proven local skip may use the deadline check alone. */
+export const StorefrontReleaseGuard = Context.Reference<
+  (afterLookup: ReleaseGuard, local: ReleaseGuard) => Effect.Effect<void>
+>('@app/commerce-search/query/release/StorefrontReleaseGuard', { defaultValue: () => () => Effect.void });
 
 export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailListingPricing) =>
   proof.allowsReleaseAt(at) &&

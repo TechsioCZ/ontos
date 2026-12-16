@@ -42,7 +42,7 @@ import type {
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -60,7 +60,12 @@ import {
   SearchCostRecorder,
   recordSearchCost,
 } from '../../../../packages/core-runtime/tests/support/search-cost-recorder.ts';
-import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { searchConsumerCredentialLayer } from '../../src/integrations/storefront-addresses/search-consumer-credential.ts';
+import {
+  StorefrontAddressesLookupService,
+  StorefrontAddressesLookupServiceLive,
+} from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { registryNetwork } from '../support/fake-network.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
@@ -3223,6 +3228,49 @@ describe('storefront fast path', () => {
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('keeps one warm fence only when the installed Registry consumer makes no contact', () =>
+    Effect.gen(function* warmLinkedListing() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const wire = registryNetwork([]);
+      const read = (keyTenant: string) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.listing,
+            )((linked) => runProductListing(query, selected.listingOptions, linked)),
+          memo,
+        ).pipe(
+          Effect.provide(
+            StorefrontAddressesLookupServiceLive.pipe(
+              Layer.provide(
+                searchConsumerCredentialLayer({
+                  keys: [{ apiKey: Redacted.make('offline'), principalId, tenantId: keyTenant }],
+                  shellUrl: 'https://shell.example.test',
+                }),
+              ),
+            ),
+          ),
+          Effect.provide(wire.layer),
+        );
+      const foreign = id('9');
+      yield* yield* read(foreign);
+      const start = selected.events.length;
+      const hit = { link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } };
+      const expected = { products: { hits: [hit, hit] }, state: 'results' };
+      expect(yield* yield* read(foreign)).toMatchObject(expected);
+      expect(selected.events.slice(start)).toEqual(['page', 'fence']);
+      expect(wire.seen).toHaveLength(0);
+      const attempted = selected.events.length;
+      expect(yield* yield* read(tenantId)).toMatchObject(expected);
+      expect(wire.seen).toHaveLength(1);
+      expect(selected.events.slice(attempted)).toEqual(['page', 'fence', 'fence']);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('withholds the warm signed listing when Core moves during link confirmation before lane reseal', () =>

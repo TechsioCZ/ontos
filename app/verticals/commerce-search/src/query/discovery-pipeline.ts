@@ -913,7 +913,10 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     const proof = yield* check(groupReads);
     const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
       const capture = yield* StorefrontReleaseGuard;
-      yield* capture(afterRegistry(proof, pricing, groupReads, check, scope));
+      const local = DateTime.now.pipe(
+        Effect.flatMap((now) => (releaseCurrent(proof, now, pricing) ? Effect.void : queryUnavailable(scope, stages))),
+      );
+      yield* capture(afterRegistry(proof, pricing, groupReads, check, scope), local);
     });
     return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, guard, proof };
   });

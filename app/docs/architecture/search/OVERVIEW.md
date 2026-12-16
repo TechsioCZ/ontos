@@ -341,7 +341,7 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
 `search-suggestions`) release a page from ONE snapshot taken after the page, not from owner calls
 (`src/query/fast-path.ts`):
 
-1. **Memo** (per Search process, per slice key): the Guest admission Customer Context answered, made after reading the
+1. **Memo** (per Search process, per slice key and signed storefront registration): the Guest admission Customer Context answered, made after reading the
    Storefront Registry, Market Catalog and Customer Context generations; and the serving lane with its effective
    configuration. A missing or expired entry is made first: one Search transaction for the generations, the `guest`
    call (the only owner hop), one Search transaction for the lane and configuration.
@@ -349,7 +349,8 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
    otherwise the lane moved.
 3. **One fence statement** in one governed Search transaction (owner-published SQL read functions, see
    [Database Trust Boundaries](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions)): the serving lane row
-   with its staged successor and the configuration head, `catalog.guest_search_fence_v2` for the page's Products,
+   with its staged successor and the configuration head, Core's live public generation and invalidation coverage
+   pinned to the original page basis, `catalog.guest_search_fence_v2` for the page's Products,
    `assortment.decision_set_generation()` and the three admission generations.
 4. **Verdict in process**, all at the fence instant:
    - the served lane (or the staged successor whose revisions the page carries) has the planned identity: lane, seal
@@ -368,9 +369,15 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
 
 A moved lane or admission drops that memo entry and runs the read again (at most twice, as below). A fence that
 cannot decide (policy epoch moved past the seal, Catalog stale without a keyed suffix, an owner function
-unavailable) runs the forward-proven protocol below for that request. A warm read is 1 hop (edge to Search), 0
-mints, 2 transactions (Core page, fence) and no evidence row. The forward-proven protocol stays for that fallback,
+unavailable) runs the forward-proven protocol below for that request. A warm page without further owner contact
+uses 1 hop (edge to Search), 0 mints, 2 transactions (Core page, fence) and no evidence row. The forward-proven protocol stays for that fallback,
 the internal complete listing and the preview; storefront Guest reads write no read evidence.
+
+**Storefront addresses.** Only verified, filtered hits can be sent for [Registry confirmation](../STOREFRONT_ADDRESS_CONSUMER_API.md).
+The live adapter skips contact when it has no supported target, valid request or unique credential for this tenant.
+Once it attempts confirmation, even a timeout or refusal requires a fresh governed release check after the call.
+Search checks the original page and deadlines, including any Retail pricing, and re-reads disclosed Content.
+If the checks fail, it withholds the whole response. An unavailable link is not proof that no request was sent.
 
 ### Release protocol (forward-proven read)
 
@@ -446,6 +453,9 @@ PR gates are deterministic and use no timing:
   Search), 0 mints, at most 18 statements in 2 transactions (Core page, fence) and writes no evidence row. Search's
   side (which calls and transactions a read opens, cold and warm) is gated in Commerce Search's
   `query-groups.test.ts`; the statements at the PostgreSQL wire in `search-hop-gates.test.ts`.
+  **Open gap:** the two-transaction gate does not prove a read with Registry contact. That path adds a Shell
+  assertion request, a Registry read with its own evidence and another Search fence. It exceeds P-8; the
+  no-contact count must not be reported as the cost of a linked read.
 - **Plan, row-work, heap-fetch and spill bounds** on real PostgreSQL, run as the runtime role. EXPLAIN ANALYZE
   timing is never a pass criterion.
 - **The worst-case fixture** (G-BOUND, `packages/core-runtime/tests/support/search-worst-case-fixture.ts`): one
