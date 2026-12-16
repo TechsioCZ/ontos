@@ -1,3 +1,8 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import {
+  StorefrontPurchasingContextViewSchema,
+  CustomerPurchasingContextViewSchema,
+} from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
 import { CatalogSearchPricingResponseSchema } from '@app/catalog-selection-contracts/catalog-search-pricing';
@@ -5,12 +10,28 @@ import type { CatalogSearchPricingResponse } from '@app/catalog-selection-contra
 import type { CustomerPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
-import { Array as Arr, DateTime, Effect, Layer, Queue, Redacted, Ref, Result, Schema, Struct } from 'effect';
+import {
+  Array as Arr,
+  ConfigProvider,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Ref,
+  Result,
+  Schema,
+  Struct,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { channelRouteOwnerAttempts } from '../../api/ingress/channel-routes.ts';
+import { readVerifiedRetailListing } from '../../api/ingress/search-ingress.ts';
 import { readRetailPricingAlternatives } from '../../api/ingress/retail-pricing-alternatives.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -29,7 +50,7 @@ const scope = {
   sellingLegalEntityId,
   validUntil,
 } as const;
-const actor = { kind: 'PRINCIPAL', principalId: '55555555-5555-4555-8555-555555555555' } as const;
+const actor = { kind: 'PRINCIPAL' as const, principalId: '55555555-5555-4555-8555-555555555555' };
 const purchasingContext = {
   accessDecision: { decisionRef: 'access', decisionRevision: '1' },
   actor,
@@ -164,6 +185,18 @@ const prices = alternatives.map(({ occurrenceId }, index) => ({
   occurrenceId,
 }));
 const issued = { ...scope, purchasingContext };
+const provideRouteLimits = Effect.provideService(
+  ConfigProvider.ConfigProvider,
+  ConfigProvider.fromUnknown({
+    ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
+      'search.list': {
+        deadlineMillis: 5000,
+        maxBodyBytes: 1024,
+        maxOwnerAttempts: channelRouteOwnerAttempts('search.list'),
+      },
+    }),
+  }),
+);
 const delegateFor = (grants: Ref.Ref<readonly string[]>, kind: string) => (audience: string) => {
   const grant = `${kind}:${audience}`;
   return Ref.update(grants, (prior) => [...prior, grant]).pipe(
@@ -211,7 +244,14 @@ const run = (
         delegateFor(
           grants,
           'workload',
-        )(audience).pipe(Effect.tap(() => (advanceAt === 'workload' ? TestClock.setTime(now + 1000) : Effect.void))),
+        )(audience).pipe(
+          Effect.tap(() => {
+            if (advanceAt === 'workload-rollback') {
+              return TestClock.setTime(now - 1);
+            }
+            return advanceAt === 'workload' ? TestClock.setTime(now + 1000) : Effect.void;
+          }),
+        ),
       refuse: (cause) => makeStorefrontProblem(cause, 'listing').pipe(Effect.flatMap(Effect.fail)),
       sellingLegalEntityId,
       startedAtMillis: now,
@@ -251,6 +291,7 @@ const run = (
       return routes.get(path)?.clone() ?? new Response(null, { status: 404 });
     };
     const result = yield* readRetailPricingAlternatives(channel, pageInput, retail, languageTag, finishBy).pipe(
+      provideRouteLimits,
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.result,
     );
@@ -628,5 +669,337 @@ it.effect('requires the same principal and tenant and a post-delegation observat
     const stale = yield* run(issued, undefined, catalogResponse, prices, validUntil, 'pricing');
     expect(stale.calls).toContain('customer:pricing');
     expect(stale.result._tag).toBe('Failure');
+  }),
+);
+
+const isoAfter = (delay: number) => DateTime.formatIso(DateTime.makeUnsafe(now + delay));
+const observedPage = (
+  at: number,
+  expiry: number,
+  assessmentDelay = at,
+  membershipSeed: number | 'duplicate' = assessmentDelay,
+) => {
+  const { response } = makeCatalogSearchPricingWire({
+    amount: '1',
+    assessedAt: DateTime.makeUnsafe(now + assessmentDelay),
+    tenantId,
+    validUntil: DateTime.makeUnsafe(pricingLeaseEnd(isoAfter(assessmentDelay))),
+  });
+  const handoffs = response.handoffs.map((handoff, index) => ({
+    ...handoff,
+    evidence: {
+      ...handoff.evidence,
+      membership: {
+        ...handoff.evidence.membership,
+        attestationId: membershipSeed === 'duplicate' ? id(900) : id(20 + membershipSeed + index),
+      },
+    },
+  }));
+  const { retailPricing } = pageWire;
+  return {
+    ...pageWire,
+    retailPricing: {
+      ...retailPricing,
+      catalog: { ...retailPricing.catalog, pricing: { ...response, handoffs } },
+      context: {
+        ...retailPricing.context,
+        evaluatedAt: isoAfter(at),
+        nextApplicabilityBoundary: isoAfter(expiry),
+      },
+      validUntil: isoAfter(expiry),
+    },
+  };
+};
+const initialPage = observedPage(0, 25_000);
+const renewedPage = observedPage(1000, 15_000);
+const listingPrices = prices.map((price) => ({
+  ...price,
+  nextApplicabilityBoundary: initialPage.retailPricing.validUntil,
+}));
+const firstProof = 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567';
+const secondProof = 'ccc:discovery:v1:9876543210abcdef.9876543210abcdef01234567';
+const proofPath = '/commerce-customer-context-api/reads/issue-storefront-discovery-proof';
+const searchPath = '/commerce-search-api/reads/storefront-product-search';
+const listingGrants = [
+  'customer:commerce-customer-context',
+  'workload:commerce-search',
+  'workload:commerce-customer-context',
+  'customer:commerce-customer-context',
+  'customer:pricing',
+  'customer:commerce-customer-context',
+  'workload:commerce-search',
+];
+const listingDelegate =
+  (grants: Ref.Ref<readonly string[]>, deadlines: Ref.Ref<readonly Option.Option<number>[]>, kind: string) =>
+  (audience: string) =>
+    Effect.gen(function* issueGrant() {
+      const deadline = yield* RequestDeadline;
+      yield* Ref.update(deadlines, (prior) => [...prior, deadline]);
+      return yield* Ref.modify(grants, (prior) => {
+        const token = `${kind}:${audience}:${prior.length}`;
+        return [
+          {
+            apiBaseUrl: new URL(`https://owner.example.test/${audience}-api`),
+            authorization: Redacted.make(token),
+            compositionRevision: 'revision-1',
+          },
+          [...prior, token],
+        ];
+      });
+    });
+
+const verifyListing = (
+  recheck: typeof renewedPage | 'denied' = renewedPage,
+  expire = false,
+  mismatch?: {
+    readonly page: object;
+    readonly request: { readonly sort: 'TITLE_ASC' } | { readonly facets: true } | { readonly limit: 1 };
+  },
+  proofAt = 1000,
+  receiptAt = expire ? 2000 : proofAt,
+) =>
+  Effect.gen(function* verifyListingRead() {
+    yield* TestClock.setTime(now);
+    const grants = yield* Ref.make<readonly string[]>([]);
+    const deadlines = yield* Ref.make<readonly Option.Option<number>[]>([]);
+    decodePage(mismatch?.page ?? initialPage);
+    if (recheck !== 'denied') {
+      decodePage(recheck);
+    }
+    const channel: StorefrontCustomerChannelContext = {
+      channel: 'B2C',
+      correlationId: 'listing',
+      customer: { delegate: listingDelegate(grants, deadlines, 'customer') },
+      delegate: listingDelegate(grants, deadlines, 'workload'),
+      refuse: (cause) => makeStorefrontProblem(cause, 'listing').pipe(Effect.flatMap(Effect.fail)),
+      sellingLegalEntityId,
+      startedAtMillis: now,
+      storefrontAppId: 'shop',
+      tenantId,
+    };
+    const proof = (discoveryProof: string) => ({
+      discoveryProof,
+      expiresAt: isoAfter(discoveryProof === firstProof ? 30_000 : 20_000),
+      outcome: 'ISSUED',
+    });
+    const script = [
+      [proofPath, proof(firstProof)],
+      [searchPath, mismatch?.page ?? initialPage],
+      [
+        '/commerce-customer-context-api/reads/storefront-purchasing-context',
+        Schema.decodeUnknownSync(StorefrontPurchasingContextViewSchema)({ ...scope, marketContextRef: 'market' }),
+      ],
+      [
+        '/commerce-customer-context-api/reads/customer-purchasing-context',
+        Schema.decodeUnknownSync(CustomerPurchasingContextViewSchema)(issued),
+      ],
+      [
+        '/pricing-api/reads/current-pricing-alternatives',
+        {
+          kind: 'verified',
+          prices: expire
+            ? prices.map((price) => ({
+                ...price,
+                nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
+              }))
+            : listingPrices,
+        },
+      ],
+      [proofPath, recheck === 'denied' ? { outcome: 'DENIED' } : proof(secondProof)],
+      [searchPath, recheck],
+    ] as const;
+    const requests = yield* Queue.unbounded<Request>();
+    const returning = yield* Queue.unbounded<() => void>();
+    yield* Effect.forEach((delay: number) =>
+      Queue.take(returning).pipe(
+        Effect.flatMap((resume) => TestClock.setTime(now + delay).pipe(Effect.andThen(Effect.sync(resume)))),
+      ),
+    )(receiptAt === proofAt ? [proofAt] : [proofAt, receiptAt]).pipe(Effect.forkScoped);
+    let index = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      Queue.offerUnsafe(requests, request);
+      const step = script[index];
+      index += 1;
+      if (step === undefined || new URL(request.url).pathname !== step[0]) {
+        return new Response(null, { status: 404 });
+      }
+      if (index === 6 || (receiptAt !== proofAt && index === 7)) {
+        const resumed = Promise.withResolvers<null>();
+        Queue.offerUnsafe(returning, () => resumed.resolve(null));
+        await resumed.promise;
+      }
+      return Response.json(step[1]);
+    };
+    const result = yield* readVerifiedRetailListing(
+      { locale: languageTag, query: 'drill', retail, ...mismatch?.request },
+      channel,
+      DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)),
+    ).pipe(
+      Effect.updateService(RequestDeadline, () => Option.some(now + 40_000)),
+      provideRouteLimits,
+      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.result,
+    );
+    const sent = yield* Queue.clear(requests);
+    const steps = recheck === 'denied' ? listingGrants.slice(0, -1) : listingGrants;
+    const expected = steps
+      .slice(0, mismatch === undefined ? steps.length : 2)
+      .map((grant, position) => `${grant}:${position}`);
+    expect(yield* Ref.get(grants)).toStrictEqual(expected);
+    expect(sent.map((request) => request.headers.get('authorization'))).toStrictEqual(expected);
+    const bodies = yield* Effect.forEach((request: Request) => Effect.promise(() => request.json()))(sent);
+    return { bodies, deadlines: yield* Ref.get(deadlines), result };
+  });
+
+it.effect('reissues discovery and repeats one-unit Search after pricing the original roster once', () =>
+  Effect.gen(function* renewedEvidence() {
+    const { bodies, deadlines, result } = yield* verifyListing();
+    expect([deadlines[0], deadlines[1], deadlines[5], deadlines[6]]).toStrictEqual(
+      [40_000, 30_000, 25_000, 20_000].map((delay) => Option.some(now + delay)),
+    );
+    const discovery = { ...retail, channel: 'B2C', languageTag, storefrontAppId: 'shop', tenantId };
+    const search = (discoveryProof: string) => ({
+      languageTag,
+      query: 'drill',
+      retail: { discoveryProof, marketId, pricing: 'one_unit' },
+    });
+    expect(bodies).toStrictEqual([
+      discovery,
+      search(firstProof),
+      { channel: 'B2C', marketId },
+      { marketContextRef: 'market', subject: { kind: 'RETAIL', profileId } },
+      {
+        purchases: initialPage.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
+          decision: {
+            commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
+            currencyCode: 'CZK',
+            lines: [{ catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef } }],
+            monetaryBoundary: 'PRE_TAX',
+            operationTime,
+            purchasingContext,
+            tenantId,
+          },
+          subject: purchasingContext.subject,
+        })),
+      },
+      discovery,
+      search(secondProof),
+    ]);
+    expect(result._tag).toBe('Success');
+    if (Result.isSuccess(result)) {
+      expect(result.success.answer).toStrictEqual({ kind: 'verified', prices: listingPrices });
+      expect(result.success.listing.products).toStrictEqual(listing.products);
+      expect(DateTime.formatIso(result.success.validUntil)).toBe(isoAfter(15_000));
+    }
+  }),
+);
+
+const unavailableListing = { _tag: 'Failure', failure: { code: 'CUSTOMER_DATA_UNAVAILABLE' } };
+
+it.effect('maps Market cutoff and rollback during delegation or transport to customer data unavailable', () =>
+  Effect.gen(function* marketWindow() {
+    for (const stage of ['workload', 'workload-rollback', 'market-return']) {
+      const answer = yield* run(issued, now + 1000, catalogResponse, prices, validUntil, stage);
+      expect(answer.result).toMatchObject(unavailableListing);
+      expect(answer.grants).toStrictEqual(['workload:commerce-customer-context']);
+      expect(answer.calls).toStrictEqual(stage === 'market-return' ? answer.grants : []);
+    }
+  }),
+);
+
+it.effect('requires fresh membership IDs even when both Search observations share a millisecond', () =>
+  Effect.gen(function* sameMillisecond() {
+    const replay = observedPage(0, 15_000);
+    const fresh = observedPage(0, 15_000, 0, 1000);
+    const duplicate = observedPage(0, 15_000, 0, 'duplicate');
+    expect((yield* verifyListing(duplicate, false, undefined, 0)).result).toMatchObject(unavailableListing);
+    expect((yield* verifyListing(replay, false, undefined, 0)).result).toMatchObject(unavailableListing);
+    expect((yield* verifyListing(fresh, false, undefined, 0)).result._tag).toBe('Success');
+  }),
+);
+
+it.effect('accepts a Catalog assessment at renewed Search receipt but not one millisecond later', () =>
+  Effect.gen(function* futureAssessment() {
+    const future = observedPage(1000, 15_000, 1001);
+    expect((yield* verifyListing(future)).result).toMatchObject(unavailableListing);
+    expect((yield* verifyListing(future, false, undefined, 1000, 1001)).result._tag).toBe('Success');
+  }),
+);
+
+it.effect('withholds computed prices when renewed discovery is denied or listing evidence changes', () =>
+  Effect.gen(function* withheld() {
+    const { products, retailPricing } = renewedPage;
+    const { catalog, context } = retailPricing;
+    const handoffs = catalog.pricing.handoffs.map((handoff) => ({
+      ...handoff,
+      completeness: { ...handoff.completeness, ownerRevision: 'r2' },
+      ownerRevision: 'r2',
+    }));
+    for (const recheck of [
+      {
+        ...renewedPage,
+        retailPricing: { ...retailPricing, catalog: { ...catalog, pricing: { ...catalog.pricing, handoffs } } },
+      },
+      { ...renewedPage, retailPricing: { ...retailPricing, catalog: initialPage.retailPricing.catalog } },
+      {
+        ...renewedPage,
+        retailPricing: { ...retailPricing, context: { ...context, nextApplicabilityBoundary: isoAfter(21_000) } },
+      },
+      { ...renewedPage, retailPricing: { ...retailPricing, publication: 'c'.repeat(64) } },
+      { ...renewedPage, retailPricing: { ...retailPricing, context: { ...context, principalId: id(15) } } },
+      {
+        ...renewedPage,
+        retailPricing: {
+          ...retailPricing,
+          context: { ...context, subject: { ...context.subject, bindingId: id(16) } },
+        },
+      },
+      {
+        ...renewedPage,
+        products: { ...products, hits: products.hits.map((hit) => ({ ...hit, title: 'Different drill' })) },
+      },
+    ]) {
+      expect((yield* verifyListing(recheck)).result).toMatchObject(unavailableListing);
+    }
+    expect((yield* verifyListing('denied')).result).toMatchObject({
+      _tag: 'Failure',
+      failure: { code: 'PROFILE_ACCESS_DENIED' },
+    });
+    expect((yield* verifyListing(renewedPage, true)).result).toMatchObject(unavailableListing);
+  }),
+);
+
+it.effect('rejects wrong sort, missing facets and oversized results before Pricing', () =>
+  Effect.gen(function* wrongPage() {
+    const { products, retailPricing } = initialPage;
+    const { catalog } = retailPricing;
+    const second = { ...productRef, resourceId: id(40) };
+    const roster = [group, { ...group, productRef: second, selections: [] }];
+    const oversized = {
+      ...initialPage,
+      products: {
+        hits: [
+          ...products.hits,
+          ...products.hits.map((hit) => ({ ...hit, identity: { ...hit.identity, productRef: second } })),
+        ],
+        total: { kind: 'exact', value: 2 },
+      },
+      retailPricing: {
+        ...retailPricing,
+        catalog: {
+          ...catalog,
+          pricing: { ...catalog.pricing, products: roster },
+          selections: { ...catalog.selections, products: roster },
+        },
+      },
+    };
+    for (const mismatch of [
+      { page: initialPage, request: { sort: 'TITLE_ASC' } },
+      { page: initialPage, request: { facets: true } },
+      { page: oversized, request: { limit: 1 } },
+    ] as const) {
+      expect((yield* verifyListing(renewedPage, false, mismatch)).result).toMatchObject(unavailableListing);
+    }
   }),
 );
