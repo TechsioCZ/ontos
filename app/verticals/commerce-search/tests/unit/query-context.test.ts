@@ -47,6 +47,7 @@ import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import {
+  laneAtRevisions,
   makeSliceDirectory,
   makeStorefrontFenceReads,
   readBoundLane,
@@ -648,6 +649,26 @@ describe('guest discovery context', () => {
         latestProjectionVersion: '1',
         rebuildVersion: '1',
       };
+      let publicationReads = 0;
+      const counted = {
+        ...successor,
+        get catalogBasis() {
+          publicationReads += 1;
+          return successor.catalogBasis;
+        },
+      };
+      const staged = { ...ready.lane, successor: counted };
+      const inert = { ...staged, sealRevision: 2n };
+      expect(
+        laneAtRevisions(staged, { activeRevision: String(staged.coreActiveRevision), invalidationRevision: '0' }),
+      ).toBe(staged);
+      expect(laneAtRevisions(inert, generation)).toBe(inert);
+      expect(publicationReads).toBe(0);
+      expect(laneAtRevisions(staged, generation)).toMatchObject({ sealRevision: 2n });
+      expect(publicationReads).toBeGreaterThan(0);
+      expect(laneAtRevisions(staged, { ...generation, invalidationRevision: '2' })).toBe(staged);
+      const invalid = { ...staged, successor: { ...successor, validFrom: 'invalid' } };
+      expect(laneAtRevisions(invalid, generation)).toBe(invalid);
       const read = (
         lane: { readonly sealRevision?: bigint; readonly successor: typeof successor },
         core: typeof generation,

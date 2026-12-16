@@ -57,7 +57,6 @@ const current = ({ catalogBasis, generation, lane }: ReleasedPopulationInput, te
   lane.state === 'SERVING' &&
   lane.tenantId === tenantId &&
   catalogBasis.tenantId === tenantId &&
-  Option.exists(decodeBasis(lane.catalogBasis), (basis) => sameCatalogSearchBasis(basis, catalogBasis)) &&
   generation.coverageVerified &&
   generation.stage?.status === 'active' &&
   generation.stage.generationKey === generation.activeGenerationKey &&
@@ -70,7 +69,8 @@ const current = ({ catalogBasis, generation, lane }: ReleasedPopulationInput, te
   Schema.is(CoreSearchPositiveBigintSchema)(generation.rebuildVersion) &&
   Schema.is(CatalogSearchIncarnationSchema)(generation.activeGenerationKey) &&
   Schema.is(DiscoveryRevisionSchema)(generation.activeRevision) &&
-  Schema.is(DiscoveryRevisionSchema)(generation.invalidationRevision);
+  Schema.is(DiscoveryRevisionSchema)(generation.invalidationRevision) &&
+  Option.exists(decodeBasis(lane.catalogBasis), (basis) => sameCatalogSearchBasis(basis, catalogBasis));
 
 /** Keep even a second run without a page visible. Filtering on page zero, status or rebuild version could hide ambiguity. */
 const candidates = (
@@ -157,14 +157,15 @@ const inventory = (
   row: Candidate,
 ): Option.Option<ReleasedPopulation> => {
   const { activeGenerationKey, activeRevision, invalidationRevision, rebuildVersion, stage } = generation;
-  const page = Option.getOrUndefined(decodePage(row.page));
   if (
     row.status !== 'ACTIVATED' ||
     String(row.rebuildVersion) !== rebuildVersion ||
-    row.slice.languageTag !== catalogBasis.locale ||
-    page === undefined ||
-    !coversInventory(page, catalogBasis)
+    row.slice.languageTag !== catalogBasis.locale
   ) {
+    return Option.none();
+  }
+  const page = Option.getOrUndefined(decodePage(row.page));
+  if (page === undefined || !coversInventory(page, catalogBasis)) {
     return Option.none();
   }
   const { coverage, fence, observations } = page.cursorAfter;
