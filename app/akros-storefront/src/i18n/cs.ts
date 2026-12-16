@@ -506,8 +506,9 @@ export const cs = {
       methodLabel: "Způsob dopravy",
       next: "Dodací údaje",
       noOnlinePayment: "Objednávka bez online platby",
+      paymentMethodLabel: "Způsob platby",
       paymentNote:
-        "Objednávku předáme obchodu k vyřízení. Její stav najdete ve svém účtu. Odesláním objednávky neprovádíte platbu.",
+        "Platba proběhne při převzetí zásilky v hotovosti. Online platební terminál není dostupný.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       title: "Doprava",
@@ -545,7 +546,7 @@ export const cs = {
       enableStorage: "Povolte úložiště pro tento web.",
       marketClosed:
         "Tento trh teď objednávky nepřijímá. Košík zůstává zachovaný, zkuste to prosím později.",
-      methodsUnavailable: "Možnosti dopravy nyní nelze ověřit v OntOS.",
+      methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
       ownerPriceChanged:
@@ -673,6 +674,7 @@ export const cs = {
       country: "Doručení je podporováno pouze v České republice.",
       deliveryRequired: "Vyberte způsob dopravy z nabídky OntOS.",
       email: "Zadejte platný e-mail.",
+      paymentRequired: "Vyberte způsob platby z nabídky OntOS.",
       phone: "Zadejte platné české telefonní číslo.",
       postalCode: "Zadejte PSČ ve tvaru 123 45.",
       required: "Vyplňte toto pole.",
@@ -1166,6 +1168,7 @@ export const cs = {
       cartChanged: "Košík se změnil. Zkontrolujte ceny a dostupnost.",
       invalidDelivery: "Neplatné dodací údaje.",
       invalidPage: "Neplatná stránka.",
+      invalidPayment: "Neplatný způsob platby.",
       signIn: "Přihlaste se ke svému účtu.",
     },
     orderStatus: {

@@ -509,8 +509,9 @@ export const en: Dictionary = {
       methodLabel: "Shipping method",
       next: "Delivery details",
       noOnlinePayment: "Order without online payment",
+      paymentMethodLabel: "Payment method",
       paymentNote:
-        "We will pass the order to the shop for processing. You will find its status in your account. Placing the order does not make a payment.",
+        "Cash is paid when the parcel is handed over. No online card terminal is available.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
       title: "Shipping",
@@ -547,7 +548,7 @@ export const en: Dictionary = {
       enableStorage: "Allow storage for this website.",
       marketClosed:
         "This market is not accepting orders right now. Your cart has been kept; please try again later.",
-      methodsUnavailable: "Shipping options cannot be verified in OntOS right now.",
+      methodsUnavailable: "Shipping and payment options cannot be verified in OntOS right now.",
       notOfferedInMarket:
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
       ownerPriceChanged:
@@ -676,6 +677,7 @@ export const en: Dictionary = {
       country: "Delivery is only available in the Czech Republic.",
       deliveryRequired: "Choose a shipping method from the OntOS options.",
       email: "Enter a valid e-mail address.",
+      paymentRequired: "Choose a payment method from the OntOS options.",
       phone: "Enter a valid Czech phone number.",
       postalCode: "Enter the postcode in the format 123 45.",
       required: "Please fill in this field.",
@@ -1174,6 +1176,7 @@ export const en: Dictionary = {
       cartChanged: "Your cart has changed. Check prices and availability.",
       invalidDelivery: "Invalid delivery details.",
       invalidPage: "Invalid page.",
+      invalidPayment: "Invalid payment method.",
       signIn: "Sign in to your account.",
     },
     orderStatus: {

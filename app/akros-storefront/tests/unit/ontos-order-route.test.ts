@@ -152,6 +152,9 @@ beforeEach(async () => {
             checkout: {
               carrierTrackingAvailable: false,
               paymentAvailable: false,
+              paymentMethods: [
+                { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+              ],
               shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
             },
             products: [],

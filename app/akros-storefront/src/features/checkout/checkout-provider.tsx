@@ -4,7 +4,11 @@ import { Result, Schema } from "effect";
 import type { Dispatch, ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
 import type { CartState } from "@/features/cart/cart-state";
-import type { CheckoutDraft, DeliveryMethod } from "@/features/checkout/checkout-state";
+import type {
+  CheckoutDraft,
+  DeliveryMethod,
+  PaymentMethod,
+} from "@/features/checkout/checkout-state";
 import {
   CheckoutRejectionError,
   readCheckoutQuote,
@@ -24,6 +28,7 @@ import { useCart } from "@/features/cart/cart-provider";
 import {
   createCheckoutDraft,
   getDelivery,
+  getPayment,
   getReachableStep,
   getDeliveryAddress,
   parseCheckoutDraft,
@@ -45,6 +50,13 @@ const submitErrorAction = "submit-error";
 const storageResultAction = "storage-result";
 const methodsSchema = Schema.fromJsonString(
   Schema.Struct({
+    paymentMethods: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        title: Schema.String,
+      }),
+    ),
     shippingMethods: Schema.Array(
       Schema.Struct({
         id: Schema.String,
@@ -73,6 +85,7 @@ type PendingOrder = NonNullable<typeof pendingSchema.Type>;
 interface ShippingOptions {
   loadedAt: number;
   methods: DeliveryMethod[];
+  paymentMethods: PaymentMethod[];
 }
 
 interface PlacedOrder {
@@ -102,6 +115,9 @@ interface CheckoutContextValue {
    * failed refresh keeps the customer's step; only a fresh list without the chosen method moves them.
    */
   navigationMethods: DeliveryMethod[] | null;
+  navigationPaymentMethods: PaymentMethod[] | null;
+  /** Payment methods verified within the last 9.75 s: the only list a new order may use. */
+  paymentMethods: PaymentMethod[];
   ready: boolean;
   storageError: string;
   submitted: boolean;
@@ -170,7 +186,11 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
     }
     const decoded = Schema.decodeUnknownResult(methodsSchema)(await response.text());
     return Result.isSuccess(decoded)
-      ? { loadedAt, methods: [...decoded.success.shippingMethods] }
+      ? {
+          loadedAt,
+          methods: [...decoded.success.shippingMethods],
+          paymentMethods: [...decoded.success.paymentMethods],
+        }
       : null;
   } catch {
     return null;
@@ -217,6 +237,17 @@ const subscribeShippingOptions = (
 
 const freshMethods = (options: ShippingOptions | null, now: number): DeliveryMethod[] =>
   options !== null && now - options.loadedAt < methodsLifetime ? options.methods : [];
+const freshPaymentMethods = (options: ShippingOptions | null, now: number): PaymentMethod[] =>
+  options !== null && now - options.loadedAt < methodsLifetime ? options.paymentMethods : [];
+const hasFreshDeliveryAndPayment = (
+  draft: CheckoutDraft,
+  options: ShippingOptions | null,
+  now: number,
+) =>
+  Boolean(
+    getDelivery(draft, freshMethods(options, now)) &&
+    getPayment(draft, freshPaymentMethods(options, now)),
+  );
 
 const requestAccountEmail = async (signal: AbortSignal): Promise<string | null> => {
   try {
@@ -355,6 +386,7 @@ const orderSignature = ({
       ],
       ["email", accountEmail ?? draft.email.trim()],
       ["deliveryId", draft.deliveryId],
+      ["paymentMethodId", draft.paymentMethodId],
       ["billing", draft.billing],
       ["delivery", getDeliveryAddress(draft)],
       // The display note is truncated on the server, but the billing identifiers are not.
@@ -421,17 +453,26 @@ const submitOrder = async ({
             signature,
           };
     if (!pending.sent) {
-      if (!getDelivery(draft, freshMethods(readShippingOptions(), Date.now()))) {
+      const currentOptions = readShippingOptions();
+      if (!hasFreshDeliveryAndPayment(draft, currentOptions, Date.now())) {
         checkoutDispatch({ error: errors.methodsUnavailable, type: submitErrorAction });
         return null;
       }
-      if (getReachableStep(3, cart, draft, freshMethods(readShippingOptions(), Date.now())) !== 3) {
+      if (
+        getReachableStep(
+          3,
+          cart,
+          draft,
+          freshMethods(currentOptions, Date.now()),
+          freshPaymentMethods(currentOptions, Date.now()),
+        ) !== 3
+      ) {
         return null;
       }
       storage.setItem(key, JSON.stringify(pending));
       await checkCartQuote(cart, draft.deliveryId, errors);
       // A slow quote must not turn a once-fresh list into permission to send a new order.
-      if (!getDelivery(draft, freshMethods(readShippingOptions(), Date.now()))) {
+      if (!hasFreshDeliveryAndPayment(draft, readShippingOptions(), Date.now())) {
         checkoutDispatch({ error: errors.methodsUnavailable, type: submitErrorAction });
         return null;
       }
@@ -508,6 +549,7 @@ const useCheckoutContextValue = ({
   const { methodsUnavailable, now, options, readShippingOptions } =
     useCheckoutReads(checkoutDispatch);
   const methods = freshMethods(options, now);
+  const paymentMethods = freshPaymentMethods(options, now);
   const methodsError = methodsUnavailable ? errors.methodsUnavailable : "";
   const storageRef = useRef<CheckoutStorage | null>(null);
   const completed = useRef<PlacedOrder | null>(null);
@@ -609,6 +651,8 @@ const useCheckoutContextValue = ({
     methods,
     methodsError,
     navigationMethods: options?.methods ?? null,
+    navigationPaymentMethods: options?.paymentMethods ?? null,
+    paymentMethods,
     ready: hydrated && cartReady,
     storageError: submitError === "" || submitError === undefined ? storageError : submitError,
     submitted,

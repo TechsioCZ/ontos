@@ -458,11 +458,13 @@ const renderOrderFields = ({
         ? [
             {
               label: t('merchandise.pages.orders.detail.payment'),
-              value: t(
-                order.demo === true
-                  ? 'merchandise.pages.orders.detail.paymentNone'
-                  : 'merchandise.pages.orders.detail.paymentUnavailable',
-              ),
+              value:
+                order.payment?.label ??
+                t(
+                  order.demo === true
+                    ? 'merchandise.pages.orders.detail.paymentNone'
+                    : 'merchandise.pages.orders.detail.paymentUnavailable',
+                ),
             },
           ]
         : []),

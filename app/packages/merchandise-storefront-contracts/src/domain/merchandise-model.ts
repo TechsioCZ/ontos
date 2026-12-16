@@ -580,6 +580,20 @@ export const shippingMethods = {
   ZASILKOVNA: { grossPriceMinor: 7900, label: 'Zásilkovna – výdejní místo' },
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
+/** Cash payment offered by the storefront; terminal/card acquiring is not wired. */
+export const StorefrontPaymentMethodSchema = Schema.Literals(['CASH_ON_DELIVERY']);
+export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
+export const storefrontPaymentMethods = {
+  CASH_ON_DELIVERY: { label: 'Platba v hotovosti', priceMinor: 0 },
+} satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
+
+export const OrderPaymentSchema = Schema.Struct({
+  label: Schema.String,
+  method: StorefrontPaymentMethodSchema,
+  priceMinor: MinorAmountSchema,
+});
+export type OrderPayment = typeof OrderPaymentSchema.Type;
+
 /**
  * Keep pickup identity consistent across storefront placement, staff editing and audit snapshots. A branded e-shop
  * (`storefrontBrandOf`) names its own pickup point; without a brand pickup stays unnamed.
@@ -690,6 +704,8 @@ export const OrderSchema = Schema.Struct({
   number: TextSchema(40),
   opportunityId: Schema.optionalKey(OpportunityIdSchema),
   partyId: PartyIdSchema,
+  /** Storefront payment selection captured when the order was placed. */
+  payment: Schema.optionalKey(OrderPaymentSchema),
   /** When true, line `unitPriceMinor` is gross (incl. VAT) and totals are summed from gross lines. */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(OrderShippingSchema),

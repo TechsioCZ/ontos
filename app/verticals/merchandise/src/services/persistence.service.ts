@@ -70,6 +70,7 @@ import {
   sameSku,
   shippingMethodFor,
   shippingMethods,
+  storefrontPaymentMethods,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   Availability,
@@ -78,6 +79,7 @@ import type {
   Order,
   OrderHistoryEntry,
   OrderLine,
+  OrderPayment,
   OrderShipping,
   OrderStatus,
   Product,
@@ -2780,6 +2782,13 @@ const checkedStorefrontUnit = (
   return { ...resolved, ...cutCheck };
 };
 
+const checkoutPaymentMethods = () =>
+  (['CASH_ON_DELIVERY'] as const).map((id) => ({
+    id,
+    priceMinor: storefrontPaymentMethods[id].priceMinor,
+    title: storefrontPaymentMethods[id].label,
+  }));
+
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
 const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
   // No pickup-point registry exists. Do not offer a pickup method without real locations.
@@ -2887,6 +2896,18 @@ const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<
     })),
   });
 
+const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined =>
+  method === undefined
+    ? undefined
+    : {
+        label: storefrontPaymentMethods[method].label,
+        method,
+        priceMinor: storefrontPaymentMethods[method].priceMinor,
+      };
+
+const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
+  payment === undefined ? order : { ...order, payment };
+
 const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(function* replayStorefrontOrder(
   replay: StoredOrder,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -2986,6 +3007,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
+  const payment = storefrontPaymentOf(value.paymentMethod);
   const draftTotals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -3052,8 +3074,10 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     value.deliveryRecipient === undefined
       ? withAccount
       : { ...withAccount, deliveryRecipient: value.deliveryRecipient };
-  const order: StoredOrder =
-    value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note };
+  const order: StoredOrder = withOrderPayment(
+    value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note },
+    payment,
+  );
   const entity = yield* entityIdOf(order.id);
   // Atomic with the order: the same save writes one ORDER movement per line; cancelling returns it.
   const placedMovements = yield* Effect.forEach(
@@ -4626,6 +4650,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: false,
+                paymentMethods: checkoutPaymentMethods(),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing),
               },
             }

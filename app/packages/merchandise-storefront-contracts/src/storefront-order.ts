@@ -26,6 +26,7 @@ import {
   ProductIdSchema,
   ProfileCuttingSchema,
   ShippingMethodSchema,
+  StorefrontPaymentMethodSchema,
   VariantIdReferenceSchema,
   VariantIdSchema,
 } from './domain/merchandise-model.ts';
@@ -72,6 +73,7 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   marketId: Schema.optionalKey(MarketIdSchema),
   note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
   partyId: Schema.optionalKey(PartyIdSchema),
+  paymentMethod: Schema.optionalKey(StorefrontPaymentMethodSchema),
   shippingMethod: ShippingMethodSchema,
 });
 

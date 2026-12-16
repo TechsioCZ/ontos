@@ -130,6 +130,10 @@ export const POST = async (request: Request) => {
     if (delivery === undefined) {
       throw new RequestError(400, t.server.orders.invalidDelivery);
     }
+    const payment = options.paymentMethods.find((method) => method.id === draft.paymentMethodId);
+    if (payment === undefined) {
+      throw new RequestError(400, t.server.orders.invalidPayment);
+    }
     const address = getDeliveryAddress(draft);
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
@@ -197,6 +201,8 @@ export const POST = async (request: Request) => {
         .filter(Boolean)
         .join("; ")
         .slice(0, 1000),
+      // The selected payment method follows note in the idempotency payload.
+      paymentMethod: payment.id,
       // Append to the hashed payload only when supplied; never derive identifiers from the note.
       billingCompany: billingCompanyOf(draft),
     };

@@ -37,6 +37,7 @@ import {
   StorefrontCustomerOrdersLookupSchema,
   StorefrontOrderStatusLookupSchema,
   StorefrontOrderStatusSchema,
+  StorefrontPaymentMethodOptionSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 
 export {
@@ -253,6 +254,7 @@ export const RecordsResponseSchema = Schema.Struct({
     Schema.Struct({
       carrierTrackingAvailable: Schema.Boolean,
       paymentAvailable: Schema.Boolean,
+      paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
       shippingMethods: Schema.Array(
         Schema.Struct({
           id: ShippingMethodSchema,

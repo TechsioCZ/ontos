@@ -16,6 +16,7 @@ import {
   getDelivery,
   getDeliveryAddress,
   getDeliveryLocation,
+  getPayment,
 } from "@/features/checkout/checkout-state";
 import { formatPrice } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
@@ -44,7 +45,8 @@ export const ReviewStep = () => {
   const { checkout } = cs;
   const copy = checkout.review;
   const { cart } = useCart();
-  const { accountEmail, completeOrder, draft, methods, storageError, submitted } = useCheckout();
+  const { accountEmail, completeOrder, draft, methods, paymentMethods, storageError, submitted } =
+    useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
@@ -114,7 +116,7 @@ export const ReviewStep = () => {
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
-            <dd>{checkout.delivery.noOnlinePayment}</dd>
+            <dd>{getPayment(draft, paymentMethods)?.title ?? checkout.delivery.noOnlinePayment}</dd>
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>

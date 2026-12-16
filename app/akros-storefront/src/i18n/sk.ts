@@ -508,8 +508,9 @@ export const sk: Dictionary = {
       methodLabel: "Spôsob dopravy",
       next: "Dodacie údaje",
       noOnlinePayment: "Objednávka bez online platby",
+      paymentMethodLabel: "Spôsob platby",
       paymentNote:
-        "Objednávku odovzdáme obchodu na vybavenie. Jej stav nájdete vo svojom účte. Odoslaním objednávky nevykonávate platbu.",
+        "Platba prebehne pri prevzatí zásielky v hotovosti. Online platobný terminál nie je dostupný.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       title: "Doprava",
@@ -547,7 +548,7 @@ export const sk: Dictionary = {
       enableStorage: "Povoľte úložisko pre túto stránku.",
       marketClosed:
         "Tento trh teraz objednávky neprijíma. Košík zostáva zachovaný, skúste to prosím neskôr.",
-      methodsUnavailable: "Možnosti dopravy teraz nemožno overiť v OntOS.",
+      methodsUnavailable: "Možnosti dopravy a platby teraz nemožno overiť v OntOS.",
       notOfferedInMarket:
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
       ownerPriceChanged:
@@ -675,6 +676,7 @@ export const sk: Dictionary = {
       country: "Doručenie je podporované iba v Českej republike.",
       deliveryRequired: "Vyberte spôsob dopravy z ponuky OntOS.",
       email: "Zadajte platný e-mail.",
+      paymentRequired: "Vyberte spôsob platby z ponuky OntOS.",
       phone: "Zadajte platné české telefónne číslo.",
       postalCode: "Zadajte PSČ v tvare 123 45.",
       required: "Vyplňte toto pole.",
@@ -1167,6 +1169,7 @@ export const sk: Dictionary = {
       cartChanged: "Košík sa zmenil. Skontrolujte ceny a dostupnosť.",
       invalidDelivery: "Neplatné dodacie údaje.",
       invalidPage: "Neplatná stránka.",
+      invalidPayment: "Neplatný spôsob platby.",
       signIn: "Prihláste sa do svojho účtu.",
     },
     orderStatus: {

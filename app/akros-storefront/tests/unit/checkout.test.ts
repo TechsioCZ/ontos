@@ -31,6 +31,7 @@ const cart: CartState = {
 };
 
 const methods = [{ id: "PPL", priceMinor: 12_900, title: "Doprava z owneru" }];
+const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
 const validDraft = () => ({
   ...createCheckoutDraft(),
   billing: {
@@ -60,19 +61,23 @@ describe("checkout state with owner-supplied methods", () => {
     });
   });
   it("accepts only methods actually returned by OntOS", () => {
-    expect(validateMethods(validDraft(), [])).toHaveProperty("deliveryId");
-    expect(validateMethods(validDraft(), methods)).toEqual({});
-    expect(validateMethods({ ...validDraft(), deliveryId: "zasilkovna" }, methods)).toHaveProperty(
-      "deliveryId",
-    );
+    expect(validateMethods(validDraft(), [], paymentMethods)).toHaveProperty("deliveryId");
+    expect(validateMethods(validDraft(), methods, [])).toHaveProperty("paymentMethodId");
+    expect(validateMethods(validDraft(), methods, paymentMethods)).toEqual({});
+    expect(
+      validateMethods({ ...validDraft(), deliveryId: "zasilkovna" }, methods, paymentMethods),
+    ).toHaveProperty("deliveryId");
     expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
   });
-  it("does not skip missing delivery or addresses", () => {
+  it("does not skip missing delivery, payment or addresses", () => {
     const draft = validDraft();
-    expect(getReachableStep(3, cart, draft, methods)).toBe(3);
-    expect(getReachableStep(3, cart, draft, [])).toBe(1);
-    expect(getReachableStep(3, cart, { ...draft, email: "invalid" }, methods)).toBe(2);
-    expect(getReachableStep(3, { lines: [], version: 3 }, draft, methods)).toBe(0);
+    expect(getReachableStep(3, cart, draft, methods, paymentMethods)).toBe(3);
+    expect(getReachableStep(3, cart, draft, [], paymentMethods)).toBe(1);
+    expect(getReachableStep(3, cart, draft, methods, [])).toBe(1);
+    expect(getReachableStep(3, cart, { ...draft, email: "invalid" }, methods, paymentMethods)).toBe(
+      2,
+    );
+    expect(getReachableStep(3, { lines: [], version: 3 }, draft, methods, paymentMethods)).toBe(0);
   });
   it("uses the owner shipping price but never fabricates tax", () => {
     expect(getCheckoutTotals(cart, validDraft(), methods)).toEqual({
