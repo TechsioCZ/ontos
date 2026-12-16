@@ -4,6 +4,8 @@ status: accepted
 
 # ADR-0038: Storefront Registry owns public addresses
 
+> [ADR-0041](0041-storefront-principle-of-one-endpoint.md) supersedes the caller-side discovery and address lookup sequence. OntOS composes each storefront operation internally.
+
 **Accepted 10 December 2026, amended 15 December 2026.** The Product Owner corrected the original
 D25 decision in [#2244](https://github.com/TechsioCZ/ontos/issues/2244). This record describes the
 target architecture for [D25](https://github.com/TechsioCZ/ontos/issues/1562). Delivery and composed

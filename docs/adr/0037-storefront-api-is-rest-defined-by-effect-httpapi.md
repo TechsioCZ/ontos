@@ -4,6 +4,8 @@ status: accepted
 
 # ADR-0037: The Storefront API is standard REST defined by Effect HttpApi
 
+> [ADR-0041](0041-storefront-principle-of-one-endpoint.md) supersedes the caller-side discovery and address lookup sequence. OntOS composes each storefront operation internally.
+
 > **Status, 7 December 2026.** `accepted`: approved by the user as Product Owner on 7 December 2026 (chat
 > instruction in the implementing session: "yes, create the ADR and mark it as accepted"; nothing is posted on
 > GitHub). Partially supersedes [ADR-0034](0034-commerce-storefront-api-edge.md): only its rule that a dedicated
