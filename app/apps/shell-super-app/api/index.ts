@@ -1551,7 +1551,7 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
         ),
       ),
     ),
-);
+).pipe(Layer.provide(FetchHttpClient.layer));
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
 
@@ -4304,7 +4304,7 @@ export const makeShellAuthenticationApiRuntime = (
     identityGroupLive,
     tenantGroupLive,
     legalEntityGroupLive,
-    compositionGroupLive.pipe(Layer.provide(FetchHttpClient.layer)),
+    compositionGroupLive,
     resourcesGroupLive,
     gatewayContextGroupLive,
     storefrontClientTokenHandlersLive,
