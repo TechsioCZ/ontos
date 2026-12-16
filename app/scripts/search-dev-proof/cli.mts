@@ -77,7 +77,14 @@ const runProof = (
   Effect.gen(function* proof() {
     const signedIn = yield* signInAll(config);
     enter('staff-search');
-    const staff = yield* runStaffProof({ config, existingQueries: options.existingQueries, runId, signedIn, token });
+    const staff = yield* runStaffProof({
+      config,
+      enter,
+      existingQueries: options.existingQueries,
+      runId,
+      signedIn,
+      token,
+    });
     enter('storefront');
     const storefront = yield* runStorefrontProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),

@@ -1,15 +1,18 @@
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
+import { HttpApiClient } from 'effect/http-api';
 
 import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
   CurrentSessionSchema,
   OntosSearchResponseSchema,
+  ShellAuthenticationApi,
   ShellCompositionSchema,
+  SignInResponseSchema,
+  shellAuthenticationApiContract,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import type { OntosSearchResponse } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { recordMarker } from '../search-local/seed-data.mts';
-import { signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { PROOF_ACCOUNT_KEYS } from './config.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
@@ -58,15 +61,23 @@ export interface StaffBrowser {
 const signInAccount = (shellOrigin: string, account: ProofAccount) =>
   Effect.gen(function* signInOne() {
     const step = `${account.email} signs in`;
-    const browser = yield* openShellBrowser(shellOrigin);
+    const browser = yield* Effect.acquireRelease(openShellBrowser(shellOrigin), (opened) =>
+      shellPost(opened, '/auth/sign-out', {}),
+    );
     const signedIn = yield* shellPost(browser, '/auth/sign-in', {
       email: account.email,
       password: Redacted.value(account.password),
     });
-    if (signedIn.status !== 200) {
+    const signIn = decodeAnswer(SignInResponseSchema, signedIn);
+    if (
+      signedIn.status !== 200 ||
+      Option.isNone(signIn) ||
+      signIn.value.identity.tenantId !== account.tenantId ||
+      signIn.value.identity.principalId !== account.principalId
+    ) {
       yield* record(
         check(SIGN_IN, step, 'FAIL', {
-          expected: 'HTTP 200',
+          expected: 'HTTP 200 with the configured tenant and principal',
           fields: { problem: problemOf(signedIn) },
           ...statusField(signedIn),
         }),
@@ -81,6 +92,10 @@ const signInAccount = (shellOrigin: string, account: ProofAccount) =>
     const tenantId = Option.match(session, {
       onNone: () => null,
       onSome: (current) => ('identity' in current ? current.identity.tenantId : null),
+    });
+    const principalId = Option.match(session, {
+      onNone: () => null,
+      onSome: (current) => ('identity' in current ? current.identity.principalId : null),
     });
     const legalEntityId = session.pipe(
       Option.flatMap((current) =>
@@ -99,13 +114,15 @@ const signInAccount = (shellOrigin: string, account: ProofAccount) =>
     const passes =
       state === account.expectedState &&
       tenantId === account.tenantId &&
+      principalId === account.principalId &&
       (account.expectedState === 'access_blocked' || Option.isSome(compositionRevision));
     yield* record(
       check(SIGN_IN, step, passes ? 'PASS' : 'FAIL', {
-        expected: `${account.expectedState} in tenant ${account.tenantId}`,
+        expected: `${account.expectedState} in tenant ${account.tenantId} as the configured principal`,
         fields: {
           composition: compositionState,
           legalEntityId: Option.getOrNull(legalEntityId),
+          principalMatches: principalId === account.principalId,
           state,
           tenantId,
         },
@@ -467,6 +484,7 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
 
 export interface StaffProofInput {
   readonly config: DevProofConfig;
+  readonly enter: (phase: 'seed' | 'access' | 'staff-search') => void;
   readonly existingQueries: readonly string[];
   readonly runId: string;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
@@ -500,23 +518,28 @@ export const runStaffProof = (input: StaffProofInput) =>
       return Option.none<StaffProofResult>();
     }
     const { value: revision } = ownerRevision;
-    const account = input.config.accounts.owner;
-    const actor = yield* ownerStep(
-      'seed',
-      `${account.email} governed-Action session`,
-      signIn('seed', input.config.shellOrigin, { email: account.email, password: account.password }),
-      (session) => ({ compositionRevision: session.compositionRevision, principalId: session.principalId }),
-    );
-    if (Option.isNone(actor)) {
-      return Option.none<StaffProofResult>();
-    }
-    const seeded = yield* seedRun({ runId: input.runId, session: actor.value, token: input.token });
+    const actor: StaffSession = {
+      client: yield* HttpApiClient.makeWith(ShellAuthenticationApi, {
+        baseUrl: `${owner.browser.origin}${shellAuthenticationApiContract.apiPrefix}`,
+        httpClient: owner.browser.client,
+      }),
+      compositionRevision: revision,
+      email: owner.account.email,
+      principalId: owner.account.principalId,
+      shellOrigin: owner.browser.origin,
+      tenantId: owner.account.tenantId,
+    };
+    input.enter('seed');
+    const seeded = yield* seedRun({ runId: input.runId, session: actor, token: input.token });
     if (seeded.records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);
     }
+    input.enter(SEARCH);
     const existing = yield* findExisting(input.existingQueries, owner, revision);
+    input.enter(ACCESS);
     const oracle = yield* explainListAccess(input.config, owner, [...existing, ...seeded.records]);
     yield* partyRoleChecks(input.config, oracle, seeded.records);
+    input.enter(SEARCH);
     for (const existingRecord of existing) {
       yield* visibilityChecks({
         exactCount: false,
@@ -617,12 +640,14 @@ export const runStaffProof = (input: StaffProofInput) =>
       }
     }
     // Scheduled retirement: a Market retiring tomorrow is still current today, so staff search keeps finding it.
+    input.enter('seed');
     const market = yield* seedRetiringMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
-      session: actor.value,
+      session: actor,
       token: input.token,
     });
+    input.enter(SEARCH);
     if (Option.isNone(market)) {
       yield* record(
         check(SEARCH, 'market retiring tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),
@@ -652,7 +677,7 @@ export const runStaffProof = (input: StaffProofInput) =>
       () => Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind !== 'project' && kind !== 'party')),
     );
     return Option.some<StaffProofResult>({
-      actor: actor.value,
+      actor,
       owner,
       ownerRevision: revision,
       product: seeded.product,

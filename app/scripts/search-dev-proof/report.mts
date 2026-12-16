@@ -7,7 +7,16 @@ import { Console, Context, Effect, Layer, Ref, Schema } from 'effect';
  * check of its own and says how many attempts and how long it took.
  */
 
-export const ProofPhaseSchema = Schema.Literals(['config', 'sign-in', 'access', 'seed', 'staff-search', 'storefront']);
+export const ProofPhaseSchema = Schema.Literals([
+  'config',
+  'sign-in',
+  'access',
+  'seed',
+  'staff-search',
+  'storefront',
+  'timing',
+  'cleanup',
+]);
 export type ProofPhase = typeof ProofPhaseSchema.Type;
 
 export const ProofVerdictSchema = Schema.Literals(['PASS', 'FAIL', 'MISSING', 'BLOCKED']);
