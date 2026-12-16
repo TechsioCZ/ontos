@@ -1346,6 +1346,7 @@ export const makeCommerceCustomerContextApiRuntime = (
      */
     portalAuthEnrollmentApiLive.pipe(
       GovernedReadLayer.provide(portalAuthRuntimeLive),
+      GovernedReadLayer.provide(moduleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(databaseConfiguration))),
       // The enrollment convergence capability is installed beside the Action runtime it reads: an
       // uncertain enrollment write is converged from the original invocation, never re-dispatched.
       GovernedReadLayer.provide(

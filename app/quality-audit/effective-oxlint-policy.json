@@ -103,6 +103,31 @@
       {
         "env": null,
         "files": [
+          "**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "sonarjs/no-empty-test-file": "deny"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "**/*.{test,spec,cy,e2e,mock}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}",
+          "**/{__tests__,__mocks__}/**/*"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "sonarjs/no-debug-commands-in-ui-tests": "deny",
+          "sonarjs/no-fixed-wait-in-tests": "deny",
+          "sonarjs/prefer-cypress-should": "deny"
+        }
+      },
+      {
+        "env": null,
+        "files": [
           "**/*.{test,spec}.{ts,tsx,mts}"
         ],
         "globals": null,
@@ -2665,7 +2690,6 @@
       "sonarjs/no-control-regex": "deny",
       "sonarjs/no-dead-store": "deny",
       "sonarjs/no-debounce-throttle-in-render": "deny",
-      "sonarjs/no-debug-commands-in-ui-tests": "deny",
       "sonarjs/no-default-utility-imports": "deny",
       "sonarjs/no-delete-var": "deny",
       "sonarjs/no-duplicate-in-composite": "deny",
@@ -2680,13 +2704,11 @@
       "sonarjs/no-empty-collection": "deny",
       "sonarjs/no-empty-group": "deny",
       "sonarjs/no-empty-parameterized-test-dataset": "deny",
-      "sonarjs/no-empty-test-file": "deny",
       "sonarjs/no-empty-test-title": "deny",
       "sonarjs/no-equals-in-for-termination": "deny",
       "sonarjs/no-exclusive-tests": "deny",
       "sonarjs/no-extra-arguments": "deny",
       "sonarjs/no-fallthrough": "deny",
-      "sonarjs/no-fixed-wait-in-tests": "deny",
       "sonarjs/no-floating-point-equality": "deny",
       "sonarjs/no-forced-browser-interaction": "deny",
       "sonarjs/no-function-declaration-in-block": "deny",
@@ -2760,7 +2782,6 @@
       "sonarjs/non-existent-operator": "deny",
       "sonarjs/object-alt-content": "deny",
       "sonarjs/parameterized-tests": "deny",
-      "sonarjs/prefer-cypress-should": "deny",
       "sonarjs/prefer-default-last": "deny",
       "sonarjs/prefer-immediate-return": "deny",
       "sonarjs/prefer-native-axios-alternative": "deny",
@@ -6051,9 +6072,13 @@
     "sonarjs/expression-complexity": "error",
     "sonarjs/function-name": "error",
     "sonarjs/max-union-size": "error",
+    "sonarjs/no-debug-commands-in-ui-tests": "error",
+    "sonarjs/no-empty-test-file": "error",
+    "sonarjs/no-fixed-wait-in-tests": "error",
     "sonarjs/no-inconsistent-returns": "error",
     "sonarjs/no-redundant-jump": "error",
     "sonarjs/no-redundant-optional": "error",
+    "sonarjs/prefer-cypress-should": "error",
     "sonarjs/shorthand-property-grouping": "error"
   },
   "versions": {
@@ -6062,7 +6087,7 @@
     "@oxlint/plugins": "1.94.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-perfectionist": "5.12.1",
-    "eslint-plugin-sonarjs": "4.2.2",
+    "eslint-plugin-sonarjs": "4.2.3",
     "oxlint": "1.94.0",
     "oxlint-plugin-react-doctor": "0.9.23",
     "tsrs": "7.1.0-beta.tsrs3",

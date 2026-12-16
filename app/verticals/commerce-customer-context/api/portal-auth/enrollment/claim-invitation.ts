@@ -3,7 +3,7 @@ import type { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../../src/portal-auth/sha256.ts';
 import type { HttpServerRequest } from 'effect/http';
 
-import { ActionTransportMetadataSchema } from '@app/core-runtime';
+import { ActionTransportMetadataSchema, ModuleEntrypointGateway } from '@app/core-runtime';
 import { AccessPortalProjection, portalPrincipalInLegalEntity } from '@app/core-runtime/access/portal';
 import { AccessPortalAdmissions } from '@app/core-runtime/access/portal/runtime';
 import { bindGovernedActionHttp } from '@app/core-runtime/http/action-runner';
@@ -257,6 +257,7 @@ interface ClaimSeams {
    */
   readonly admitRecipient: (redeemed: RedeemedClaimProof) => Effect.Effect<void, ClaimOwnerFailure>;
   readonly digest: CommerceAuthSha256['Service'];
+  readonly moduleStateGate: Effect.Effect<void, ClaimOwnerFailure>;
   readonly run: CommerceEnrollmentOwnerTransactionRun;
   /** The authenticated scope the redemption stamps its claimant from; never a caller-named value. */
   readonly trustedScope: OperationalScope & { readonly legalEntityId: string };
@@ -279,6 +280,7 @@ export const claimInvitationEffect = Effect.fn('CommercePortalAuthEnrollment.cla
       payload: ClaimCounterpartyAccessInvitationPayload,
     ) => Effect.Effect<typeof ClaimCounterpartyAccessInvitationResultSchema.Type, ClaimOwnerFailure>,
   ): Effect.fn.Return<CommerceEnrollmentOwnerEffectOutcome, ClaimOwnerFailure> {
+    yield* seams.moduleStateGate;
     const { digest, run, trustedScope } = seams;
     const { legalEntityId, principalId, tenantId } = trustedScope;
     const invitationRef = {
@@ -599,6 +601,8 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
     | CommerceAuthSha256
     | PrincipalEligibility
   >();
+  const entrypointGateway = yield* ModuleEntrypointGateway;
+  const claimEntrypoint = claimCounterpartyAccessInvitationAction.descriptor.entrypoint;
   const admissions = yield* AccessPortalAdmissions;
   const projection = yield* AccessPortalProjection;
   const runClaimAction = (claimPayload: ClaimCounterpartyAccessInvitationPayload) =>
@@ -673,6 +677,10 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
           ),
         ),
     digest,
+    moduleStateGate: entrypointGateway.prepareSnapshot(claimPrincipal, [claimEntrypoint]).pipe(
+      Effect.flatMap((snapshot) => entrypointGateway.check(snapshot, claimEntrypoint)),
+      Effect.mapError(claimActionFailure),
+    ),
     run: runner.run,
     trustedScope,
   };
