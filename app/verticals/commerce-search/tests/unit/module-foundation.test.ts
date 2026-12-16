@@ -34,7 +34,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Logger, Option, Schema } from 'effect';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
@@ -1431,6 +1431,34 @@ const groupedReleaseReads = [
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
 
+const captureGuestTiming = () => {
+  const entries: unknown[] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, message } = Logger.formatStructured.log(options);
+    if (message === 'Commerce Search guest timing') {
+      entries.push(annotations);
+    }
+  });
+  return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
+};
+
+type GuestAnswer = Effect.Success<
+  ReturnType<typeof runStorefrontProductSearch | typeof runStorefrontSearch | typeof runStorefrontSearchSuggestions>
+>;
+const expectGuestTiming = (entries: readonly unknown[], route: string, answer: GuestAnswer) => {
+  expect(entries).toEqual([
+    {
+      correlationId: pipelineId('f'),
+      operation: route,
+      pageCalls: 1,
+      pageMillis: expect.any(Number),
+      releaseMillis: expect.any(Number),
+      totalMillis: expect.any(Number),
+    },
+  ]);
+  expect(JSON.stringify(answer)).not.toMatch(/pageCalls|(?:links|page|recheck|release|total)Millis/u);
+};
+
 describe('storefront reads on the discovery pipeline', () => {
   it('registers the run functions exercised below', () => {
     expect(getReadRun(storefrontProductSearchRead)).toBe(runStorefrontProductSearch);
@@ -1441,7 +1469,12 @@ describe('storefront reads on the discovery pipeline', () => {
   it.effect('answers a text listing on a current lane after exactly one owner call', () =>
     Effect.gen(function* textListing() {
       const pipeline = yield* storefrontPipeline(listingKey);
-      const { evidence, result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
+      const timing = captureGuestTiming();
+      const answer = yield* pipeline
+        .provide(runStorefrontProductSearch(tableQuery, pipeline.context))
+        .pipe(timing.record);
+      expectGuestTiming(timing.entries, 'listing', answer);
+      const { evidence, result } = answer;
       expect(isListingResponse(result)).toBe(true);
       expect(result).toMatchObject({ appliedSort: 'RELEVANCE', products: { total: { value: 2 } }, state: 'results' });
       expect(evidence).toEqual({ resultCount: 2 });
@@ -1451,6 +1484,7 @@ describe('storefront reads on the discovery pipeline', () => {
 
   it.effect('admits a Retail listing even before an empty result and never retries a refused proof as Guest', () =>
     Effect.gen(function* signedInListing() {
+      const timing = captureGuestTiming();
       const pipeline = yield* storefrontPipeline(listingKey);
       const now = yield* DateTime.now;
       const marketId = pipelineId('1');
@@ -1475,7 +1509,9 @@ describe('storefront reads on the discovery pipeline', () => {
           operationAt: now,
           services: () => ({}),
         });
-        const read = pipeline.provide(runStorefrontProductSearch(request, { ...pipeline.context, call }));
+        const read = pipeline
+          .provide(runStorefrontProductSearch(request, { ...pipeline.context, call }))
+          .pipe(timing.record);
         if (value.outcome === 'ADMITTED') {
           expect(yield* read).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
         } else {
@@ -1495,6 +1531,7 @@ describe('storefront reads on the discovery pipeline', () => {
           },
         ]);
       }
+      expect(timing.entries).toEqual([]);
       expect(pipeline.calls()).toEqual([]);
     }),
   );
@@ -1550,7 +1587,10 @@ describe('storefront reads on the discovery pipeline', () => {
       const pipeline = yield* storefrontPipeline(fullSearchKey, {
         patch: { fullSearch: { categories: false, content: false } },
       });
-      const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+      const timing = captureGuestTiming();
+      const answer = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context)).pipe(timing.record);
+      expectGuestTiming(timing.entries, 'full', answer);
+      const { result } = answer;
       expect(result).toMatchObject({
         categories: { state: 'disabled' },
         content: { state: 'disabled' },
@@ -1614,7 +1654,12 @@ describe('storefront reads on the discovery pipeline', () => {
   it.effect('answers default suggestions with every group in the configured order', () =>
     Effect.gen(function* defaultSuggestions() {
       const pipeline = yield* storefrontPipeline(suggestionsKey);
-      const { result } = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
+      const timing = captureGuestTiming();
+      const answer = yield* pipeline
+        .provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context))
+        .pipe(timing.record);
+      expectGuestTiming(timing.entries, 'suggestions', answer);
+      const { result } = answer;
       expect(result).toMatchObject({
         groups: [
           expect.objectContaining({ group: 'PRODUCTS' }),

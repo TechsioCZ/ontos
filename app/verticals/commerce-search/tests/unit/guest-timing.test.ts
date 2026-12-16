@@ -1,0 +1,162 @@
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { Duration, Effect, Fiber, Logger, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { describe, expect, it } from 'effect-rstest';
+import { timeGuestPhase, withGuestTiming } from '../../src/query/guest-timing.ts';
+
+const id = (d: string) => `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
+const correlationId = id('f');
+const scope = (correlation = correlationId, appId = 'commerce-storefront-api') =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      authBindingId: id('e'),
+      authContextRef: 'unit:shop',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'api_key',
+      correlationId: correlation,
+      legalEntityId: id('b'),
+      principalId: id('c'),
+      tenantId: id('a'),
+      trustedStorefrontId: Schema.decodeUnknownSync(StorefrontApplicationIdSchema)('shop-test'),
+    },
+    'a'.repeat(64),
+    undefined,
+    { appId, buildMarker: 'timing-test', principalId: id('c') },
+  );
+
+const capture = () => {
+  const entries: unknown[] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, cause, level, message, spans } = Logger.formatStructured.log(options);
+    entries.push({ annotations, cause, level, message, spans });
+  });
+  return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
+};
+const timing = (annotations: Record<string, number | string>) => ({
+  annotations,
+
+  level: 'INFO',
+  message: 'Commerce Search guest timing',
+  spans: {},
+});
+
+describe('guest timing', () => {
+  it.effect('sums repeated phases once without logging ambient data or the result', () =>
+    Effect.gen(function* repeated() {
+      const { entries, record } = capture();
+      const result = yield* Effect.gen(function* result() {
+        yield* TestClock.adjust(Duration.micros(3500n)).pipe(timeGuestPhase('page'));
+        yield* TestClock.adjust(5).pipe(timeGuestPhase('release'));
+        yield* TestClock.adjust(Duration.micros(6500n)).pipe(timeGuestPhase('page'));
+        yield* TestClock.adjust(11).pipe(timeGuestPhase('release'));
+        yield* TestClock.adjust(13).pipe(timeGuestPhase('links'));
+        yield* TestClock.adjust(17).pipe(timeGuestPhase('recheck'));
+        return 'private result';
+      }).pipe(
+        withGuestTiming(scope(), 'full'),
+        Effect.annotateLogs({ query: 'private search' }),
+        Effect.withLogSpan('private span'),
+        record,
+      );
+      expect(result).toBe('private result');
+      expect(entries).toEqual([
+        timing({
+          correlationId,
+          linksMillis: 13,
+          operation: 'full',
+          pageCalls: 2,
+          pageMillis: 10,
+          recheckMillis: 17,
+          releaseMillis: 16,
+          totalMillis: 56,
+        }),
+      ]);
+    }),
+  );
+
+  it.effect('keeps the original failure and records only reached phases', () =>
+    Effect.gen(function* preserveFailure() {
+      const { entries, record } = capture();
+      const failure = new Error('private failure');
+      const error = yield* TestClock.adjust(9).pipe(
+        Effect.andThen(Effect.fail(failure)),
+        timeGuestPhase('release'),
+        Effect.andThen(Effect.void.pipe(timeGuestPhase('links'))),
+        withGuestTiming(scope(), 'listing'),
+        Effect.flip,
+        record,
+      );
+      expect(error).toBe(failure);
+      expect(entries).toEqual([timing({ correlationId, operation: 'listing', releaseMillis: 9, totalMillis: 9 })]);
+    }),
+  );
+
+  it.effect('isolates overlapping requests and measures the interrupted page on timeout', () =>
+    Effect.gen(function* overlap() {
+      const { entries, record } = capture();
+      const pending = yield* Effect.never.pipe(
+        timeGuestPhase('page'),
+        withGuestTiming(scope(), 'listing'),
+        Effect.timeoutOption(20),
+        record,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(5);
+      yield* TestClock.adjust(4).pipe(timeGuestPhase('links'), withGuestTiming(scope(id('d')), 'suggestions'), record);
+      yield* TestClock.adjust(11);
+      expect(yield* Fiber.join(pending)).toEqual(Option.none());
+      expect(entries).toEqual([
+        timing({ correlationId: id('d'), linksMillis: 4, operation: 'suggestions', totalMillis: 4 }),
+        timing({ correlationId, operation: 'listing', pageCalls: 1, pageMillis: 20, totalMillis: 20 }),
+      ]);
+    }),
+  );
+
+  it.effect('omits out-of-range durations but keeps the inclusive limit', () =>
+    Effect.gen(function* bounds() {
+      const { entries, record } = capture();
+      yield* TestClock.adjust(60_000).pipe(
+        timeGuestPhase('links'),
+        Effect.andThen(TestClock.adjust(60_001).pipe(timeGuestPhase('release'))),
+        withGuestTiming(scope(), 'full'),
+        record,
+      );
+      expect(entries).toEqual([timing({ correlationId, linksMillis: 60_000, operation: 'full' })]);
+    }),
+  );
+
+  it.effect('cannot replace the Guest outcome when writing the diagnostic fails', () =>
+    Effect.gen(function* failedLogger() {
+      let attempts = 0;
+      const logger = Logger.make(() => {
+        attempts += 1;
+        throw new Error('unavailable logger');
+      });
+      const record = Effect.provideService(Logger.CurrentLoggers, new Set([logger]));
+      const observe = withGuestTiming(scope(), 'full');
+      expect(yield* Effect.succeed(42).pipe(observe, record)).toBe(42);
+      expect(yield* Effect.fail('refused').pipe(observe, Effect.flip, record)).toBe('refused');
+      expect(attempts).toBe(2);
+    }),
+  );
+
+  it.effect('skips non-relays and noncanonical correlations', () =>
+    Effect.gen(function* untrusted() {
+      const { entries, record } = capture();
+      for (const request of [
+        scope(correlationId, 'other-app'),
+        scope('private search'),
+        scope(correlationId.toUpperCase()),
+        scope(correlationId.replace('-4', '-1')),
+        scope(correlationId.replace('-8', '-7')),
+      ]) {
+        expect(
+          yield* Effect.succeed(42).pipe(timeGuestPhase('page'), withGuestTiming(request, 'listing'), record),
+        ).toBe(42);
+      }
+      expect(entries).toEqual([]);
+    }),
+  );
+});

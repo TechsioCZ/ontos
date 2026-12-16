@@ -20,6 +20,7 @@ import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResponseSchema,
 } from '@app/commerce-search-contracts/storefront-product-search';
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { runProductListing } from '../query/listing.ts';
 import { retailQueryCalls } from '../requirements/query-calls.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
@@ -65,7 +66,9 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
   const { retail, ...intent } = input;
   const query =
     retail === undefined
-      ? runProductListing(intent, storefrontListingQueryOptions(intent), context)
+      ? runProductListing(intent, storefrontListingQueryOptions(intent), context).pipe(
+          withGuestTiming(context.scope, 'listing'),
+        )
       : admitStorefrontRetail(intent.languageTag, retail, context).pipe(
           Effect.flatMap((admission) => {
             const listing = { ...intent, languageTag: admission.context.languageTag };

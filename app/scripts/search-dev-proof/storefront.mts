@@ -379,6 +379,20 @@ const openProduct = (config: PinnedConfig, client: StorefrontClient, product: Se
     );
   });
 
+/** Capture construction as well as execution. Never inspect a defect or let diagnostics replace its cause. */
+export const publishAssortment = <Rule, E, R, A, E2, R2>(
+  createRule: () => Effect.Effect<Rule, E, R>,
+  createBinding: (rule: Rule) => Effect.Effect<A, E2, R2>,
+) =>
+  Effect.suspend(createRule).pipe(
+    Effect.tapDefect(() => Effect.exit(record(check(PHASE, 'assortment create rule', 'BLOCKED')))),
+    Effect.flatMap((rule) =>
+      Effect.suspend(() => createBinding(rule)).pipe(
+        Effect.tapDefect(() => Effect.exit(record(check(PHASE, 'assortment create binding', 'BLOCKED')))),
+      ),
+    ),
+  );
+
 /**
  * Assortment: one VISIBILITY ALLOW rule for the Product, in the Tenant context of demo-owner's API key, and one shared
  * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
@@ -390,69 +404,75 @@ const publishOnStorefront = (
   apiKey: Redacted.Redacted,
   client: StorefrontClient,
   productId: string,
-) =>
-  Effect.gen(function* publish() {
-    const run = { runId };
-    const rule = yield* governedAction({
-      audience: ASSORTMENT,
-      candidate: {
-        effect: 'ALLOW',
-        provenanceRef: `${OWNER_ACTOR}:${runId}`,
-        purpose: 'VISIBILITY',
-        reason: reason(run),
-        selector: {
-          kind: 'PRODUCT',
-          productRef: tenantRef(session, CATALOG_MODULE, CATALOG_PRODUCT, productId),
+) => {
+  const run = { runId };
+  return publishAssortment(
+    () =>
+      governedAction({
+        audience: ASSORTMENT,
+        candidate: {
+          effect: 'ALLOW',
+          provenanceRef: `${OWNER_ACTOR}:${runId}`,
+          purpose: 'VISIBILITY',
+          reason: reason(run),
+          selector: {
+            kind: 'PRODUCT',
+            productRef: tenantRef(session, CATALOG_MODULE, CATALOG_PRODUCT, productId),
+          },
+          stableCode: `${OWNER_ACTOR}-${productId}`,
         },
-        stableCode: `${OWNER_ACTOR}-${productId}`,
-      },
-      context: tenantContext(session, apiKey, ASSORTMENT, RULE_STEP),
-      execute: executeCreateRuleWithAuthorization,
-      idempotencyKey: idempotencyKey(run, RULE_STEP),
-      phase: PHASE,
-      schema: CreateRulePayloadSchema,
-      session,
-      step: RULE_STEP,
-    });
-    return yield* governedAction({
-      audience: ASSORTMENT,
-      candidate: {
-        audience: { kind: 'SHARED' },
-        commercialScope: {
-          channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2C'),
-          commerceMarketRef: tenantRef(
-            session,
-            'commerce.market-catalog',
-            'commerce.market-catalog.market',
-            client.marketId,
-          ),
-          sellingLegalEntityRef: tenantRef(
-            session,
-            'core.identity',
-            'core.identity.legal-entity',
-            client.sellingLegalEntityId,
-          ),
-          storefrontRef: tenantRef(
-            session,
-            'commerce.storefront-registry',
-            'commerce.storefront-registry.storefront-application',
-            client.storefrontApplicationId,
-          ),
-        },
-        effectiveFrom: yield* isoNow,
-        provenanceRef: `${OWNER_ACTOR}:${runId}`,
-        reason: reason(run),
-        ruleRevisionRef: rule.initialRuleRevisionRef,
-      },
-      context: ownerCallContext(session, PHASE, BINDING_STEP, ASSORTMENT),
-      execute: executeCreateApplicabilityBindingWithAuthorization,
-      idempotencyKey: idempotencyKey(run, BINDING_STEP),
-      phase: PHASE,
-      schema: CreateApplicabilityBindingPayloadSchema,
-      session,
-      step: BINDING_STEP,
-    });
-  });
+        context: tenantContext(session, apiKey, ASSORTMENT, RULE_STEP),
+        execute: executeCreateRuleWithAuthorization,
+        idempotencyKey: idempotencyKey(run, RULE_STEP),
+        phase: PHASE,
+        schema: CreateRulePayloadSchema,
+        session,
+        step: RULE_STEP,
+      }),
+    (rule) =>
+      Effect.gen(function* createBinding() {
+        const effectiveFrom = yield* isoNow;
+        return yield* governedAction({
+          audience: ASSORTMENT,
+          candidate: {
+            audience: { kind: 'SHARED' },
+            commercialScope: {
+              channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2C'),
+              commerceMarketRef: tenantRef(
+                session,
+                'commerce.market-catalog',
+                'commerce.market-catalog.market',
+                client.marketId,
+              ),
+              sellingLegalEntityRef: tenantRef(
+                session,
+                'core.identity',
+                'core.identity.legal-entity',
+                client.sellingLegalEntityId,
+              ),
+              storefrontRef: tenantRef(
+                session,
+                'commerce.storefront-registry',
+                'commerce.storefront-registry.storefront-application',
+                client.storefrontApplicationId,
+              ),
+            },
+            effectiveFrom,
+            provenanceRef: `${OWNER_ACTOR}:${runId}`,
+            reason: reason(run),
+            ruleRevisionRef: rule.initialRuleRevisionRef,
+          },
+          context: ownerCallContext(session, PHASE, BINDING_STEP, ASSORTMENT),
+          execute: executeCreateApplicabilityBindingWithAuthorization,
+          idempotencyKey: idempotencyKey(run, BINDING_STEP),
+          phase: PHASE,
+          schema: CreateApplicabilityBindingPayloadSchema,
+          session,
+          step: BINDING_STEP,
+        });
+      }),
+  );
+};
 
 /** demo-owner's own API key for the Tenant-context Assortment Actions, revoked again once they are done. */
 export const withOwnerApiKey = <A, E, R>(

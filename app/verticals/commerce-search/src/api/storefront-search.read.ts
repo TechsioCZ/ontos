@@ -17,6 +17,7 @@ import {
   StorefrontSearchRequestSchema,
   StorefrontSearchResponseSchema,
 } from '@app/commerce-search-contracts/storefront-search';
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { runFullSearch } from '../query/full-search.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 
@@ -56,7 +57,9 @@ export const runStorefrontSearch = Effect.fn('CommerceSearch.storefrontSearch')(
   context: StorefrontQueryContext,
 ) {
   return yield* answerStorefrontQuery(
-    runFullSearch(input, storefrontFullSearchQueryOptions, context, storefrontGroupReaders(context)),
+    runFullSearch(input, storefrontFullSearchQueryOptions, context, storefrontGroupReaders(context)).pipe(
+      withGuestTiming(context.scope, 'full'),
+    ),
     StorefrontSearchResponseSchema,
   );
 });

@@ -17,6 +17,7 @@ import {
   StorefrontSearchSuggestionsRequestSchema,
   StorefrontSearchSuggestionsResponseSchema,
 } from '@app/commerce-search-contracts/storefront-search-suggestions';
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { runSuggestions } from '../query/suggestions.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 
@@ -56,7 +57,9 @@ export const runStorefrontSearchSuggestions = Effect.fn('CommerceSearch.storefro
   context: StorefrontQueryContext,
 ) {
   return yield* answerStorefrontQuery(
-    runSuggestions(input, storefrontSuggestionsQueryOptions, context, storefrontGroupReaders(context)),
+    runSuggestions(input, storefrontSuggestionsQueryOptions, context, storefrontGroupReaders(context)).pipe(
+      withGuestTiming(context.scope, 'suggestions'),
+    ),
     StorefrontSearchSuggestionsResponseSchema,
   );
 });

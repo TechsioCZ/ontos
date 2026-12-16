@@ -1,0 +1,77 @@
+import type { OperationalScope } from '@app/core-runtime';
+import { Clock, Context, Effect, Metric, Option, Ref, References, Schema } from 'effect';
+import { storefrontEdgeRelay } from '../services/guest-admission.ts';
+
+const operationSchema = Schema.Literals(['listing', 'full', 'suggestions']);
+const correlationSchema = Schema.String.check(Schema.isUUID(4), Schema.isLowercased());
+const phases = ['page', 'release', 'links', 'recheck'] as const;
+type Phase = (typeof phases)[number];
+type Timings = Partial<Record<Phase, bigint>> & { readonly pageCalls: number };
+const currentTiming = Context.Reference<Option.Option<Ref.Ref<Timings>>>('@app/commerce-search/query/guest-timing', {
+  defaultValue: Option.none,
+});
+
+const finishPhase = Effect.fnUntraced(function* finishPhase(timing: Ref.Ref<Timings>, phase: Phase, start: bigint) {
+  const end = yield* Clock.monotonicTimeNanos;
+  yield* Ref.update(timing, (state) => {
+    const previous = state[phase] ?? 0n;
+    return { ...state, [phase]: previous < 0n || end < start ? -1n : previous + (end - start) };
+  });
+});
+
+/** Count each started page, even on a failed or interrupted attempt. Sum before rounding across restarts. */
+export const timeGuestPhase = (phase: Phase) =>
+  Effect.fnUntraced(function* measure<A, E, R>(query: Effect.Effect<A, E, R>) {
+    const timing = yield* currentTiming;
+    if (Option.isNone(timing)) {
+      return yield* query;
+    }
+    if (phase === 'page') {
+      yield* Ref.update(timing.value, (state) => ({ ...state, pageCalls: state.pageCalls + 1 }));
+    }
+    const start = yield* Clock.monotonicTimeNanos;
+    return yield* query.pipe(Effect.ensuring(finishPhase(timing.value, phase, start)));
+  });
+
+const measurements = (state: Timings, total: bigint) => {
+  const durations: Partial<Record<`${Phase | 'total'}Millis` | 'pageCalls', number>> = {};
+  for (const phase of ['total', ...phases] as const) {
+    const nanos = phase === 'total' ? total : state[phase];
+    if (nanos !== undefined && nanos >= 0n && nanos <= 60_000_000_000n) {
+      durations[`${phase}Millis`] = Number(nanos / 1_000_000n);
+    }
+  }
+  // Diagnostic count only, not a limit on the serving path or its restart policy.
+  if (state.pageCalls > 0 && state.pageCalls <= 255) {
+    durations.pageCalls = state.pageCalls;
+  }
+  return durations;
+};
+
+/** Only the verified storefront relay can supply the join key. Never inherit question data into this record. */
+export const withGuestTiming = (scope: OperationalScope, operation: typeof operationSchema.Type) =>
+  Effect.fnUntraced(function* observeGuest<A, E, R>(query: Effect.Effect<A, E, R>) {
+    const { correlationId } = scope;
+    if (
+      !Schema.is(correlationSchema)(correlationId) ||
+      !Schema.is(operationSchema)(operation) ||
+      storefrontEdgeRelay(scope) === undefined
+    ) {
+      return yield* query;
+    }
+    const timing = yield* Ref.make<Timings>({ pageCalls: 0 });
+    const start = yield* Clock.monotonicTimeNanos;
+    const record = Effect.gen(function* recordTiming() {
+      const elapsed = (yield* Clock.monotonicTimeNanos) - start;
+      const fields = measurements(yield* Ref.get(timing), elapsed);
+      const safe = Context.make(References.CurrentLogAnnotations, { correlationId, operation, ...fields }).pipe(
+        Context.add(References.CurrentLogSpans, []),
+        Context.add(Metric.CurrentMetricAttributes, {}),
+      );
+      yield* Effect.logInfo('Commerce Search guest timing').pipe(Effect.provideContext(safe));
+    });
+    return yield* query.pipe(
+      Effect.updateService(currentTiming, () => Option.some(timing)),
+      Effect.ensuring(Effect.ignoreCause(record)),
+    );
+  });

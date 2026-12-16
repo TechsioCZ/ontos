@@ -1,11 +1,11 @@
-import { Deferred, Effect, Exit, Fiber, Option, Redacted, Schema } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import { ownerSession, signInAccount } from './staff.mts';
-import { withOwnerApiKey } from './storefront.mts';
+import { publishAssortment, withOwnerApiKey } from './storefront.mts';
 
 const revocationFailed = 'Owner API key revocation not confirmed';
 const publicationFailed = 'publication failed';
@@ -50,11 +50,74 @@ const mockOwner = (
   );
 };
 
+const defect = new Error(`${publicationFailed}: ${secret} ${binding.authBindingId}`);
+for (const step of ['assortment create rule', 'assortment create binding'] as const) {
+  it.effect(`records only ${step} on a defect and revokes and wipes the key`, () =>
+    Effect.gen(function* publicationDefect() {
+      const requests: string[] = [];
+      const session = yield* mockOwner(requests, () => Response.json(binding));
+      const keys: Redacted.Redacted[] = [];
+      const exit = yield* Effect.exit(
+        withOwnerApiKey('offline', session, (key) => {
+          keys.push(key);
+          return publishAssortment(
+            () => {
+              if (step === 'assortment create rule') {
+                throw defect;
+              }
+              return Effect.succeed('revision');
+            },
+            (rule) => {
+              expect(rule).toBe('revision');
+              return Effect.die(defect);
+            },
+          );
+        }),
+      );
+      expect(Exit.hasDies(exit)).toBe(true);
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
+      expect(yield* (yield* ProofRecorder).checks).toEqual([
+        { fields: {}, phase: 'storefront', step, verdict: 'BLOCKED' },
+      ]);
+      expect(requests).toEqual([keyPath, `${keyPath}/status`]);
+      expect(keys.map(Redacted.wipeUnsafe)).toEqual([false]);
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}
+
+it.effect('retains the complete publication cause even if recording the defect fails', () =>
+  Effect.gen(function* recorderFailure() {
+    const original = Cause.combine(Cause.die(defect), Cause.die(new Error('second defect')));
+    const exit = yield* publishAssortment(
+      () => Effect.succeed('revision'),
+      () => Effect.failCause(original),
+    ).pipe(
+      Effect.updateService(ProofRecorder, (recorder) => ({
+        ...recorder,
+        add: () => Effect.die(new Error('recording failed')),
+      })),
+      Effect.exit,
+    );
+    expect(exit).toEqual(Exit.failCause(original));
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('uses the existing browser without another sign-in and revokes even after publication fails', () =>
   Effect.gen(function* usesBrowser() {
     const requests: string[] = [];
     const session = yield* mockOwner(requests, () => Response.json(binding));
-    const failure = yield* Effect.flip(withOwnerApiKey('offline', session, () => Effect.fail(publicationFailed)));
+    const keys: Redacted.Redacted[] = [];
+    const failure = yield* Effect.flip(
+      withOwnerApiKey('offline', session, (key) => {
+        keys.push(key);
+        return publishAssortment(
+          () => Effect.succeed('revision'),
+          () => Effect.fail(publicationFailed),
+        );
+      }),
+    );
+    expect(keys.map(Redacted.wipeUnsafe)).toEqual([false]);
+    expect(yield* (yield* ProofRecorder).checks).toEqual([]);
     expect(failure).toBe(publicationFailed);
     expect(requests).toEqual([keyPath, `${keyPath}/status`]);
   }).pipe(Effect.provide(ProofRecorderLive)),
@@ -85,7 +148,10 @@ it.effect('revokes and wipes on interruption or after 45 seconds of stalled publ
       const publishing = yield* Deferred.make<Redacted.Redacted>();
       const fiber = yield* Effect.forkChild(
         withOwnerApiKey('offline', session, (key) =>
-          Deferred.succeed(publishing, key).pipe(Effect.andThen(Effect.never)),
+          publishAssortment(
+            () => Effect.succeed('revision'),
+            () => Deferred.succeed(publishing, key).pipe(Effect.andThen(Effect.never)),
+          ),
         ),
       );
       const key = yield* Deferred.await(publishing);
