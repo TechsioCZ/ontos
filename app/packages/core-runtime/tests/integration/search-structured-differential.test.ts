@@ -31,6 +31,7 @@ import {
   generationTwo,
   inStock,
   pinId,
+  price,
   priceOrder,
   red,
   seededCorpus,
@@ -128,6 +129,14 @@ const fixtureEffect = (facetDictionaryBinding?: string) =>
       }),
     ),
   );
+
+const pricedMember = (key: string, value: string, availability = inStock) =>
+  ({
+    facets: [{ facet: stock, values: [{ kind: 'term', value: availability }] }],
+    fields: [],
+    key,
+    metrics: [{ key: price, value: { kind: 'known', value } }],
+  }) as const;
 
 const colorMember = (key: string) =>
   ({
@@ -367,6 +376,47 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       }
     }),
   );
+
+  suite.effect('pages by matching price instead of exact SKU relevance, excluding sold-out members', () =>
+    Effect.gen(function* matchingPrice() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, postgres, product, relevance, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('exact', 'Lampa', {
+          codes: [{ kind: 'sku', state: 'current', target: 'exact', value: 'stojan' }],
+          members: [pricedMember('excluded', '10', 'sold-out'), pricedMember('premium', '500')],
+        }),
+        product('text', 'Stojan na kolo', { members: [pricedMember('basic', '90')] }),
+      ]);
+      const request = requestOf({
+        codes: { compatibility: 'strict', prefix: false, probes: ['stojan'] },
+        filters: [filterTerm(stock, inStock)],
+        lexical: lexicalOf('stojan'),
+        order: relevance,
+      });
+      const query = (input: CoreSearchStructuredPageRequestInput) => postgres.structuredStore.queryPage(input, scope);
+      const ranked = yield* query(request);
+      expect(ranked.total).toBe(2);
+      expect(ids(ranked)).toEqual(['exact', 'text']);
+      expect(ranked.hits[0]?.protected).toBe(true);
+      expect(ranked.hits[1]?.tier).toBe('direct');
+
+      const byPrice = { ...request, order: priceOrder('asc', 'matching'), pageSize: 1 };
+      const first = yield* query(byPrice);
+      expect(first.total).toBe(2);
+      expect(ids(first)).toEqual(['text']);
+      expect(first.hits[0]?.matchedMembers).toEqual(['basic']);
+      expect(first.hits[0]?.metric).toEqual({ key: price, value: '90' });
+      const after = yield* Effect.fromNullishOr(first.next);
+      const last = yield* query({ ...byPrice, after });
+      expect(last.total).toBe(2);
+      expect(ids(last)).toEqual(['exact']);
+      expect(last.hits[0]?.matchedMembers).toEqual(['premium']);
+      expect(last.hits[0]?.metric).toEqual({ key: price, value: '500' });
+      expect(last.next).toBeUndefined();
+    }),
+  );
+
   suite.effect('agrees with the reference evaluator through the last page of every request', () =>
     Effect.gen(function* differential() {
       const fixture = yield* fixtureEffect();

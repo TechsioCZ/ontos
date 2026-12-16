@@ -275,6 +275,43 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     }),
   );
 
+  suite.effect('keeps distinct granted cells matching the same lexical slot on one result', () =>
+    Effect.gen(function* retainGrantedCells() {
+      const basis = { ...sourceBasis('ledger'), field: 'balance', representationId: 'published-cells' };
+      const cell = (row: number, column: string, revision = basis.revision) =>
+        Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+          ...evidence('ledger', 'direct'),
+          basis: { ...basis, revision },
+          locator: { column, kind: 'table-cell', row, table: 'balances' },
+        });
+      const first = yield* cell(3, 'B');
+      const second = yield* cell(4, 'B');
+      const adjacent = yield* cell(3, 'C');
+      const stale = yield* cell(4, 'B', 'source-v0');
+      const granted = candidate('ledger', [first, second]);
+      const mergeCells = (rows: readonly (readonly RetrievalEvidence[])[]) =>
+        mergeCurrent({
+          authority: authority([granted]),
+          batches: rows.map((cells) => batch([candidate('ledger', cells)])),
+          policies: [],
+          request: request(),
+        }).pipe(Effect.map(ready));
+      expect(ids(yield* mergeCells([[adjacent, stale]]))).toEqual([]);
+      const outcome = yield* mergeCells([
+        [adjacent, first],
+        [stale, second, first],
+      ]);
+      expect(ids(outcome)).toEqual(['ledger']);
+      const hit = outcome.groups[0]?.hits[0];
+      expect(hit).toMatchObject({ ref: granted.ref, revision: granted.revision });
+      expect(hit?.evidence).toHaveLength(2);
+      expect(hit?.evidence).toContainEqual(first);
+      expect(hit?.evidence).toContainEqual(second);
+      expect(hit?.evidence).not.toContainEqual(adjacent);
+      expect(hit?.evidence).not.toContainEqual(stale);
+    }),
+  );
+
   suite.effect('deduplicates owner-qualified identities, never same ids belonging to distinct owners', () =>
     Effect.gen(function* exerciseRetrievalCase3() {
       const a = candidate('same-id', [evidence('a', 'direct')]);
