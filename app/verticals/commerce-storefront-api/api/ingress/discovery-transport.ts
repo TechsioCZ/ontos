@@ -1,11 +1,12 @@
 import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
-import { Cause, Clock, Context, DateTime, Duration, Effect, MutableRef, Predicate } from 'effect';
+import { Cause, Clock, Context, DateTime, Duration, Effect, MutableRef, Option, Predicate } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { channelRouteLimits } from './channel-routes.ts';
+import { AdmittedRouteDeadline } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
 export type SearchRouteKey = Extract<ChannelRouteKey, `search.${string}`>;
 export const listingRoute = 'search.list';
+
 /** One clock across grants, wire dispatches and owner replies. Each new lease can only shorten the read. */
 export class RetailReadWindow {
   dispatchedAt = Number.POSITIVE_INFINITY;
@@ -106,7 +107,13 @@ export const discoveryTransport = Effect.fnUntraced(function* discoveryTransport
   window?: RetailReadWindow,
 ) {
   const fetch = yield* FetchHttpClient.Fetch;
-  const { deadlineMillis } = yield* channelRouteLimits(routeKey).pipe(Effect.orDie);
+  const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+  if (Option.isNone(admitted) || admitted.value.routeKey !== routeKey) {
+    return yield* Effect.die(
+      new Cause.IllegalArgumentError('Discovery transport requires the admitted route deadline'),
+    );
+  }
+  const { deadlineMillis } = admitted.value;
   const run = Effect.runPromiseWith(yield* Effect.context());
   return Context.make(
     FetchHttpClient.Fetch,

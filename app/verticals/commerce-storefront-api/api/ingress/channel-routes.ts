@@ -2,7 +2,7 @@ import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
-import { Config, Effect, Option, Schema, Struct } from 'effect';
+import { Config, Context, Effect, Option, Schema, Struct } from 'effect';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 /**
@@ -11,6 +11,11 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
  */
 const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
+
+export class AdmittedRouteDeadline extends Context.Service<
+  AdmittedRouteDeadline,
+  { readonly deadlineMillis: number; readonly routeKey: ChannelRouteKey }
+>()('@app/commerce-storefront-api/api/ingress/channel-routes/AdmittedRouteDeadline') {}
 
 interface ChannelRouteDeclaration {
   /**

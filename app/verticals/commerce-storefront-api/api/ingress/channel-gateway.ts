@@ -73,6 +73,7 @@ import {
 } from './channel-concurrency.ts';
 import { storefrontCorsHeaders } from './channel-cors.ts';
 import {
+  AdmittedRouteDeadline,
   channelRouteBody,
   channelRouteLimits,
   channelRouteKeys,
@@ -904,7 +905,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
         ),
-        Effect.provideContext(bodyLimit),
+        Effect.provideContext(
+          Context.add(bodyLimit, AdmittedRouteDeadline, { deadlineMillis: limits.deadlineMillis, routeKey }),
+        ),
       );
     });
 
