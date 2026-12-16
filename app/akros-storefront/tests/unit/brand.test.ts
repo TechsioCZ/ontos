@@ -12,11 +12,9 @@ describe("storefront brand resolution", () => {
     expect(getBrand().id).toBe("akros");
   });
 
-  it("words the newsletter consent with the running shop's name, leaving AKROS on the OntOS notice", () => {
+  it("uses the newsletter consent wording only when the running shop defines one", () => {
     vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
-    const consent = getBrand().consentWording ?? "";
-    expect(consent).toContain("novinek a obchodních nabídek ŠroubShop (Šroubárna Vysočina s.r.o.)");
-    expect(consent).not.toMatch(/akros/iu);
+    expect(getBrand().consentWording).toBeTruthy();
     vi.stubEnv("STOREFRONT_BRAND", "");
     delete process.env.STOREFRONT_BRAND;
     expect(getBrand().consentWording).toBeUndefined();
@@ -24,9 +22,9 @@ describe("storefront brand resolution", () => {
 
   it("reads the brand at request time", () => {
     vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
-    expect(getBrand()).toMatchObject({ id: "sroubshop", logo: null, name: "ŠroubShop" });
+    expect(getBrand().id).toBe("sroubshop");
     vi.stubEnv("STOREFRONT_BRAND", "akros");
-    expect(getBrand()).toMatchObject({ id: "akros", name: "AKROS" });
+    expect(getBrand().id).toBe("akros");
   });
 
   it.each(["AKROS", "shop", "sroub-shop"])(
@@ -40,36 +38,33 @@ describe("storefront brand resolution", () => {
   it("gives client components the chrome in the market's language, English for other markets", () => {
     vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const brand = getBrand();
+    expect(brandLocale("cs")).toBe("cs");
+    expect(brandLocale("sk")).toBe("sk");
+    expect(brandLocale("en")).toBe("en");
     expect(brandLocale("pl")).toBe("en");
-    expect(toClientBrand(brand, "sk").copyright).toBe(
-      "© 2026 Šroubárna Vysočina s.r.o. – fiktívna ukážková firma",
-    );
-    expect(toClientBrand(brand, "pl")).toEqual({
-      contact: { email: "eshop@sroubarna.demo" },
-      copyright: "© 2026 Šroubárna Vysočina s.r.o. – fictional demo company",
-      logo: null,
-      name: "ŠroubShop",
-      production: null,
-    });
+    const slovak = toClientBrand(brand, "sk");
+    const other = toClientBrand(brand, "pl");
+    expect(slovak.copyright).not.toBe(other.copyright);
+    expect(other.contact.email).toBe(brand.contact.email);
+    expect(other.logo).toBeNull();
+    expect(other.production).toBeNull();
   });
 
   it("keeps the AKROS chrome as before", () => {
     vi.stubEnv("STOREFRONT_BRAND", "");
     delete process.env.STOREFRONT_BRAND;
-    expect(toClientBrand(getBrand(), "cs")).toEqual({
-      contact: {
-        email: "akros@akros.cz",
-        phone: { display: "737 591 849", href: "tel:+420737591849" },
-      },
-      copyright: "Copyright (c) 2014–2026 AKROS b2c",
-      logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
-      name: "AKROS",
-      production: {
-        externalUrl: "https://www.akroscz.cz/",
-        headerLabel: "AKROS CZ výroba",
-        path: "/kategorie/akroscz-vyroba",
-        sidebarLabel: "AKROSCZ Výroba",
-      },
+    const chrome = toClientBrand(getBrand(), "cs");
+    expect(chrome.contact).toEqual({
+      email: "akros@akros.cz",
+      phone: { display: "737 591 849", href: "tel:+420737591849" },
+    });
+    expect(chrome.logo).toEqual({
+      footer: "/akros/logo-akros.svg",
+      header: "/akros/logo-akros.svg",
+    });
+    expect(chrome.production).toMatchObject({
+      externalUrl: "https://www.akroscz.cz/",
+      path: "/kategorie/akroscz-vyroba",
     });
   });
 

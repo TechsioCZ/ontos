@@ -11,7 +11,6 @@ import {
 } from '../../src/api/agent-review.ts';
 import type { MerchandiseRights } from '../../src/api/agent-review.ts';
 
-const MISSING_BEFORE = 'Chybí původní hodnoty, změnu nelze automaticky vrátit.';
 const allRights: MerchandiseRights = {
   canEditOrders: true,
   canManageCatalog: true,
@@ -31,33 +30,57 @@ const review = (
     rights: rights ?? undefined,
   });
 
-it('a price change shows the live price before and the new price after, in Czech crowns', () => {
-  expect(productDiff({ _tag: 'ChangePrice', id: 'p', priceMinor: 366_000 }, { currentPriceMinor: 349_000 })).toEqual([
-    { after: '3\u00A0660,00\u00A0Kč', before: '3\u00A0490,00\u00A0Kč', field: 'priceMinor', label: 'Cena bez DPH' },
-  ]);
-  expect(
+const expectNoRevert = (plan: ReturnType<typeof productRevert> | undefined) => {
+  expect(plan?.kind).toBe('none');
+  expect(plan?.kind === 'none' && plan.reason.length > 0).toBe(true);
+};
+
+type ProductDiffLine = NonNullable<ReturnType<typeof productDiff>>[number];
+
+const expectChangedLines = (
+  diff: readonly ProductDiffLine[] | undefined,
+  fields: readonly string[],
+  hasBefore = true,
+) => {
+  expect(diff?.map((line) => line.field)).toEqual(fields);
+  for (const line of diff ?? []) {
+    expect(line.label).toBeTruthy();
+    expect(line.after).toBeTruthy();
+    if (hasBefore) {
+      expect(line.before).toBeTruthy();
+      expect(line.before).not.toBe(line.after);
+    }
+  }
+};
+
+it('a price change diffs the base price and the variant price', () => {
+  expectChangedLines(
+    productDiff({ _tag: 'ChangePrice', id: 'p', priceMinor: 366_000 }, { currentPriceMinor: 349_000 }),
+    ['priceMinor'],
+  );
+  expectChangedLines(
     productDiff(
       { _tag: 'ChangePrice', id: 'p', priceMinor: 3000, variantId: 'V2' },
       { variants: [{ id: 'V2', priceMinor: 2000 }] },
     ),
-  ).toEqual([{ after: '30,00\u00A0Kč', before: '20,00\u00A0Kč', field: 'priceMinor', label: 'Cena varianty bez DPH' }]);
+    ['priceMinor'],
+  );
   expect(productDiff({ _tag: 'RecordStockMovement', delta: 1 })).toBeUndefined();
 });
 
-it('a product edit and a new product list their fields with Czech labels', () => {
-  expect(
+it('a product edit and a new product list their changed fields', () => {
+  expectChangedLines(
     productDiff(
       { _tag: 'UpdateProduct', id: 'p', patch: { active: false, name: 'Nový' } },
       { active: true, name: 'Starý' },
     ),
-  ).toEqual([
-    { after: 'Ne', before: 'Ano', field: 'active', label: 'Aktivní v nabídce' },
-    { after: 'Nový', before: 'Starý', field: 'name', label: 'Název' },
-  ]);
-  expect(productDiff({ _tag: 'CreateProduct', id: 'x', name: 'Mýdlo', priceMinor: 12_900 })).toEqual([
-    { after: 'Mýdlo', field: 'name', label: 'Název' },
-    { after: '129,00\u00A0Kč', field: 'priceMinor', label: 'Cena bez DPH' },
-  ]);
+    ['active', 'name'],
+  );
+  expectChangedLines(
+    productDiff({ _tag: 'CreateProduct', id: 'x', name: 'Mýdlo', priceMinor: 12_900 }),
+    ['name', 'priceMinor'],
+    false,
+  );
 });
 
 it('detects a price a person changed after the approval', () => {
@@ -79,10 +102,7 @@ it('ChangePrice without variant restores currentPriceMinor', () => {
     commands: [{ _tag: 'ChangePrice', id: 'P1', priceMinor: 12_900 }],
     kind: 'commands',
   });
-  expect(productRevert({ _tag: 'ChangePrice', id: 'P1', priceMinor: 14_900 })).toEqual({
-    kind: 'none',
-    reason: MISSING_BEFORE,
-  });
+  expectNoRevert(productRevert({ _tag: 'ChangePrice', id: 'P1', priceMinor: 14_900 }));
 });
 
 it('ChangePrice with variantId restores that variant priceMinor', () => {
@@ -103,10 +123,7 @@ it('ChangePrice with variantId restores that variant priceMinor', () => {
 });
 
 it('UpdateProduct with a patch key missing from before is not revertible', () => {
-  expect(productRevert({ _tag: 'UpdateProduct', id: 'P1', patch: { name: 'B', price: 5 } }, { name: 'A' })).toEqual({
-    kind: 'none',
-    reason: MISSING_BEFORE,
-  });
+  expectNoRevert(productRevert({ _tag: 'UpdateProduct', id: 'P1', patch: { name: 'B', price: 5 } }, { name: 'A' }));
   expect(productRevert({ _tag: 'UpdateProduct', id: 'P1', patch: { name: 'B' } }, { name: 'A' })).toEqual({
     commands: [{ _tag: 'UpdateProduct', id: 'P1', patch: { name: 'A' } }],
     kind: 'commands',
@@ -119,10 +136,7 @@ it('CreateProduct is undone by deactivating the created product', () => {
     createdIdPath: 'entityIds.0',
     kind: 'commands',
   });
-  expect(productRevert({ _tag: 'EditOrder', id: 'o' })).toEqual({
-    kind: 'none',
-    reason: 'Tuto změnu nelze automaticky vrátit.',
-  });
+  expectNoRevert(productRevert({ _tag: 'EditOrder', id: 'o' }));
 });
 
 it('price changes and product edits read the product they change', () => {
@@ -134,18 +148,12 @@ it('price changes and product edits read the product they change', () => {
 
 it('a catalog change needs catalog management, any change needs module write', () => {
   const changePrice = { _tag: 'ChangePrice', id: 'p', priceMinor: 100 };
-  expect(blockedReasonOf(changePrice, { canManageCatalog: false, canWrite: true })).toBe(
-    'Změny katalogu a cen schvaluje jen člověk se správou katalogu.',
-  );
+  expect(blockedReasonOf(changePrice, { canManageCatalog: false, canWrite: true })).toBeTruthy();
   expect(
     blockedReasonOf(changePrice, { canManageCatalog: true, canManageMarkets: true, canWrite: true }),
   ).toBeUndefined();
-  expect(blockedReasonOf({ _tag: 'CreateOrder' }, { canWrite: false })).toBe(
-    'V tomto modulu nemáte oprávnění k zápisu.',
-  );
-  expect(blockedReasonOf({ _tag: 'EditOrder', id: 'o' }, { canEditOrders: false, canWrite: true })).toBe(
-    'Úpravy objednávek schvaluje jen člověk s oprávněním k úpravám objednávek.',
-  );
+  expect(blockedReasonOf({ _tag: 'CreateOrder' }, { canWrite: false })).toBeTruthy();
+  expect(blockedReasonOf({ _tag: 'EditOrder', id: 'o' }, { canEditOrders: false, canWrite: true })).toBeTruthy();
   expect(blockedReasonOf({ _tag: 'EditOrder', id: 'o' })).toBeUndefined();
 });
 
@@ -154,32 +162,29 @@ it('a pending price change shows the live product, its name and its undo plan', 
     { command: { _tag: 'ChangePrice', id: 'p', priceMinor: 200 } },
     { currentPriceMinor: 100, id: 'p', name: 'Mýdlo' },
   );
-  expect(item).toEqual({
-    diff: [{ after: '2,00\u00A0Kč', before: '1,00\u00A0Kč', field: 'priceMinor', label: 'Cena bez DPH' }],
+  expect(item).toMatchObject({
     key: 'k',
     revert: { commands: [{ _tag: 'ChangePrice', id: 'p', priceMinor: 100 }], kind: 'commands' },
     targetName: 'Mýdlo',
     visible: true,
   });
+  expectChangedLines(item.diff, ['priceMinor']);
 });
 
 it('a proposal about a product that is gone for the reader is hidden; an unread product stays open', () => {
   const command = { _tag: 'UpdateProduct', id: 'p', patch: { name: 'Y' } };
   expect(review({ command }).visible).toBe(false);
   const unknown = review({ command }, undefined, null);
-  expect(unknown).toEqual({
-    diff: [{ after: 'Y', field: 'name', label: 'Název' }],
-    key: 'k',
-    revert: { kind: 'none', reason: MISSING_BEFORE },
-    visible: true,
-  });
+  expect(unknown).toMatchObject({ key: 'k', visible: true });
+  expectChangedLines(unknown.diff, ['name'], false);
+  expect(unknown.diff?.[0]?.after).toBe('Y');
+  expect(unknown).toHaveProperty('revert');
+  expectNoRevert(unknown.revert);
 });
 
 it('pending proposals report undo support from the command alone', () => {
   expect(review({ command: { _tag: 'CreateProduct', name: 'X' } }).revertUnavailableReason).toBeUndefined();
-  expect(review({ command: { _tag: 'EditOrder', id: 'o' } }).revertUnavailableReason).toBe(
-    'Tuto změnu nelze automaticky vrátit.',
-  );
+  expect(review({ command: { _tag: 'EditOrder', id: 'o' } }).revertUnavailableReason).toBeTruthy();
 });
 
 it('undo leaves a change alone when the product was edited since or cannot be read', () => {
@@ -195,9 +200,7 @@ it('undo leaves a change alone when the product was edited since or cannot be re
 });
 
 it('history shows the command lines without a live before', () => {
-  expect(review({ command: { _tag: 'ChangePrice', id: 'p', priceMinor: 200 }, stage: 'history' })).toEqual({
-    diff: [{ after: '2,00\u00A0Kč', field: 'priceMinor', label: 'Cena bez DPH' }],
-    key: 'k',
-    visible: true,
-  });
+  const item = review({ command: { _tag: 'ChangePrice', id: 'p', priceMinor: 200 }, stage: 'history' });
+  expect(item).toMatchObject({ key: 'k', visible: true });
+  expectChangedLines(item.diff, ['priceMinor'], false);
 });

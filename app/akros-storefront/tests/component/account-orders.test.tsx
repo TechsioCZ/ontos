@@ -122,6 +122,24 @@ describe("account orders from OntOS", () => {
     expect(screen.getAllByText("242,00 Kč").length).toBeGreaterThan(0);
   });
 
+  it("shows the selected payment method and its recorded status", () => {
+    const paidOrder: CustomerOrder = {
+      ...orders[0],
+      payment: {
+        label: "Platba kartou (demo)",
+        method: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        status: "PAID",
+      },
+    };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={paidOrder} />
+      </CartProvider>,
+    );
+    expect(screen.getByText(/Platba kartou \(demo\)/u).textContent).toContain("Zaplaceno");
+  });
+
   it("shows the saved cut dimensions and gross line price in both order layouts", () => {
     const savedOrder: CustomerOrder = {
       ...orders[0],

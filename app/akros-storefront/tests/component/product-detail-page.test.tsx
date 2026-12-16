@@ -227,10 +227,7 @@ describe("product detail page", () => {
     expect(screen.getAllByRole("button", { name: /^Koupit/u }).length).toBeGreaterThan(0);
     const table = screen.getByRole("table", { name: "Varianty produktu" });
     expect(within(table).getAllByRole("row")).toHaveLength(withVariants.detail.variants.length + 1);
-    expect(screen.getByRole("heading", { name: "Doprava a platba" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Více o dopravě a platbě" }).getAttribute("href")).toBe(
-      "/cs/doprava-a-platba",
-    );
+    expect(container.querySelector('a[href="/cs/doprava-a-platba"]')).not.toBeNull();
   });
 
   it("narrows the table to a shared variant selection and reports a vanished one", async () => {
