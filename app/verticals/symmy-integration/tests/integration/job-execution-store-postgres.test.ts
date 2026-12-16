@@ -234,6 +234,20 @@ const withScopedStores = <A, E>(
     Effect.scoped,
   );
 
+const gtinOperationFor = (mode: string) => {
+  const childOperation = gtinCatalogOperation('confirm-gtin');
+  if (mode === 'wrong-operation') {
+    childOperation.entrypointKey = 'commerce.catalog.retire-gtin';
+  }
+  if (mode === 'wrong-module') {
+    childOperation.moduleId = 'commerce.pricing';
+  }
+  if (mode === 'wrong-version') {
+    childOperation.schemaVersion = '2';
+  }
+  return childOperation;
+};
+
 it.live('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
   Effect.gen(function* nativeGtinResolution() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -334,16 +348,7 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
       if (extra) {
         Object.assign(dependentIntent, { variantParent });
       }
-      const childOperation = gtinCatalogOperation('confirm-gtin');
-      if (mode === 'wrong-operation') {
-        childOperation.entrypointKey = 'commerce.catalog.retire-gtin';
-      }
-      if (mode === 'wrong-module') {
-        childOperation.moduleId = 'commerce.pricing';
-      }
-      if (mode === 'wrong-version') {
-        childOperation.schemaVersion = '2';
-      }
+      const childOperation = gtinOperationFor(mode);
       const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         items: [
           {
@@ -474,6 +479,25 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
         .flatMap(({ effects }) => effects)
         .find(({ effectKey }) => effectKey === 'variant-gtin');
       assert.isDefined(gtin);
+      if (mode === 'initial') {
+        const [stored] = yield* admin
+          .select({ plan: symmyImportJobs.executionPlan })
+          .from(symmyImportJobs)
+          .where(eq(symmyImportJobs.jobId, admitted.jobId));
+        assert.isDefined(stored);
+        assert.isNotNull(stored.plan);
+        const pin = stored.plan.items
+          .flatMap(({ effects }) => effects)
+          .find(({ effectKey }) => effectKey === 'variant-gtin');
+        expect(pin).toMatchObject({ effectSha256: expect.stringMatching(/^[0-9a-f]{64}$/u), ref: gtin.ref });
+        expect(pin).not.toHaveProperty('intent');
+        expect(gtin).toMatchObject({ intent: dependentIntent });
+        // A separate store transaction must hit Symmy's saved receipt, not Core's cached Action result.
+        const replay = yield* scoped((admission) =>
+          admission.admit({ fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' }),
+        );
+        expect(replay).toEqual({ ...admitted, executionReady: true, inserted: false });
+      }
       const token = crypto.randomUUID();
       const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, gtin.ref.effectId, token));
       const payload = {
@@ -572,6 +596,18 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
           .from(symmyJobEffects)
           .where(eq(symmyJobEffects.effectId, gtin.ref.effectId));
         expect(stored?.resolved).toEqual(resolved);
+        if (mode === 'initial') {
+          const context = scoped((admission) =>
+            admission.routeContext({ replayIdempotencyKey: fixtureId, routeKey: 'productsBatch' }),
+          );
+          const active = yield* context;
+          expect(active).toMatchObject({ allowedOwnerOperations: [], issuerId: 'fixture', sourceNamespace: 'catalog' });
+          // With no current template, replay has only the stored plan to identify the original source.
+          yield* admin.update(symmyJobRoutes).set({ fixturePlan: null }).where(eq(symmyJobRoutes.routeId, routeId));
+          expect(yield* context).toEqual(active);
+          const reloaded = yield* scoped((_admission, execution) => execution.load(admitted.jobId));
+          expect(Option.getOrThrow(reloaded).plan).toEqual(job.plan);
+        }
       }
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
@@ -948,6 +984,144 @@ it.effect(
       expect(terminalPoll?.items.flatMap(({ effects }) => effects)).toContainEqual(pendingInvalid);
       return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
+it.effect('reads inline and compact customer plans identically and refuses a substituted original intent', () =>
+  Effect.gen(function* verifyCustomerPins() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId, crypto.randomUUID());
+    const routeId = crypto.randomUUID();
+    const jobId = crypto.randomUUID();
+    const effectId = crypto.randomUUID();
+    const itemId = crypto.randomUUID();
+    const route = {
+      mappingVersion: 'map-1',
+      principalId: scope.principalId,
+      routeId,
+      routeKey: 'customersBatch' as const,
+      routeRevision: 'route-1',
+      tenantId,
+    };
+    const fixtureId = 'customer-pin';
+    const original = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+      effectKey: 'party-create',
+      intent: {
+        _tag: 'PartyCreate',
+        payload: {
+          candidate: {
+            evidenceRefs: [],
+            firstName: 'PrivateName',
+            lastName: 'Nováková',
+            officialIdentifiers: [],
+            partyType: 'PERSON',
+            provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+            validFrom: '2026-11-07T00:00:00.000Z',
+          },
+        },
+      },
+      itemId,
+      ref: {
+        effectId,
+        mappingVersion: route.mappingVersion,
+        occurrence: {
+          occurrenceId: crypto.randomUUID(),
+          record: {
+            entityKind: 'CUSTOMER',
+            issuerId: 'internal',
+            route: { integrationRouteId: routeId, tenantId },
+            sourceNamespace: 'fixtures',
+            sourceRecordId: 'record-1',
+          },
+        },
+        operation: { entrypointKey: 'party.registry.create-party', moduleId: 'party.registry', schemaVersion: '1' },
+        routeRevision: route.routeRevision,
+      },
+    });
+    const plan = Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+      items: [
+        { effects: [original], itemId, itemKey: 'customer-0' },
+        {
+          effects: [],
+          itemId: crypto.randomUUID(),
+          itemKey: 'customer-1',
+          unsupportedBranches: [{ branchId: crypto.randomUUID(), branchKey: 'customer', kind: 'CustomerHint' }],
+        },
+      ],
+    });
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyJobEffects)
+        .where(eq(symmyJobEffects.jobId, jobId))
+        .pipe(
+          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.jobId, jobId))),
+          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.routeId, routeId))),
+          Effect.orDie,
+        ),
+    );
+    yield* admin.insert(symmyJobRoutes).values({ ...route, active: true, fixtureIds: [fixtureId] });
+    yield* admin.insert(symmyImportJobs).values({
+      ...route,
+      executionPlan: plan,
+      fixtureId,
+      idempotencyDigest: 'a'.repeat(64),
+      intentDigest: 'b'.repeat(64),
+      jobId,
+      phase: 'admitted',
+    });
+    yield* admin.insert(symmyJobEffects).values({
+      effect: original,
+      effectId,
+      effectKey: original.effectKey,
+      itemId,
+      jobId,
+      state: 'planned',
+      tenantId,
+    });
+    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+      withScopedStores(connections.runtime.connectionString, scope, run);
+    const load = scoped((_, execution) => execution.load(jobId));
+    const poll = scoped((admission) => admission.poll(jobId));
+    const legacy = Option.getOrThrow(yield* load);
+    expect(legacy.plan).toEqual(plan);
+    const publicResult = yield* poll;
+    const [stored] = yield* admin
+      .update(symmyImportJobs)
+      .set({ executionPlan: sql`symmy_integration.compact_symmy_job_plan(${symmyImportJobs.executionPlan})` })
+      .where(eq(symmyImportJobs.jobId, jobId))
+      .returning({
+        erasesIdentically: sql<boolean>`symmy_integration.erase_symmy_plan_payload(${symmyImportJobs.executionPlan})
+          = symmy_integration.erase_symmy_plan_payload(${JSON.stringify(plan)}::jsonb)`,
+        plan: symmyImportJobs.executionPlan,
+      });
+    expect(stored?.plan?.items[0].effects[0]).not.toHaveProperty('intent');
+    expect(JSON.stringify(stored?.plan)).not.toContain('PrivateName');
+    expect(stored?.erasesIdentically).toBe(true);
+    expect(Option.getOrThrow(yield* load)).toEqual(legacy);
+    expect(yield* poll).toEqual(publicResult);
+
+    // Same id, key, dependencies and owner operation, but not the command the admission authorized.
+    yield* admin
+      .update(symmyJobEffects)
+      .set({
+        effect: sql`jsonb_set(${symmyJobEffects.effect}, '{intent,payload,candidate,firstName}', '"Other"'::jsonb)`,
+      })
+      .where(eq(symmyJobEffects.effectId, effectId));
+    expect(yield* load.pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+    const claim = (token: string) => scoped((_, execution) => execution.claim(jobId, effectId, token));
+    expect(yield* claim(crypto.randomUUID())).toMatchObject({ effect: Option.none(), mode: 'blocked' });
+    yield* admin.update(symmyJobEffects).set({ effect: original }).where(eq(symmyJobEffects.effectId, effectId));
+    const token = crypto.randomUUID();
+    const first = yield* claim(token);
+    expect(first).toMatchObject({ effect: Option.some(original), mode: 'execute' });
+    expect(yield* scoped((_, execution) => execution.markIndeterminate(jobId, effectId, token, first.version))).toBe(
+      true,
+    );
+    expect(yield* claim(crypto.randomUUID())).toMatchObject({ effect: Option.some(original), mode: 'recover' });
+    yield* admin.delete(symmyJobEffects).where(eq(symmyJobEffects.jobId, jobId));
+    expect(yield* load.pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );
 
 it.effect('polls items[n] as request item n when a customer plans a contact item of its own', () =>

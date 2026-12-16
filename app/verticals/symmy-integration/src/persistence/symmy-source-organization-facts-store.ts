@@ -28,7 +28,7 @@ import {
   fingerprintOrganizationProfileSourceCreate,
   ORGANIZATION_PROFILE_SOURCE_CREATE_VERSION,
 } from '@app/commerce-customer-context/domain/organization-profile-source';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { Effect, Match, Option, Schema } from 'effect';
 import {
   SymmySourceOrganizationFactsCurrentSchema,
@@ -653,7 +653,9 @@ export const symmySourceOrganizationFactsServices: ReadServiceFactory<SymmySourc
       .select({
         ...currentRouteColumns,
         acceptedAdmissionInvocationId: symmyImportJobs.admissionInvocationId,
-        executionPlan: symmyImportJobs.executionPlan,
+        executionPlan: sql`symmy_integration.restore_symmy_job_plan(
+          ${symmyImportJobs.tenantId}, ${symmyImportJobs.jobId}, ${symmyImportJobs.executionPlan}
+        )`,
         intentDigest: symmyImportJobs.intentDigest,
         jobId: symmyImportJobs.jobId,
         legalEntityId: symmyImportJobs.legalEntityId,

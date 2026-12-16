@@ -164,6 +164,7 @@ const InternalIntentSchema = Schema.fromJsonString(
 );
 
 const receiptColumns = {
+  executionReady: sql<boolean>`${symmyImportJobs.executionPlan} is not null`,
   jobId: symmyImportJobs.jobId,
   phase: symmyImportJobs.phase,
 };
@@ -1414,6 +1415,9 @@ const retiredStockSyncAdmission = Effect.fn('SymmyJobStore.retiredStockSyncAdmis
     return Option.some({ original, route, saved });
   },
 );
+// Replay needs the selector and original source refs, not runnable intents. The storage-only digest is not
+// part of that contract. Do not make a receipt depend on reading (or re-executing) the effect ledger.
+const decodeRetainedJobRoutePlan = Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'ignore' });
 const qualifyRetainedJobRoute = Effect.fn('SymmyJobStore.qualifyRetainedJobRoute')(function* qualifyRetainedJobRoute(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
@@ -1457,7 +1461,7 @@ const qualifyRetainedJobRoute = Effect.fn('SymmyJobStore.qualifyRetainedJobRoute
   }
   const [original, template] = yield* Effect.all(
     [
-      Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(Effect.mapError(unavailable)),
+      decodeRetainedJobRoutePlan(saved.executionPlan).pipe(Effect.mapError(unavailable)),
       decodeRouteTemplate(saved.route),
     ],
     { concurrency: 2 },
@@ -1803,7 +1807,7 @@ const savedProductsRouteForKey = Effect.fn('SymmyJobStore.savedProductsRouteForK
   if (saved === undefined) {
     return match;
   }
-  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(Effect.option);
+  const plan = yield* decodeRetainedJobRoutePlan(saved.plan).pipe(Effect.option);
   if (Option.isSome(plan)) {
     return yield* retainedRouteContext(row, plan.value, saved.digest, yield* decodeRouteTemplate(row));
   }
@@ -1842,9 +1846,7 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
     return match;
   }
   const { digest } = saved;
-  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
-    Effect.mapError(routeDenied),
-  );
+  const plan = yield* decodeRetainedJobRoutePlan(saved.plan).pipe(Effect.mapError(routeDenied));
   if (
     plan.selector?.kind !== 'CUSTOMER_GROUP' ||
     match.selector?.kind !== 'CUSTOMER_GROUP' ||
@@ -1900,7 +1902,6 @@ export const symmyJobStoreFactory = (
       const readAcceptedJob = transaction
         .select({
           ...receiptColumns,
-          executionPlan: symmyImportJobs.executionPlan,
           intentDigest: symmyImportJobs.intentDigest,
         })
         .from(symmyImportJobs)
@@ -1931,7 +1932,7 @@ export const symmyJobStoreFactory = (
             }
             return Effect.succeed(
               Option.some({
-                executionReady: existing.executionPlan !== null,
+                executionReady: existing.executionReady,
                 inserted: false,
                 jobId: existing.jobId,
                 phase: existing.phase,
@@ -1952,14 +1953,25 @@ export const symmyJobStoreFactory = (
         input,
         template,
       );
-      const selection = yield* authorizeNewJob(preparedPlan, input.routeKey, admissionInvocationId, beforeInsert);
+      const plan =
+        preparedPlan === null
+          ? null
+          : yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, {
+              onExcessProperty: 'error',
+            })(preparedPlan).pipe(Effect.mapError(unavailable));
+      const selection = yield* authorizeNewJob(plan, input.routeKey, admissionInvocationId, beforeInsert);
+      // Authorize and write the same full effects. Only the asynchronous plan has a separate effect ledger.
+      const executionPlan =
+        plan === null
+          ? null
+          : sql`symmy_integration.compact_symmy_job_plan(${sql.param(plan, symmyImportJobs.executionPlan)}::jsonb)`;
       // The shared route lock retains the exact enrollment while typed effect bookkeeping is pinned.
       // All inserts, native Action receipt and outbox admission commit in the same Core operation.
       const [inserted] = yield* transaction
         .insert(symmyImportJobs)
         .values({
           admissionInvocationId: admissionInvocationId ?? null,
-          executionPlan: preparedPlan,
+          executionPlan,
           fixtureId,
           idempotencyDigest,
           intentDigest,
@@ -1975,17 +1987,17 @@ export const symmyJobStoreFactory = (
           tenantId: route.tenantId,
         })
         .onConflictDoNothing()
-        .returning({ ...receiptColumns, executionPlan: symmyImportJobs.executionPlan })
+        .returning(receiptColumns)
         .pipe(Effect.mapError(unavailable));
 
       if (inserted !== undefined) {
         const receipt: SymmyJobAdmissionReceipt = {
-          executionReady: inserted.executionPlan !== null,
+          executionReady: inserted.executionReady,
           inserted: true,
           jobId: inserted.jobId,
           phase: inserted.phase,
         };
-        if (inserted.executionPlan !== null) {
+        if (plan !== null) {
           if (admissionInvocationId !== undefined) {
             yield* openScopedSourceExecutionFence(transaction, admissionInvocationId, {
               gateId: route.routeId,
@@ -1993,9 +2005,6 @@ export const symmyJobStoreFactory = (
               revision: route.routeRevision,
             }).pipe(Effect.mapError(unavailable));
           }
-          const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'error' })(
-            inserted.executionPlan,
-          ).pipe(Effect.mapError(unavailable));
           const commitments = yield* insertPlannedEffects(
             transaction,
             scope,
@@ -2158,7 +2167,7 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
       const [job] = yield* transaction
-        .select({ ...receiptColumns, executionPlan: symmyImportJobs.executionPlan })
+        .select(receiptColumns)
         .from(symmyImportJobs)
         .where(
           and(
@@ -2173,7 +2182,7 @@ export const symmyJobStoreFactory = (
       if (job === undefined) {
         return Option.none();
       }
-      if (job.executionPlan === null) {
+      if (!job.executionReady) {
         return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema)({
           items: [],
           jobId: job.jobId,
