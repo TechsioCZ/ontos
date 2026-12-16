@@ -157,6 +157,77 @@ it.effect('accumulates a known authorized set across pages, preserving one owner
   }),
 );
 
+it.effect('J7-07: equal business numbers retain distinct owner identities and company access across pages', () =>
+  Effect.gen(function* companyRecords() {
+    const { fixture, nextRequest, page, principal, request, row } = yield* fixtures;
+    const companyA = '00000000-0000-4000-8000-000000000008';
+    const companyB = '00000000-0000-4000-8000-000000000009';
+    const fields = [{ key: 'businessNumber', value: 'INV-42' }];
+    const a = { ...(yield* row('record-a')), fields };
+    const b = { ...(yield* row('record-b')), fields };
+    const records = [
+      { company: companyA, record: a },
+      { company: companyB, record: b },
+    ];
+    const grants = new Set([companyA, companyB]);
+    const f = yield* fixture(
+      (input) =>
+        input.cursor === undefined
+          ? page(input, [a], { cursor: 'page:2', kind: 'more' })
+          : page(input, [b], { kind: 'end' }),
+      {
+        authorizeRow: ({ ref }, { scope }) => {
+          const owner = records.find(
+            ({ record }) =>
+              record.ref.tenantId === ref.tenantId &&
+              record.ref.moduleId === ref.moduleId &&
+              record.ref.resourceType === ref.resourceType &&
+              record.ref.resourceId === ref.resourceId,
+          );
+          return Effect.succeed(
+            owner !== undefined &&
+              scope.principalId === principalId &&
+              grants.has(owner.company) &&
+              (scope.legalEntityId === undefined || scope.legalEntityId === owner.company)
+              ? 'allowed'
+              : 'denied',
+          );
+        },
+      },
+    );
+    const both = yield* f.readPage(nextRequest(yield* f.readPage(request)));
+    expect(both.kind).toBe('complete');
+    if (both.kind === 'complete') {
+      expect(both.rows).toEqual([a, b]);
+    }
+
+    const scoped = (legalEntityId: string) =>
+      Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({ ...principal, legalEntityId }).pipe(
+        Effect.map((identity) => ({ ...f.context, scope: { ...identity, correlationId: 'coverage:company' } })),
+      );
+    const onlyA = yield* scoped(companyA);
+    const onlyB = yield* scoped(companyB);
+    const first = yield* f.readPage(request, onlyA);
+    expect(yield* f.readPage(nextRequest(first), onlyA)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [a],
+    });
+    const resumed = nextRequest(yield* f.readPage(request, onlyA));
+    const before = f.invocations.length;
+    expect(yield* f.readPage(resumed, onlyB)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(before);
+    expect(yield* f.readPage(request, onlyB)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    const tenantPage = yield* f.readPage(request);
+    grants.delete(companyA);
+    expect(yield* f.readPage(nextRequest(tenantPage))).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [b],
+    });
+  }),
+);
+
 it.effect('J9-04: top-k cannot match the authorized set even when the owner claims terminal coverage', () =>
   Effect.gen(function* authorizedSetOracle() {
     const { fixture, nextRequest, one, page, request, row } = yield* fixtures;

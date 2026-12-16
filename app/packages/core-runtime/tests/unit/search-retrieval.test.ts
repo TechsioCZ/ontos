@@ -247,6 +247,34 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     }),
   );
 
+  suite.effect('merges only current granted representations of one source across batches', () =>
+    Effect.gen(function* mergeRepresentations() {
+      const source = evidence('a', 'direct');
+      const text = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...source,
+        locator: { kind: 'text-span', length: 4, offsetUnit: 'bytes', start: 17 },
+      });
+      const cellAt = (representationRevision: string) =>
+        Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+          ...source,
+          basis: { ...source.basis, representationId: 'published-cells', representationRevision },
+          locator: { column: 'B', kind: 'table-cell', row: 3, table: 'items' },
+        });
+      const cell = yield* cellAt('representation-v2');
+      const stale = yield* cellAt('representation-v1');
+      const first = batch([candidate('a', [text])]);
+      const second = batch([candidate('a', [cell]), candidate('a', [stale])]);
+      const input = { authority: authority([candidate('a', [text, cell])]), policies: [], request: request() };
+      const forward = ready(yield* mergeCurrent({ ...input, batches: [first, second] }));
+      expect(yield* mergeCurrent({ ...input, batches: [second, first, first] })).toEqual(forward);
+      expect(ids(forward)).toEqual(['a']);
+      const retained = forward.groups[0]?.hits[0]?.evidence;
+      expect(retained).toHaveLength(2);
+      expect(retained).toContainEqual(text);
+      expect(retained).toContainEqual(cell);
+    }),
+  );
+
   suite.effect('deduplicates owner-qualified identities, never same ids belonging to distinct owners', () =>
     Effect.gen(function* exerciseRetrievalCase3() {
       const a = candidate('same-id', [evidence('a', 'direct')]);
@@ -282,14 +310,16 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
         const historical = candidate('historical', [evidence('historical', 'historical-code')]);
         const semantic = candidate('semantic', [evidence('semantic', 'semantic')]);
         const direct = candidate('direct', [evidence('direct', 'direct')]);
+        const peer = candidate('peer', [evidence('peer', 'direct')]);
+        const candidates = [direct, peer, historical, semantic, exact];
         const policy = yield* Schema.decodeUnknownEffect(RetrievalGroupPolicySchema)({
           group: 'records',
           ordinaryPriority: ['semantic', ...defaultOrdinaryPriority.filter((reason) => reason !== 'semantic')],
         });
         const output = ready(
           yield* mergeCurrent({
-            authority: authority([direct, historical, semantic, exact]),
-            batches: [batch([direct, historical, semantic, exact])],
+            authority: authority(candidates),
+            batches: [batch(candidates)],
             policies: [policy],
             request: request(),
           }),
@@ -298,16 +328,21 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
           'exact',
           'semantic',
           'direct',
+          'peer',
           'historical',
         ]);
         const reranked = yield* applyRetrievalRerank({
           groups: output.groups,
-          orders: [{ group: policy.group, orderedRefs: [historical.ref, direct.ref, semantic.ref, exact.ref] }],
+          orders: [
+            { group: policy.group, orderedRefs: [historical.ref, peer.ref, direct.ref, semantic.ref, exact.ref] },
+          ],
           policies: [policy],
         });
         expect(reranked.kind).toBe('ready');
         if (reranked.kind === 'ready') {
-          expect(reranked.groups[0]?.hits[0]?.ref).toEqual(exact.ref);
+          const hits = reranked.groups[0]?.hits;
+          expect(hits?.map((hit) => hit.ref)).toEqual([exact.ref, semantic.ref, peer.ref, direct.ref, historical.ref]);
+          expect(hits?.[0]?.evidence).toEqual(exact.evidence);
         }
       }),
   );

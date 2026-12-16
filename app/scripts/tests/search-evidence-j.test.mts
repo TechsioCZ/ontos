@@ -21,6 +21,7 @@ type Entry = (typeof acceptanceInventoryJ)[number];
 const recoveryScenario = 'J9-RECOVERY';
 const modePolicyScenario = 'J2-MODE-POLICY';
 const planningFile = 'search-planning.test.ts';
+const retrievalFile = 'search-retrieval.test.ts';
 const coverageFile = 'search-coverage.test.ts';
 const relationsFile = 'search-relations.test.ts';
 const artifactRef = 'j9-fixture-artifact';
@@ -336,7 +337,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v4');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v5');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -387,7 +388,7 @@ describe('Branch J acceptance inventory', () => {
         const tenant = { subjectClass: 'authorized-fixture-reader', tenant: cohort?.scopedFixtureRefs.tenant };
         if (planning) {
           expect(entry.scopedFixtureRefs).toEqual({ ...tenant, legalEntity: cohort?.scopedFixtureRefs.legalEntity });
-        } else if (entry.scenarioId === modePolicyScenario) {
+        } else if ([modePolicyScenario, 'J3-02', 'J3-05'].includes(entry.scenarioId)) {
           expect(entry.scopedFixtureRefs).toEqual({ ...tenant, locale: 'cs-CZ' });
         } else {
           expect(entry.scopedFixtureRefs).toEqual(tenant);
@@ -461,13 +462,16 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it.each([
-    ['J1-02', [planningFile, 'search-retrieval.test.ts']],
+    ['J1-02', [planningFile, retrievalFile]],
     ['J1-03', [planningFile]],
     ['J1-07', [planningFile]],
     ['J2-07', [coverageFile]],
-    [modePolicyScenario, ['search-retrieval.test.ts']],
+    [modePolicyScenario, [retrievalFile]],
+    ['J3-02', [retrievalFile]],
+    ['J3-05', [retrievalFile]],
     ['J5-05', ['search-representations.test.ts']],
     ['J7-04', [coverageFile]],
+    ['J7-07', [coverageFile]],
     ['J8-06', [relationsFile]],
     ['J8-07', [relationsFile]],
     ['J8-08', [relationsFile]],

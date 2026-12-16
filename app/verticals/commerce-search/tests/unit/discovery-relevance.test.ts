@@ -12,6 +12,8 @@ import { DateTime, Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
+import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
+import type { ValidatedMerchandisingRuleSet } from '../../src/configuration/merchandising/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
@@ -62,7 +64,11 @@ interface Product {
   readonly id: string;
   readonly title: string;
 }
-const search = Effect.fnUntraced(function* search(query: string, products: readonly Product[], sort?: 'TITLE_ASC') {
+const search = Effect.fnUntraced(function* search(
+  query: string,
+  products: readonly Product[],
+  { sort, ...ranking }: { readonly merchandising?: ValidatedMerchandisingRuleSet; readonly sort?: 'TITLE_ASC' } = {},
+) {
   const intent = yield* decodeListing(sort === undefined ? { languageTag, query } : { languageTag, query, sort });
   const lexicalPlan = yield* planLexical(
     query,
@@ -84,6 +90,7 @@ const search = Effect.fnUntraced(function* search(query: string, products: reado
     intent,
     lexicalPlan,
     listingTerms: { counts: [], filters: [], metricFilters: [] },
+    ...ranking,
     metrics: {},
     now: DateTime.makeUnsafe(1000),
     pageSize: 12,
@@ -160,11 +167,14 @@ const search = Effect.fnUntraced(function* search(query: string, products: reado
     ),
   );
   return page.hits.map((hit) => ({
+    codeMatches: hit.codeMatches,
     id: hit.document.ref.resourceId,
     protected: hit.protected,
     tier: hit.tier ?? null,
   }));
 });
+
+const ordinary = (id: string) => ({ codeMatches: [], id, protected: false, tier: 'exact_title' });
 
 describe('Product discovery relevance', () => {
   for (const code of [
@@ -178,13 +188,51 @@ describe('Product discovery relevance', () => {
           { code, id: 'z', title: 'Zinc' },
         ];
         expect(yield* search(code.value, products)).toEqual([
-          { id: 'z', protected: true, tier: null },
-          { id: 'a', protected: false, tier: 'exact_title' },
+          { codeMatches: [{ kind: code.kind, state: 'current', target: 'z' }], id: 'z', protected: true, tier: null },
+          ordinary('a'),
         ]);
-        expect((yield* search(code.value, products, 'TITLE_ASC')).map((hit) => hit.id)).toEqual(['a', 'z']);
+        expect((yield* search(code.value, products, { sort: 'TITLE_ASC' })).map((hit) => hit.id)).toEqual(['a', 'z']);
       }),
     );
   }
+  it.effect('a maximal product BOOST reverses ordinary matches but leaves the exact current SKU first', () =>
+    Effect.gen(function* protectedSku() {
+      const query = 'AB1234';
+      const first = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const second = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const sku = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const products: readonly Product[] = [
+        { id: first, title: query },
+        { id: second, title: query },
+        { code: { kind: 'sku', value: query }, id: sku, title: 'Zinc' },
+      ];
+      const merchandising = yield* validateMerchandising({
+        rules: [
+          {
+            amount: 1_000_000,
+            id: 'boost-second',
+            kind: 'BOOST',
+            priority: 1,
+            revision: '1',
+            selector: { kind: 'PRODUCT', ref: { ...owner, resourceId: second } },
+          },
+        ],
+        tenantId,
+      });
+      const protectedHit = {
+        codeMatches: [{ kind: 'sku', state: 'current', target: sku }],
+        id: sku,
+        protected: true,
+        tier: null,
+      };
+      expect(yield* search(query, products)).toEqual([protectedHit, ordinary(first), ordinary(second)]);
+      expect(yield* search(query, products, { merchandising })).toEqual([
+        protectedHit,
+        ordinary(second),
+        ordinary(first),
+      ]);
+    }),
+  );
   it.effect('H5-R02: default tiers break equal scores by identity independently of input order', () =>
     Effect.gen(function* lexicalTiers() {
       const products = [
@@ -205,7 +253,7 @@ describe('Product discovery relevance', () => {
           ['d', 'synonym'],
           ['e', 'typo'],
         ]);
-        expect((yield* search('stena', rows, 'TITLE_ASC')).map((hit) => hit.id)).toEqual([
+        expect((yield* search('stena', rows, { sort: 'TITLE_ASC' })).map((hit) => hit.id)).toEqual([
           'f',
           'a',
           'b',

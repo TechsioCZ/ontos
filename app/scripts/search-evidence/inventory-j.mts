@@ -402,6 +402,13 @@ const formats: readonly Case[] = formatCases.map(([operation, format, blocker]) 
 ]);
 
 const typedOutcome = (consumer: string, scenarioId: string, expected: string) => {
+  if (consumer === coreConsumer && scenarioId === 'J3-02') {
+    // Core accepts only the resulting permutation, never a provider's raw scores.
+    return {
+      expected: 'A competing rerank order changes ordinary ties but cannot displace the protected Current exact SKU.',
+      outcomeCodes: [],
+    };
+  }
   if (consumer === coreConsumer && scenarioId === recoveryScenario) {
     return {
       expected:
@@ -512,9 +519,9 @@ const coreProof = new Map<string, readonly string[]>([
   ...['J1-01', 'J1-03', clarificationScenario, unsupportedScenario, 'J1-07'].map((id) => [id, [planningFile]] as const),
   // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
   ['J1-02', [planningFile, retrievalFile]],
-  ['J2-MODE-POLICY', [retrievalFile]],
+  ...['J2-MODE-POLICY', 'J3-02', 'J3-05'].map((id) => [id, [retrievalFile]] as const),
   [lateExtractionScenario, [representationsProofFile]],
-  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J9-04'].map(
+  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J7-07', 'J9-04'].map(
     (id) => [id, ['search-coverage.test.ts']] as const,
   ),
   ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-06', 'J8-07', traversalLimitScenario].map(
@@ -540,7 +547,7 @@ const scenarioProof = (consumer: string, scenarioId: string, operation: Evaluati
 };
 
 // Claim only scope shared by every fixture in a Core proof. The planner selects a company;
-// retrieval uses localized evidence; the coverage, relation and SQL readers are tenant-only.
+// retrieval uses localized evidence; cross-company coverage has no single legal entity in common.
 const fixtureScope = (cohort: (typeof evaluationCohorts)[number], { files }: Scenario['proof']) => {
   const { scopedFixtureRefs: scope } = cohort;
   if (cohort.consumer !== coreConsumer || files.length === 0) {
