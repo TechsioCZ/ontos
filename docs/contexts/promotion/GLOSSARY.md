@@ -43,7 +43,7 @@ A Promotion activated when its declared eligibility holds without a Voucher Code
 _Avoid_: automatic product discount as Promotion, generic targeting engine.
 
 **Free-shipping Promotion**:
-An immutable offer that grants a Free-shipping Entitlement for a selected Delivery Offer when its declared activation, optional minimum, permitted method and Effective Period match. Delivery/Shipping, not Promotion, owns the offered delivery service and its customer-charged amount.
+An immutable offer that grants a Free-shipping Entitlement for a selected Delivery Offer when its declared activation, optional minimum, permitted method and Effective Period match. [Delivery](../commerce/CONTEXT.md#pre-order-delivery) owns the offered service and the resulting Shipping charge.
 _Avoid_: merchandise-cart monetary discount, a new canonical ShippingTarget object, Promotion-owned delivery method or price, carrier cost as customer charge.
 
 ### Eligibility, selection and application order
