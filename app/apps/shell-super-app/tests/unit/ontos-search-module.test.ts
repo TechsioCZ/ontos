@@ -1513,6 +1513,16 @@ const fastWorld = (
       : { ...caller, purpose: input.purpose, query: input.query };
   };
   return {
+    searchWithPausedAdmission: (before: Effect.Effect<void>, after: Effect.Effect<void>) =>
+      fast.search(request({ query: QUERY }), (cold) =>
+        before.pipe(
+          Effect.andThen(
+            governed(cold, {
+              admitted: (decided, caller) => fast.sink.admitted(decided, caller).pipe(Effect.andThen(after)),
+            }),
+          ),
+        ),
+      ),
     searchWithSharedTrace: (principal: OperationalScope, beforeRead: Effect.Effect<void>) =>
       fast.search({ ...request({ query: QUERY }, principal), correlationId: 'missing' }, (cold) =>
         beforeRead.pipe(Effect.andThen(governed(cold, fast.sink, principal))),
@@ -1659,6 +1669,28 @@ it.effect('an admission decided in another company than the session saved is nev
     yield* world.searchSaving({ query: QUERY }, saved);
     expect(world.state.decisions).toBe(2);
     expect(world.state.evidence).toEqual([]);
+  }),
+);
+
+it.effect('a waiting search settles its own evidence before the first admitted search runs its page', () =>
+  Effect.gen(function* releaseAfterAdmission() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const decide = yield* Deferred.make<boolean>();
+    const page = yield* Deferred.make<boolean>();
+    const first = yield* world
+      .searchWithPausedAdmission(Effect.asVoid(Deferred.await(decide)), Effect.asVoid(Deferred.await(page)))
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    const waiting = yield* world.search({ query: QUERY }).pipe(Effect.forkChild({ startImmediately: true }));
+    expect(world.state.decisions).toBe(0);
+    yield* Deferred.succeed(decide, true);
+    const visible = yield* Fiber.join(waiting);
+    expect(world.state.evidence).toHaveLength(1);
+    expect(hitIds(resultsOf(visible))).toEqual(['party-mine', 'product-visible']);
+    yield* Deferred.succeed(page, true);
+    expect(yield* Fiber.join(first)).toEqual(visible);
+    expect(world.state.decisions).toBe(1);
   }),
 );
 
