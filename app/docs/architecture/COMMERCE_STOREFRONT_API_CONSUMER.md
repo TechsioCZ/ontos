@@ -156,9 +156,15 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 
 For `POST /storefront/v1/product-searches`, include `retail` with both `marketId` and `retailProfileId` in the
 JSON body and send `Ontos-Customer-Session` on **every page**. Omitting `retail` asks the public Guest question,
-even with a session header. This B2C selection does not unlock private Products or prices. Full search and
+even with a session header. This B2C selection alone grants no private access or prices. Full search and
 suggestions remain anonymous. Do not retry a refused signed-in question as Guest. If the result includes an
 `exactTarget`, use that precise Variant or Package Option; a text match alone does not select either.
+
+For one-unit display prices, add `"pricing": "one_unit"` inside `retail` on this route only. Omit `cursor`;
+all results must fit one page of 1–24 Products with at most 30 owner selections. Display only authorized entries
+returned in each item's `prices[]`, limited to `exactTarget` when present. Each entry identifies `variantId`, optional
+`packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode` and `evaluatedAt` (`DISPLAY_ONLY`, `PRE_TAX`,
+`PRICED`). Never substitute zero for a missing price, infer a minimum or availability, or sort or filter by price.
 
 ### Browser origins
 

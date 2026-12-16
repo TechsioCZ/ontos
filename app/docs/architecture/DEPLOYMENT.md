@@ -383,8 +383,13 @@ application, then its hosts of the client's own application). **A deployment mus
 local generator carry it; an existing value, a local `.env` included, does not get it by itself.
 `ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
 and cursor a storefront holds, and storefronts restart their Content feeds from `0`.
-Set `search.list` to at least 3 owner attempts: Storefront Registry, Customer Context for a signed-in
-Retail selection, then Commerce Search. `search.full` and `search.suggestions` need at least 2 each
+Set `search.list` to at least 3 owner attempts for unpriced discovery (Storefront Registry, signed-in Customer
+Context proof, Commerce Search). Signed-in B2C `retail.pricing: "one_unit"` requires 8 total: those 3, storefront
+and customer purchasing contexts, customer Pricing alternatives, then a fresh proof and another Search read.
+For this path verify `commerce.customer-context.customer-purchasing-context.read` and the separate
+`commerce.pricing.customer-alternatives` role (`commerce.pricing.alternatives.read`), not Pricing decision access.
+Check the [binding and profile-read grant](../../../docs/runbooks/commerce-storefront-client-credentials.md#signed-in-retail-listing)
+on existing accounts. `search.full` and `search.suggestions` need at least 2 each
 (Registry, Search). Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
 before their holders can use signed-in discovery.
 

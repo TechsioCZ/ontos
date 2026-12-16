@@ -1,3 +1,4 @@
+import { decodeRouteLimit } from '@app/commerce-storefront-api-contracts/deployment';
 import { Effect, Exit, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { Headers, HttpServerRequest } from 'effect/http';
@@ -32,6 +33,9 @@ const addressResolutionOwners = [
 const maximumOwnerCalls = (routeKey: string): number => {
   if (routeKey === 'host-bindings.resolve') {
     return addressResolutionOwners.length;
+  }
+  if (routeKey === 'search.list') {
+    return 6;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
@@ -114,11 +118,12 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
-      // The signed-in Product listing asks Registry, Customer Context, then Search.
-      expect(channelRouteOwnerAttempts('search.list')).toBe(3);
-      expect(
-        yield* rejectsLimits({ ...limits, 'search.list': { ...limits['search.list'], maxOwnerAttempts: 2 } }),
-      ).toBe(true);
+      expect(channelRouteOwnerAttempts('search.list')).toBe(8);
+      for (const maxOwnerAttempts of [8, 3, 2]) {
+        const search = { ...limits['search.list'], maxOwnerAttempts };
+        expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
+        expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);
+      }
       // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
       const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
       expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);

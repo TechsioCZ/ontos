@@ -85,9 +85,11 @@ import {
   storefrontChannelBoundaryLive,
   timeGuestSearch,
 } from './channel-gateway.ts';
+import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-routes.ts';
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
+import { attachRetailPrices } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
 import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
 import { ownerCall } from './visible-product.ts';
@@ -563,24 +565,28 @@ const issueDiscoveryProof = Effect.fnUntraced(function* issueDiscoveryProof(
   request: Effect.Success<ReturnType<typeof retailListingQuestion>>['request'],
   delegation: StorefrontOwnerDelegation,
   window?: RetailReadWindow,
+  previousProof?: string,
 ) {
   const [credential, options] = ownerCall(delegation);
+  const capability = issueStorefrontDiscoveryProofOperation.provider.entrypointKey;
   const proof = yield* callCustomerOwner(
     channel,
     executeIssueStorefrontDiscoveryProofWithAuthorization(request, credential, channel.correlationId, options).pipe(
       Effect.provideContext(yield* discoveryTransport(listingRoute, undefined, window)),
     ),
+    capability,
   );
   if (proof.outcome === 'DENIED') {
-    return yield* refuseOwnerFailure(channel, { code: 'PROFILE_ACCESS_DENIED' });
+    return yield* refuseOwnerFailure(channel, { code: 'PROFILE_ACCESS_DENIED' }, capability);
   }
   const now = yield* Clock.currentTimeMillis;
   if (
     proof.outcome !== 'ISSUED' ||
+    proof.discoveryProof === previousProof ||
     DateTime.toEpochMillis(proof.expiresAt) <= now ||
     (window !== undefined && !window.accepts(now))
   ) {
-    return yield* refuseOwnerFailure(channel, { code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    return yield* refuseOwnerFailure(channel, { code: 'CUSTOMER_DATA_UNAVAILABLE' }, capability);
   }
   return proof;
 });
@@ -642,8 +648,8 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
         return yield* unavailable();
       }
       const delegation = yield* grant(() => customer.delegate('commerce-customer-context'));
-      const proof = yield* hop(issueDiscoveryProof(channel, request, delegation, window));
-      if (proof.discoveryProof === renewal?.proof || !window.shorten(proof.expiresAt)) {
+      const proof = yield* hop(issueDiscoveryProof(channel, request, delegation, window, renewal?.proof));
+      if (!window.shorten(proof.expiresAt)) {
         return yield* unavailable();
       }
       const question = yield* ownerQuestion(
@@ -697,7 +703,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
     }
-    return { ...priced, validUntil: DateTime.makeUnsafe(window.until) };
+    return { ...priced, validUntil: DateTime.makeUnsafe(window.until), window };
   },
 );
 
@@ -706,6 +712,34 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
   { payload }: { readonly payload: StorefrontProductSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  if (payload.retail?.pricing === 'one_unit') {
+    if (channel.customer === undefined) {
+      return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+    }
+    const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+    if (Option.isNone(admitted) || admitted.value.routeKey !== listingRoute) {
+      return yield* unavailable();
+    }
+    if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(listingRoute)) {
+      return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+    }
+    const { listing, pairs, window } = yield* readVerifiedRetailListing(
+      payload,
+      { ...channel, customer: channel.customer },
+      channel.startedAtMillis + admitted.value.deadlineMillis,
+    );
+    const projected = yield* projectProductSearchAnswer(listing, channel);
+    const priced = projected.state === 'results' ? attachRetailPrices(projected, pairs) : undefined;
+    if (priced === undefined) {
+      return yield* unavailable();
+    }
+    const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(priced);
+    if (!window.accepts(yield* Clock.currentTimeMillis)) {
+      return yield* unavailable();
+    }
+    return response;
+  }
   const intent = productSearchQuestion(payload, channel.tenantId);
   const listing = payload.retail === undefined ? intent : yield* publicRetailListing(intent, payload.retail, channel);
   const question = yield* ownerQuestion(SearchListingRequestSchema, listing, channel);

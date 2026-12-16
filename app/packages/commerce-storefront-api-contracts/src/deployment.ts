@@ -71,6 +71,8 @@ const ownerAttemptsOf = {
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': () => 2,
   'products.list': () => 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
+  /** Priced Retail listings repeat the proof and Search calls. */
+  'search.list': (ownerCalls: number) => ownerCalls + 2,
 } as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
 
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
@@ -176,7 +178,8 @@ const ChannelRouteLimitSchema = Schema.Struct({
 });
 
 const attemptBudgetCovers = (routeKey: ChannelRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
-  maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey);
+  // Unpriced listings need only Registry, proof and Search.
+  maxOwnerAttempts >= (routeKey === 'search.list' ? 3 : channelRouteOwnerAttempts(routeKey));
 const attemptBudgetMessage = 'An owner attempt budget must cover the owner calls of its route';
 
 export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(

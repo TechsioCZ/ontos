@@ -125,6 +125,7 @@ export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-det
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
+export const PRICING_ALTERNATIVES = 'commerce.pricing.api.current-pricing-alternatives';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
 export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';

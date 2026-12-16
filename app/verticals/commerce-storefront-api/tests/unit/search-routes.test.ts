@@ -120,20 +120,22 @@ const deadlineFor = (routeKey: keyof typeof channelRoutes) => {
 };
 
 /** The Commerce Search capability a route declares, the one a failed Search call is recorded under. */
-const searchCapabilityOf = (routeKey: SearchRouteKey) => channelRoutes[routeKey].ownerCalls.at(-1) ?? '';
+const searchCapabilityOf = (routeKey: SearchRouteKey) =>
+  channelRoutes[routeKey].ownerCalls.find((operation) => operation.startsWith('commerce.search.api.')) ?? '';
 
-const routeLimits = JSON.stringify(
-  Object.fromEntries(
-    Struct.keys(channelRoutes).map((routeKey) => [
-      routeKey,
-      {
-        deadlineMillis: deadlineFor(routeKey),
-        maxBodyBytes,
-        maxOwnerAttempts: channelRouteOwnerAttempts(routeKey),
-      },
-    ]),
-  ),
-);
+const routeLimits = (listingAttempts: number) =>
+  JSON.stringify(
+    Object.fromEntries(
+      Struct.keys(channelRoutes).map((routeKey) => [
+        routeKey,
+        {
+          deadlineMillis: deadlineFor(routeKey),
+          maxBodyBytes,
+          maxOwnerAttempts: routeKey === 'search.list' ? listingAttempts : channelRouteOwnerAttempts(routeKey),
+        },
+      ]),
+    ),
+  );
 
 const json = (status: number, body: Schema.JsonObject) =>
   Response.json(body, {
@@ -273,7 +275,10 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
   kind === 'server' && name !== 'StorefrontChannelBoundary.request';
 
 /** The edge's host. */
-const makeEdge = Effect.fnUntraced(function* makeEdge(beforeModuleState: Effect.Effect<void> = Effect.void) {
+const makeEdge = Effect.fnUntraced(function* makeEdge(
+  beforeModuleState: Effect.Effect<void> = Effect.void,
+  listingAttempts = channelRouteOwnerAttempts('search.list'),
+) {
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);
@@ -386,7 +391,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(beforeModuleState: Effect.
           ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
           ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
-          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
+          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts),
         }),
       ),
       Context.add(
@@ -1077,6 +1082,7 @@ const ownerOnly = [
 
 const signedHeaders = { ...callerTraces[0], 'ontos-customer-session': sessionCookie, 'x-correlation-id': canary };
 const retailBody = { ...questionOf('search.list', canary), locale: 'cs-cz', retail };
+const pricedBody = { ...retailBody, retail: { ...retail, pricing: 'one_unit' } };
 const retailRequest = { body: retailBody, headers: signedHeaders };
 
 /** Include exception causes, not only the span names and attributes. A transport may quote the whole body. */
@@ -1108,6 +1114,7 @@ const expectRetailHops = (
   compositionRevision: string,
   page: { readonly cursor?: string },
   expectedProof: string,
+  pricing?: 'one_unit',
 ) => {
   const hop = (name: string) =>
     Option.getOrThrow(Option.fromNullishOr(calls.find(({ audience, kind }) => (audience ?? kind) === name)));
@@ -1145,7 +1152,11 @@ const expectRetailHops = (
   expect(JSON.parse(search.body)).toEqual({
     ...ownerQuestionOf('search.list', canary),
     ...page,
-    retail: { discoveryProof: expectedProof, marketId: retail.marketId },
+    retail: {
+      discoveryProof: expectedProof,
+      marketId: retail.marketId,
+      ...(pricing === undefined ? undefined : { pricing }),
+    },
   });
   const requestId = headerOf(workload.headers, 'x-ontos-storefront-request');
   expect(requestId).toMatch(uuid);
@@ -1154,6 +1165,18 @@ const expectRetailHops = (
 };
 
 describe('Retail public Product listing', () => {
+  it.effect('permits unpriced Retail listings at seven attempts but refuses pricing before proof issuance', () =>
+    Effect.gen(function* insufficientPriceBudget() {
+      const edge = yield* makeEdge(Effect.void, 7);
+      edge.owners.answers.search = productAnswer('search.list', productHit);
+      expect((yield* edge.send('search.list', retailRequest)).status).toBe(200);
+      edge.owners.calls.length = 0;
+      const refused = yield* edge.send('search.list', { body: pricedBody, headers: signedHeaders });
+      expect([refused.status, problemCode(refused.text)]).toEqual([503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE']);
+      expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry', 'session']);
+      expectPrivate(edge, refused);
+    }),
+  );
   it.effect(
     'checks the customer and releases only a proof to the storefront workload, on every page even after a warm Guest read',
     () =>
@@ -1252,6 +1275,46 @@ describe('Retail public Product listing', () => {
     }),
   );
 
+  it.effect('asks Search for one-unit Retail pricing independently of Guest and refuses an unpriced page', () =>
+    Effect.gen(function* missingRetailPricing() {
+      const edge = yield* makeEdge(Effect.void, 8);
+      const { answers, calls, compositionRevision } = edge.owners;
+      answers.search = productAnswer('search.list', productHit);
+      const guest = yield* edge.send('search.list', { body: questionOf('search.list', canary) });
+      expect(guest.status).toBe(200);
+      calls.length = 0;
+      const answer = yield* edge.send('search.list', { body: pricedBody, headers: signedHeaders });
+      expect(kindsOf(calls)).toEqual([
+        'storefront-registry',
+        'registry',
+        'session',
+        customerAudience,
+        'proof',
+        searchAudience,
+        'search',
+      ]);
+      expectRetailHops(calls, compositionRevision, {}, discoveryProof, 'one_unit');
+      for (const { headers, url } of calls) {
+        expect(headerOf(headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+        expect(JSON.stringify([headers, url])).not.toContain(discoveryProof);
+      }
+      expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+      expect(answer.text).not.toContain(productId);
+      expect(answer.text).not.toContain('Drill');
+      expectPrivate(edge, answer);
+    }),
+  );
+
+  it.effect('requires a customer session before requesting one-unit Retail pricing', () =>
+    Effect.gen(function* pricedSessionRequired() {
+      const edge = yield* makeEdge();
+      const answer = yield* edge.send('search.list', { body: pricedBody });
+      expect([answer.status, problemCode(answer.text)]).toEqual([401, 'CUSTOMER_SESSION_REQUIRED']);
+      expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry']);
+      expectPrivate(edge, answer);
+    }),
+  );
+
   it.effect('refuses a missing, invalid or revoked session and never switches to Guest', () =>
     Effect.gen(function* sessionRequired() {
       const edge = yield* makeEdge();
@@ -1301,6 +1364,8 @@ describe('Retail public Product listing', () => {
           { ...retailBody, tenantId: foreignTenant },
           { ...retailBody, discoveryProof },
           { ...retailBody, price: true },
+          { ...retailBody, retail: { ...retail, pricing: 'bulk' } },
+          { ...pricedBody, cursor: 'next-page' },
         ];
         for (const body of invalidBodies) {
           const answer = yield* edge.send('search.list', { body, headers: signedHeaders });

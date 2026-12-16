@@ -7,13 +7,17 @@ import {
   anonymousSearchCodes,
   anonymousVisitor,
   CUSTOMER_CONTEXT,
+  CUSTOMER_PURCHASING_CONTEXT,
   customerReadCodes,
   edgeTest,
+  PRICING_ALTERNATIVES,
   publicRead,
   STOREFRONT_PRODUCT_SEARCH,
+  STOREFRONT_PURCHASING_CONTEXT,
   STOREFRONT_SEARCH,
   STOREFRONT_SEARCH_SUGGESTIONS,
 } from './endpoint-facts.ts';
+import { StorefrontPriceSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 /*
@@ -170,17 +174,18 @@ export type StorefrontSearchSort = typeof StorefrontSearchSortSchema.Type;
 const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
   (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
 
-/** Selectors only. Customer Context must prove this exact profile for the signed-in customer on every page. */
+/** Customer Context must prove this exact profile for the signed-in customer on every page. */
 export const StorefrontProductSearchRetailSchema = Schema.Struct({
   marketId: Schema.toEncoded(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed(), representable).pipe(
       Schema.brand('MarketId'),
     ),
   ),
+  pricing: Schema.optionalKey(Schema.Literal('one_unit')),
   retailProfileId: Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId'))),
 }).annotate({
   description:
-    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Neither selector grants access to private products or prices.',
+    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: "one_unit"` requests authorized display prices. Omit pricing when using a cursor.',
 });
 export type StorefrontProductSearchRetail = typeof StorefrontProductSearchRetailSchema.Type;
 
@@ -197,7 +202,10 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
   query: Schema.optionalKey(query),
   retail: Schema.optionalKey(StorefrontProductSearchRetailSchema),
   sort: Schema.optionalKey(StorefrontSearchSortSchema),
-}).check(Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)));
+}).check(
+  Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)),
+  Schema.makeFilter(({ cursor, retail }) => cursor === undefined || retail?.pricing === undefined),
+);
 export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
 
 /** A Full Search of Products, Categories and Content for one query; `cursor` and `limit` page the Products. */
@@ -300,11 +308,39 @@ export const StorefrontSearchContentSchema = Schema.Struct({
 });
 export type StorefrontSearchContent = typeof StorefrontSearchContentSchema.Type;
 
-const products = Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM));
+export const StorefrontSearchDisplayPriceSchema = Schema.Struct({
+  ...StorefrontPriceSchema.members[0].fields,
+  packageId: Schema.optionalKey(packageId),
+  quantity: Schema.Literal('1'),
+});
+export type StorefrontSearchDisplayPrice = typeof StorefrontSearchDisplayPriceSchema.Type;
+
+const listingPriceMaximum = 30;
+const listingProduct = Schema.Struct({
+  ...StorefrontSearchProductSchema.fields,
+  prices: Schema.optionalKey(
+    Schema.Array(StorefrontSearchDisplayPriceSchema).check(Schema.isMaxLength(listingPriceMaximum)),
+  ),
+});
+
+const pricedSelectionMatches = ({ exactTarget, prices }: typeof listingProduct.Type) => {
+  if (prices === undefined) {
+    return false;
+  }
+  if (exactTarget === undefined) {
+    const selections = new Set(prices.map((price) => `${price.variantId}:${price.packageId ?? ''}`));
+    return selections.size === prices.length;
+  }
+  const [price] = prices;
+  return (
+    prices.length === 1 &&
+    price?.variantId === exactTarget.variantId &&
+    price.packageId === (exactTarget.kind === 'package' ? exactTarget.packageId : undefined)
+  );
+};
 
 /** One page of Products. `total` is present only when the count is exact; `nextCursor` only when more follow. */
 const productPageFields = {
-  items: products,
   nextCursor: Schema.optionalKey(pageCursor),
   total: Schema.optionalKey(count),
 };
@@ -351,11 +387,22 @@ export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Li
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal('disabled') });
 
 export const StorefrontProductSearchResultsSchema = Schema.Struct({
+  items: Schema.Array(listingProduct).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
   ...productPageFields,
   facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
   sort: StorefrontSearchSortSchema,
   state: Schema.Literal('results'),
-});
+}).check(
+  Schema.makeFilter(
+    ({ items, nextCursor, total }) =>
+      items.every(({ prices }) => prices === undefined) ||
+      (nextCursor === undefined &&
+        total === items.length &&
+        new Set(items.map((item) => item.productId)).size === items.length &&
+        items.every(pricedSelectionMatches) &&
+        items.reduce((sum, { prices }) => sum + (prices?.length ?? 0), 0) <= listingPriceMaximum),
+  ),
+);
 export type StorefrontProductSearchResults = typeof StorefrontProductSearchResultsSchema.Type;
 
 /**
@@ -381,7 +428,10 @@ export type StorefrontSearchContentGroup = typeof StorefrontSearchContentGroupSc
 export const StorefrontSearchResultsSchema = Schema.Struct({
   categories: StorefrontSearchCategoryGroupSchema,
   content: StorefrontSearchContentGroupSchema,
-  products: Schema.Struct(productPageFields),
+  products: Schema.Struct({
+    items: Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+    ...productPageFields,
+  }),
   state: Schema.Literal('results'),
 });
 export type StorefrontSearchResults = typeof StorefrontSearchResultsSchema.Type;
@@ -454,12 +504,18 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
         list: publicRead({
           audience: { actors: ['guest', 'retail'], channels: ['B2C'] },
           errorCodes: [...pagedSearchCodes, ...customerReadCodes],
-          ownerOperations: [`${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`, STOREFRONT_PRODUCT_SEARCH],
+          ownerOperations: [
+            `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`,
+            STOREFRONT_PRODUCT_SEARCH,
+            STOREFRONT_PURCHASING_CONTEXT,
+            CUSTOMER_PURCHASING_CONTEXT,
+            PRICING_ALTERNATIVES,
+          ],
           permission:
-            'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile.',
+            'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read.',
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility or prices. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. No price sorting or purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
         }),
         suggestions: publicRead({
           audience: anonymousVisitor,

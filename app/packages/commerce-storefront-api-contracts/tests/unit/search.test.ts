@@ -5,7 +5,10 @@ import { readStorefrontEndpoints } from '../../src/annotations.ts';
 import {
   SearchChannelApi,
   StorefrontProductSearchRequestSchema,
+  StorefrontProductSearchResultsSchema,
   StorefrontProductSearchRetailSchema,
+  StorefrontSearchResultsSchema,
+  StorefrontSearchSuggestionsSchema,
   StorefrontSearchRequestSchema,
   StorefrontSearchSuggestionsRequestSchema,
 } from '../../src/search.ts';
@@ -17,7 +20,11 @@ const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchRequestS
 
 describe('Storefront Product listing selection', () => {
   it('accepts a Guest question or a complete Retail selection, never a proof, claim or selection alone', () => {
-    expect(Object.keys(StorefrontProductSearchRetailSchema.fields)).toStrictEqual(['marketId', 'retailProfileId']);
+    expect(Object.keys(StorefrontProductSearchRetailSchema.fields)).toStrictEqual([
+      'marketId',
+      'pricing',
+      'retailProfileId',
+    ]);
     for (const body of [
       question,
       { ...question, retail },
@@ -42,6 +49,16 @@ describe('Storefront Product listing selection', () => {
     }
   });
 
+  it('allows one-unit pricing only on the first Retail page without restricting ordinary paging', () => {
+    const priced = { ...question, retail: { ...retail, pricing: 'one_unit' } };
+    const continuation = { ...question, cursor: 'next', retail };
+    expect(Option.getOrThrow(decodeListing(priced))).toStrictEqual(priced);
+    expect(Option.getOrThrow(decodeListing(continuation))).toStrictEqual(continuation);
+    expect(Option.isNone(decodeListing({ ...priced, cursor: 'next' }))).toBe(true);
+    expect(Option.isNone(decodeListing({ ...question, pricing: 'one_unit' }))).toBe(true);
+    expect(Option.isNone(decodeListing({ ...question, retail: { ...retail, pricing: 'bulk' } }))).toBe(true);
+  });
+
   it('keeps Full Search and Suggestions anonymous and declares the two listing identities in call order', () => {
     for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
       expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
@@ -62,7 +79,131 @@ describe('Storefront Product listing selection', () => {
         'commerce.storefront-registry.api.current-storefront-application',
         'commerce.customer-context.api.issue-storefront-discovery-proof',
         'commerce.search.api.storefront-product-search',
+        'commerce.customer-context.api.storefront-purchasing-context',
+        'commerce.customer-context.api.customer-purchasing-context',
+        'commerce.pricing.api.current-pricing-alternatives',
       ],
     });
+  });
+});
+
+const listing = <Item>(item: Item) => ({ items: [item], sort: 'RELEVANCE', state: 'results', total: 1 });
+
+describe('Product listing display prices', () => {
+  const product = { matches: [], name: 'Drill', productId: '80000000-0000-4000-8000-000000000002' };
+  const price = {
+    amount: '200',
+    authority: 'DISPLAY_ONLY',
+    currencyCode: 'CZK',
+    evaluatedAt: '2026-12-01T08:00:00.000Z',
+    outcome: 'PRICED',
+    quantity: '1',
+    taxBasis: 'PRE_TAX',
+    unitId: '80000000-0000-4000-8000-000000000003',
+    variantId: '80000000-0000-4000-8000-000000000004',
+  };
+  const decode = Schema.decodeUnknownOption(StorefrontProductSearchResultsSchema, strict);
+
+  it('accepts omitted, empty or up to 30 prices, with or without a package', () => {
+    const prices = Array.from({ length: 30 }, (_, index) => ({
+      ...price,
+      packageId: `80000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+    for (const item of [product, { ...product, prices: [] }, { ...product, prices: [price] }, { ...product, prices }]) {
+      expect(Option.getOrThrow(decode(listing(item)))).toStrictEqual(listing(item));
+    }
+    expect(Option.isNone(decode(listing({ ...product, prices: [...prices, price] })))).toBe(true);
+  });
+
+  it('requires a complete page with prices on every item even when a price list is empty', () => {
+    const other = { ...product, productId: '80000000-0000-4000-8000-000000000005' };
+    const empty = { ...product, prices: [] };
+    const priced = { ...other, prices: [price] };
+    const page = { ...listing(empty), items: [empty, priced], total: 2 };
+    const ordinary = { items: [product], nextCursor: 'next', sort: 'RELEVANCE', state: 'results' };
+    for (const valid of [ordinary, page]) {
+      expect(Option.getOrThrow(decode(valid))).toStrictEqual(valid);
+    }
+    for (const invalid of [
+      { items: [empty], sort: page.sort, state: page.state },
+      { ...page, total: 3 },
+      { ...page, nextCursor: 'next' },
+      { ...page, items: [product, priced] },
+      { ...page, items: [empty, other] },
+      { ...page, items: [empty, { ...priced, productId: empty.productId }] },
+      listing({ ...product, prices: [price, { ...price, amount: '201' }] }),
+    ]) {
+      expect(Option.isNone(decode(invalid))).toBe(true);
+    }
+  });
+
+  it('counts the 30-price limit across products', () => {
+    const prices = Array.from({ length: 31 }, (_, index) => ({
+      ...price,
+      variantId: `80000000-0000-4000-8000-${String(index + 10).padStart(12, '0')}`,
+    }));
+    const first = { ...product, prices: prices.slice(0, 15) };
+    const page = (end: number) => ({
+      ...listing(first),
+      items: [first, { ...product, prices: prices.slice(15, end), productId: '80000000-0000-4000-8000-000000000005' }],
+      total: 2,
+    });
+    expect(Option.getOrThrow(decode(page(30)))).toStrictEqual(page(30));
+    expect(Option.isNone(decode(page(31)))).toBe(true);
+  });
+
+  it('requires exactly one matching price for a priced exact variant or package', () => {
+    const variant = { kind: 'variant', variantId: price.variantId };
+    const packaged = { ...price, packageId: '80000000-0000-4000-8000-000000000006' };
+    const target = { ...variant, kind: 'package', packageId: packaged.packageId };
+    const otherId = '80000000-0000-4000-8000-000000000007';
+    for (const item of [
+      { ...product, exactTarget: variant },
+      { ...product, exactTarget: variant, prices: [price] },
+      { ...product, exactTarget: target, prices: [packaged] },
+    ]) {
+      expect(Option.getOrThrow(decode(listing(item)))).toStrictEqual(listing(item));
+    }
+    for (const selection of [
+      { exactTarget: variant, prices: [] },
+      { exactTarget: variant, prices: [packaged] },
+      { exactTarget: variant, prices: [{ ...price, variantId: otherId }] },
+      { exactTarget: target, prices: [price] },
+      { exactTarget: target, prices: [{ ...packaged, variantId: otherId }] },
+      { exactTarget: target, prices: [{ ...packaged, packageId: otherId }] },
+      { exactTarget: target, prices: [packaged, packaged] },
+    ]) {
+      expect(Option.isNone(decode(listing({ ...product, ...selection })))).toBe(true);
+    }
+  });
+
+  it('rejects invalid price claims and selectors on listing items', () => {
+    for (const change of [
+      { authority: 'BINDING' },
+      { outcome: 'UNPRICED' },
+      { taxBasis: 'POST_TAX' },
+      { quantity: '2' },
+      { quantity: 1 },
+      { unitId: 'unknown' },
+      { variantId: 'unknown' },
+      { packageId: 'unknown' },
+    ]) {
+      expect(Option.isNone(decode(listing({ ...product, prices: [{ ...price, ...change }] })))).toBe(true);
+    }
+  });
+
+  it('keeps Full Search and Suggestions products unpriced', () => {
+    const full = Schema.decodeUnknownOption(StorefrontSearchResultsSchema, strict);
+    const suggest = Schema.decodeUnknownOption(StorefrontSearchSuggestionsSchema, strict);
+    for (const item of [product, { ...product, prices: [price] }]) {
+      const items = [item];
+      const disabled = { state: 'disabled' };
+      expect(
+        Option.isSome(full({ categories: disabled, content: disabled, products: { items }, state: 'results' })),
+      ).toBe(!('prices' in item));
+      expect(Option.isSome(suggest({ groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' }))).toBe(
+        !('prices' in item),
+      );
+    }
   });
 });

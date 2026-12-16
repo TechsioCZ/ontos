@@ -24965,6 +24965,93 @@
                                   }
                                 ],
                                 "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
+                              },
+                              "prices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "authority": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DISPLAY_ONLY"
+                                      ]
+                                    },
+                                    "quantity": {
+                                      "type": "string",
+                                      "enum": [
+                                        "1"
+                                      ]
+                                    },
+                                    "unitId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "amount": {
+                                      "type": "string",
+                                      "maxLength": 80,
+                                      "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                    },
+                                    "currencyCode": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z]{3}$"
+                                    },
+                                    "evaluatedAt": {
+                                      "type": "string"
+                                    },
+                                    "outcome": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRICED"
+                                      ]
+                                    },
+                                    "taxBasis": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRE_TAX"
+                                      ]
+                                    },
+                                    "packageId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "authority",
+                                    "quantity",
+                                    "unitId",
+                                    "variantId",
+                                    "amount",
+                                    "currencyCode",
+                                    "evaluatedAt",
+                                    "outcome",
+                                    "taxBasis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 30
                               }
                             },
                             "required": [
@@ -25571,7 +25658,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility or prices. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. No price sorting or purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -25809,6 +25896,12 @@
                         "maxLength": 300,
                         "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
                       },
+                      "pricing": {
+                        "type": "string",
+                        "enum": [
+                          "one_unit"
+                        ]
+                      },
                       "retailProfileId": {
                         "type": "string",
                         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -25825,7 +25918,7 @@
                       "retailProfileId"
                     ],
                     "additionalProperties": false,
-                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Neither selector grants access to private products or prices."
+                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: \"one_unit\"` requests authorized display prices. Omit pricing when using a cursor."
                   },
                   "sort": {
                     "type": "string",
@@ -25904,9 +25997,12 @@
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.issue-storefront-discovery-proof",
-          "commerce.search.api.storefront-product-search"
+          "commerce.search.api.storefront-product-search",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.pricing.api.current-pricing-alternatives"
         ],
-        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile."
+        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read."
       }
     },
     "/storefront/v1/searches": {

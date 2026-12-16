@@ -14,6 +14,8 @@ import { channelRoutes } from '../../api/ingress/channel-routes.ts';
 import {
   isNamedOwnerCapability,
   ownerCapabilityOf,
+  ownerFactsOf,
+  ownerFailureOf,
   recordChannelRequest,
 } from '../../api/ingress/channel-telemetry.ts';
 import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.ts';
@@ -465,6 +467,23 @@ describe('Commerce Storefront owner capability', () => {
       expect(ownerCapabilityOf(declared, 'commerce-customer-context')).toBeUndefined();
       expect(ownerCapabilityOf(declared, 'pricing')).toBeUndefined();
       expect(ownerCapabilityOf(declared, 'unknown-owner')).toBeUndefined();
+    }),
+  );
+
+  it.effect('attributes a repeat call to the latest owner while listing each owner once', () =>
+    Effect.sync(() => {
+      const owner = 'commerce-customer-context';
+      const proof = 'commerce.customer-context.api.discovery-proof';
+      const calls = [...declared, proof];
+      const trail = ownerFailureOf({ called: [owner, 'pricing', owner] }, 'CUSTOMER_DATA_UNAVAILABLE', proof);
+      expect(ownerFactsOf(trail, { outcomeCode: 'CUSTOMER_DATA_UNAVAILABLE', routeKey: 'unmatched' })).toEqual({
+        failedOwner: owner,
+        ownersCalled: [owner, 'pricing'],
+      });
+      expect(ownerCapabilityOf(calls, owner, trail.failed?.capability)).toBe(proof);
+      expect(ownerCapabilityOf(calls, owner)).toBeUndefined();
+      expect(ownerCapabilityOf(calls, owner, 'commerce.catalog.api.customer-product-detail')).toBeUndefined();
+      expect(ownerCapabilityOf(declared, owner, proof)).toBeUndefined();
     }),
   );
 

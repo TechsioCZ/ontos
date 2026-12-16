@@ -142,13 +142,17 @@ const ownerCapabilityPrefixes = {
   'storefront-registry': 'commerce.storefront-registry.',
 } as const;
 
-/**
- * The declared capability of one owner on a route, when the route declares exactly one for it. An owner a route reads
- * through several capabilities is named by its audience alone: the request does not say which of them failed.
- */
-export const ownerCapabilityOf = (declared: readonly string[], owner: string): string | undefined => {
+/** Only a declared capability of this owner can disambiguate a failure. */
+export const ownerCapabilityOf = (
+  declared: readonly string[],
+  owner: string,
+  explicit?: string,
+): string | undefined => {
   const prefix = Object.entries(ownerCapabilityPrefixes).find(([audience]) => audience === owner)?.[1];
   const own = prefix === undefined ? [] : declared.filter((capability) => capability.startsWith(prefix));
+  if (explicit !== undefined) {
+    return own.find((capability) => capability === explicit);
+  }
   return own.length === 1 ? own[0] : undefined;
 };
 
@@ -162,8 +166,15 @@ export const isNamedOwnerCapability = (capability: string): boolean =>
  */
 export interface OwnerTrail {
   readonly called: readonly string[];
-  readonly failed?: { readonly code: string; readonly owner: string };
+  readonly failed?: { readonly capability?: string; readonly code: string; readonly owner: string };
 }
+
+export const ownerFailureOf = (trail: OwnerTrail, code: string, capability?: string): OwnerTrail => {
+  const owner = trail.called.at(-1);
+  return owner === undefined
+    ? trail
+    : { ...trail, failed: { code, owner, ...(capability === undefined ? undefined : { capability }) } };
+};
 
 type OwnerFacts = Pick<ChannelRequestRecord, 'failedOwner' | 'ownerCapability' | 'ownersCalled'>;
 
@@ -174,12 +185,12 @@ export const ownerFactsOf = (
 ): OwnerFacts => {
   const facts: { -readonly [Key in keyof OwnerFacts]: OwnerFacts[Key] } = {};
   if (trail.called.length > 0) {
-    facts.ownersCalled = trail.called;
+    facts.ownersCalled = [...new Set(trail.called)];
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
     const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
-    const capability = ownerCapabilityOf(declared, trail.failed.owner);
+    const capability = ownerCapabilityOf(declared, trail.failed.owner, trail.failed.capability);
     if (capability !== undefined) {
       facts.ownerCapability = capability;
     }

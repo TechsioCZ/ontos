@@ -92,7 +92,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 
   A missing or unusable entry answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` on that route only; every
   other route keeps serving (a missing or unparsable value as a whole fails every route). `maxOwnerAttempts`
-  is at least the route's declared owner calls, and for `products.list`, which repeats them while it fills a
+  must cover the owner calls of the selected operation, and for `products.list`, which repeats them while it fills a
   page, at least 49 (the registry call and 4 candidate pages of 12 calls). A smaller value answers that
   route 503 in the same way. An existing value with a smaller number must be raised **before or with** the release; a
   local `.env` keeps its old value until you change it. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
@@ -117,7 +117,9 @@ limits are **per instance**: N instances together admit N times a limit that say
   `counterparty-invitation.deliver` (2 each).
 
   Set `search.list` to **at least 3** owner attempts (Registry, Customer Context for a Retail selection,
-  then Search). `search.full` and `search.suggestions` need at least 2 each (Registry, Search). Their
+  then Search), or **at least 8** to enable `retail.pricing: "one_unit"` (also two purchasing contexts,
+  Pricing alternatives, renewed proof and Search). A budget of 3–7 still serves ordinary listings.
+  `search.full` and `search.suggestions` need at least 2 each (Registry, Search). Their
   `maxBodyBytes` bounds the JSON question. [Signed-in Retail listings](#signed-in-retail-listing)
   never share the Guest assertion or binding cache.
 
@@ -383,7 +385,8 @@ makes up to three owner calls.
 ### Signed-in Retail listing
 
 Only `POST /storefront/v1/product-searches` (`search.list`, B2C) accepts `retail`. This is a public
-Product listing only: no private visibility, B2B access or prices. Full Search and suggestions remain Guest-only.
+Product listing only: no private visibility or B2B access. Prices require explicit opt-in and separate
+customer permissions. Full Search and suggestions remain Guest-only.
 
 1. **Preflight.** In `ONTOS_STOREFRONT_ROUTE_LIMITS`, check `maxOwnerAttempts` ≥ 3 for `search.list`
    **even for Guest**; 2 gives `503 STOREFRONT_CONFIGURATION_UNAVAILABLE`. Keep the Storefront
@@ -418,6 +421,18 @@ Product listing only: no private visibility, B2B access or prices. Full Search a
    at proof issuance gives `403 PROFILE_ACCESS_DENIED`. An unavailable proof issuer gives
    `503 CUSTOMER_DATA_UNAVAILABLE`. Never retry as Guest or treat a failed check as an empty result.
    On `409 SEARCH_RESTART_REQUIRED`, restart signed in without the cursor.
+6. **Optional one-unit prices.** Check the [display price prerequisites](#display-price) for modules,
+   purchasing contexts, data and the Pricing relay. For listings the customer needs
+   `commerce.customer-context.customer-purchasing-context.read` and the separate
+   `commerce.pricing.customer-alternatives` role (`commerce.pricing.alternatives.read`), not the single
+   decision role. Customer Context grants that role for the active binding and `retail.profile.read`
+   grant revision, and revokes that source when either ends. Check existing holders explicitly: adopting
+   discovery access or replaying an existing activation does not backfill this role. If missing, an authorized
+   operator must regrant `retail.profile.read` for the intended binding or activate a new binding with that
+   permission. Verify effective access before testing. With `maxOwnerAttempts` ≥ 8, add `pricing: "one_unit"`
+   inside `retail` without a cursor. Choose a complete result of 1–24 Products and at most 30 selections
+   with Current prices. Verify the pre-tax display amounts against each exact Variant, package and Unit.
+   Never retry a refusal as Guest or interpret a missing amount as zero.
 
 ### Repeated changes
 

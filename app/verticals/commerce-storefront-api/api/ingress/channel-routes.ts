@@ -36,7 +36,7 @@ export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
 
 export class AdmittedRouteDeadline extends Context.Service<
   AdmittedRouteDeadline,
-  { readonly deadlineMillis: number; readonly routeKey: ChannelRouteKey }
+  { readonly deadlineMillis: number; readonly maxOwnerAttempts: number; readonly routeKey: ChannelRouteKey }
 >()('@app/commerce-storefront-api/api/ingress/channel-routes/AdmittedRouteDeadline') {}
 
 interface ChannelRouteDeclaration {

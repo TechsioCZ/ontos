@@ -87,7 +87,7 @@ import type {
   QuestionRouteKey,
   ReadRouteKey,
 } from './channel-routes.ts';
-import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
+import { answeredOutcome, ownerFactsOf, ownerFailureOf, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
@@ -183,29 +183,28 @@ export const timeGuestSearch = Effect.fnUntraced(function* timeGuestSearch<A, E,
 });
 
 const noteOwnerCalled = (owners: Ref.Ref<OwnerTrail>, owner: string) =>
-  Ref.update(owners, (trail) =>
-    trail.called.includes(owner) ? trail : { ...trail, called: [...trail.called, owner] },
-  );
+  Ref.update(owners, (trail) => ({ ...trail, called: [...trail.called, owner] }));
 
 /** The owner of the latest call is the one that ended the request, whatever the edge made of its answer. */
-const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProblemCause) =>
-  Ref.update(owners, (trail) => {
-    const owner = trail.called.at(-1);
-    return owner === undefined ? trail : { ...trail, failed: { code, owner } };
-  });
+const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProblemCause, capability?: string) =>
+  Ref.update(owners, (trail) => ownerFailureOf(trail, code, capability));
 
 /** The delay an owner stated for the limit or outage it answered, kept for the response header. */
 const noteOwnerDelay = (retryAfter: Ref.Ref<number | null> | undefined, { retryAfterSeconds }: OwnerCause) =>
   retryAfter === undefined || retryAfterSeconds === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds);
 
 /** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
-export const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: OwnerCause) =>
+export const refuseOwnerFailure = (
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  cause: OwnerCause,
+  capability?: string,
+) =>
   Effect.serviceOption(ChannelRequestState).pipe(
     Effect.flatMap(
       Option.match({
         onNone: () => Effect.void,
         onSome: ({ owners, retryAfter }) =>
-          noteOwnerFailed(owners, cause).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
+          noteOwnerFailed(owners, cause, capability).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
       }),
     ),
     Effect.andThen(channel.refuse(cause)),
@@ -645,10 +644,11 @@ export const callStorefrontOwner = Effect.fnUntraced(function* callOwner<Value, 
 export const callCustomerOwner = Effect.fnUntraced(function* callCustomer<Value, Failure, Requirements>(
   channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
   call: Effect.Effect<Value, Failure, Requirements>,
+  capability?: string,
 ) {
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerReadFailure(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerReadFailure(error), capability)),
   );
 });
 
@@ -967,6 +967,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       );
       const admittedContext = Context.add(bodyLimit, AdmittedRouteDeadline, {
         deadlineMillis: limits.deadlineMillis,
+        maxOwnerAttempts: limits.maxOwnerAttempts,
         routeKey,
       });
       return yield* operation.pipe(

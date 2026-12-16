@@ -1370,7 +1370,7 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
 | `POST search-suggestions` | `search.suggestions` | `storefront-search-suggestions` |
 
 - **Admission and carrier.** Admission is that of every public read; Storefront Registry's Current application is
-  asked first. Commerce Search is then asked once with the edge's delegated assertion: actor the edge, subject the
+  asked first. Commerce Search is asked with the edge's delegated assertion: actor the edge, subject the
   storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
   M-2 of #1599). There is no separate Guest enrollment.
 - **Signed-in public listing.** Only `search.list` accepts `retail: { marketId, retailProfileId }`. The edge
@@ -1378,12 +1378,21 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
   session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
   header alone does not select Retail. Failed admission never retries as Guest.
+- **One-unit prices.** Only signed-in `search.list` accepts `retail.pricing: "one_unit"`. It requires no cursor,
+  a complete page of 1–24 Products and at most 30 owner selections. After discovery the edge reads storefront
+  and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),
+  then refreshes the discovery proof and repeats Search before release. This takes 8 owner attempts including
+  Registry, versus a minimum of 3 for unpriced signed-in discovery.
+  Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
+  `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
+  `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero. Prices do not affect
+  sorting or filtering and establish neither a minimum price nor availability.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.
   Core checks the exact index and restricts facets, counts, matching, typo correction, ordering and cursors to
   approved IDs; `[]` admits nothing. Search rechecks before release and fails closed on missing or mismatched
-  inventory, incomplete or stale evidence, or changed approval. This grants no private visibility, B2B access or prices.
+  inventory, incomplete or stale evidence, or changed approval. Discovery alone grants no private visibility, B2B access or prices.
 - **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
   body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
   and checks it with Search's published codec before any Search credential is taken: a question Search would refuse
