@@ -1004,6 +1004,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Isolate public Compose pulls from runner credentials
+        run: |
+          config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+
       # A slow cluster start, restore or test is read against measured CPU, iowait, steal and write-back of
       # this runner; the runner ends the sampler with the job and the samples print after the tests.
       - name: Sample runner pressure until the job ends
