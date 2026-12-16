@@ -66,6 +66,7 @@
     "privacy.core.organization-profile-ico-check",
     "privacy.core.pre-verification-subject-source",
     "privacy.core.source-processing-check",
+    "privacy.core.source-processing-intake",
     "work.storefront-client"
   ],
   "modules": [
@@ -29461,7 +29462,8 @@
             ],
             "subject": "identity",
             "subjectWorkloads": [
-              "privacy.core.source-processing-check"
+              "privacy.core.source-processing-check",
+              "privacy.core.source-processing-intake"
             ]
           }
         },
