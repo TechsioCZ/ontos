@@ -6,7 +6,7 @@ import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
 import {
   CatalogSearchEpochSchema,
@@ -304,16 +304,15 @@ const decodeSuccessor = Schema.decodeUnknownOption(
   }),
 );
 
-/**
- * The publication of the lane at Core's current generation. The runner stages the seal it publishes next before
- * the Core commit and seals right after it; between the two, Core already holds the successor's generation and
- * revisions, so the lane serves the staged successor. Before the commit, after the seal, or when the successor names
- * other revisions, the sealed publication stands.
- */
-/** The lane row as its staged successor would publish it; none without a successor one seal revision ahead. */
+/** The previous staging record survives sealing. Decode it only if it can still be the next publication. */
 const stagedSuccessor = (lane: LaneRow) => {
-  const successor = Option.getOrUndefined(decodeSuccessor(lane.successor));
-  if (successor === undefined || successor.sealRevision !== (lane.sealRevision + 1n).toString()) {
+  const raw = lane.successor;
+  const expectedSealRevision = (lane.sealRevision + 1n).toString();
+  if (!Predicate.hasProperty(raw, 'sealRevision') || raw.sealRevision !== expectedSealRevision) {
+    return Option.none();
+  }
+  const successor = Option.getOrUndefined(decodeSuccessor(raw));
+  if (successor === undefined || successor.sealRevision !== expectedSealRevision) {
     return Option.none();
   }
   return Option.some({
@@ -348,16 +347,17 @@ const stagedSuccessor = (lane: LaneRow) => {
 export const laneAtRevisions = (
   lane: LaneRow,
   revisions: { readonly activeRevision: string; readonly invalidationRevision: string },
-): LaneRow =>
-  Option.match(stagedSuccessor(lane), {
-    onNone: () => lane,
-    onSome: (successor) =>
-      String(lane.coreActiveRevision) !== revisions.activeRevision &&
-      String(successor.lane.coreActiveRevision) === revisions.activeRevision &&
-      String(successor.lane.coreInvalidationRevision) === revisions.invalidationRevision
-        ? successor.lane
-        : lane,
-  });
+): LaneRow => {
+  if (String(lane.coreActiveRevision) === revisions.activeRevision) {
+    return lane;
+  }
+  const next = Option.getOrUndefined(stagedSuccessor(lane))?.lane;
+  return next !== undefined &&
+    String(next.coreActiveRevision) === revisions.activeRevision &&
+    String(next.coreInvalidationRevision) === revisions.invalidationRevision
+    ? next
+    : lane;
+};
 
 /**
  * The publication of the lane at Core's current generation. The runner stages the seal it publishes next before
