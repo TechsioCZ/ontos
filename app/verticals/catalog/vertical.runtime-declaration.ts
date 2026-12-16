@@ -60,6 +60,12 @@ import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/cat
 import { catalogProductInventoryRead } from './src/api/catalog-product-inventory.read.ts';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { catalogSearchCurrentnessRead } from './src/api/catalog-search-currentness.read.ts';
+import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { catalogRetailSearchPricingRead } from './src/api/catalog-retail-search-pricing.read.ts';
+import { catalogSearchPricingRead } from './src/api/catalog-search-pricing.read.ts';
+import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
+import { catalogSearchSelectionsRead } from './src/api/catalog-search-selections.read.ts';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { catalogSearchSourceRead } from './src/api/catalog-search-source.read.ts';
 import { CatalogSourceProductPageApi } from './shared/apis/catalog-source-product-page.ts';
@@ -451,7 +457,10 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'catalog-media-content': CatalogMediaContentApi,
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-product-inventory': CatalogProductInventoryApi,
+      'catalog-retail-search-pricing': CatalogRetailSearchPricingApi,
       'catalog-search-currentness': CatalogSearchCurrentnessApi,
+      'catalog-search-pricing': CatalogSearchPricingApi,
+      'catalog-search-selections': CatalogSearchSelectionsApi,
       'catalog-search-source': CatalogSearchSourceApi,
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
@@ -638,6 +647,21 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'catalog-search-currentness',
         operationKey: 'catalogSearchCurrentness.execute',
         registration: catalogSearchCurrentnessRead,
+      },
+      {
+        apiKey: 'catalog-retail-search-pricing',
+        operationKey: 'catalogRetailSearchPricing.execute',
+        registration: catalogRetailSearchPricingRead,
+      },
+      {
+        apiKey: 'catalog-search-pricing',
+        operationKey: 'catalogSearchPricing.execute',
+        registration: catalogSearchPricingRead,
+      },
+      {
+        apiKey: 'catalog-search-selections',
+        operationKey: 'catalogSearchSelections.execute',
+        registration: catalogSearchSelectionsRead,
       },
       {
         apiKey: 'catalog-search-source',
@@ -1018,6 +1042,9 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     catalogDocumentCurrentRead,
     catalogProductInventoryRead,
     catalogSearchCurrentnessRead,
+    catalogRetailSearchPricingRead,
+    catalogSearchPricingRead,
+    catalogSearchSelectionsRead,
     catalogSearchSourceRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,

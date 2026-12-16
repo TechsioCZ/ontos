@@ -184,7 +184,14 @@ const packageLevel = { contentRevision: 3, definitionRef: packageLevelRef };
 const packageSku = 'PACK-12';
 const packageGtin = '4006381333931';
 
-const CodeScenarioSchema = Schema.Literals(['ambiguous', 'hidden-target', 'long-sku', 'lookup']);
+const CodeScenarioSchema = Schema.Literals([
+  'ambiguous',
+  'hidden-target',
+  'long-sku',
+  'lookup',
+  'sibling-text',
+  'brand-and-sibling',
+]);
 type CodeScenario = typeof CodeScenarioSchema.Type;
 /** 129 code points in one token: one more than Core prepares lexically, well inside the Catalog SKU domain. */
 const longSku = `SKU-${'7'.repeat(125)}`;
@@ -196,7 +203,8 @@ const memberCodes = (
   codeScenario: CodeScenario | undefined,
 ) => {
   if (memberIndex === 0) {
-    const currentSku = codeScenario === 'long-sku' ? longSku : 'RED-01';
+    const shortSku = codeScenario === 'sibling-text' || codeScenario === 'brand-and-sibling' ? 'BLUE' : 'RED-01';
+    const currentSku = codeScenario === 'long-sku' ? longSku : shortSku;
     return [
       {
         _tag: 'CURRENT_SKU',
@@ -270,6 +278,8 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 interface CatalogState {
   catchUp: readonly string[] | undefined;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  categoryReads: number;
+  contentReads: number;
   withdrawDuringGroupRead?: boolean;
   withdrawDuringVerification?: boolean;
 }
@@ -292,6 +302,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   patch,
   policyEpoch = '1',
   releaseDeadlineMs,
+  resealDuringCoverage = false,
   sealDurationMs = 60_000,
   stale = false,
   states = commerceSearchCapabilityStates,
@@ -317,6 +328,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
   readonly releaseDeadlineMs?: number;
+  readonly resealDuringCoverage?: boolean;
   readonly sealDurationMs?: number;
   readonly stale?: boolean;
   readonly states?: CommerceSearchCapabilityStates;
@@ -330,36 +342,46 @@ const fixture = Effect.fnUntraced(function* fixture({
   const from = DateTime.subtract(now, { seconds: 1 });
   const until = DateTime.add(now, { minutes: 1 });
   const guestBoundary = DateTime.add(now, { milliseconds: guestDurationMs });
-  const guest = Schema.decodeUnknownSync(
-    GuestStorefrontDiscoveryContextSchema,
-    parse,
-  )({
-    ...tuple,
-    evaluatedAt: DateTime.formatIso(now),
-    guestEvidence: {
-      evidenceRef: {
-        moduleId: guestDiscoveryOwner,
-        resourceId: basisKey,
-        resourceType: guestDiscoveryEvidenceType,
-        tenantId,
+  const guestAnswer = {
+    basisKey,
+    denied: false,
+    marketId: tuple.marketId,
+    suspendDuringDecision: false,
+    unavailable: false,
+  };
+  const serving = { basisKey, marketId: tuple.marketId, sealRevision: 1n, withdrawn: false };
+  const guest = () =>
+    Schema.decodeUnknownSync(
+      GuestStorefrontDiscoveryContextSchema,
+      parse,
+    )({
+      ...tuple,
+      evaluatedAt: DateTime.formatIso(now),
+      guestEvidence: {
+        evidenceRef: {
+          moduleId: guestDiscoveryOwner,
+          resourceId: guestAnswer.basisKey,
+          resourceType: guestDiscoveryEvidenceType,
+          tenantId,
+        },
+        ownerModuleId: guestDiscoveryOwner,
       },
-      ownerModuleId: guestDiscoveryOwner,
-    },
-    materialBasis: {
-      basisKey,
-      interval: { validUntil: DateTime.formatIso(until) },
-      revisions: {
-        marketAssociationId: laneId,
-        marketAssociationRevision: 1,
-        marketDefinitionRevisionId: laneId,
-        registryOwnerRevision: '1',
+      marketId: guestAnswer.marketId,
+      materialBasis: {
+        basisKey: guestAnswer.basisKey,
+        interval: { validUntil: DateTime.formatIso(until) },
+        revisions: {
+          marketAssociationId: laneId,
+          marketAssociationRevision: 1,
+          marketDefinitionRevisionId: laneId,
+          registryOwnerRevision: '1',
+        },
+        storefrontApplicationId,
+        tuple: { ...tuple, marketId: guestAnswer.marketId },
       },
-      storefrontApplicationId,
-      tuple,
-    },
-    nextApplicabilityBoundary: DateTime.formatIso(guestBoundary),
-    subject: { kind: 'GUEST', subjectRef: basisKey },
-  });
+      nextApplicabilityBoundary: DateTime.formatIso(guestBoundary),
+      subject: { kind: 'GUEST', subjectRef: guestAnswer.basisKey },
+    });
   const variantRefs = [redVariant, catalogRef('variant', '7')];
   const memberRefs =
     attributeScenario === 'saturated'
@@ -431,13 +453,13 @@ const fixture = Effect.fnUntraced(function* fixture({
     topic,
     workerKey,
   });
-  const fence = { expectedActiveRevision: '0', expectedInvalidationRevision: '0' };
-  const generation = { ...unit, generationKey: id('1') };
-  yield* memory.projectionStore.rebuildGeneration(
-    { ...generation, ...fence, kind: 'begin', rebuildVersion: '1' },
-    worker,
-  );
   const categoryKey = { kind: categoryKind } as const;
+  const brandText = (index: number) => {
+    if (codeScenario === 'brand-and-sibling' && index === 0) {
+      return 'blue';
+    }
+    return matchOnly ? brandOnlyQuery.query : query.query;
+  };
   const codeUses = codeScenario === 'lookup' ? ['DISPLAY', 'LOOKUP'] : ['DISPLAY', 'MATCH', 'LOOKUP'];
   const identityUses = (memberIndex: number) =>
     memberIndex === 0 && codeScenario !== 'hidden-target' ? ['DISPLAY', 'MATCH'] : ['MATCH'];
@@ -453,200 +475,216 @@ const fixture = Effect.fnUntraced(function* fixture({
       kind: categoryKind,
     } as const,
   }));
-  const documents = yield* Effect.forEach(
-    facetValues,
-    ({ value }, index) =>
-      Effect.gen(function* buildFixtureDocument() {
-        const title = `Table ${index}`;
-        const productRef = { moduleId, resourceId: id(String(index + 4)), resourceType, tenantId };
-        const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(laneId);
-        const family = { digest: 'c'.repeat(64), state: 'PRESENT' };
-        const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
-        const uses = ['DISPLAY', 'MATCH'];
-        const attribute = (ref: typeof attributeA, text: string, sourceLevel: 'PRODUCT' | 'VARIANT') => ({
-          definitionRef: ref,
-          definitionRevision: 1,
-          scope: 'B2C_GUEST_DISCOVERY',
-          sourceLevel,
-          sourceRevision: 1,
-          uses,
-          value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text },
-        });
-        const variants =
-          withVariants && index === 0
-            ? memberRefs.map((variantRef, memberIndex) => ({
-                axes: hasAxis(memberIndex)
-                  ? [
+  const buildDocument = Effect.fnUntraced(function* buildFixtureDocument(
+    { value }: (typeof facetValues)[number],
+    index: number,
+  ) {
+    const title = `Table ${index}`;
+    const productRef = { moduleId, resourceId: id(String(index + 4)), resourceType, tenantId };
+    const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(laneId);
+    const family = { digest: 'c'.repeat(64), state: 'PRESENT' };
+    const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
+    const uses = ['DISPLAY', 'MATCH'];
+    const attribute = (ref: typeof attributeA, text: string, sourceLevel: 'PRODUCT' | 'VARIANT') => ({
+      definitionRef: ref,
+      definitionRevision: 1,
+      scope: 'B2C_GUEST_DISCOVERY',
+      sourceLevel,
+      sourceRevision: 1,
+      uses,
+      value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text },
+    });
+    const variants =
+      withVariants && index === 0
+        ? memberRefs.map((variantRef, memberIndex) => ({
+            axes: hasAxis(memberIndex)
+              ? [
+                  {
+                    definitionRef,
+                    definitionRevision: 1,
+                    values: [
                       {
-                        definitionRef,
-                        definitionRevision: 1,
-                        values: [
-                          {
-                            uses: [...uses, 'FACET'],
-                            value: {
-                              kind: 'TEXT',
-                              language: { kind: 'NONLINGUISTIC' },
-                              text: memberIndex === 0 || attributeScenario !== undefined ? 'red' : 'blue',
+                        uses: [...uses, 'FACET'],
+                        value: {
+                          kind: 'TEXT',
+                          language: { kind: 'NONLINGUISTIC' },
+                          text: memberIndex === 0 || attributeScenario !== undefined ? 'red' : 'blue',
+                        },
+                      },
+                      ...(ambiguousMember && memberIndex === 0
+                        ? [
+                            {
+                              uses: ['MATCH'],
+                              value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: 'red oak' },
                             },
-                          },
-                          ...(ambiguousMember && memberIndex === 0
-                            ? [
-                                {
-                                  uses: ['MATCH'],
-                                  value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: 'red oak' },
-                                },
-                              ]
-                            : []),
-                        ],
-                      },
-                    ]
-                  : [],
-                codes: memberCodes(memberIndex, variantRef, codeUses, codeScenario),
-                effectiveValues:
-                  attributeScenario !== undefined && memberIndex !== 0 ? [attribute(attributeB, 'red', 'VARIANT')] : [],
-                identityUses: identityUses(memberIndex),
-                lifecycle: 'ACTIVE',
-                packages:
-                  memberIndex === 0
-                    ? [
-                        { ...packageOption, role: 'SELECTABLE_OPTION', uses },
-                        { ...packageLevel, role: 'PACKAGE_LEVEL', uses },
-                      ]
-                    : [],
-                productRef,
-                revision: 1,
-                variantRef,
-              }))
-            : [];
-        const document = yield* buildDiscoveryDocument({
-          binding: {
-            fingerprint: coreSearchStructuredProfileFingerprint(profile),
-            lexicalScope,
-            profile,
-            slicePin: coreSearchStableJson(lexicalScope),
-          },
-          coverage: {
-            buildId,
-            pageOrdinal: 0,
-            receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
-              buildId,
-              includedProductRefs: [productRef],
-              outcome: 'STAGED',
-              pageOrdinal: 0,
-              step: 'PAGE',
-            }),
-            step: 'PAGE',
-          },
-          facetOptions: {
-            attributes: [],
-            axes: withVariants ? [{ definitionRef, enabled: true }] : [],
-            brand: false,
-            categories: true,
-            variantAxes: withVariants,
-          },
-          languageTag,
-          lexicalAttributeRefs,
-          projectionVersion: '1',
-          row: {
-            _tag: 'CANDIDATE',
-            brand: {
-              brandRef: { moduleId, resourceId: id('9'), resourceType: 'commerce.catalog.brand', tenantId },
-              kind: 'ASSIGNED',
-              label: {
-                locale: languageTag,
-                revision: 1,
-                text: matchOnly ? brandOnlyQuery.query : query.query,
-                uses: matchOnly ? ['MATCH'] : uses,
-              },
-              revision: 1,
-              uses,
-            },
-            categories: {
-              ancestors:
-                matchOnly && index === 0
-                  ? [
-                      {
-                        ancestorRef: catalogRef('product-category', '8'),
-                        uses: ['DISPLAY'],
-                        viaDirectCategories: [value.categoryRef],
-                      },
-                    ]
-                  : [],
-              direct:
-                ambiguousCategory && index === 0
-                  ? [
-                      {
-                        categoryRef: value.categoryRef,
-                        label: { locale: languageTag, revision: 1, text: 'desk', uses },
-                        uses,
-                      },
-                      {
-                        categoryRef: catalogRef('product-category', '8'),
-                        label: { locale: languageTag, revision: 1, text: 'desk', uses: ['MATCH'] },
-                        uses,
-                      },
-                    ]
-                  : [
-                      {
-                        categoryRef: value.categoryRef,
-                        label: { locale: languageTag, revision: 1, text: `Category ${index}`, uses: ['FACET'] },
-                        uses: matchOnly ? ['DISPLAY', 'FACET'] : ['FACET'],
-                      },
-                      ...(matchOnly && index === 0
-                        ? [{ categoryRef: catalogRef('product-category', '3'), uses: ['FACET'] }]
+                          ]
                         : []),
                     ],
-              revision: { assignments: 1, hierarchy: 1 },
-            },
-            docDigest: 'b'.repeat(64),
-            lifecycle: 'ACTIVE',
-            locale: languageTag,
-            productRef,
-            productValues: attributeProduct(index)
-              ? [attribute(attributeA, 'green', 'PRODUCT'), attribute(attributeB, 'red', 'PRODUCT')]
+                  },
+                ]
               : [],
-            title: { locale: languageTag, revision: 1, text: title, uses: titleUses },
-            validUntil: { kind: 'UNBOUNDED' },
-            variants,
-            vector: {
-              attributes: hasAttributes(variants) ? family : empty,
-              brand: family,
-              classification: { assignments: 1, hierarchy: 1 },
-              codes: variants.length === 0 ? empty : family,
-              localized: { revision: 1, state: 'PRESENT' },
-              measurementUnits: empty,
-              members: variants.length === 0 ? empty : family,
-              packages: variants.length === 0 ? empty : family,
-              product: 1,
-              publicFields: family,
-            },
+            codes: memberCodes(memberIndex, variantRef, codeUses, codeScenario),
+            effectiveValues:
+              attributeScenario !== undefined && memberIndex !== 0 ? [attribute(attributeB, 'red', 'VARIANT')] : [],
+            identityUses: identityUses(memberIndex),
+            lifecycle: 'ACTIVE',
+            packages:
+              memberIndex === 0
+                ? [
+                    { ...packageOption, role: 'SELECTABLE_OPTION', uses },
+                    { ...packageLevel, role: 'PACKAGE_LEVEL', uses },
+                  ]
+                : [],
+            productRef,
+            revision: 1,
+            variantRef,
+          }))
+        : [];
+    const document = yield* buildDiscoveryDocument({
+      binding: {
+        fingerprint: coreSearchStructuredProfileFingerprint(profile),
+        lexicalScope,
+        profile,
+        slicePin: coreSearchStableJson(lexicalScope),
+      },
+      coverage: {
+        buildId,
+        pageOrdinal: 0,
+        receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+          buildId,
+          includedProductRefs: [productRef],
+          outcome: 'STAGED',
+          pageOrdinal: 0,
+          step: 'PAGE',
+        }),
+        step: 'PAGE',
+      },
+      facetOptions: {
+        attributes: [],
+        axes: withVariants ? [{ definitionRef, enabled: true }] : [],
+        brand: false,
+        categories: true,
+        variantAxes: withVariants,
+      },
+      languageTag,
+      lexicalAttributeRefs,
+      projectionVersion: '1',
+      row: {
+        _tag: 'CANDIDATE',
+        brand: {
+          brandRef: { moduleId, resourceId: id('9'), resourceType: 'commerce.catalog.brand', tenantId },
+          kind: 'ASSIGNED',
+          label: {
+            locale: languageTag,
+            revision: 1,
+            text: brandText(index),
+            uses: matchOnly ? ['MATCH'] : uses,
           },
-        });
-        if (document?.structured === undefined) {
-          return yield* Effect.die('Fixture must build a structured Product');
-        }
-        return document;
-      }),
-    { concurrency: 1 },
-  );
-  const staged = yield* memory.projectionStore.rebuildGeneration(
-    { ...generation, documents, kind: 'stage', page: 0 },
-    worker,
-  );
-  yield* memory.projectionStore.rebuildGeneration(
-    {
-      ...generation,
-      ...fence,
-      coverage: { current: true },
-      expectedDigest: staged.digest,
-      expectedDocumentCount: staged.documentCount,
-      kind: 'activate',
-    },
-    worker,
-  );
-  const publication = yield* memory.projectionStore.readGeneration(unit, scope);
+          revision: 1,
+          uses,
+        },
+        categories: {
+          ancestors:
+            matchOnly && index === 0
+              ? [
+                  {
+                    ancestorRef: catalogRef('product-category', '8'),
+                    uses: ['DISPLAY'],
+                    viaDirectCategories: [value.categoryRef],
+                  },
+                ]
+              : [],
+          direct:
+            ambiguousCategory && index === 0
+              ? [
+                  {
+                    categoryRef: value.categoryRef,
+                    label: { locale: languageTag, revision: 1, text: 'desk', uses },
+                    uses,
+                  },
+                  {
+                    categoryRef: catalogRef('product-category', '8'),
+                    label: { locale: languageTag, revision: 1, text: 'desk', uses: ['MATCH'] },
+                    uses,
+                  },
+                ]
+              : [
+                  {
+                    categoryRef: value.categoryRef,
+                    label: { locale: languageTag, revision: 1, text: `Category ${index}`, uses: ['FACET'] },
+                    uses: matchOnly ? ['DISPLAY', 'FACET'] : ['FACET'],
+                  },
+                  ...(matchOnly && index === 0
+                    ? [{ categoryRef: catalogRef('product-category', '3'), uses: ['FACET'] }]
+                    : []),
+                ],
+          revision: { assignments: 1, hierarchy: 1 },
+        },
+        docDigest: 'b'.repeat(64),
+        lifecycle: 'ACTIVE',
+        locale: languageTag,
+        productRef,
+        productValues: attributeProduct(index)
+          ? [attribute(attributeA, 'green', 'PRODUCT'), attribute(attributeB, 'red', 'PRODUCT')]
+          : [],
+        title: { locale: languageTag, revision: 1, text: title, uses: titleUses },
+        validUntil: { kind: 'UNBOUNDED' },
+        variants,
+        vector: {
+          attributes: hasAttributes(variants) ? family : empty,
+          brand: family,
+          classification: { assignments: 1, hierarchy: 1 },
+          codes: variants.length === 0 ? empty : family,
+          localized: { revision: 1, state: 'PRESENT' },
+          measurementUnits: empty,
+          members: variants.length === 0 ? empty : family,
+          packages: variants.length === 0 ? empty : family,
+          product: 1,
+          publicFields: family,
+        },
+      },
+    });
+    if (document?.structured === undefined) {
+      return yield* Effect.die('Fixture must build a structured Product');
+    }
+    return document;
+  });
+  const publish = Effect.fnUntraced(function* publish(
+    rebuildVersion: string,
+    offset: number,
+    activeRevision: string,
+    invalidationRevision: string,
+  ) {
+    const generation = { ...unit, generationKey: id(rebuildVersion) };
+    const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: invalidationRevision };
+    yield* memory.projectionStore.rebuildGeneration({ ...generation, ...fence, kind: 'begin', rebuildVersion }, worker);
+    const documents = yield* Effect.forEach(facetValues, (facet, position) => buildDocument(facet, position + offset), {
+      concurrency: 1,
+    });
+    const staged = yield* memory.projectionStore.rebuildGeneration(
+      { ...generation, documents, kind: 'stage', page: 0 },
+      worker,
+    );
+    yield* memory.projectionStore.rebuildGeneration(
+      {
+        ...generation,
+        ...fence,
+        coverage: { current: true },
+        expectedDigest: staged.digest,
+        expectedDocumentCount: staged.documentCount,
+        kind: 'activate',
+      },
+      worker,
+    );
+    return yield* memory.projectionStore.readGeneration(unit, scope);
+  });
+  let publication = yield* publish('1', 0, '0', '0');
+  const replaceGeneration = Effect.gen(function* replaceGeneration() {
+    publication = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision);
+  });
   const requests: CoreSearchStructuredPageRequestInput[] = [];
-  const localLaneReads: string[] = [];
+  const localLaneReads: Parameters<SliceDirectory['lookup']>[0][] = [];
+  const fencedLanes: { laneId: string; marketId: string }[] = [];
   /** Owner calls, lane reads and Core page reads of the execution, in the order they ran. */
   const events: string[] = [];
   /** An owner call at its actual boundary, counted by the cost recorder when one records the execution. */
@@ -662,8 +700,6 @@ const fixture = Effect.fnUntraced(function* fixture({
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
-  /** What Customer Context answers the next Guest admission: a suspended Storefront is denied. */
-  const guestAnswer = { denied: false, suspendDuringDecision: false, unavailable: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -683,8 +719,8 @@ const fixture = Effect.fnUntraced(function* fixture({
           releaseDeadlineMs === undefined
             ? null
             : DateTime.toDateUtc(DateTime.add(now, { milliseconds: releaseDeadlineMs })),
-        sealRevision: 1n,
-        sliceBasisKey: basisKey,
+        sealRevision: serving.sealRevision,
+        sliceBasisKey: serving.basisKey,
         sliceId: id('6'),
         state: 'SERVING',
         successor: null,
@@ -692,11 +728,11 @@ const fixture = Effect.fnUntraced(function* fixture({
         validFrom: DateTime.toDateUtc(from),
         validUntil: DateTime.toDateUtc(DateTime.add(now, { milliseconds: sealDurationMs })),
       },
-      marketId: tuple.marketId,
+      marketId: serving.marketId,
       sliceState: 'ACTIVE',
     });
   // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
-  const catalogState: CatalogState = { catchUp, categories: [] };
+  const catalogState: CatalogState = { catchUp, categories: [], categoryReads: 0, contentReads: 0 };
   const applyWithdrawal = () => {
     if (catalogState.withdrawDuringVerification === true) {
       catalogState.categories = [];
@@ -728,6 +764,9 @@ const fixture = Effect.fnUntraced(function* fixture({
           DateTime.now.pipe(
             Effect.map((validFrom) => {
               applyWithdrawal();
+              if (resealDuringCoverage) {
+                serving.sealRevision = 2n;
+              }
               if (stale) {
                 return { _tag: 'Ok', value: { status: 'STALE' } } as const;
               }
@@ -789,7 +828,7 @@ const fixture = Effect.fnUntraced(function* fixture({
             }
             return guestAnswer.unavailable
               ? ({ _tag: 'Ok', value: { outcome: 'UNAVAILABLE', retryable: true } } as const)
-              : ({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const);
+              : ({ _tag: 'Ok', value: { context: guest(), outcome: 'ADMITTED' } } as const);
           }),
         ),
     },
@@ -811,23 +850,29 @@ const fixture = Effect.fnUntraced(function* fixture({
           }),
       },
       directory: {
-        lookup: () =>
+        lookup: (key) =>
           Effect.sync(() => {
-            localLaneReads.push(laneId);
+            localLaneReads.push(key);
             events.push('lane');
-            return laneEntry();
+            // An open lookup cannot identify a unique slice while the new default Market lacks a lane.
+            return (key.marketId ?? guestAnswer.marketId) === serving.marketId ? laneEntry() : Option.none();
           }),
       },
       groups: {
         categories: () =>
           Effect.sync(() => {
+            catalogState.categoryReads += 1;
             if (catalogState.withdrawDuringGroupRead === true) {
               catalogState.categories = [];
               catalogState.catchUp = [id('5')];
             }
             return catalogState.categories;
           }),
-        content: () => Effect.succeed([]),
+        content: () =>
+          Effect.sync(() => {
+            catalogState.contentReads += 1;
+            return [];
+          }),
       },
       storefrontFence: {
         catalogStamp: () =>
@@ -841,9 +886,10 @@ const fixture = Effect.fnUntraced(function* fixture({
             events.push('generations');
             return Option.some({ ...ownerGenerations });
           }),
-        observe: (_key, _laneId, catalog) =>
+        observe: (key, observedLaneId, catalog) =>
           Effect.sync(() => {
             events.push('fence');
+            fencedLanes.push({ laneId: observedLaneId, marketId: key.marketId });
             if (policyEpoch === '1') {
               applyWithdrawal();
             }
@@ -857,7 +903,10 @@ const fixture = Effect.fnUntraced(function* fixture({
                 nextBoundary: null,
                 sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
-              entry: laneEntry(),
+              entry:
+                !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
+                  ? laneEntry()
+                  : Option.none(),
               generations: Option.some({ ...ownerGenerations }),
               policyEpoch: Option.some(policyEpoch),
             };
@@ -911,6 +960,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     context,
     events,
     facetValues,
+    fencedLanes,
     fenceStatements,
     guestAnswer,
     listingOptions,
@@ -919,7 +969,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     ownerGenerations,
     profile,
     provide,
+    replaceGeneration,
     requests,
+    serving,
     steps: standIn.steps,
     unit,
   };
@@ -1129,8 +1181,8 @@ describe('commerce discovery groups', () => {
       expect(exactHits(yield* read('RED-01'))).toEqual([
         {
           ...hit,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       expect(exactHits(yield* read('OLD-01'))).toEqual([
@@ -1140,8 +1192,8 @@ describe('commerce discovery groups', () => {
       expect(exactHits(yield* read(packageSku))).toEqual([
         {
           ...hit,
+          exactTarget: optionTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
-          targetHint: optionTarget,
         },
       ]);
       expect(exactHits(yield* read(packageGtin))).toEqual([
@@ -1159,10 +1211,41 @@ describe('commerce discovery groups', () => {
           ],
         },
       ]);
+      // H5-R05: one changed digit must not match either package code above.
+      expect(exactHits(yield* read('PACK-13'))).toEqual([]);
+      expect(exactHits(yield* read('4006381333932'))).toEqual([]);
     }),
   );
 
-  it.effect('releases a code reason only for an actual Catalog MATCH grant and a hint only for a shown target', () =>
+  it.effect('keeps the same Current SKU choice in Full Search and suggestions, but not for a prefix', () =>
+    Effect.gen(function* exactNavigation() {
+      const { context, options, provide } = yield* fixture({ patch: disabledOptions, withVariants: true });
+      const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
+      const option = { kind: 'package_option', packageDefinitionRef: packageOptionRef, variantRef: redVariant };
+      for (const [text, exactTarget] of [
+        ['RED-01', publicRedTarget],
+        [packageSku, option],
+      ] as const) {
+        const request = { languageTag, query: text };
+        const hits = [
+          { ...product, exactTarget, matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }] },
+        ];
+        const full = yield* provide(runFullSearch(request, options, context));
+        expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+        expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+          groups: [{ group: 'PRODUCTS', hits }],
+          state: 'suggestions',
+        });
+      }
+      const prefix = yield* provide(runSuggestions({ languageTag, query: 'PACK-1' }, options, context));
+      expect(prefix).toEqual({
+        groups: [{ group: 'PRODUCTS', hits: [{ ...product, matchReasons: [] }] }],
+        state: 'suggestions',
+      });
+    }),
+  );
+
+  it.effect('releases a code reason only for a Catalog MATCH grant and an exact target only for a shown choice', () =>
     Effect.gen(function* checkCodeGrants() {
       const read = Effect.fnUntraced(function* readCode(codeScenario: CodeScenario | undefined, text: string) {
         const { context, listingOptions, provide } = yield* fixture(
@@ -1173,20 +1256,20 @@ describe('commerce discovery groups', () => {
       });
       const product = { identity: { kind: 'product', productRef: catalogRef('product', '4') }, title: 'Table 0' };
       const optionTarget = { kind: 'package_option', packageDefinitionRef: packageOptionRef, variantRef: redVariant };
-      // LOOKUP + MATCH + DISPLAY: the reason, and the shown target as the selectable hint.
+      // LOOKUP + MATCH + DISPLAY: the reason, and the exact selectable target.
       expect(yield* read(undefined, 'RED-01')).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
-      // LOOKUP + DISPLAY: the exact hit stays, with neither a reason nor an indirectly derived hint.
+      // LOOKUP + DISPLAY: the exact hit stays, with neither a reason nor an indirectly derived target.
       expect(yield* read('lookup', 'RED-01')).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', packageSku)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('lookup', 'OLD-01')).toEqual([{ ...product, matchReasons: [] }]);
-      // A target that may not be shown is neither disclosed nor offered as a hint.
+      // A target that may not be shown is not released for exact navigation.
       expect(yield* read('hidden-target', 'RED-01')).toEqual([
         { ...product, matchReasons: [{ codeKind: 'sku', kind: 'current_code' }] },
       ]);
@@ -1199,20 +1282,20 @@ describe('commerce discovery groups', () => {
       ]);
       expect(yield* read('hidden-target', 'OLD-01')).toEqual([]);
       // A competing, undisplayable Variant whose SKU is spelled like the GTIN makes the probe ambiguous:
-      // the hit stays, with no reason and no hint; the unique SKU of the same fixture keeps its reason.
+      // the hit stays, with no reason and no exact target; the unique SKU of the same fixture keeps its reason.
       expect(yield* read('ambiguous', packageGtin)).toEqual([{ ...product, matchReasons: [] }]);
       expect(yield* read('ambiguous', 'RED-01')).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       expect(yield* read(undefined, packageSku)).toEqual([
         {
           ...product,
+          exactTarget: optionTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
-          targetHint: optionTarget,
         },
       ]);
     }),
@@ -1407,8 +1490,8 @@ describe('commerce discovery groups', () => {
       expect(exact.state === 'results' && 'appliedSort' in exact ? exact.products.hits : undefined).toEqual([
         {
           ...product,
+          exactTarget: publicRedTarget,
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
-          targetHint: publicRedTarget,
         },
       ]);
       // A nonmatching code of the same length is a released, verified zero, never a match of everything.
@@ -1416,6 +1499,84 @@ describe('commerce discovery groups', () => {
       expect(other).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
     }),
   );
+
+  it.effect('keeps an unfiltered exact SKU on its Variant across broad listing, Full Search and suggestions', () =>
+    Effect.gen(function* checkBroadNavigation() {
+      const { context, listingOptions, options, provide } = yield* fixture({
+        patch: { ...disabledOptions, variantPolicy: 'BROAD_PRODUCT' },
+        withVariants: true,
+      });
+      const request = { languageTag, query: 'RED-01' };
+      const hits = [
+        {
+          exactTarget: publicRedTarget,
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+          title: 'Table 0',
+        },
+      ];
+      const page = yield* provide(runProductListing(request, listingOptions, context));
+      expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual(hits);
+      const full = yield* provide(runFullSearch(request, options, context));
+      expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+      expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+        groups: [{ group: 'PRODUCTS', hits }],
+        state: 'suggestions',
+      });
+    }),
+  );
+
+  it.effect('withholds the broad target when the SKU also matches text on an undisclosed sibling Variant', () =>
+    Effect.gen(function* checkSiblingText() {
+      const { context, listingOptions, provide } = yield* fixture({
+        codeScenario: 'sibling-text',
+        patch: { variantPolicy: 'BROAD_PRODUCT' },
+        withVariants: true,
+      });
+      const page = yield* provide(runProductListing({ languageTag, query: 'BLUE' }, listingOptions, context));
+      expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual([
+        {
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [
+            { field: 'VARIANT_AXIS_VALUE', kind: 'text', level: 'member', mechanism: 'direct' },
+            { codeKind: 'sku', kind: 'current_code', target: publicRedTarget },
+          ],
+          title: 'Table 0',
+        },
+      ]);
+    }),
+  );
+
+  for (const variantPolicy of ['BROAD_PRODUCT', 'STRICT_COMPATIBILITY'] as const) {
+    it.effect(`withholds the ${variantPolicy} SKU when a Product brand masks sibling text`, () =>
+      Effect.gen(function* checkMixedWitnesses() {
+        const { context, listingOptions, options, provide } = yield* fixture({
+          codeScenario: 'brand-and-sibling',
+          patch: { ...disabledOptions, variantPolicy },
+          withVariants: true,
+        });
+        const request = { languageTag, query: 'BLUE' };
+        const hits = [
+          {
+            identity: { kind: 'product', productRef: catalogRef('product', '4') },
+            matchReasons: [
+              { field: 'BRAND_NAME', kind: 'text', mechanism: 'direct' },
+              { codeKind: 'sku', kind: 'current_code', target: publicRedTarget },
+            ],
+            title: 'Table 0',
+          },
+        ];
+        const page = yield* provide(runProductListing(request, listingOptions, context));
+        expect(page.state === 'results' && 'appliedSort' in page && page.products.hits).toEqual(hits);
+        const full = yield* provide(runFullSearch(request, options, context));
+        expect(full.state === 'results' && 'categories' in full && full.products.hits).toEqual(hits);
+        expect(yield* provide(runSuggestions(request, options, context))).toEqual({
+          groups: [{ group: 'PRODUCTS', hits }],
+          state: 'suggestions',
+        });
+      }),
+    );
+  }
 
   it.effect('does not preselect a broad SKU when an undisclosed Variant satisfies the attribute filter', () =>
     Effect.gen(function* checkConflictingWitness() {
@@ -1493,7 +1654,7 @@ describe('commerce discovery groups', () => {
         state: 'results',
       });
       expect(result.state === 'results' && 'appliedSort' in result && result.products.hits[0]).not.toHaveProperty(
-        'targetHint',
+        'exactTarget',
       );
     }),
   );
@@ -1886,8 +2047,8 @@ describe('commerce discovery groups', () => {
         };
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
         // The coverage call admits the Guest before the groups are read. No transaction spans a call.
-        // The failed group read then observes its unchanged publication once and is not run again.
-        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content', 'lane']);
+        // Owner refusal ends the request without another lane lookup or retry.
+        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content']);
       }),
   );
 
@@ -2165,6 +2326,16 @@ describe('commerce discovery groups', () => {
       );
       // The wrong language is seen in the owner's answer, which arrives beside the Product page's coverage call.
       expect(readyFullSearch.requests).toHaveLength(2);
+      // H5-R05: even a plausible title and representation cannot substitute for publication evidence.
+      const unpublished = first.map((hit) => ({ ...hit, identity: { ...hit.identity, publicationRevision: '' } }));
+      const draftReaders = { ...readers, content: () => Effect.succeed(unpublished) };
+      const live = yield* fixture({ states });
+      expectUnavailable(
+        yield* Effect.flip(live.provide(runFullSearch(query, live.options, live.context, draftReaders))),
+      );
+      expectUnavailable(
+        yield* Effect.flip(live.provide(runSuggestions(query, live.options, live.context, draftReaders))),
+      );
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -2350,7 +2521,7 @@ describe('commerce discovery groups', () => {
         .provide(runCompleteListingPage(brandOnlyQuery, expanded.listingOptions, expanded.context))
         .pipe(Effect.provide(commerceCompleteListingPlannerLayer));
       expectUnavailable(yield* Effect.flip(read));
-      expect(expanded.requests).toHaveLength(1);
+      expect(expanded.requests).toHaveLength(0);
     }),
   );
 
@@ -2480,6 +2651,25 @@ describe('storefront fast path', () => {
     policyMoved: { policyEpoch: '2' },
     stale: { stale: true },
   } as const;
+
+  it.effect('refuses an enabled semantic policy before releasing lexical-only results or counts', () =>
+    Effect.gen(function* checkSemanticPolicy() {
+      for (const membershipMode of ['EXPAND', 'RANK_ONLY'] as const) {
+        const selected = yield* fixture({
+          patch: { autocompleteLimits: { products: 0 }, membershipMode, semanticEnabled: true },
+          states: { ...groupStates, 'semantic.rerank': installed, 'semantic.text-embedding': installed },
+        });
+        const memo = yield* makeMemo;
+        for (const operation of Object.values(operations)) {
+          for (const cache of [undefined, memo]) {
+            const result = yield* answer(selected, operation, cache);
+            expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+          }
+        }
+        expect(selected.requests).toHaveLength(0);
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
 
   it.effect('answers exactly what the full release check answers, on the same fixtures', () =>
     Effect.forEach(
@@ -2722,7 +2912,157 @@ describe('storefront fast path', () => {
             expect(result).toMatchObject({ groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [] }]) });
           }
           expect(catalogState.categories).toEqual([]);
+          if (path === 'live') {
+            expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+          }
         }
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  for (const kind of ['full', 'suggestions', 'optional'] as const) {
+    const patch = kind === 'optional' ? { autocompleteLimits: { products: 0 } } : {};
+    const run = ({ context, options }: Selected, readers = storefrontGroupReaders(context)) =>
+      kind === 'full'
+        ? runFullSearch(query, options, context, readers)
+        : runSuggestions(query, options, context, readers);
+    it.effect(`restarts ${kind} before dispatching owners when coverage overlaps a same-lane reseal`, () =>
+      Effect.gen(function* resealDuringCoverage() {
+        const selected = yield* fixture({ patch, resealDuringCoverage: true, states: groupStates });
+        yield* yield* answer(selected, () => run(selected));
+        expect(selected.events.filter((event) => event === 'call:coverage')).toHaveLength(2);
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`skips ${kind} owners when the fence withdraws a warm lane`, () =>
+      Effect.gen(function* withdrawnWarmLane() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, () => run(selected), memo);
+        yield* yield* read();
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+        selected.serving.withdrawn = true;
+        const result = yield* read();
+        expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.localLaneReads.length).toBeGreaterThan(1);
+        expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `preserves a one-shot ${kind} owner failure across a concurrent withdrawal (%s)`,
+      (path) =>
+        Effect.gen(function* failedOwner() {
+          for (const defect of [false, true]) {
+            const selected = yield* fixture({ patch, states: groupStates });
+            selected.catalogState.withdrawDuringGroupRead = true;
+            let reads = 0;
+            const failure = new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
+            const readers = {
+              ...storefrontGroupReaders(selected.context),
+              content: () =>
+                Effect.suspend(() => {
+                  reads += 1;
+                  if (reads > 1) {
+                    return Effect.succeed([]);
+                  }
+                  return defect ? Effect.die(failure) : Effect.fail(failure);
+                }),
+            };
+            const memo = path === 'fast' ? yield* makeMemo : undefined;
+            const result = yield* answer(selected, () => run(selected, readers), memo);
+            if (defect) {
+              expect(Exit.hasDies(result)).toBe(true);
+            } else {
+              expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+            }
+            expect(reads).toBe(1);
+            expect(selected.catalogState.categoryReads).toBe(1);
+          }
+        }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`attempts ${kind} Content after a typed Category failure`, () =>
+      Effect.gen(function* failedCategory() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const readers = {
+          ...storefrontGroupReaders(selected.context),
+          categories: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
+        };
+        const result = yield* answer(selected, () => run(selected, readers), yield* makeMemo);
+        expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.catalogState.contentReads).toBe(1);
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `does not dispatch ${kind} groups when Catalog coverage refuses release (%s)`,
+      (path) =>
+        Effect.gen(function* staleGroups() {
+          const selected = yield* fixture({ patch, stale: true, states: groupStates });
+          const { catalogState } = selected;
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const result = yield* answer(selected, () => run(selected), memo);
+          expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+          expect(catalogState).toMatchObject({ categoryReads: 0, contentReads: 0 });
+        }).pipe(Effect.provide(keyring)),
+    );
+    it.effect(`does not dispatch ${kind} groups on a stale fast admission`, () =>
+      Effect.gen(function* staleAdmission() {
+        const selected = yield* fixture({ patch, states: groupStates });
+        const { catalogState } = selected;
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, () => run(selected), memo);
+        yield* yield* read();
+        selected.ownerGenerations.registry = '2';
+        selected.guestAnswer.denied = true;
+        expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
+        expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+      }).pipe(Effect.provide(keyring)),
+    );
+    it.effect.each(['fast', 'coverage'] as const)(
+      `propagates ${kind} Content interruption even when the Category stamp changes (%s)`,
+      (path) =>
+        Effect.gen(function* interruptedGroups() {
+          for (const withdraw of [false, true]) {
+            const selected = yield* fixture({ patch, states: groupStates });
+            const { catalogState } = selected;
+            catalogState.withdrawDuringGroupRead = withdraw;
+            let reads = 0;
+            const readers = {
+              ...storefrontGroupReaders(selected.context),
+              content: () =>
+                Effect.suspend(() => {
+                  reads += 1;
+                  return Effect.interrupt;
+                }),
+            };
+            const memo = path === 'fast' ? yield* makeMemo : undefined;
+            const result = yield* answer(selected, () => run(selected, readers), memo);
+            expect(Exit.hasInterrupts(result)).toBe(true);
+            expect(reads).toBe(1);
+            expect(catalogState.categoryReads).toBe(1);
+          }
+        }).pipe(Effect.provide(keyring)),
+    );
+  }
+
+  it.effect.each(['fast', 'coverage'] as const)(
+    'retries optional-only suggestions inside the release transaction when a Category disappears (%s)',
+    (path) =>
+      Effect.gen(function* optionalOnly() {
+        const selected = yield* fixture({ patch: { autocompleteLimits: { products: 0 } }, states: groupStates });
+        const { catalogState, context, options } = selected;
+        catalogState.categories = [categoryHit('3')];
+        catalogState.withdrawDuringGroupRead = true;
+        const readers = storefrontGroupReaders({ transaction: () => Effect.die('separate group transaction') });
+        const memo = path === 'fast' ? yield* makeMemo : undefined;
+        const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+        expect(result).toEqual({
+          groups: [
+            { group: 'CATEGORIES', hits: [] },
+            { group: 'CONTENT', hits: [] },
+          ],
+          state: 'suggestions',
+        });
+        expect(catalogState.categoryReads).toBe(2);
+        expect(selected.requests).toEqual([]);
       }).pipe(Effect.provide(keyring)),
   );
 
@@ -2789,6 +3129,118 @@ describe('storefront fast path', () => {
       ]);
     }).pipe(Effect.provide(keyring)),
   );
+  const renewedBasis = `v1:${'b'.repeat(64)}`;
+  for (const [reason, change] of [
+    ['market', { marketId: 'outlet' }],
+    ['basis', { basisKey: renewedBasis }],
+    ['owner generation and slice', { basisKey: renewedBasis, marketId: 'outlet' }],
+  ] as const) {
+    it.effect(`releases only the new publication when Guest renewal changes ${reason}`, () =>
+      Effect.gen(function* reloadRenewedLane() {
+        const selected = yield* fixture();
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operations.listing, memo);
+        expect(yield* yield* read()).toMatchObject({
+          products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] },
+        });
+        const movedAtFence = reason === 'owner generation and slice';
+        if (movedAtFence) {
+          selected.ownerGenerations.markets = '2';
+        } else {
+          yield* TestClock.adjust('56 seconds');
+        }
+        Object.assign(selected.guestAnswer, change);
+        Object.assign(selected.serving, change, { sealRevision: 2n });
+        selected.catalogState.catchUp = [id('5')];
+        const start = selected.events.length;
+        const renewed = { products: { hits: [{ title: 'Table 0' }] }, state: 'results' };
+        expect(yield* yield* read()).toMatchObject(renewed);
+        expect(yield* yield* read()).toMatchObject(renewed);
+        const { marketId } = selected.guestAnswer;
+        expect(selected.localLaneReads).toMatchObject([tuple, { ...tuple, marketId }]);
+        const original = { laneId, marketId: tuple.marketId };
+        expect(selected.fencedLanes).toEqual([
+          original,
+          ...(movedAtFence ? [original] : []),
+          { laneId, marketId },
+          { laneId, marketId },
+        ]);
+        expect(selected.events.slice(start)).toEqual([
+          ...(movedAtFence ? ['page', 'fence'] : []),
+          'generations',
+          'call:guest',
+          'lane',
+          'page',
+          'fence',
+          'page',
+          'fence',
+        ]);
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
+  it.effect('renews a warm optional-only lane when Core replaces its generation', () =>
+    Effect.gen(function* renewOptionalLane() {
+      const selected = yield* fixture({ patch: { autocompleteLimits: { products: 0 } }, states: groupStates });
+      const { context, options } = selected;
+      const memo = yield* makeMemo;
+      const read = () =>
+        answer(selected, () => runSuggestions(query, options, context, storefrontGroupReaders(context)), memo);
+      yield* yield* read();
+      yield* selected.replaceGeneration;
+      selected.serving.sealRevision = 2n;
+      expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
+      expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
+    Effect.gen(function* renewAfterCoreReplacement() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = () => answer(selected, operations.listing, memo);
+      expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] } });
+
+      yield* selected.replaceGeneration;
+      selected.ownerGenerations.markets = '2';
+      selected.guestAnswer.basisKey = renewedBasis;
+      Object.assign(selected.serving, { basisKey: renewedBasis, sealRevision: 2n });
+
+      const renewed = yield* yield* read();
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
+      const start = selected.events.length;
+      const warm = yield* yield* read();
+      expect(selected.events.slice(start)).toEqual(['page', 'fence']);
+      const fresh = yield* yield* answer(selected, operations.listing, yield* makeMemo);
+      expect(fresh).toMatchObject({
+        products: { hits: [{ title: 'Table 2' }, { title: 'Table 3' }] },
+        state: 'results',
+      });
+      expect(renewed).toEqual(fresh);
+      expect(warm).toEqual(fresh);
+    }).pipe(Effect.provide(keyring)),
+  );
+  for (const missingAt of ['lookup', 'fence'] as const) {
+    it.effect(`refuses a renewed Guest lane missing at ${missingAt}`, () =>
+      Effect.gen(function* missingRenewedLane() {
+        const selected = yield* fixture();
+        const memo = yield* makeMemo;
+        yield* yield* answer(selected, operations.listing, memo);
+        yield* TestClock.adjust('56 seconds');
+        Object.assign(selected.guestAnswer, { marketId: 'outlet' });
+        if (missingAt === 'fence') {
+          Object.assign(selected.serving, { marketId: 'outlet', sealRevision: 2n, withdrawn: true });
+        }
+        const result = yield* answer(selected, operations.listing, memo);
+        expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.localLaneReads[1]).toMatchObject({ ...tuple, marketId: 'outlet' });
+        if (missingAt === 'lookup') {
+          expect(selected.requests).toHaveLength(1);
+        } else {
+          expect(selected.fencedLanes[1]).toEqual({ laneId, marketId: 'outlet' });
+        }
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
   it.effect('never revives a refused Guest admission when its next renewal cannot be answered', () =>
     Effect.gen(function* rejectRenewal() {
       const selected = yield* fixture();

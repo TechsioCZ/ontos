@@ -310,6 +310,8 @@ export const ProductMetadataSchema = Schema.Struct({
 });
 export type ProductMetadata = typeof ProductMetadataSchema.Type;
 
+export const StockObservationsSchema = Schema.Record(Schema.String, Schema.DateTimeUtcFromString);
+
 export const ProductSchema = Schema.Struct({
   demoArchive: Schema.optionalKey(
     Schema.Struct({
@@ -341,6 +343,17 @@ export const ProductSchema = Schema.Struct({
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
    */
   symmyLinkRefusedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** Last accepted Inventory balance per native stock target, independent of subsequent shop movements. */
+  symmyStock: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        catalogVariantId: CatalogVariantIdReferenceSchema,
+        observations: Schema.optionalKey(StockObservationsSchema),
+        onHand: Schema.Finite,
+        variantId: Schema.optionalKey(VariantIdSchema),
+      }),
+    ),
+  ),
   ...ProductMetadataSchema.fields,
   active: Schema.Boolean,
   category: TextSchema(120),
@@ -613,6 +626,13 @@ export const OrderAddressSchema = Schema.Struct({
 });
 export type OrderAddress = typeof OrderAddressSchema.Type;
 
+/** Buyer-supplied billing snapshot, not a verified Party identity. IČO keeps leading zeroes. */
+export const OrderBillingCompanySchema = Schema.Struct({
+  dic: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1)).pipe(Schema.brand('OrderBillingDic'))),
+  ico: Schema.optionalKey(Schema.Trim.check(Schema.isPattern(/^\d{8}$/u)).pipe(Schema.brand('OrderBillingIco'))),
+  name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1))),
+}).check(Schema.isMinProperties(1));
+
 export const OrderHistoryKindSchema = Schema.Literals([
   'CREATED',
   'STATUS',
@@ -641,6 +661,7 @@ export type OrderChannel = typeof OrderChannelSchema.Type;
 
 export const OrderSchema = Schema.Struct({
   billingAddress: Schema.optionalKey(OrderAddressSchema),
+  billingCompany: Schema.optionalKey(OrderBillingCompanySchema),
   /** Verified commerce-portal subject, supplied only by the trusted storefront server. */
   channel: Schema.optionalKey(OrderChannelSchema),
   customerAccountId: Schema.optionalKey(TextSchema(300)),

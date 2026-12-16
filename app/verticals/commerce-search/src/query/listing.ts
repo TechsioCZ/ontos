@@ -1,3 +1,5 @@
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -12,7 +14,10 @@ import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structure
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import assert from 'node:assert/strict';
 
-import { DiscoveryProductHitSchema, discoveryTargetHint } from '@app/commerce-search-contracts/domain/discovery-result';
+import {
+  DiscoveryProductHitSchema,
+  discoveryExactTarget,
+} from '@app/commerce-search-contracts/domain/discovery-result';
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
@@ -135,15 +140,21 @@ export const assembleProducts: (
       observation.page.hits,
       (hit) => {
         const { reasons, undisclosed } = publicReasons(hit, slots);
-        // Under broad compatibility an exact-code witness can be outside the filtered member set.
-        const competingMember = hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
-        const targetHint = undisclosed || competingMember ? undefined : discoveryTargetHint(reasons);
+        // Broad code matching admits code-only siblings. A sibling with its own text can compete
+        // even when a Product field won the displayed lexical path on the exact-code member.
+        const competingMember =
+          observation.hasAttributeFilters &&
+          hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
+        const exactTarget =
+          undisclosed || competingMember || hit.hasCompetingMemberText === true
+            ? undefined
+            : discoveryExactTarget(reasons);
         const product = {
           identity: { kind: 'product', productRef: hit.document.ref },
           matchReasons: reasons,
           title: hit.document.title,
         };
-        return decodeHit(targetHint === undefined ? product : { ...product, targetHint }).pipe(
+        return decodeHit(exactTarget === undefined ? product : { ...product, exactTarget }).pipe(
           Effect.mapError(unavailableCoreQuery),
         );
       },
@@ -158,7 +169,15 @@ export const assembleProducts: (
 export const ensureGroupRelease: (observation: Observation) => Effect.Effect<void, Unavailable> = Effect.fnUntraced(
   function* checkRelease(observation: Observation) {
     const at = yield* DateTime.now;
-    return yield* observation.proof.allowsReleaseAt(at) ? Effect.void : Effect.fail(unavailableCoreQuery());
+    const pricing = observation.retailPricing;
+    if (
+      !observation.proof.allowsReleaseAt(at) ||
+      (pricing !== undefined &&
+        (!DateTime.isLessThan(at, pricing.validUntil) || !catalogRetailSearchPricingCurrent(pricing.catalog, at)))
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    return yield* Effect.void;
   },
 );
 
@@ -415,20 +434,18 @@ export const runCompleteListingPage: <E, R>(
   },
 );
 
+type ProductListingResponse = GroupResponse & { readonly retailPricing?: RetailListingPricing };
+
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
   context: GroupQueryContext,
-) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
+) => Effect.Effect<ProductListingResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
   function* executeListing<E, R>(
     request: typeof StorefrontListingRequestSchema.Encoded,
     options: PagedProductOptions<E, R>,
     context: GroupQueryContext,
-  ): Effect.fn.Return<
-    Effect.Success<ReturnType<typeof mapDiscoveryOutcome>>,
-    E | GroupReaderError | BindingError,
-    R | GroupReaderEnv
-  > {
+  ): Effect.fn.Return<ProductListingResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> {
     const intent = yield* decodeListing(request);
     const input = productQueryInput(intent, options, 24, options.total === true);
     const listing = Effect.fnUntraced(function* listing(runContext: typeof context) {
@@ -454,8 +471,14 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
-      return response;
+      return observation.retailPricing === undefined || response.state !== 'results'
+        ? response
+        : { ...response, retailPricing: observation.retailPricing };
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* listing(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

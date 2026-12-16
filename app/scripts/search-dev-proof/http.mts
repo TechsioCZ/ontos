@@ -17,6 +17,7 @@ export type JsonBody = Readonly<Record<string, JsonValue>>;
 export interface Exchange {
   readonly body: string;
   readonly elapsedMs: number;
+  readonly headerWaitMs?: number | null;
   /** The HTTP status, or null when no answer arrived (transport failure). */
   readonly status: number | null;
 }
@@ -28,17 +29,22 @@ export const exchange = (
 ): Effect.Effect<Exchange> =>
   Effect.gen(function* timedExchange() {
     const started = yield* Clock.monotonicTimeNanos;
+    let headerWaitMs: number | null = null;
     const answered = yield* Effect.result(
-      client
-        .execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store')))
-        .pipe(
-          Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, status: response.status })))),
+      client.execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store'))).pipe(
+        Effect.flatMap((response) =>
+          Effect.gen(function* readBody() {
+            headerWaitMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+            const body = yield* response.text;
+            return { body, status: response.status };
+          }),
         ),
+      ),
     );
     const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
     return Result.match(answered, {
-      onFailure: (): Exchange => ({ body: '', elapsedMs, status: null }),
-      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, status }),
+      onFailure: (): Exchange => ({ body: '', elapsedMs, headerWaitMs, status: null }),
+      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, headerWaitMs, status }),
     });
   });
 
@@ -62,12 +68,19 @@ const ProblemSchema = Schema.Struct({
   type: Schema.optionalKey(Schema.String),
 });
 
+export const consistentFirstPage = (count: number, total: number | undefined, continuation: string | undefined) =>
+  continuation === undefined
+    ? total === undefined || total === count
+    : count > 0 && (total === undefined || total > count);
+
 /** The problem code of a refusal (`code`, `error`, `title` or `type`), never its free text. */
 export const problemOf = (answer: Exchange): string =>
-  Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(ProblemSchema))(answer.body), {
-    onNone: () => (answer.status === null ? 'transport' : 'no problem body'),
-    onSome: ({ code, error, title, type }) => code ?? error ?? title ?? type ?? 'problem',
-  });
+  answer.status === 200
+    ? 'invalid response body'
+    : Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(ProblemSchema))(answer.body), {
+        onNone: () => (answer.status === null ? 'transport' : 'no problem body'),
+        onSome: ({ code, error, title, type }) => code ?? error ?? title ?? type ?? 'problem',
+      });
 
 /** One signed-in browser of the Shell: its own cookie jar and the Shell origin it sends as `origin`. */
 export interface ShellBrowser {

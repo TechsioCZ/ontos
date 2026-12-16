@@ -376,6 +376,7 @@ describe('Catalog Selection Current basis', () => {
           },
         },
       });
+      const categoryId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
       const readAt = (
         currentRevision: number,
         packageCurrentRevision?: number,
@@ -390,8 +391,12 @@ describe('Catalog Selection Current basis', () => {
           readonly unavailable?: boolean;
           readonly values: readonly string[];
         },
+        successors?: readonly Date[],
       ) => {
         const rows = new Map<unknown, readonly object[]>([
+          [productCategoryHierarchyRevisions, [{ assignmentRevision: 1, hierarchyRevision: 1 }]],
+          [productCategoryAssignments, [{ categoryId, productId, tenantId }]],
+          [productCategories, [{ categoryId, currentRevision: 1, lifecycleState: 'ACTIVE', parentCategoryId: null }]],
           [products, [{ currentRevision: 4, lifecycleState: 'ACTIVE', productId, revision: 4, tenantId }]],
           [
             productVariants,
@@ -437,23 +442,26 @@ describe('Catalog Selection Current basis', () => {
           ],
           [
             packageContentRevisions,
-            Array.from({ length: packageCurrentRevision ?? 4 }, (_, index) => ({
-              amount: index === 4 ? '8' : '10',
-              configurationKey: null,
-              effectiveAt: packageEffectiveDate(index, packageEffectiveAt),
-              lifecycleState: 'ACTIVE',
-              lowerCount: null,
-              lowerPackageDefinitionId: null,
-              lowerRevision: null,
-              packageDefinitionId: packageId,
-              productId,
-              revision: index + 1,
-              setCompositionResourceId: null,
-              setCompositionRevision: null,
-              unitResourceId: unitId,
-              unitResourceType: 'commerce.catalog.product-unit',
-              variantId,
-            })),
+            Array.from(
+              { length: successors === undefined ? (packageCurrentRevision ?? 4) : 4 + successors.length },
+              (_, index) => ({
+                amount: index === 4 ? '8' : '10',
+                configurationKey: null,
+                effectiveAt: successors?.[index - 4] ?? packageEffectiveDate(index, packageEffectiveAt),
+                lifecycleState: 'ACTIVE',
+                lowerCount: null,
+                lowerPackageDefinitionId: null,
+                lowerRevision: null,
+                packageDefinitionId: packageId,
+                productId,
+                revision: index + 1,
+                setCompositionResourceId: null,
+                setCompositionRevision: null,
+                unitResourceId: unitId,
+                unitResourceType: 'commerce.catalog.product-unit',
+                variantId,
+              }),
+            ),
           ],
           [
             packageOptionRoleRevisions,
@@ -623,7 +631,7 @@ describe('Catalog Selection Current basis', () => {
         };
         // @ts-expect-error The mock provides the exercised owner read chains only.
         return catalogSelectionCurrentBasisForScope(transaction, scope).read({
-          purpose: 'PURCHASE_ACCEPTANCE',
+          purpose: successors === undefined ? 'PURCHASE_ACCEPTANCE' : 'PRICING',
           selection: packageCurrentRevision === undefined ? selection : packageSelection,
         });
       };
@@ -653,6 +661,21 @@ describe('Catalog Selection Current basis', () => {
           selection: packageSelection,
         }).status,
       ).toBe('VALID');
+      expect('validUntil' in pinnedTen).toBe(false);
+      yield* TestClock.setTime(new Date('2026-10-01T00:01:00.000Z').getTime());
+      const price = (...successors: Date[]) => readAt(3, 4, undefined, undefined, undefined, successors);
+      const near = new Date('2026-10-01T00:03:00.000Z');
+      const far = new Date('2026-10-01T00:30:00.000Z');
+      const lease = '2026-10-01T00:10:00.000Z';
+      expect(yield* price()).toMatchObject({ status: 'OBSERVED', validUntil: lease });
+      expect(yield* price(near)).toMatchObject({ status: 'OBSERVED', validUntil: near.toISOString() });
+      expect(yield* price(far)).toMatchObject({ status: 'OBSERVED', validUntil: lease });
+      const unverifiedSchedule = yield* readAt(3, 5, undefined, undefined, undefined, [near, far]);
+      expect(unverifiedSchedule).toMatchObject({
+        reason: 'Package pricing schedule is unverified',
+        status: 'INDETERMINATE',
+      });
+      expect('validUntil' in unverifiedSchedule).toBe(false);
       const nowEight = yield* readAt(3, 5);
       expect(nowEight.status).toBe('INVALID');
       expect(nowEight.selection.packageOption?.contentRevision.revision).toBe(4);

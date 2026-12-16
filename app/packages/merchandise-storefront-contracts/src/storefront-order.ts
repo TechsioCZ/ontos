@@ -14,6 +14,7 @@ import {
   CustomerGroupPriceSchema,
   MinorAmountSchema,
   OrderAddressSchema,
+  OrderBillingCompanySchema,
   OrderContactSchema,
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
@@ -53,6 +54,7 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
 });
 export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('PlaceStorefrontOrder', {
   billingAddress: Schema.optionalKey(OrderAddressSchema),
+  billingCompany: Schema.optionalKey(OrderBillingCompanySchema),
   clientRequestId: Schema.Trim.pipe(
     Schema.decodeTo(ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120))),
   ),

@@ -304,10 +304,10 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     (count, table) => count + getTableConfig(table).foreignKeys.length,
     0,
   );
-  // Existing guards, two commit-coupled Product population/lifecycle inventory triggers and, for
+  // Existing guards, the Product creation classification fence, two commit-coupled inventory triggers and, for
   // each of the three discovery authority families: append-only and ordered decisions, immutable
   // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 99 + sourceTriggers.length;
+  const expectedTriggerCount = 100 + sourceTriggers.length;
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
     1,
@@ -343,13 +343,16 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       and not has_table_privilege('ontos_runtime','catalog.products','TRUNCATE')
       and exists(select 1 from pg_trigger t where t.tgrelid='catalog.products'::regclass
         and t.tgname='catalog_products_identity_immutable' and t.tgenabled='O')
+      and exists(select 1 from pg_trigger t where t.tgrelid='catalog.product_revisions'::regclass
+        and t.tgname='catalog_product_creation_classification_fence' and t.tgenabled='O'
+        and t.tgtype=5 and t.tgfoid='catalog.initialize_classification_fence()'::regprocedure)
       as valid`,
   );
   yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(inventoryFence).pipe(
     Effect.mapError(
       () =>
         new CatalogSchemaVerificationError({
-          reason: 'Catalog Product identity/lifecycle inventory fence or immutable identity guard differs',
+          reason: 'Catalog Product inventory fence, classification fence or immutable identity guard differs',
         }),
     ),
   );

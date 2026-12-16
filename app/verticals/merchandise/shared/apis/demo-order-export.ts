@@ -19,6 +19,7 @@ export type DemoOrderExportRequest = typeof DemoOrderExportRequestSchema.Type;
 /** Stored commercial facts only: no audit actors, AI proposals, or command capabilities. */
 export const DemoOrderExportOrderSchema = Schema.Struct({
   billingAddress: OrderSchema.fields.billingAddress,
+  billingCompany: OrderSchema.fields.billingCompany,
   channel: OrderSchema.fields.channel,
   clientRequestId: OrderSchema.fields.clientRequestId,
   contact: OrderSchema.fields.contact,

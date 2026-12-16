@@ -293,10 +293,17 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
   if (terms.metricFilters.length > 0) {
     return yield* invalidCoreQuery();
   }
-  const filters = yield* resolveListingFilters(listing, terms, policy);
+  // Only the no-selection path can bypass reconciliation. An owner may not invent predicates.
+  const filters =
+    listing.filters === undefined && Array.isArray(terms.filters) && terms.filters.length === 0
+      ? []
+      : yield* resolveListingFilters(listing, terms, policy);
+  if (listing.facets !== 'include' || terms.counts === unavailableCounts || terms.counts.length === 0) {
+    return { counts: [], filters };
+  }
   const { members } = memberPolicy(policy.options);
   const counts = yield* Effect.forEach(
-    listing.facets === 'include' && terms.counts !== unavailableCounts ? terms.counts : [],
+    terms.counts,
     (count): Effect.Effect<readonly EncodedCount[], ReturnType<typeof unavailableCoreQuery>> => {
       if (count.kind !== metricRange) {
         const key = countFacetKey(count.facet, policy.scope.tenantId);

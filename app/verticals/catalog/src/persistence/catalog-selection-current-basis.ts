@@ -1,3 +1,4 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -11,6 +12,7 @@ import {
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
+import { isPlainPackageSelection } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { deriveClassification } from '../../shared/domain/category-classification.ts';
 import { catalogSelectionPurposeRequiresCategory } from '../../shared/domain/catalog-selection-purpose.ts';
 import type { SetCompositionRevision } from '../../shared/domain/set-composition.ts';
@@ -25,6 +27,7 @@ import {
 import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
 import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
+import type { PackagePricingSchedule } from './catalog-selection-package-unit-basis.ts';
 import { catalogSelectionPackageUnitBasisForScope } from './catalog-selection-package-unit-basis.ts';
 import { effectiveAttributeValueReadsForScope } from './effective-attribute-value-reads.ts';
 import { productConfigurationPersistenceForScope } from './product-configuration-persistence.ts';
@@ -853,6 +856,7 @@ const readIndirectDependencies = Effect.fn('CatalogSelectionCurrentBasis.readInd
         (fact, index) => !basis.slice(0, index).some((prior) => sameCatalogSelectionBasis(prior, fact)),
       ),
       dependentFactsComplete: category.complete,
+      pricingSchedule: packageBasis.pricingSchedule,
       reason: null,
     };
   },
@@ -1018,10 +1022,35 @@ export const hasClosedScheduledConfigurationBasis = (
   hasClosedUntypedScheduledConfigurationBasis(selection, basis) ||
   hasClosedTypedScheduledConfigurationBasis(selection, basis);
 
-const withScheduledConfigurationBoundary = (
+const packagePricingEnd = (assessedAt: string, schedule: PackagePricingSchedule) => {
+  const lease = pricingLeaseEnd(assessedAt);
+  return schedule.nextBoundary !== undefined && DateTime.isLessThan(schedule.nextBoundary, DateTime.makeUnsafe(lease))
+    ? DateTime.formatIso(schedule.nextBoundary)
+    : lease;
+};
+
+const withValidityBoundary = (
   observed: Extract<CatalogSelectionCurrentFacts, { status: 'OBSERVED' }>,
   dependent: { readonly basis: CatalogSelectionCurrentFacts['basis']; readonly configurationEnd?: Date | undefined },
+  schedule: PackagePricingSchedule | undefined,
 ): CatalogSelectionCurrentFacts => {
+  const { assessedAt, basis, purpose, selection, source } = observed;
+  if (purpose === 'PRICING' && isPlainPackageSelection(selection)) {
+    if (schedule === undefined) {
+      return {
+        assessedAt,
+        basis,
+        purpose,
+        reason: 'Package pricing schedule is unverified',
+        selection,
+        source,
+        status: 'INDETERMINATE',
+      };
+    }
+    return observed.dependentFactsComplete
+      ? { ...observed, validUntil: packagePricingEnd(assessedAt, schedule) }
+      : observed;
+  }
   if (
     observed.dependentFactsComplete &&
     dependent.configurationEnd !== undefined &&
@@ -1190,6 +1219,6 @@ export const catalogSelectionCurrentBasisForScope = (
       status: 'OBSERVED',
       variantLifecycle: variant.lifecycleState,
     };
-    return withScheduledConfigurationBoundary(observed, dependent);
+    return withValidityBoundary(observed, dependent, indirect.pricingSchedule);
   }),
 });

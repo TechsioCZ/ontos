@@ -532,9 +532,9 @@ export const sk: Dictionary = {
         SHIPPED: "Odovzdané dopravcovi",
       },
       loading: "Overujem odoslanie potvrdzujúceho e-mailu…",
+      noReceipt: "Stav odoslania potvrdzujúceho e-mailu zatiaľ nie je známy.",
       pickupReady: "Pripravené na vyzdvihnutie",
-      preparing: "Potvrdzujúci e-mail sa pripravuje na odoslanie.",
-      recipient: (email: string) => `Potvrdenie a zmeny stavu posielame na ${email}.`,
+      recipient: (email: string) => `Kontaktný e-mail: ${email}`,
       statuses: {
         FAILED: "Odoslanie zlyhalo",
         RETRY: "Čaká na odoslanie – e-mailový server je dočasne nedostupný",
@@ -601,13 +601,13 @@ export const sk: Dictionary = {
       backToShop: "Späť do obchodu",
       createAccount: "Vytvorte si zákaznícky účet",
       guestText:
-        "Objednávku sme odovzdali obchodu na vybavenie. Objednávali ste bez registrácie, potvrdenie a zmeny stavu preto posielame na e-mail. Odoslaním objednávky nebola vykonaná platba.",
+        "Objednávku sme odovzdali obchodu na vybavenie. Jej stav môžete sledovať na tejto karte. Odoslaním objednávky nebola vykonaná platba.",
       loading: "Načítavam potvrdenie…",
       myOrders: "Moje objednávky",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} bola uložená do OntOS`,
       title: "Potvrdenie objednávky",
       unavailableText:
-        "Potvrdenie objednávky bez registrácie sa zobrazí iba v okne, z ktorého bola odoslaná. Stav objednávky posielame na e-mail uvedený v objednávke.",
+        "Potvrdenie objednávky bez registrácie sa zobrazí iba na karte, z ktorej bola objednávka odoslaná.",
       unavailableTitle: "Potvrdenie objednávky tu nie je k dispozícii",
     },
     postcode: "PSČ",

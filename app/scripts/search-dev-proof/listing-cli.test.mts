@@ -1,6 +1,6 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, ConfigProvider, Console, Effect, FileSystem, Option, Result } from 'effect';
+import { ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result } from 'effect';
 import { Command } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { TestConsole } from 'effect/testing';
@@ -96,30 +96,31 @@ const ready = {
   status: 'ready',
   versionSkew: 'none',
 };
-const guest = `offline.${base64url.encode(
-  JSON.stringify({
-    aud: ready.marker.appId,
-    compositionRevision,
-    exp: 1300,
-    iat: 1000,
-    iss: build,
-    jti: runId,
-    principal: {
-      authBindingId: runId,
-      authContextRef: 'api-key:offline',
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'api_key',
-      legalEntityId,
-      principalId: clientId,
-      tenantId,
-      trustedStorefrontId: storefrontAppId,
-    },
-    sub: clientId,
-    targetBuildMarker: build,
-    tokenUse: 'storefront_client_access',
-    ver: 2,
-  }),
-)}.fixture`;
+const guestToken = (iat: number) =>
+  `offline.${base64url.encode(
+    JSON.stringify({
+      aud: ready.marker.appId,
+      compositionRevision,
+      exp: iat + 300,
+      iat,
+      iss: build,
+      jti: runId,
+      principal: {
+        authBindingId: runId,
+        authContextRef: 'api-key:offline',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
+        legalEntityId,
+        principalId: clientId,
+        tenantId,
+        trustedStorefrontId: storefrontAppId,
+      },
+      sub: clientId,
+      targetBuildMarker: build,
+      tokenUse: 'storefront_client_access',
+      ver: 2,
+    }),
+  )}.fixture`;
 
 const query = 'private-query';
 const args = ['--sha', sha, '--query', query];
@@ -144,6 +145,7 @@ const listing = {
 const productsRoute = 'product-searches';
 const pass = 'PASS DEV listing';
 const run = Effect.fnUntraced(function* run(flags: readonly string[], failCheck = -1) {
+  const guest = guestToken(Math.floor((yield* Clock.currentTimeMillis) / 1000));
   const output = yield* TestConsole.make;
   const inputs: string[] = [];
   const fs = FileSystem.makeNoop({

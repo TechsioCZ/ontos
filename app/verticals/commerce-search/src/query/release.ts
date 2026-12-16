@@ -133,7 +133,7 @@ export const releaseProof = Effect.fnUntraced(function* releaseProof(
   { catalogBasis, laneValidUntil, readAt, seal }: DiscoveryReleaseEvidence,
   scope: DiscoveryReleaseContext['scope'],
   coverageEnd: DateTime.Utc,
-  rejectedProductRefs: VerifiedDiscoveryRelease['rejectedProductRefs'],
+  rejectedProductRefs?: VerifiedDiscoveryRelease['rejectedProductRefs'],
 ): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>> {
   const sealEnd = seal.validUntil;
   const catalogEnd = catalogBasis.nextBoundary;
@@ -169,6 +169,9 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     fenceRecheck?: (
       observed: DiscoveryContext,
     ) => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>, R>,
+    renewRetail?: (
+      refs: DiscoveryReleaseEvidence['productRefs'],
+    ) => Effect.Effect<DateTime.Utc, InstanceType<typeof QueryUnavailable>>,
   ): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>, R> {
     const { catalogBasis, guest, identity, laneValidUntil, productRefs, readAt, requestedMarketId, seal } = evidence;
     const { call, scope } = context;
@@ -182,6 +185,13 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       DateTime.isLessThan(readAt, seal.validFrom)
     ) {
       return yield* unavailable;
+    }
+    if (renewRetail !== undefined) {
+      const validUntil = yield* renewRetail(productRefs);
+      if (!sameIdentity(identity, yield* recheck())) {
+        return yield* unavailable;
+      }
+      return yield* releaseProof(evidence, scope, validUntil);
     }
     if (context.fast !== undefined && fenceRecheck !== undefined) {
       return yield* context.fast.release(evidence, context.groupReads, fenceRecheck, call);

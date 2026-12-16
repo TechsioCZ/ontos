@@ -2,6 +2,7 @@ import { assert, it } from 'effect-rstest';
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
+import { OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   DemoOrderExportOrderSchema,
   DemoOrderExportRequestSchema,
@@ -11,8 +12,10 @@ import {
 } from '@app/merchandise/apis/demo-order-export';
 import { executeDemoOrderExportWithAuthorization } from '@app/merchandise/apis/demo-order-export/client';
 import {
+  SymmyDemoOrderResponseSchema,
   SymmyDemoOrderSchema,
   SymmyDemoOrdersQuerySchema,
+  SymmyDemoOrdersResponseSchema,
   SymmyDemoOrdersUrlQuerySchema,
   mapSymmyDemoOrder,
   symmyDemoOrdersResultMatches,
@@ -77,6 +80,62 @@ it('exports persisted order/customer IDs, address snapshots, quantity, totals, s
   assert.equal(Schema.is(SymmyDemoOrderSchema)(order), true);
 });
 
+it('preserves AKROS billing company, delivery, shipping and the editable note in list and detail responses', () => {
+  const billingCompany = { dic: 'CZ01234567', ico: '01234567', name: 'Firma s.r.o.' };
+  const note = 'Recepce';
+  const document = Schema.decodeUnknownSync(OrderSchema)({ ...stored, billingCompany, channel: 'STOREFRONT', note });
+  const order = mapSymmyDemoOrder(decodeOrder(Schema.encodeSync(OrderSchema)(document)));
+  const detail = Schema.encodeSync(SymmyDemoOrderResponseSchema)({ order });
+  const page = Schema.encodeSync(SymmyDemoOrdersResponseSchema)({ count: 1, limit: 1, offset: 0, orders: [order] });
+  assert.deepEqual(page.orders, [detail.order]);
+  assert.deepEqual(detail.order.contact, stored.contact);
+  assert.deepEqual(detail.order.billingAddress, stored.billingAddress);
+  assert.deepEqual(detail.order.billingCompany, billingCompany);
+  assert.deepEqual(detail.order.deliveryRecipient, stored.deliveryRecipient);
+  assert.deepEqual(detail.order.deliveryAddress, stored.deliveryAddress);
+  assert.deepEqual(detail.order.shipping, stored.shipping);
+  assert.equal(detail.order.note, note);
+  assert.equal('paymentMethod' in detail.order, false);
+});
+
+it('does not infer billing company data from a legacy note', () => {
+  const note = 'Firma s.r.o.; IČ: 01234567; DIČ: CZ01234567';
+  const order = mapSymmyDemoOrder(decodeOrder({ ...stored, note }));
+  const encoded = Schema.encodeSync(SymmyDemoOrderSchema)(order);
+  assert.equal(encoded.note, note);
+  assert.equal('billingCompany' in encoded, false);
+});
+
+it('includes the cut material snapshot and cutting fee in line totals, with shipping counted only once', () => {
+  const cut = {
+    bars: 1,
+    cutCount: 2,
+    cutLengthMm: 1000,
+    cuttingGrossMinor: 3630,
+    cuttingVatMinor: 630,
+    kerfMm: 0,
+    materialGrossMinor: 24_205,
+    materialNetMinor: 20_004,
+    pieceCount: 2,
+    productionLengthMm: 6000,
+  };
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      lines: [{ ...stored.lines[0], cut, unitPriceMinor: 12_102 }],
+      pricesIncludeVat: true,
+      totalMinor: 29_045,
+      totalVatMinor: 5041,
+    }),
+  );
+  const [line] = order.lines;
+  assert.ok(line);
+  assert.equal(line.totalMinor, 27_835);
+  assert.equal(line.totalVatMinor, 4831);
+  assert.equal(line.totalMinor + stored.shipping.priceMinor, order.totalMinor);
+  assert.equal(line.totalVatMinor + 210, order.totalVatMinor);
+});
+
 it('gross-priced storefront lines keep the persisted currency and do not add VAT twice', () => {
   const order = mapSymmyDemoOrder(
     decodeOrder({
@@ -118,6 +177,14 @@ it('enforces page size, duplicate IDs, counts and exact detail selector', () => 
   assert.equal(symmyDemoOrdersResultMatches(response(), { ...expected, orderId: stored.id }), true);
   assert.equal(symmyDemoOrdersResultMatches(response(), { ...expected, orderId: 'different-order' }), false);
   assert.equal(symmyDemoOrdersResultMatches(response([stored], 2), { ...expected, orderId: stored.id }), false);
+});
+
+it('rejects missing rows inside the counted page instead of returning a partial export or false 404', () => {
+  const detail = { ...expected, limit: 1, orderId: stored.id };
+  assert.equal(symmyDemoOrdersResultMatches(response([], 1), detail), false);
+  assert.equal(symmyDemoOrdersResultMatches(response([], 0), detail), true);
+  assert.equal(symmyDemoOrdersResultMatches(response([stored], 3), { ...expected, offset: 1 }), false);
+  assert.equal(symmyDemoOrdersResultMatches(response([stored], 3), { ...expected, offset: 2 }), true);
 });
 
 it('rejects invalid pagination and invalid detail IDs at the request boundary', () => {

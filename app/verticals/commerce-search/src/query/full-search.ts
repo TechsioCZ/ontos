@@ -13,6 +13,7 @@ import {
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
   withPublicationRestart,
+  withGroupReads,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
@@ -42,7 +43,7 @@ interface ReadyGroup<Hit> {
   readonly state: 'ready';
 }
 type OptionalGroup = typeof categories | typeof content;
-interface OptionalHit {
+export interface OptionalHit {
   readonly categories: CommerceSearchCategoryHit;
   readonly content: CommerceSearchContentHit;
 }
@@ -136,6 +137,19 @@ const prepareFullGroup = <Group extends OptionalGroup, E, R>(
   );
 };
 
+export const readOptionalGroups = Effect.fnUntraced(function* readOptionalGroups<A, B, E, R>(
+  categoryRead: Effect.Effect<A, E, R>,
+  contentRead: Effect.Effect<B, E, R>,
+) {
+  const [categoryResult, contentResult] = yield* Effect.all([Effect.result(categoryRead), Effect.result(contentRead)], {
+    concurrency: 1,
+  });
+  return {
+    categoryResult: yield* Effect.fromResult(categoryResult),
+    contentResult: yield* Effect.fromResult(contentResult),
+  };
+});
+
 export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
   request: typeof StorefrontFullSearchRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
@@ -174,29 +188,19 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         ],
         { concurrency: 1 },
       );
-      const groups = yield* Effect.cached(
-        Effect.gen(function* readGroups() {
-          const [categoryResult, contentResult] = yield* Effect.all(
-            [Effect.result(categoryRead), Effect.result(contentRead)],
-            { concurrency: 1 },
-          );
-          return {
-            categoryResult: yield* Effect.fromResult(categoryResult),
-            contentResult: yield* Effect.fromResult(contentResult),
-          };
-        }),
-      );
-      const groupReads = Effect.exit(groups).pipe(
-        Effect.provideContext(yield* Effect.context<Effect.Services<typeof groups>>()),
-      );
-      const result = yield* runBoundDiscoveryQuery({ ...input, groupReads }, binding, runContext).pipe(
-        Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
-        Effect.tapError(() => groups),
-      );
-      const { categoryResult, contentResult } = yield* groups;
-      if (!('kind' in result)) {
-        return yield* mapDiscoveryOutcome(intent, result);
+      const groups = readOptionalGroups(categoryRead, contentRead);
+      const released = yield* withGroupReads(
+        groups,
+        (groupReads) => runBoundDiscoveryQuery({ ...input, groupReads }, binding, runContext),
+        runContext,
+      ).pipe(Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)));
+      if (!('result' in released)) {
+        return yield* mapDiscoveryOutcome(intent, released);
       }
+      const {
+        result,
+        value: { categoryResult, contentResult },
+      } = released;
       const observation = readVerifiedDiscoveryPage(result.verifiedPage);
       const hits = yield* assembleProducts(observation);
       const response = yield* mapDiscoveryOutcome(intent, {

@@ -132,6 +132,8 @@ export type CompileStructuredQueryError =
   | CoreSearchProjectionUnavailableError;
 
 export interface CompileStructuredQueryInput {
+  /** Canonical approved subset from the owner read gate, absent on unrestricted reads. */
+  readonly approvedResourceIds?: readonly string[] | undefined;
   /**
    * The lexical scope of the selected slice, from the owner of the slice, never from the request:
    * the storefront (commerce) or consumer scope and legal entity (OntOS search), language and
@@ -855,8 +857,10 @@ const requestFingerprint = (
   resolved: ResolvedRequest,
   profile: CoreSearchStructuredProfile,
   scope: OperationalScope,
+  approvedResourceIds: readonly string[] | undefined,
 ): string =>
   coreSearchStableDigest({
+    approvedResourceIds,
     binding: request.binding,
     codes: request.codes,
     counts: resolved.counts,
@@ -899,7 +903,7 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
         ...lexical,
         counts: resolved.counts,
         filters: resolved.filters,
-        fingerprint: requestFingerprint(request, resolved, profile, scope),
+        fingerprint: requestFingerprint(request, resolved, profile, scope, input.approvedResourceIds),
         order: resolved.order,
       },
       'codes',

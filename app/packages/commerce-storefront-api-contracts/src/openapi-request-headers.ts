@@ -20,13 +20,17 @@ import {
  * documented copy of the API only, never to the mounted one.
  */
 
-/** The form of an endpoint's request: what it reads of the headers. A public read or change has no customer. */
+/**
+ * The form of an endpoint's request: what it reads of the headers. Only a question serving both Guest and Retail
+ * admits a signed-in selection. A public change that can answer `CUSTOMER_SESSION_INVALID` relays a presented session.
+ */
 const RequestFormSchema = Schema.Literals([
   'customerAction',
   'customerRead',
   'portalRead',
   'publicAction',
   'publicRead',
+  'retailQuestion',
   'versionedChange',
 ]);
 type RequestForm = typeof RequestFormSchema.Type;
@@ -40,6 +44,14 @@ const isChange = (method: string) => storefrontChangeMethods.some((changeMethod)
 const requestFormOf = (method: string, { audience, errorCodes }: StorefrontEndpointAnnotations): RequestForm => {
   if (audience.actors.includes('portal')) {
     return isChange(method) && errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'portalRead';
+  }
+  if (
+    method === 'POST' &&
+    !errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') &&
+    audience.actors.includes('guest') &&
+    audience.actors.includes('retail')
+  ) {
+    return 'retailQuestion';
   }
   const guest = audience.actors.every((actor) => actor === 'guest');
   if (!isChange(method)) {
@@ -67,6 +79,10 @@ const headerSchemas = {
     [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
   }),
   publicRead: StorefrontReadRequestHeadersSchema,
+  retailQuestion: Schema.Struct({
+    ...StorefrontReadRequestHeadersSchema.fields,
+    [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
+  }),
   versionedChange: Schema.Struct({
     ...StorefrontVersionedChangeRequestHeadersSchema.fields,
     ...customerSessionField,
@@ -104,10 +120,21 @@ const generatedHeaderParameters = (headers: Schema.Top): readonly Parameter[] =>
   return document.paths['/probe']?.get?.parameters ?? [];
 };
 
+const retailQuestionHeaders = new Map<string, string>([
+  [
+    storefrontHeaderNames.customerSession,
+    'Required with `retail`: a missing or unverified session is a 401. Ignored without `retail`. Never logged.',
+  ],
+  [storefrontHeaderNames.correlationId, 'Ignored. The edge generates a new correlation id for each question.'],
+  [storefrontHeaderNames.traceparent, 'Ignored. The edge starts a new trace for each question.'],
+]);
+
 const requestHeaderParameters = (form: RequestForm): readonly Parameter[] =>
   generatedHeaderParameters(headerSchemas[form]).map((parameter) => ({
     ...parameter,
-    description: headerDescriptions.get(parameter.name),
+    description:
+      (form === 'retailQuestion' ? retailQuestionHeaders.get(parameter.name) : undefined) ??
+      headerDescriptions.get(parameter.name),
     // `If-Match` stays optional in the schema because its absence is an answer of its own (`428`); the client must send it.
     required: parameter.required || (form === 'versionedChange' && parameter.name === storefrontHeaderNames.ifMatch),
   }));
@@ -118,6 +145,7 @@ const parametersByForm = {
   portalRead: requestHeaderParameters('portalRead'),
   publicAction: requestHeaderParameters('publicAction'),
   publicRead: requestHeaderParameters('publicRead'),
+  retailQuestion: requestHeaderParameters('retailQuestion'),
   versionedChange: requestHeaderParameters('versionedChange'),
 } satisfies Record<RequestForm, readonly Parameter[]>;
 

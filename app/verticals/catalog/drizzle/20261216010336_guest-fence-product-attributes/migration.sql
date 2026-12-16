@@ -1,0 +1,1 @@
+CREATE INDEX "catalog_attribute_value_sets_product_definition_idx" ON "catalog"."attribute_value_sets" ("tenant_id","product_id","attribute_definition_id");

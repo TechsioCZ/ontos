@@ -318,10 +318,7 @@ describe('Commerce discovery retrieval', () => {
       kind: 'lexical-only',
       paths: ['lexical'],
     });
-    expect(resolveMembershipMode(policy, installed, false)).toMatchObject({
-      kind: 'lexical-only',
-      paths: ['lexical'],
-    });
+    expect(resolveMembershipMode(policy, installed, false)).toEqual({ kind: 'unsupported' });
     expect(resolveMembershipMode(policy, commerceSearchCapabilityStates, true)).toEqual({ kind: 'unsupported' });
     expect(resolveMembershipMode(policy, installed, true)).toMatchObject({ kind: 'hybrid', mode: 'EXPAND' });
   });

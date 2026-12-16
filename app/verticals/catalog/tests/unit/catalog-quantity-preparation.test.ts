@@ -1,5 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -43,6 +44,18 @@ const selection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
     tenantId,
   },
 });
+
+const optionRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: packageId,
+  resourceType: 'commerce.catalog.package-definition',
+  tenantId,
+};
+const packageSelection = (revision: number) =>
+  Schema.decodeUnknownSync(CatalogSelectionSchema)({
+    ...selection,
+    packageOption: { contentRevision: { resourceRef: optionRef, revision }, optionRef },
+  });
 
 const rows = new Map<unknown, unknown>([
   [products, { currentRevision: 2, lifecycleState: 'ACTIVE', productId }],
@@ -122,58 +135,51 @@ describe('Catalog quantity preparation', () => {
 
   it.effect('rejects a fractional package count before rounding', () =>
     Effect.gen(function* rejectsFractionalPackage() {
-      const packageSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selection,
-        packageOption: {
-          contentRevision: {
-            resourceRef: {
-              moduleId: 'commerce.catalog',
-              resourceId: packageId,
-              resourceType: 'commerce.catalog.package-definition',
-              tenantId,
-            },
-            revision: 4,
-          },
-          optionRef: {
-            moduleId: 'commerce.catalog',
-            resourceId: packageId,
-            resourceType: 'commerce.catalog.package-definition',
-            tenantId,
-          },
-        },
-      });
       // @ts-expect-error The mock provides only the read chains exercised here.
       const result = yield* catalogQuantityPreparationForScope(transactionFor(), scope).prepare({
         amount: '0.5',
         phase: 'PREPARE',
-        selection: packageSelection,
+        selection: packageSelection(4),
       });
       expect(result.status).toBe('INVALID');
     }),
   );
 
+  it.effect('switches content exactly at the scheduled instant without moving the definition pin', () =>
+    Effect.gen(function* scheduledContent() {
+      const boundary = Date.parse('2026-10-01T00:00:00Z');
+      const prepare = (revision: number, history: number[]) => {
+        const content = history.map((number) => ({ effectiveAt: new Date(boundary + number - 5), revision: number }));
+        const transaction = transactionFor(new Map([[packageContentRevisions, content]]));
+        // @ts-expect-error The mock provides only the read chains exercised here.
+        return catalogQuantityPreparationForScope(transaction, scope).prepare({
+          amount: '2',
+          phase: 'PREPARE',
+          selection: packageSelection(revision),
+        });
+      };
+      const scheduled = [1, 2, 3, 4, 5];
+      yield* TestClock.setTime(boundary - 1);
+      expect(yield* prepare(4, scheduled)).toMatchObject({
+        sources: { packageDefinition: { revision: 4 } },
+        status: 'PREPARED',
+      });
+      expect((yield* prepare(5, scheduled)).status).toBe('STALE');
+      expect((yield* prepare(4, [1, 2, 4, 5])).status).toBe('INDETERMINATE');
+      expect((yield* prepare(4, [...scheduled, 6])).status).toBe('INDETERMINATE');
+      yield* TestClock.setTime(boundary - 2);
+      expect((yield* prepare(3, scheduled)).status).toBe('INDETERMINATE');
+      yield* TestClock.setTime(boundary);
+      expect((yield* prepare(4, scheduled)).status).toBe('STALE');
+      expect(yield* prepare(5, scheduled)).toMatchObject({
+        sources: { packageDefinition: { revision: 5 } },
+        status: 'PREPARED',
+      });
+    }),
+  );
+
   it.effect('does not prepare a scheduled future Package Content revision', () =>
     Effect.gen(function* rejectsFuturePackageContent() {
-      const packageSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selection,
-        packageOption: {
-          contentRevision: {
-            resourceRef: {
-              moduleId: 'commerce.catalog',
-              resourceId: packageId,
-              resourceType: 'commerce.catalog.package-definition',
-              tenantId,
-            },
-            revision: 4,
-          },
-          optionRef: {
-            moduleId: 'commerce.catalog',
-            resourceId: packageId,
-            resourceType: 'commerce.catalog.package-definition',
-            tenantId,
-          },
-        },
-      });
       const overrides = new Map<unknown, unknown>([
         [
           packageContentRevisions,
@@ -187,9 +193,37 @@ describe('Catalog quantity preparation', () => {
       const result = yield* catalogQuantityPreparationForScope(transactionFor(overrides), scope).prepare({
         amount: '2',
         phase: 'PREPARE',
-        selection: packageSelection,
+        selection: packageSelection(4),
       });
       expect(result.status).toBe('STALE');
+      // A definition already pointing at a future revision must not publish that revision for the current purchase.
+      // @ts-expect-error The mock provides only the read chains exercised here.
+      const service = catalogQuantityPreparationForScope(transactionFor(overrides), scope);
+      const purchase = { amount: '2', selection: packageSelection(3) };
+      const current = yield* service.prepare({ ...purchase, phase: 'PREPARE' });
+      if (current.status !== 'PREPARED') {
+        expect.unreachable('Expected current content while revision 4 is scheduled');
+      }
+      expect(current.sources.packageDefinition?.revision).toBe(3);
+      for (const [packageDefinitionRevision, status] of [
+        [3, 'PREPARED'],
+        [4, 'STALE'],
+      ] as const) {
+        const replay = yield* service.prepare({
+          ...purchase,
+          expected: {
+            packageDefinitionRevision,
+            productRevision: 2,
+            quantity: current.quantity,
+            selection: purchase.selection,
+            targetDivisibilityRevision: 6,
+            unitRuleRevision: 7,
+            variantRevision: 3,
+          },
+          phase: 'APPROVED',
+        });
+        expect(replay.status).toBe(status);
+      }
     }),
   );
 

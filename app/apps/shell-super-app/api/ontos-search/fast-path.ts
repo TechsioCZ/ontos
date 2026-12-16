@@ -52,6 +52,7 @@ interface MemoEntry {
 interface PendingAdmission {
   readonly fence: StaffAccessFence;
   readonly key: string;
+  readonly latch: Deferred.Deferred<boolean>;
 }
 
 // A trace can be absent or reused across callers. Carry the fence only within this governed read's Effect context.
@@ -148,6 +149,13 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
   const entries = new Map<string, MemoEntry>();
   const inFlight = new Map<string, Deferred.Deferred<boolean>>();
 
+  const finishAdmission = (key: string, latch: Deferred.Deferred<boolean>) =>
+    Effect.sync(() => {
+      if (inFlight.get(key) === latch) {
+        inFlight.delete(key);
+      }
+    }).pipe(Effect.andThen(Deferred.succeed(latch, true)));
+
   const remember = (key: string, entry: MemoEntry) => {
     entries.delete(key);
     entries.set(key, entry);
@@ -165,10 +173,12 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
       if (Option.isNone(pending)) {
         return;
       }
-      const { fence, key } = pending.value;
+      const { fence, key, latch } = pending.value;
       // A cold read may select a different company than the session saved. Never reuse that decision here.
-      if (fence.ready && key === memoKey(scope, caller.compositionRevision)) {
+      if (fence.ready && inFlight.get(key) === latch && key === memoKey(scope, caller.compositionRevision)) {
         remember(key, { basis: { digest: fence.digest, endsAt: endOf(fence) }, caller, scope });
+        // Waiters still settle their own evidence. They need the decision, not this request's page.
+        yield* finishAdmission(key, latch);
       }
     }),
   };
@@ -185,16 +195,10 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
     const latch = yield* Deferred.make<boolean>();
     inFlight.set(key, latch);
     return yield* accessFence.read({ ...request.principal, correlationId: request.correlationId }).pipe(
-      Effect.map((fence) => ({ fence, key })),
+      Effect.map((fence) => ({ fence, key, latch })),
       Effect.option,
       Effect.flatMap((observed) => governedRead(request).pipe(Effect.updateService(CurrentAdmission, () => observed))),
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (inFlight.get(key) === latch) {
-            inFlight.delete(key);
-          }
-        }).pipe(Effect.andThen(Deferred.succeed(latch, true))),
-      ),
+      Effect.ensuring(finishAdmission(key, latch)),
     );
   });
 

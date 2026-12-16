@@ -24,7 +24,7 @@ import {
   effectiveCapabilityRequirements,
   resolveEffectivePolicy,
 } from '../policy/effective.ts';
-import type { CatalogUseRequirement, ResolveEffectivePolicyInput } from '../policy/effective.ts';
+import type { CatalogUseRequirement, EffectivePolicy, ResolveEffectivePolicyInput } from '../policy/effective.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../policy/profile.ts';
 import type { DiscoveryProfileInput } from '../policy/profile.ts';
 import {
@@ -154,7 +154,7 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
                 Number(right.laneId === slice.servingLaneId) - Number(left.laneId === slice.servingLaneId) ||
                 compareCoreSearchText(left.laneId, right.laneId),
             );
-          return {
+          const basis = {
             ...(lane === undefined
               ? { request: { attributeRoleBindings, profileFingerprint, sliceId: slice.sliceId } }
               : { lane: { laneId: lane.laneId } }),
@@ -162,6 +162,10 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
             sliceId: slice.sliceId,
             state: slice.state,
           } as const;
+          // The profile identifies the list of metric keys, not which key the price sort reads.
+          return needsPrice && slice.metricBindings.price !== undefined
+            ? { ...basis, priceMetric: slice.metricBindings.price }
+            : basis;
         }),
       ),
     { concurrency: 1 },
@@ -184,6 +188,35 @@ const belongsToTarget = (layer: LexiconLayer, target: ConfigurationTarget): bool
   target.kind === 'TENANT'
     ? !('storefrontAppId' in layer)
     : 'storefrontAppId' in layer && layer.storefrontAppId === target.storefrontAppId;
+
+/** A matching physical profile does not authorize Catalog uses or prove a capability is installed. */
+export const effectivePolicyProblems = Effect.fnUntraced(function* effectivePolicyProblems(
+  policy: EffectivePolicy,
+  capabilities: CommerceSearchCapabilityStates,
+  catalog: ScopeEvidence['catalog'],
+) {
+  const requirements = yield* effectiveCapabilityRequirements(policy);
+  const installation = validateCapabilityRequirements(capabilities, requirements.requirements);
+  const problems: ReadinessProblemCode[] = [
+    ...requirements.problems,
+    ...(installation.outcome === BLOCKED ? installation.problems : []),
+  ].map(({ code }) => code);
+  // The storefront executor is lexical only. Installing individual adapters does not install a semantic read path.
+  if (policy.options.semanticEnabled) {
+    problems.push('CAPABILITY_NOT_INSTALLED');
+  }
+  if (
+    requirements.catalogUses.some(
+      ({ key, use }) =>
+        catalog?.grants.some(
+          (grant) => grant.use === use && coreSearchStableJson(grant.key) === coreSearchStableJson(key),
+        ) !== true,
+    )
+  ) {
+    problems.push(CATALOG_USE_NOT_GRANTED);
+  }
+  return problems;
+});
 
 const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScope(
   input: AssessConfigurationReadinessInput,
@@ -247,22 +280,9 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
-  const requirements = yield* effectiveCapabilityRequirements(policy);
-  const capabilities = validateCapabilityRequirements(input.capabilities, requirements.requirements);
-  yield* Effect.forEach(
-    [...requirements.problems, ...(capabilities.outcome === BLOCKED ? capabilities.problems : [])],
-    ({ code }) => Effect.sync(() => problems.add(code)),
-    { concurrency: 1, discard: true },
-  );
-  if (
-    requirements.catalogUses.some(
-      ({ key, use }) =>
-        evidence.catalog?.grants.some(
-          (grant) => grant.use === use && coreSearchStableJson(grant.key) === coreSearchStableJson(key),
-        ) !== true,
-    )
-  ) {
-    problems.add(CATALOG_USE_NOT_GRANTED);
+  const policyProblems = yield* effectivePolicyProblems(policy, input.capabilities, evidence.catalog);
+  for (const code of policyProblems) {
+    problems.add(code);
   }
   const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
     Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),

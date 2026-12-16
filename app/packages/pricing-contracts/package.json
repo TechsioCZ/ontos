@@ -8,6 +8,8 @@
     ".": "./src/index.ts",
     "./catalog-page-prices": "./src/apis/catalog-page-prices.ts",
     "./catalog-page-prices/client": "./src/api/catalog-page-prices-client.ts",
+    "./current-pricing-alternatives": "./src/apis/current-pricing-alternatives.ts",
+    "./current-pricing-alternatives/client": "./src/api/current-pricing-alternatives-client.ts",
     "./current-pricing-decision": "./src/apis/current-pricing-decision.ts",
     "./current-pricing-decision/client": "./src/api/current-pricing-decision-client.ts",
     "./current-supported-currencies": "./src/apis/current-supported-currencies.ts",
@@ -95,6 +97,7 @@
     "appId": "pricing",
     "moduleApis": [
       "catalog-page-prices",
+      "current-pricing-alternatives",
       "current-pricing-decision",
       "current-supported-currencies",
       "price-definition",

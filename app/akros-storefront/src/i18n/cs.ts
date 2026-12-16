@@ -530,9 +530,9 @@ export const cs = {
         SHIPPED: shippedStatus,
       },
       loading: "Ověřuji odeslání potvrzovacího e-mailu…",
+      noReceipt: "Stav odeslání potvrzovacího e-mailu zatím není znám.",
       pickupReady: "Připraveno k vyzvednutí",
-      preparing: "Potvrzovací e-mail se připravuje k odeslání.",
-      recipient: (email: string) => `Potvrzení a změny stavu posíláme na ${email}.`,
+      recipient: (email: string) => `Kontaktní e-mail: ${email}`,
       statuses: {
         FAILED: "Odeslání selhalo",
         RETRY: "Čeká na odeslání – e-mailový server je dočasně nedostupný",
@@ -599,13 +599,13 @@ export const cs = {
       backToShop: "Zpět do obchodu",
       createAccount: "Vytvořte si zákaznický účet",
       guestText:
-        "Objednávku jsme předali obchodu k vyřízení. Objednávali jste bez registrace, potvrzení a změny stavu proto posíláme na e-mail. Odesláním objednávky nebyla provedena platba.",
+        "Objednávku jsme předali obchodu k vyřízení. Její stav můžete sledovat v této kartě. Odesláním objednávky nebyla provedena platba.",
       loading: "Načítám potvrzení…",
       myOrders: "Moje objednávky",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} byla uložena do OntOS`,
       title: "Potvrzení objednávky",
       unavailableText:
-        "Potvrzení objednávky bez registrace se zobrazí jen v okně, ze kterého byla odeslána. Stav objednávky posíláme na e-mail uvedený v objednávce.",
+        "Potvrzení objednávky bez registrace se zobrazí jen v kartě, ze které byla objednávka odeslána.",
       unavailableTitle: "Potvrzení objednávky zde není k dispozici",
     },
     postcode: "PSČ",

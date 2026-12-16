@@ -1,4 +1,3 @@
-import { executeCustomerPurchasingContextViewWithAuthorization } from '@app/commerce-customer-context-contracts/purchasing-context/client';
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontRetailProductPriceReadQuery } from '@app/commerce-storefront-api-contracts/retail-product-price';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
@@ -16,7 +15,7 @@ import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-cont
 import type { StorefrontPriceProvenance } from '@app/commerce-storefront-api-contracts/provenance';
 import { readStandalonePrice } from './product-price.ts';
 import type { ExactPurchase } from './product-price.ts';
-import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
+import { askStorefrontPurchasingContext, issuedPriceContext, retailContextCall } from './purchasing-context.ts';
 import { finishByOf, readVisibleProduct } from './visible-product.ts';
 
 export const retailProductPriceChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -27,11 +26,6 @@ export const retailProductPriceChannelEntrypoint = defineTenantModuleEntrypoint(
   role: 'api',
 });
 
-/**
- * The customer's own context, from the storefront's Market and currency reference of the same request. The profile is
- * checked by Customer Context alone. A context that cannot be issued is a declared refusal: this read has no price to
- * state without it.
- */
 const customerPriceContext = Effect.fn('RetailProductPriceIngress.context')(function* customerContext(
   channel: StorefrontCustomerChannelContext,
   marketId: string,
@@ -44,12 +38,7 @@ const customerPriceContext = Effect.fn('RetailProductPriceIngress.context')(func
   const delegation = yield* channel.customer.delegate('commerce-customer-context');
   const view = yield* callCustomerOwner(
     channel,
-    executeCustomerPurchasingContextViewWithAuthorization(
-      { marketContextRef: market.marketContextRef, subject: { kind: 'RETAIL', profileId } },
-      delegation.authorization,
-      channel.correlationId,
-      { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
-    ),
+    retailContextCall(channel, market.marketContextRef, profileId, delegation),
   );
   if (view.outcome === 'PROFILE_NOT_AVAILABLE') {
     return yield* channel.refuse({ code: 'PROFILE_ACCESS_DENIED' });

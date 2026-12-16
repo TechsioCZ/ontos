@@ -50,6 +50,7 @@ import {
 } from '../database/schema.ts';
 import { DiscoveryFieldGrantedSchema, resolveDiscoveryFieldUse } from './discovery-field-authority.ts';
 import type { DiscoveryPublicProfile } from './discovery-field-authority.ts';
+import type { CurrentVariantAxisValue } from './variant-axis-persistence.ts';
 import { resolveDiscoveryMeasurement } from './discovery-unit-authority.ts';
 
 const product = 'PRODUCT';
@@ -620,6 +621,58 @@ const prepareRule = Effect.fnUntraced(function* prepareRule(
   return { basis, definition: definition.value, productAllowed, productRef, productSet, rulesRevision, variantAllowed };
 });
 
+interface MeasuredSource {
+  readonly definitionRevision: number;
+  readonly items: readonly SetRow[];
+  readonly rule: RuleRow;
+  readonly unit: UnitRow;
+}
+
+// Effective authority is independent of permission to publish a descriptive attribute.
+const measuredAxisReader = (sources: ReadonlyMap<string, MeasuredSource>, page: ValuePage) =>
+  function readMeasuredAxis(member: Subject & { readonly variantId: string }, selection: CurrentVariantAxisValue) {
+    const { attributeDefinitionId, items, sourceValueSetRef } = selection;
+    const source = sources.get(setKey({ ...member, attributeDefinitionId }));
+    if (
+      source === undefined ||
+      member.tenantId !== page.tenantId ||
+      sourceValueSetRef?.tenantId !== page.tenantId ||
+      selection.definitionRevision !== source.definitionRevision ||
+      items.length !== source.items.length
+    ) {
+      return null;
+    }
+    const values = items.map((item, index) => {
+      const row = source.items[index];
+      if (
+        row === undefined ||
+        row.ordinal !== index ||
+        item.ordinal !== index ||
+        item.tenantId !== page.tenantId ||
+        item.attributeDefinitionId !== attributeDefinitionId ||
+        item.attributeValueSetId !== row.setId ||
+        sourceValueSetRef.attributeValueSetId !== row.setId ||
+        selection.sourceRevision !== row.revision ||
+        selection.source !== (row.variantId === null ? product : variant) ||
+        (row.variantId !== null && row.variantId !== member.variantId) ||
+        row.kind !== measurement ||
+        item.valueKind !== measurement ||
+        item.unit !== row.unit ||
+        !Schema.is(Schema.String)(item.numericValue) ||
+        !agreesWithSnapshotAmount({ ...row, snapshotAmount: item.numericValue })
+      ) {
+        return null;
+      }
+      return readMeasurement(source.rule, row, source.unit, page.asOf);
+    });
+    return values.every((value) => value !== null)
+      ? {
+          expiries: source.unit.effectiveTo === null ? [] : Option.toArray(DateTime.make(source.unit.effectiveTo)),
+          values,
+        }
+      : null;
+  };
+
 /** Product and Variant maps are keyed by admitted owner IDs; inherited facts keep Product provenance. */
 export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSearchValues')(function* assemble(
   page: ValuePage,
@@ -657,7 +710,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
   const sets = Map.groupBy(pageSets, setKey);
   const setsByRule = Map.groupBy(pageSets, ruleKey);
   const ruleKeys = new Set(rules.map(ruleKey));
-  if (pageSets.some((row) => !ruleKeys.has(ruleKey(row)))) {
+  if (ruleKeys.size !== rules.length || pageSets.some((row) => !ruleKeys.has(ruleKey(row)))) {
     return yield* incomplete();
   }
   const units = Map.groupBy(unitRows, ruleKey);
@@ -668,6 +721,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
   ) {
     return yield* incomplete();
   }
+  const measuredSources = new Map<string, MeasuredSource>();
   const productValues = new Map<string, CatalogSearchPublicValue[]>();
   const variantValues = new Map<string, CatalogSearchPublicValue[]>();
   const append = (destination: typeof productValues, id: string, values: readonly CatalogSearchPublicValue[]) => {
@@ -690,6 +744,9 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
         return yield* Effect.void;
       }
       const { basis, definition, productAllowed, productRef, productSet, rulesRevision, variantAllowed } = verified;
+      const candidates = units.get(ruleKey(rule));
+      const unit = candidates?.length === 1 ? candidates[0] : undefined;
+      const orderedProduct = productItems.toSorted((a, b) => (a.ordinal ?? -1) - (b.ordinal ?? -1));
       const toFacts = Effect.fnUntraced(function* makeFacts({
         items,
         sourceLevel,
@@ -708,9 +765,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
         if (nonlinguistic.length === 0) {
           return [];
         }
-        const candidates = units.get(ruleKey(rule))?.filter((unit) => unit.unitSymbol === rule.canonicalUnit);
-        const unit = candidates?.length === 1 ? candidates[0] : undefined;
-        const ordered = items.toSorted((a, b) => (a.ordinal ?? -1) - (b.ordinal ?? -1));
+
         const target = {
           attributeDefinitionId,
           field: 'ATTRIBUTE_VALUE',
@@ -727,7 +782,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
           return [];
         }
         const renderValue = (entry: (typeof nonlinguistic)[number]) => {
-          const value = publicValue(entry.value, ordered[entry.index], rule, unit, page.asOf);
+          const value = publicValue(entry.value, items[entry.index], rule, unit, page.asOf);
           if (value === null) {
             return Effect.succeed([]);
           }
@@ -759,7 +814,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
       const productFacts =
         checked?.valid === true && productSet?.state === set
           ? yield* toFacts({
-              items: productItems,
+              items: orderedProduct,
               sourceLevel: product,
               sourceRevision: productSet.revision,
               values: checked.normalized,
@@ -794,8 +849,25 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
           if (result.status !== 'CURRENT' || result.source === undefined) {
             return yield* Effect.void;
           }
+          const ordered =
+            result.source.level === product
+              ? orderedProduct
+              : items.toSorted((a, b) => (a.ordinal ?? -1) - (b.ordinal ?? -1));
+          if (
+            unit !== undefined &&
+            rule.valueKind === measurement &&
+            result.source.revision === ordered[0]?.revision &&
+            result.values.length === ordered.length
+          ) {
+            measuredSources.set(setKey({ ...rule, variantId }), {
+              definitionRevision: rule.definitionRevision,
+              items: ordered,
+              rule,
+              unit,
+            });
+          }
           const facts = yield* toFacts({
-            items: result.source.level === product ? productItems : items,
+            items: ordered,
             sourceLevel: result.source.level,
             sourceRevision: result.source.revision,
             values: result.values,
@@ -811,6 +883,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     { concurrency: 1, discard: true },
   );
   return {
+    measuredAxis: measuredAxisReader(measuredSources, page),
     productValues,
     variantValues: new Map([...variantValues].filter(([id]) => admittedVariants.has(id))),
   };

@@ -3,7 +3,11 @@ import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
-import { CoreSearchProjectionUnavailable, makeInMemoryCoreSearchProjectionStore } from '../../src/search/projection.ts';
+import {
+  CoreSearchProjectionInvalid,
+  CoreSearchProjectionUnavailable,
+  makeInMemoryCoreSearchProjectionStore,
+} from '../../src/search/projection.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -124,7 +128,183 @@ const fixtureEffect = (facetDictionaryBinding?: string) =>
     ),
   );
 
+const colorMember = (key: string) =>
+  ({
+    facets: [{ facet: color, values: [{ kind: 'term', value: key }] }],
+    fields: [{ role: 'variant-label', text: key }],
+    key,
+    metrics: [],
+  }) as const;
+
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
+  suite.effect('checks sibling text beyond the returned member cap even when Product text wins the first slot', () =>
+    Effect.gen(function* siblingEvidence() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, memory, postgres, product, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('mixed', 'Blue shirt', {
+          codes: [{ kind: 'sku', member: red, state: 'current', target: red, value: 'BLUE' }],
+          members: [colorMember(red), colorMember(blue)],
+        }),
+      ]);
+      for (const compatibility of ['broad', 'strict'] as const) {
+        for (const filtered of [false, true]) {
+          const request = requestOf({
+            codes: { compatibility, prefix: false, probes: ['BLUE'] },
+            filters: filtered ? [filterTerm(color, red)] : [],
+            include: { matchedMembers: 1, total: true },
+            lexical: lexicalOf(blue),
+          });
+          const actual = yield* postgres.structuredStore.queryPage(request, scope);
+          const expected = yield* memory.structuredStore.queryPage(request, scope);
+          expect(comparable(actual)).toEqual(comparable(expected));
+          expect(actual.hits[0]?.matchedMembers).toEqual([red]);
+          expect(actual.hits[0]?.hasCompetingMemberText).toBe(filtered ? undefined : true);
+        }
+      }
+    }),
+  );
+
+  suite.effect('fences the dictionary and filtered counts on the exact active public resource set', () =>
+    Effect.gen(function* constrainedCorpus() {
+      const binding = 'b'.repeat(64);
+      const fixture = yield* fixtureEffect(binding);
+      const { postgres, product, requestOf, scope, unit } = fixture;
+      const { projectionStore, structuredStore } = postgres;
+      const colored = (id: string, term: string) =>
+        product(id, 'Shirt', {
+          facetDictionary: { binding, entries: [entry(term)] },
+          facets: [{ facet: color, values: [{ kind: 'term', value: term }] }],
+        });
+      const first = 'item,blue';
+      const second = 'item"red';
+      const active = generationOps(fixture, projectionStore, generationOne);
+      yield* active.begin('1');
+      yield* active.activate(yield* active.stage([colored(first, blue), colored(second, red)]));
+      const staging = generationOps(fixture, projectionStore, generationTwo, { active: '1', invalidation: '0' });
+      yield* staging.begin('2');
+      yield* staging.stage([colored('staged', blue)]);
+
+      const request = requestOf({
+        counts: [{ facet: color, kind: 'terms', limit: 10 }],
+        filters: [filterTerm(color, blue)],
+      });
+      const dictionary = { binding, profileFingerprint: request.profileFingerprint, unit };
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        publishedResourceIds: [first, second],
+        resourceIds: [second, first],
+      };
+      const page = yield* structuredStore.queryPage(request, scope, approved);
+      const indexed = yield* structuredStore.readFacetDictionary(dictionary, scope, approved);
+      expect(ids(page)).toEqual([first]);
+      expect(indexed.entries).toEqual([entry(blue), entry(red)]);
+      expect(indexed.basis).toEqual(Struct.omit(page.basis, ['fingerprint']));
+      expect(page.counts).toEqual([
+        {
+          facet: color,
+          kind: 'terms',
+          values: [
+            { count: 2, value: red },
+            { count: 1, value: blue },
+          ],
+        },
+      ]);
+
+      // The second resource is absent from the hits but contributes to the vocabulary and prospective counts.
+      const subset = { ...approved, resourceIds: [first] };
+      const restricted = yield* structuredStore.queryPage(request, scope, subset);
+      expect(restricted.counts).toEqual([{ facet: color, kind: 'terms', values: [{ count: 1, value: blue }] }]);
+      expect((yield* structuredStore.readFacetDictionary(dictionary, scope, subset)).entries).toEqual([entry(blue)]);
+      const empty = { ...approved, resourceIds: [] };
+      const none = yield* structuredStore.queryPage(request, scope, empty);
+      expect(none.hits).toEqual([]);
+      expect(none.total).toBe(0);
+      expect(none.counts).toEqual([{ facet: color, kind: 'terms', values: [] }]);
+      expect((yield* structuredStore.readFacetDictionary(dictionary, scope, empty)).entries).toEqual([]);
+      expect(
+        (yield* structuredStore.readFacetDictionary({ ...dictionary, binding: 'c'.repeat(64) }, scope, empty)).entries,
+      ).toBeNull();
+
+      const missingInventory = { ...approved };
+      Reflect.deleteProperty(missingInventory, 'publishedResourceIds');
+      for (const constraint of [
+        missingInventory,
+        { ...empty, publishedResourceIds: [] },
+        { ...subset, publishedResourceIds: [first] },
+        { ...approved, publishedResourceIds: [first, second, 'staged'] },
+        { ...approved, publishedResourceIds: [first, second, first] },
+        { ...approved, resourceIds: [''] },
+        { ...approved, resourceIds: [first, second, 'staged'] },
+        { ...approved, resourceIds: [first, 'staged'] },
+        { ...approved, resourceIds: [first, first] },
+        { ...approved, activeGenerationKey: generationTwo },
+        { ...approved, activeRevision: '2' },
+        { ...approved, invalidationRevision: '1' },
+      ]) {
+        const pageError = yield* Effect.flip(structuredStore.queryPage(request, scope, constraint));
+        const dictionaryError = yield* Effect.flip(structuredStore.readFacetDictionary(dictionary, scope, constraint));
+        expect(Schema.is(CoreSearchProjectionUnavailable)(pageError)).toBe(true);
+        expect(Schema.is(CoreSearchProjectionUnavailable)(dictionaryError)).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect('limits public discovery before typo expansion, code matching and name pagination', () =>
+    Effect.gen(function* authorizedCorpus() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, postgres, product, requestOf, scope } = fixture;
+      const { projectionStore, structuredStore } = postgres;
+      const coded = (target: string, title: string) =>
+        product(target, title, {
+          codes: [{ kind: 'sku', state: 'current', target, value: 'AB-12' }],
+        });
+      // Six equally close, earlier terms exhaust the typo budget if the hidden row participates.
+      const active = generationOps(fixture, projectionStore, generationOne);
+      yield* active.begin('1');
+      yield* active.activate(
+        yield* active.stage([
+          coded('hidden', 'drzaa drzab drzac drzad drzae drzaf'),
+          coded('visible', 'drzak'),
+          product('anchor', 'Alpha'),
+        ]),
+      );
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        publishedResourceIds: ['visible', 'hidden', 'anchor'],
+        resourceIds: ['visible', 'anchor'],
+      };
+      const typo = requestOf({ lexical: lexicalOf('drzaj', { prefix: false, typo: true }) });
+      expect(ids(yield* structuredStore.queryPage(typo, scope))).toEqual(['hidden']);
+      expect(ids(yield* structuredStore.queryPage(typo, scope, approved))).toEqual(['visible']);
+      for (const prefix of [false, true]) {
+        const request = requestOf({ codes: { compatibility: 'strict', prefix, probes: [prefix ? 'AB-1' : 'AB-12'] } });
+        expect(ids(yield* structuredStore.queryPage(request, scope, approved))).toEqual(['visible']);
+      }
+      const browse = requestOf({ pageSize: 1 });
+      const first = yield* structuredStore.queryPage(browse, scope, approved);
+      expect(ids(first)).toEqual(['anchor']);
+      expect(first.total).toBe(2);
+      expect(first.next).toBeDefined();
+      if (first.next !== undefined) {
+        const continuation = { ...browse, after: first.next };
+        const last = yield* structuredStore.queryPage(continuation, scope, {
+          ...approved,
+          resourceIds: ['anchor', 'visible'],
+        });
+        expect(ids(last)).toEqual(['visible']);
+        expect(last.next).toBeUndefined();
+        const changed = { ...approved, resourceIds: ['anchor', 'hidden'] };
+        const error = yield* Effect.flip(structuredStore.queryPage(continuation, scope, changed));
+        expect(Schema.is(CoreSearchProjectionInvalid)(error)).toBe(true);
+      }
+    }),
+  );
+
   suite.effect('publishes the matching facet dictionary with the page, never the staged or deleted vocabulary', () =>
     Effect.gen(function* facetGenerations() {
       const binding = 'b'.repeat(64);

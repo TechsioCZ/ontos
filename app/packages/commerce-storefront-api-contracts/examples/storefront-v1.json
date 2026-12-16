@@ -4949,11 +4949,7 @@
                       }
                     ],
                     "name": "Horské kolo Alpina",
-                    "productId": "77777777-7777-4777-8777-777777777777",
-                    "target": {
-                      "kind": "variant",
-                      "variantId": "88888888-8888-4888-8888-888888888888"
-                    }
+                    "productId": "77777777-7777-4777-8777-777777777777"
                   }
                 ],
                 "total": 1
@@ -5011,7 +5007,7 @@
               },
               "limit": 12,
               "locale": "cs-CZ",
-              "query": "horské kolo",
+              "query": "ALPINA-42",
               "sort": "RELEVANCE"
             }
           },
@@ -5040,19 +5036,19 @@
               },
               "items": [
                 {
+                  "exactTarget": {
+                    "kind": "variant",
+                    "variantId": "88888888-8888-4888-8888-888888888888"
+                  },
                   "matches": [
                     {
-                      "field": "PRODUCT_TITLE",
-                      "kind": "text",
-                      "mechanism": "DIRECT"
+                      "code": "SKU",
+                      "historical": false,
+                      "kind": "code"
                     }
                   ],
                   "name": "Horské kolo Alpina",
-                  "productId": "77777777-7777-4777-8777-777777777777",
-                  "target": {
-                    "kind": "variant",
-                    "variantId": "88888888-8888-4888-8888-888888888888"
-                  }
+                  "productId": "77777777-7777-4777-8777-777777777777"
                 }
               ],
               "nextCursor": "opaque-page-2",
@@ -5123,11 +5119,7 @@
                         }
                       ],
                       "name": "Horské kolo Alpina",
-                      "productId": "77777777-7777-4777-8777-777777777777",
-                      "target": {
-                        "kind": "variant",
-                        "variantId": "88888888-8888-4888-8888-888888888888"
-                      }
+                      "productId": "77777777-7777-4777-8777-777777777777"
                     }
                   ]
                 },

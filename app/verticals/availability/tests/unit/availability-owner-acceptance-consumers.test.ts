@@ -61,7 +61,7 @@ const scope = {
 };
 const publicRequest = (input: AvailabilityEvaluationInput, requestedUse = 'ORDER_COMMITMENT') =>
   Schema.decodeUnknownSync(AvailabilityConsumerRequestSchema)({
-    contextResolutionRef: 'trusted-commerce-request',
+    contextResolutionRef: input.subject.purchasingContext.contextVerification.request.purchasingContext.contextRef,
     quantity: input.subject.quantity,
     representedInBundle: false,
     requestedUse,

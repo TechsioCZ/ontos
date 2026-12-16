@@ -24588,7 +24588,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -24599,7 +24599,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail`: a missing or unverified session is a 401. Ignored without `retail`. Never logged."
           }
         ],
         "security": [
@@ -24748,7 +24757,7 @@
                                   }
                                 ]
                               },
-                              "target": {
+                              "exactTarget": {
                                 "anyOf": [
                                   {
                                     "type": "object",
@@ -24813,7 +24822,8 @@
                                     ],
                                     "additionalProperties": false
                                   }
-                                ]
+                                ],
+                                "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                               }
                             },
                             "required": [
@@ -25420,7 +25430,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Unlike `products.list`, the unfiltered catalogue page, it searches, filters, sorts and counts. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility or prices. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -25649,6 +25659,33 @@
                     "type": "string",
                     "maxLength": 200
                   },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Neither selector grants access to private products or prices."
+                  },
                   "sort": {
                     "type": "string",
                     "enum": [
@@ -25688,7 +25725,8 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "retail"
           ],
           "channels": [
             "B2C"
@@ -25701,8 +25739,16 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -25716,9 +25762,10 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-product-search"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile."
       }
     },
     "/storefront/v1/searches": {
@@ -26040,7 +26087,7 @@
                                       }
                                     ]
                                   },
-                                  "target": {
+                                  "exactTarget": {
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -26105,7 +26152,8 @@
                                         ],
                                         "additionalProperties": false
                                       }
-                                    ]
+                                    ],
+                                    "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                                   }
                                 },
                                 "required": [
@@ -26623,7 +26671,7 @@
                                             }
                                           ]
                                         },
-                                        "target": {
+                                        "exactTarget": {
                                           "anyOf": [
                                             {
                                               "type": "object",
@@ -26688,7 +26736,8 @@
                                               ],
                                               "additionalProperties": false
                                             }
-                                          ]
+                                          ],
+                                          "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
                                         }
                                       },
                                       "required": [
@@ -28134,6 +28183,22 @@
                             ],
                             "additionalProperties": false
                           },
+                          "billingCompany": {
+                            "type": "object",
+                            "properties": {
+                              "dic": {
+                                "type": "string"
+                              },
+                              "ico": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
                           "channel": {
                             "type": "string",
                             "enum": [
@@ -28827,6 +28892,36 @@
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
+                          },
+                          "symmyStock": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogVariantId": {
+                                  "type": "string"
+                                },
+                                "observations": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "onHand": {
+                                  "type": "number"
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
+                                }
+                              },
+                              "required": [
+                                "catalogVariantId",
+                                "onHand"
+                              ],
+                              "additionalProperties": false
+                            }
                           },
                           "imageSrc": {
                             "type": "string"
@@ -31204,6 +31299,22 @@
                             ],
                             "additionalProperties": false
                           },
+                          "billingCompany": {
+                            "type": "object",
+                            "properties": {
+                              "dic": {
+                                "type": "string"
+                              },
+                              "ico": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
                           "channel": {
                             "type": "string",
                             "enum": [
@@ -31897,6 +32008,36 @@
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
+                          },
+                          "symmyStock": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogVariantId": {
+                                  "type": "string"
+                                },
+                                "observations": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "onHand": {
+                                  "type": "number"
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
+                                }
+                              },
+                              "required": [
+                                "catalogVariantId",
+                                "onHand"
+                              ],
+                              "additionalProperties": false
+                            }
                           },
                           "imageSrc": {
                             "type": "string"
@@ -34019,6 +34160,22 @@
                           "street"
                         ],
                         "additionalProperties": false
+                      },
+                      "billingCompany": {
+                        "type": "object",
+                        "properties": {
+                          "dic": {
+                            "type": "string"
+                          },
+                          "ico": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "minProperties": 1
                       },
                       "clientRequestId": {
                         "type": "string"

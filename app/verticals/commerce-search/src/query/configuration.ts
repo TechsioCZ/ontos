@@ -199,6 +199,11 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       { concurrency: 1 },
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
+    // This serving pipeline executes lexical queries only. A capability declaration cannot prove that
+    // this request ran the configured retrieval paths, even for an optional group or a preview.
+    if (policy.options.semanticEnabled) {
+      return yield* unavailable();
+    }
     const assembled = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
     const configuration: EffectiveSearchConfiguration = {
       ...assembled,

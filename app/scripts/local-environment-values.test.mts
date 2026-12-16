@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { parse } from 'yaml';
 
 import {
   localDatabaseIdentityValues,
@@ -227,5 +228,21 @@ it('keeps the route limits of the environment template complete, because a missi
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();
   const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
+  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+});
+
+it('keeps the deployed Zerops app route limits sufficient for every storefront route', () => {
+  const deployment = Schema.Struct({
+    zerops: Schema.Array(
+      Schema.Struct({
+        run: Schema.Struct({ envVariables: Schema.Record(Schema.String, Schema.Unknown) }),
+        setup: Schema.String,
+      }),
+    ),
+  });
+  const contents = readFileSync(new URL('../zerops.yaml', import.meta.url), 'utf-8');
+  const { zerops } = Schema.decodeUnknownSync(deployment)(parse(contents));
+  const app = zerops.find(({ setup }) => setup === 'app');
+  const value = app?.run.envVariables['ONTOS_STOREFRONT_ROUTE_LIMITS'];
   expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
 });

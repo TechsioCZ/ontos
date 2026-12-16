@@ -2,6 +2,7 @@
 
 import StoreLink from "@/components/store-link";
 import { useEffect, useId } from "react";
+import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Toaster, toaster } from "@techsio/ui-kit/molecules/toast";
@@ -26,11 +27,41 @@ const feedbackCopy = (
     : { detail: toast.added(amount, line.unit), title: toast.addedTitle };
 };
 
+export const CartRemovalNotice = () => {
+  const { dismissRemove, removedItem, undoRemove } = useCart();
+  const {
+    cart: { toast },
+    notifications,
+  } = useDictionary();
+  if (!removedItem) {
+    return null;
+  }
+  const { id, line } = removedItem;
+  return (
+    <div className="flex flex-wrap items-center gap-3 py-3 text-sm" data-sf-cart-notification>
+      <output className="min-w-0 basis-48 grow wrap-anywhere">
+        <strong>{toast.removedTitle}</strong> {line.variantLabel ?? line.name} (
+        {formatQuantity(line.quantity)} {line.unit})
+      </output>
+      <Button onClick={() => undoRemove(id)} severity="primary" size="sm" type="button">
+        {toast.undo}
+      </Button>
+      <ActionIcon
+        aria-label={notifications.close}
+        icon="token-icon-toast-close"
+        onClick={() => dismissRemove(id)}
+        severity="neutral"
+        size="md"
+        type="button"
+      />
+    </div>
+  );
+};
+
 export const CartNotifications = () => {
   const owner = useId();
   const feedbackId = `sf-cart-feedback-${owner}`;
-  const removalId = `sf-cart-removal-${owner}`;
-  const { dismissRemove, feedback, purchaseError, removedItem, undoRemove } = useCart();
+  const { feedback, purchaseError } = useCart();
   const dictionary = useDictionary();
   const { toast } = dictionary.cart;
   const { notifications } = dictionary;
@@ -76,54 +107,11 @@ export const CartNotifications = () => {
     };
   }, [feedback, feedbackId, toast]);
 
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) {
-        return;
-      }
-      if (!removedItem) {
-        toaster.remove(removalId);
-        return;
-      }
-      const { id, line } = removedItem;
-      toaster.create({
-        id: removalId,
-        title: toast.removedTitle,
-        type: "info",
-        // Undo remains available until explicitly dismissed or replaced by another removal.
-        description: (
-          <div className="grid gap-3" data-sf-cart-notification>
-            <p className="wrap-anywhere">{line.variantLabel ?? line.name}</p>
-            <p>
-              {formatQuantity(line.quantity)} {line.unit}
-            </p>
-            <Button onClick={() => undoRemove(id)} severity="primary" size="sm">
-              {toast.undo}
-            </Button>
-          </div>
-        ),
-        duration: Infinity,
-        onStatusChange: ({ src, status }) => {
-          if (status === "dismissing" && (src === "user" || src === "keyboard")) {
-            dismissRemove(id);
-          }
-        },
-      });
-    });
-    return () => {
-      active = false;
-    };
-  }, [removedItem, removalId, undoRemove, dismissRemove, toast]);
-
   useEffect(
     () => () => {
-      queueMicrotask(() => {
-        toaster.remove(feedbackId);
-        toaster.remove(removalId);
-      });
+      queueMicrotask(() => toaster.remove(feedbackId));
     },
-    [feedbackId, removalId],
+    [feedbackId],
   );
 
   return (

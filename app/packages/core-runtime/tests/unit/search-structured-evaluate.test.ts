@@ -1534,6 +1534,18 @@ describe('slot evidence', () => {
 const codeQuery = (compatibility: 'broad' | 'strict', probe: string, filters: readonly ResolvedFilter[] = []) =>
   compiledOf({ codes: { compatibility, prefixes: [], probes: [probe] }, filters, order: relevance() });
 
+const brandAndSibling = (label: string) =>
+  snapshotOf({
+    brand: 'Blue',
+    codes: [{ kind: 'sku', member: 'm1', state: 'current', value: 'blue' }],
+    id: 'blue',
+    members: [
+      { key: 'm1', label: 'Red', terms: { color: ['red'] } },
+      { key: 'm2', label },
+    ],
+    title: 'Shirt',
+  });
+
 describe('exact codes', () => {
   const coded = snapshotOf({
     codes: [
@@ -1546,6 +1558,22 @@ describe('exact codes', () => {
       { key: 'm2', terms: { color: ['blue'] } },
     ],
     title: 'Baterie',
+  });
+
+  it('distinguishes inherited brand text from a matching sibling beyond the member cap', () => {
+    const query = { ...codeQuery('strict', 'blue'), ...textQuery({ token: 'blue' }) };
+    const page = run(brandAndSibling('Blue'), query, { include: { matchedMembers: 1, total: true } });
+    expect(page.hits[0]?.matchedMembers).toEqual(['m1']);
+    expect(page.hits[0]?.slots?.[0]?.roles).toEqual(['brand']);
+    expect(page.hits[0]?.hasCompetingMemberText).toBe(true);
+    expect(run(brandAndSibling('Green'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
+    const expanded = { ...query, ...textQuery({ token: 'blue', typos: ['bleu'] }) };
+    expect(run(brandAndSibling('Bleu'), expanded).hits[0]?.hasCompetingMemberText).toBe(true);
+    expect(run(brandAndSibling('Bleu'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
+    expect(
+      run(brandAndSibling('Blue'), { ...query, filters: [termsFilter('color', 'red')] }).hits[0]
+        ?.hasCompetingMemberText,
+    ).toBeUndefined();
   });
 
   it('binds a member code to its member under strict compatibility', () => {

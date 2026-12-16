@@ -20,6 +20,14 @@ const account = {
   tenantId: "admitted-tenant",
 };
 
+const otherAccount = {
+  ...account,
+  email: "second@example.test",
+  id: "portal-customer-2",
+  partyId: "admitted-party-2",
+};
+const secondSession = "commerce-portal.session_token=second";
+
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let authenticated = true;
 let unmarketed = false;
@@ -68,7 +76,7 @@ const hasOwnerRead = async (query: Schema.JsonObject) => {
 
 const routeRequest = async (path: string, init?: RequestInit) => {
   const headers = new Headers(init?.headers);
-  if (authenticated) {
+  if (authenticated && !headers.has("cookie")) {
     headers.set("cookie", "commerce-portal.session_token=admitted");
   }
   const response = await fetch(`${network.origin}${path}`, { ...init, headers });
@@ -86,14 +94,19 @@ beforeEach(async () => {
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
   const owners = storefrontApiDouble(
-    (call) =>
-      call.route === "GET /portal-account"
-        ? Response.json(
-            call.cookie === "commerce-portal.session_token=admitted"
-              ? { account, state: "authenticated" }
-              : { state: "anonymous" },
-          )
-        : new Response(null, { status: 404 }),
+    (call) => {
+      if (call.route !== "GET /portal-account") {
+        return new Response(null, { status: 404 });
+      }
+      if (call.cookie === secondSession) {
+        return Response.json({ account: otherAccount, state: "authenticated" });
+      }
+      return Response.json(
+        call.cookie === "commerce-portal.session_token=admitted"
+          ? { account, state: "authenticated" }
+          : { state: "anonymous" },
+      );
+    },
     ownerDouble((owner) => {
       const { path } = owner;
       if (owner.readName !== undefined) {
@@ -211,6 +224,7 @@ const submit = async (
     cutLengthMm?: number;
     pieceCount?: number;
   } = {},
+  session?: string,
 ) => {
   const draft = {
     ...createCheckoutDraft(),
@@ -228,21 +242,26 @@ const submit = async (
     email: "forged@example.test",
     ...overrides,
   };
+  const headers = new Headers({
+    "content-type": "application/json",
+    origin: network.origin,
+    "x-akros-market-locale": "cs",
+  });
+  if (session !== undefined) {
+    headers.set("cookie", session);
+  }
   return await routeRequest("/api/ontos/orders", {
     body: JSON.stringify({
       cart: {
         lines: [{ priceMinor: 105, productId: "product-1", quantity: 5, ...lineDetails }],
         version: 3,
       },
-      clientRequestId,
+      clientRequestId:
+        session === undefined ? clientRequestId : "sf-98765432-1234-4234-8234-123456789abc",
       customerAccountId: "attacker",
       draft,
     }),
-    headers: {
-      "content-type": "application/json",
-      origin: network.origin,
-      "x-akros-market-locale": "cs",
-    },
+    headers,
     method: "POST",
   });
 };
@@ -329,6 +348,30 @@ describe("real order boundary", () => {
     expect(await actions()).toHaveLength(2);
   });
 
+  it("keeps identity, billing and cart separate across simultaneous shopper sessions", async () => {
+    const responses = await Promise.all([
+      submit("First"),
+      submit("Second", "PPL", { email: account.email }, { quantity: 3 }, secondSession),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const placed = await actions();
+    expect(placed).toHaveLength(2);
+    for (const [session, buyer, company, quantity] of [
+      ["commerce-portal.session_token=admitted", account, "First", 5],
+      [secondSession, otherAccount, "Second", 3],
+    ] as const) {
+      expect(placed.find((call) => call.cookie === session)?.query).toMatchObject({
+        command: {
+          billingCompany: { name: company },
+          contact: { email: buyer.email },
+          customerAccountId: buyer.id,
+          lines: [{ quantity }],
+          partyId: buyer.partyId,
+        },
+      });
+    }
+  });
+
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {
     const response = await submit();
     expect(response.status).toBe(200);
@@ -344,6 +387,7 @@ describe("real order boundary", () => {
     const payload = await actionPayload();
     expect(payload).toMatchObject({
       command: {
+        billingCompany: { name: "Company" },
         clientRequestId,
         contact: { email: account.email },
         customerAccountId: account.id,
@@ -451,6 +495,7 @@ describe("real order boundary", () => {
     });
     expect(payload.command).not.toHaveProperty("customerAccountId");
     expect(payload.command).not.toHaveProperty("partyId");
+    expect(payload.command).not.toHaveProperty("billingCompany");
     expect(JSON.stringify(payload)).not.toMatch(/attacker/u);
   });
   it("rejects a guest order without a valid contact e-mail", async () => {
@@ -464,11 +509,20 @@ describe("real order boundary", () => {
     expect(response.status).toBe(400);
     expect(await actions()).toHaveLength(0);
   });
-  it("retains customer note length limit without inserting a simulation disclaimer", async () => {
-    const response = await submit("Ž".repeat(1200));
+  it("keeps billing identifiers even when the readable note is truncated", async () => {
+    const company = "Ž".repeat(1200);
+    const response = await submit(company, "PPL", {
+      companyId: " 01234567 ",
+      vatId: " CZ01234567 ",
+    });
     expect(response.status).toBe(200);
     const payload = await actionPayload();
-    expect(payload.command.note).toHaveLength(1000);
+    expect(payload.command.note).toBe(company.slice(0, 1000));
+    expect(payload.command.billingCompany).toEqual({
+      dic: "CZ01234567",
+      ico: "01234567",
+      name: company,
+    });
   });
   it("queries customer orders using only session subject, ignoring a forged query subject", async () => {
     customerOrders = { orders: [], totalOrders: 0 };

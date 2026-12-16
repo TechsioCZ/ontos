@@ -60,8 +60,12 @@ const CounterpartyRefSchema = AssortmentOwnerResourceRefSchema.check(
   ),
 );
 
+export const AssortmentRetailSubjectSchema = Schema.Struct({
+  kind: Schema.Literal('RETAIL_CUSTOMER_PROFILE'),
+  profileRef: RetailCustomerProfileRefSchema,
+});
 export const AssortmentPurchasingSubjectSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('RETAIL_CUSTOMER_PROFILE'), profileRef: RetailCustomerProfileRefSchema }),
+  AssortmentRetailSubjectSchema,
   Schema.Struct({ counterpartyRef: CounterpartyRefSchema, kind: Schema.Literal('COUNTERPARTY') }),
 ]);
 export type AssortmentPurchasingSubject = typeof AssortmentPurchasingSubjectSchema.Type;

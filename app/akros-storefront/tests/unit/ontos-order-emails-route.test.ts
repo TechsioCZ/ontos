@@ -88,6 +88,26 @@ describe("order e-mail status route", () => {
     );
   });
 
+  it("passes through a skipped receipt without exposing private dispatcher fields", async () => {
+    dispatcherReply = () =>
+      Response.json({
+        deliveries: [
+          {
+            errorTag: "undeliverable_recipient",
+            event: "ORDER_CREATED",
+            recipient: "guest@example.invalid",
+            status: "SKIPPED",
+            subjectId: "internal-id",
+          },
+        ],
+      });
+    const response = await get("OBJ-2026-0026", "guest@example.invalid");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      deliveries: [{ event: "ORDER_CREATED", eventLabel: null, sentAt: null, status: "SKIPPED" }],
+    });
+  });
+
   it("omits invalid receipts and normalizes optional dispatcher fields", async () => {
     dispatcherReply = () =>
       Response.json({

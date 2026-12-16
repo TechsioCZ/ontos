@@ -5,8 +5,9 @@ import {
   ReadPrincipalBindingPayloadSchema,
   ReadPrincipalBindingResultSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
+import { PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { eq, sql } from 'drizzle-orm';
-import { Config, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Config, DateTime, Effect, Layer, Match, Option, Order, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -659,6 +660,8 @@ const checkConsent = (scenario: RetailScenario) =>
     ),
   );
 
+const byRole = Order.mapInput(Order.String, (assignment: { readonly role: string }) => assignment.role);
+
 /** The customer's access intent as Core holds it: its memberships and the roles it was assigned. */
 const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(scenario: RetailScenario) {
   const memberships = yield* scenario.fixture.admin
@@ -679,7 +682,10 @@ const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(sc
     )
     .pipe(Effect.orDie);
   return {
-    assignments: assignments.map(({ role, status }) => ({ role, status })),
+    assignments: EffectArray.sort(
+      assignments.map(({ role, status }) => ({ role, status })),
+      byRole,
+    ),
     memberships: memberships.map(({ recorded_by, status }) => ({ recordedBy: recorded_by, status })),
   };
 });
@@ -742,11 +748,15 @@ it.live(
           payload: { lookup: 'subject', providerSubjectId: scenario.providerSubjectId, subjectType: 'user' },
         });
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
-          assignments: [
-            { role: 'Zákazník e-shopu', status: 'active' },
-            { role: 'Zobrazení vlastních cen', status: 'active' },
-            { role: 'Správa vlastních souhlasů', status: 'active' },
-          ],
+          assignments: EffectArray.sort(
+            [
+              { role: 'Zákazník e-shopu', status: 'active' },
+              { role: 'Zobrazení vlastních cen', status: 'active' },
+              { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
+              { role: 'Správa vlastních souhlasů', status: 'active' },
+            ],
+            byRole,
+          ),
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },
             { recordedBy: scenario.customerId, status: 'active' },

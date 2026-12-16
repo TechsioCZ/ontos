@@ -1,4 +1,5 @@
-import { Effect, Exit, Option, Schema } from 'effect';
+import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
+import { DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -21,6 +22,10 @@ import {
 const languageTag = 'cs-CZ';
 const query = 'vrták SDS-plus 8×160';
 const request = { languageTag, query };
+const retail = {
+  discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`,
+  marketId: 'ab333333-3333-4333-8333-333333333333',
+};
 const catalogRef = <const ResourceType extends string>(resourceType: ResourceType) => ({
   moduleId: 'commerce.catalog',
   resourceId: 'ab222222-2222-4222-8222-222222222222',
@@ -97,6 +102,53 @@ it('treats a listing without a query as a browse of at least one filter', () => 
       listing({ filters: { categories: [{ ...category, tenantId: category.tenantId.toUpperCase() }] }, languageTag }),
     ),
   ).toBe(true);
+});
+
+it('keeps Retail selection on the internal listing hop, never in the public query intent', () => {
+  const signedIn = { ...request, retail };
+  const browse = { filters: { categories: [catalogRef('commerce.catalog.product-category')] }, languageTag, retail };
+  const schema = storefrontProductSearchOperation.request;
+  for (const input of [request, signedIn, browse]) {
+    expect(Schema.decodeUnknownOption(schema)(input)).toEqual(Option.some(input));
+    expect(Schema.encodeUnknownOption(schema)(input)).toEqual(Option.some(input));
+    expect(Schema.decodeUnknownOption(Schema.toType(schema))(input)).toEqual(Option.some(input));
+  }
+  for (const decode of [
+    strict(StorefrontListingRequestSchema),
+    strict(StorefrontFullSearchRequestSchema),
+    strict(StorefrontSuggestionsRequestSchema),
+  ]) {
+    expect(Option.isNone<unknown>(decode(signedIn))).toBe(true);
+  }
+});
+
+it('rejects partial, misplaced or extended Retail authority under every default SDK codec', () => {
+  const schema = storefrontProductSearchOperation.request;
+  const { discoveryProof, marketId } = retail;
+  for (const input of [
+    { ...request, discoveryProof },
+    { ...request, marketId },
+    { ...request, retail, tenantId: marketId },
+    ...[
+      undefined,
+      null,
+      {},
+      { discoveryProof },
+      { marketId },
+      { ...retail, discoveryProof: 'not-a-proof' },
+      { ...retail, marketId: '' },
+      { ...retail, principalId: marketId },
+      { ...retail, visibility: 'PRIVATE' },
+    ].map((selection) => ({ ...request, retail: selection })),
+    { ...request, filters: { retail } },
+    { ...request, filters: { brands: [{ ...catalogRef('commerce.catalog.brand'), discoveryProof }] } },
+    { languageTag, retail },
+    { filters: { brands: [] }, languageTag, retail },
+  ]) {
+    expect(Schema.decodeUnknownOption(schema)(input)).toEqual(Option.none());
+    expect(Schema.encodeUnknownOption(schema)(input)).toEqual(Option.none());
+    expect(Schema.decodeUnknownOption(Schema.toType(schema))(input)).toEqual(Option.none());
+  }
 });
 
 it('answers only the declared result states', () => {
@@ -203,3 +255,146 @@ it.effect('refuses an owner answer outside the published states', () =>
     expect(Exit.isFailure(exit)).toBe(true);
   }),
 );
+
+it.effect('relays the selected market and opaque proof only in the listing POST body', () =>
+  Effect.gen(function* relayProof() {
+    const signedIn = { ...request, retail };
+    const { exit, sent } = yield* sentBy(executeStorefrontProductSearchWithAuthorization(signedIn, ...options), {
+      state: 'empty_query',
+    });
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(sent).toHaveLength(1);
+    const [post] = sent;
+    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(post?.body ?? '')).toEqual(signedIn);
+    expect([post?.url, ...Object.values(post?.headers ?? {})].join('\n')).not.toContain(retail.discoveryProof);
+  }),
+);
+
+it('only requests one-unit pricing inside an internal first-page Retail selection', () => {
+  const priced = { ...request, retail: { ...retail, pricing: 'one_unit' } };
+  const schema = storefrontProductSearchOperation.request;
+  expect(Schema.decodeUnknownOption(schema)(priced)).toEqual(Option.some(priced));
+  expect(Option.isNone(strict(StorefrontListingRequestSchema)(priced))).toBe(true);
+  for (const input of [
+    { ...priced, cursor: 'next' },
+    { ...request, pricing: 'one_unit' },
+    { ...request, retail: { ...retail, pricing: 'two_units' } },
+  ]) {
+    expect(Option.isNone(Schema.decodeUnknownOption(schema)(input))).toBe(true);
+    expect(Option.isNone(Schema.encodeUnknownOption(schema)(input))).toBe(true);
+  }
+});
+
+const pairedCatalog = <Pricing extends ReturnType<typeof makeCatalogSearchPricingWire>['response']>(
+  pricing: Pricing,
+) => ({
+  kind: 'verified',
+  pricing,
+  selections: { basis: pricing.basis, kind: 'verified', products: pricing.products },
+});
+
+const pricedPage = () => {
+  const evaluatedAt = '2026-12-10T09:00:00.000Z';
+  const validUntil = '2026-12-10T09:01:00.000Z';
+  const { tenantId } = hit.identity.productRef;
+  const assessedAt = '2026-12-10T09:00:01.000Z';
+  const fixture = (amount: '1' | '2') =>
+    makeCatalogSearchPricingWire({
+      amount,
+      assessedAt: DateTime.makeUnsafe(assessedAt),
+      tenantId,
+      validUntil: DateTime.makeUnsafe(validUntil),
+    });
+  const { id, productRef, response } = fixture('1');
+  const context = {
+    channel: 'B2C',
+    evaluatedAt,
+    evidenceRef: `v1:${'a'.repeat(64)}`,
+    languageTag,
+    marketId: retail.marketId,
+    nextApplicabilityBoundary: validUntil,
+    principalId: id(10),
+    retailProfileId: id(11),
+    sellingLegalEntityId: id(12),
+    storefrontAppId: 'shop',
+    storefrontApplicationId: id(13),
+    subject: { bindingId: id(14), kind: 'RETAIL', profileId: id(11) },
+    tenantId,
+    visibility: 'PUBLIC',
+  };
+  const retailPricing = { catalog: pairedCatalog(response), context, publication: 'b'.repeat(64), validUntil };
+  const hits = [{ ...hit, identity: { ...hit.identity, productRef } }];
+  const products = { hits, total: { kind: 'exact', value: 1 } };
+  const result = { appliedSort: 'RELEVANCE', products, retailPricing, state: 'results' };
+  return {
+    assessedAt,
+    catalog: pairedCatalog,
+    context,
+    fixture,
+    id,
+    products,
+    response,
+    result,
+    retailPricing,
+    validUntil,
+  };
+};
+
+it.effect('rejects a discovery proof injected into a generated listing client answer', () =>
+  Effect.gen(function* rejectProof() {
+    const { result, retailPricing } = pricedPage();
+    const call = executeStorefrontProductSearchWithAuthorization(
+      { ...request, retail: { ...retail, pricing: 'one_unit' } },
+      ...options,
+    );
+    expect(Exit.isSuccess((yield* sentBy(call, result)).exit)).toBe(true);
+    const { exit, sent } = yield* sentBy(call, {
+      ...result,
+      retailPricing: { ...retailPricing, discoveryProof: retail.discoveryProof },
+    });
+    expect(sent).toHaveLength(1);
+    expect(Exit.isFailure(exit)).toBe(true);
+  }),
+);
+
+it('binds internal Retail pricing to the entire returned page, context and one-unit amount', () => {
+  const { assessedAt, catalog, context, fixture, id, products, response, result, retailPricing, validUntil } =
+    pricedPage();
+  const { hits } = products;
+  const bounded = (nextBoundary: string) => catalog({ ...response, basis: { ...response.basis, nextBoundary } });
+  const decode = strict(storefrontProductSearchOperation.response);
+  expect(
+    Option.isSome(
+      decode({ ...result, retailPricing: { ...retailPricing, catalog: bounded('2026-12-10T09:01:00.000000Z') } }),
+    ),
+  ).toBe(true);
+  expect(Option.isSome(decode(result))).toBe(true);
+  expect(Option.isNone(strict(StorefrontListingResponseSchema)(result))).toBe(true);
+  for (const page of [
+    { hits },
+    { ...products, next: 'more' },
+    { ...products, hits: [hit] },
+    { ...products, hits: [...hits, ...hits], total: { kind: 'exact', value: 2 } },
+    { ...products, total: { kind: 'exact', value: 2 } },
+  ]) {
+    expect(Option.isNone(decode({ ...result, products: page }))).toBe(true);
+  }
+  for (const change of [
+    { catalog: catalog(fixture('2').response) },
+    { catalog: { kind: 'unavailable' } },
+    { context: { ...context, tenantId: id(15) } },
+    { context: { ...context, languageTag: 'en-US' } },
+    { publication: 'A'.repeat(64) },
+    { context: { ...context, evaluatedAt: validUntil, nextApplicabilityBoundary: '2026-12-10T09:02:00.000Z' } },
+    { validUntil: assessedAt },
+    { catalog: bounded('2026-12-10T09:00:59.999999Z') },
+    { context: { ...context, nextApplicabilityBoundary: '2026-12-10T09:00:59.999Z' } },
+    {
+      context: { ...context, nextApplicabilityBoundary: '2026-12-10T09:02:00.000Z' },
+      validUntil: '2026-12-10T09:01:00.001Z',
+    },
+    { discoveryProof: retail.discoveryProof },
+  ]) {
+    expect(Option.isNone(decode({ ...result, retailPricing: { ...retailPricing, ...change } }))).toBe(true);
+  }
+});

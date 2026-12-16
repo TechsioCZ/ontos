@@ -130,7 +130,7 @@ const acquireFixture = (language: 'cs' | 'en' = 'cs') => {
   );
 };
 const acquire = (language?: 'cs' | 'en') => installSearchTestAuthority().pipe(Effect.andThen(acquireFixture(language)));
-const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[], replace = false) =>
+const prepareGeneration = (fixture: StructuredFixture, facts: readonly BusinessFact[], replace = false) =>
   Effect.gen(function* stageFacts() {
     const {
       context,
@@ -191,10 +191,40 @@ const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[], repla
         ),
     );
     const final = progress.at(-1);
-    if (final !== undefined) {
-      yield* ops.activate(final);
-    }
+    return { activate: final === undefined ? Effect.void : ops.activate(final).pipe(Effect.asVoid) };
   });
+
+const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[]) =>
+  Effect.gen(function* stageAndActivate() {
+    const { activate } = yield* prepareGeneration(fixture, facts);
+    yield* activate;
+  });
+
+const assertRuntimeIsolation = ({ runtime, unit }: StructuredFixture) =>
+  runtime.withTransaction(
+    Effect.gen(function* checkForcedPolicies() {
+      yield* runtime.unsafe("select set_config('ontos.tenant_id', $1::text, true)", [unit.tenantId]);
+      // Staff definer routines own the entry/member/code tables. The runtime has active
+      // tenant RLS there; only the scope and member-posting tables also FORCE the owner.
+      const policies = yield* runtime.unsafe<{ active: boolean; forced: boolean; name: string; role: string }>(
+        `select current_user as role, relname as name, row_security_active(oid) as active, relforcerowsecurity as forced
+         from pg_class where oid in ('core.search_structured_scopes'::regclass,
+           'core.search_structured_entries'::regclass, 'core.search_structured_members'::regclass,
+           'core.search_structured_codes'::regclass, 'core.search_structured_member_postings'::regclass)`,
+      );
+      expect(policies).toHaveLength(5);
+      for (const policy of policies) {
+        expect(policy).toMatchObject({ active: true, role: 'ontos_runtime' });
+        if (policy.name === 'search_structured_scopes' || policy.name === 'search_structured_member_postings') {
+          expect(policy.forced).toBe(true);
+        }
+      }
+      const visible = yield* runtime.unsafe<{ tenant: string }>(
+        'select distinct tenant_id::text as tenant from core.search_structured_scopes',
+      );
+      expect(visible).toEqual([{ tenant: unit.tenantId }]);
+    }),
+  );
 
 const terms = (key: string, values?: readonly string[]): Request['filters'] => {
   const [first, ...rest] = values ?? [];
@@ -514,7 +544,7 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       );
     }),
   );
-  suite.effect('H5-R05: SQL reads do not infer facts from another admitted tenant scope', () =>
+  suite.effect('H2-03 / H5-R05: SQL reads do not infer facts from another admitted tenant scope', () =>
     Effect.gen(function* tenantNonInference() {
       const a = yield* acquire();
       const b = yield* acquireFixture();
@@ -550,10 +580,17 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         );
       yield* stage(a, aFacts);
       yield* stage(b, bFacts);
+      expect(a.unit.tenantId).not.toBe(b.unit.tenantId);
+      yield* assertRuntimeIsolation(a);
+      yield* assertRuntimeIsolation(b);
       const aBefore = yield* read(a, aFacts, 'A before B changes');
       const bBefore = yield* read(b, bFacts, 'B before its change');
       const bChanged = change(bFacts);
-      yield* stage(b, bChanged, true);
+      // Real staged/active generation overlap only: this fixture has no owner source table or CDC worker.
+      const { activate: activateB } = yield* prepareGeneration(b, bChanged, true);
+      expect(yield* read(b, bFacts, 'B still serves its active generation')).toEqual(bBefore);
+      expect(yield* read(a, aFacts, 'A while B replacement is staged')).toEqual(aBefore);
+      yield* activateB;
       const bAfter = yield* read(b, bChanged, 'B sees its own change');
       expect(idsOf(bBefore)).toEqual([shared, ordinary]);
       expect(idsOf(bAfter)).toEqual([ordinary]);
@@ -561,7 +598,10 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       expect(yield* read(a, aFacts, 'A after B changes')).toEqual(aBefore);
 
       const aChanged = change(aFacts);
-      yield* stage(a, aChanged, true);
+      const { activate: activateA } = yield* prepareGeneration(a, aChanged, true);
+      expect(yield* read(a, aFacts, 'A still serves its active generation')).toEqual(aBefore);
+      expect(yield* read(b, bChanged, 'B while A replacement is staged')).toEqual(bAfter);
+      yield* activateA;
       const aAfter = yield* read(a, aChanged, 'A sees its own change');
       expect(idsOf(aBefore)).toEqual([shared, ordinary]);
       expect(idsOf(aAfter)).toEqual([ordinary]);

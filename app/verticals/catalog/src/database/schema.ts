@@ -2793,6 +2793,11 @@ export const attributeValueSets = catalogSchema.table.withRLS(
       table.attributeValueSetId,
       table.attributeDefinitionId,
     ),
+    index('catalog_attribute_value_sets_product_definition_idx').on(
+      table.tenantId,
+      table.productId,
+      table.attributeDefinitionId,
+    ),
     uniqueIndex('catalog_attribute_value_sets_product_uk')
       .on(table.tenantId, table.productId, table.attributeDefinitionId)
       .where(sql`${table.variantId} is null`),

@@ -16,6 +16,7 @@ import { CommercialFeeScheduleApi } from './apis/commercial-fee-schedule.ts';
 import { CommitmentConfirmationVerificationApi } from '@app/pricing-contracts/commitment-confirmation-verification';
 import { ContractualDiscountResultLookupApi } from './apis/contractual-discount-result-lookup.ts';
 import { CurrencySupportResultLookupApi } from './apis/currency-support-result-lookup.ts';
+import { CurrentPricingAlternativesApi } from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
 import { DefineCommercialFeeActionApi } from './apis/define-commercial-fee-action.ts';
@@ -68,7 +69,51 @@ export const pricingFoundationApi = HttpApi.make('PricingApiFoundation').add(
   ),
 );
 
-export const pricingApi = HttpApi.make('PricingApi')
+type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+type PricingApiGroups = GroupsOf<
+  | typeof pricingFoundationApi
+  | typeof OwnerActionApprovalApi
+  | typeof CatalogPagePricesApi
+  | typeof CommercialFeeDefinitionApi
+  | typeof CommercialFeeResultLookupApi
+  | typeof CommercialFeeScheduleApi
+  | typeof CommitmentConfirmationVerificationApi
+  | typeof ContractualDiscountResultLookupApi
+  | typeof CurrencySupportResultLookupApi
+  | typeof CurrentPricingAlternativesApi
+  | typeof CurrentPricingDecisionApi
+  | typeof CurrentSupportedCurrenciesApi
+  | typeof DefineCommercialFeeActionApi
+  | typeof DefinePriceActionApi
+  | typeof ExactPriceResolutionApi
+  | typeof ExternalPriceSourceScopesApi
+  | typeof GrantExternalPriceSourceAuthorityActionApi
+  | typeof ManageCommitmentConfirmationActionApi
+  | typeof ManageContractualDiscountActionApi
+  | typeof ManageExternalPriceSourcePolicyActionApi
+  | typeof ManageProductCommercialFeesBulkActionApi
+  | typeof ManageProductPricesBulkActionApi
+  | typeof ManageQuantityTierActionApi
+  | typeof ManageQuotationActionApi
+  | typeof ManageZeroFloorAuthorizationActionApi
+  | typeof PriceDefinitionApi
+  | typeof PriceGroupSourcePricesApi
+  | typeof PriceResultLookupApi
+  | typeof PriceScheduleApi
+  | typeof PriceSourceResultLookupApi
+  | typeof QuantityTierResultLookupApi
+  | typeof QuotationResultLookupApi
+  | typeof QuotationVerificationApi
+  | typeof ReviseCommercialFeeActionApi
+  | typeof RevisePriceActionApi
+  | typeof SetSupportedCurrenciesActionApi
+  | typeof ZeroFloorAuthorizationResultLookupApi
+>;
+
+type PricingApi = HttpApi.HttpApi<'PricingApi', PricingApiGroups>;
+
+export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(pricingFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
   .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
@@ -80,6 +125,7 @@ export const pricingApi = HttpApi.make('PricingApi')
   .addHttpApi(CommitmentConfirmationVerificationApi)
   .addHttpApi(ContractualDiscountResultLookupApi)
   .addHttpApi(CurrencySupportResultLookupApi)
+  .addHttpApi(CurrentPricingAlternativesApi)
   .addHttpApi(CurrentPricingDecisionApi)
   .addHttpApi(CurrentSupportedCurrenciesApi)
   .addHttpApi(DefineCommercialFeeActionApi)

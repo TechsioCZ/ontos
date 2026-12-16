@@ -1829,12 +1829,6 @@ export const proofRun = Effect.gen(function* prepare() {
     'the DEV proof configuration',
   );
   const signed = yield* signInAll(config);
-  yield* Effect.addFinalizer(() =>
-    Effect.forEach(Object.values(signed), ({ browser }) => shellPost(browser, '/auth/sign-out', {}), {
-      concurrency: 1,
-      discard: true,
-    }),
-  );
   const fallback = yield* required(
     Option.flatMap(Option.fromUndefinedOr(signed.owner), ({ compositionRevision }) => compositionRevision),
     OWNER_SIGNED_IN,

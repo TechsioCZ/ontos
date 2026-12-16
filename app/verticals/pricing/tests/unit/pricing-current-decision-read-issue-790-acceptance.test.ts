@@ -14,14 +14,16 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   currentPricingDecisionRead,
   evaluateCurrentPricingDecision,
-  verifyCurrentPricingDecisionSubject,
 } from '../../src/api/current-pricing-decision.read.ts';
 import type {
   CurrentPricingDecisionWholeAttempt,
   CurrentPricingDecisionWholeEvaluationPort,
 } from '../../src/services/current-pricing-decision-evaluation.service.ts';
 import { makeCurrentPricingDecisionEvaluationService } from '../../src/services/current-pricing-decision-evaluation.service.ts';
-import { CurrentPricingDecisionSubjectAuthorityRejected } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
+import {
+  CurrentPricingDecisionSubjectAuthorityRejected,
+  verifyCurrentPricingDecisionSubject,
+} from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import type {
   CurrentPricingDecisionSubjectAuthorityEvidence,
   CurrentPricingDecisionSubjectAuthorityService,

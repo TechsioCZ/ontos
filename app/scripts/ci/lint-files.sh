@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI owns the batches: Lefthook 2.1's executor returns on the first failing command of a split job.
-# Never change the hook's fix/glob policy here; local pre-commit still uses lefthook.yml directly.
+# CI checks the same hook inputs without rewriting files imported by a concurrent batch.
 set -euo pipefail
 export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)"
@@ -56,14 +56,6 @@ while IFS= read -r job; do
   echo '::endgroup::'
 done <"$work/global-jobs"
 batch=1
-run_batch() {
-  echo "::group::pre-commit / batch $batch"
-  # Exclude only the globals already exhausted above. The ordinary hook skips legitimate empty
-  # file globs without --job's spurious nonzero exit. File jobs keep the hook's exact filters.
-  LEFTHOOK_EXCLUDE="$globals" "$hook" run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed \
-    <"$work/batch" || failed=1
-  echo '::endgroup::'
-}
 # Lefthook 2.1.15 internal/system/limits.go, MaxCmdLen: command-string limits, not ARG_MAX.
 case "$(uname -s)" in
   Darwin) limit=260000 ;;
@@ -84,7 +76,7 @@ while IFS=$'\t' read -r command_length templates; do
     if ((available < budget)); then budget=$available; fi
   fi
 done <"$work/jobs"
-: >"$work/batch"
+: >"$work/batch.$batch"
 bytes=0
 previous_workspace=''
 while IFS= read -r -d '' file; do
@@ -106,12 +98,11 @@ while IFS= read -r -d '' file; do
     workspace="${BASH_REMATCH[0]}"
   fi
   if ((bytes + cost > budget)) || { ((bytes * 10 >= budget * 9)) && [[ "$workspace" != "$previous_workspace" ]]; }; then
-    run_batch
     batch=$((batch + 1))
-    : >"$work/batch"
+    : >"$work/batch.$batch"
     bytes=0
   fi
-  printf '%s\0' "$file" >>"$work/batch"
+  printf '%s\0' "$file" >>"$work/batch.$batch"
   previous_workspace="$workspace"
   bytes=$((bytes + cost))
 done <"$work/files"
@@ -120,9 +111,23 @@ if [[ -n "$file" ]]; then
   failed=1
 fi
 # Empty, all-deletion and proof inputs have no file work; globals already ran exactly once.
-if [[ -s "$work/batch" ]]; then run_batch; fi
-# --fix can make a failing finding disappear from the tool's exit status. Print every resulting diff even when
-# another batch/job failed. The final diff proves tracked content equals HEAD, not that the checkout is clean:
-# untracked files are not checked.
+if [[ -s "$work/batch.$batch" ]]; then
+  # JS plugins are serial within one Oxlint process. Run two read-only batches on
+  # the four-core runner. Queue the tail first so the scripts batch starts early.
+  export ONTOS_FORMAT_MODE=--check ONTOS_LINT_MODE=--deny-warnings ONTOS_HOOK_THREADS=4
+  # xargs schedules only numeric batch ids. Keep NUL-delimited paths on stdin and
+  # normalize every failure to 1 (exit 255 would stop xargs before the next batch).
+  for ((i = batch; i > 0; i--)); do printf '%s\n' "$i"; done |
+    LEFTHOOK_EXCLUDE="$globals" xargs -n 1 -P 2 bash -c '
+      "$1" run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed \
+        <"$2/batch.$3" >"$2/log.$3" 2>&1 || exit 1
+    ' lint-batch "$hook" "$work" || failed=1
+  for ((i = 1; i <= batch; i++)); do
+    echo "::group::pre-commit / batch $i"
+    cat "$work/log.$i" || failed=1
+    echo '::endgroup::'
+  done
+fi
+# Print unexpected tracked changes even when another batch or job failed.
 git diff --exit-code HEAD || failed=1
 exit "$failed"

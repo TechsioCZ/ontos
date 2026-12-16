@@ -39,7 +39,18 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
-import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
+import { runFullSearch } from '../../src/query/full-search.ts';
+import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
+import { runSuggestions } from '../../src/query/suggestions.ts';
+import {
+  CommerceSearchCapabilitiesLive,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
@@ -180,6 +191,7 @@ interface Settings {
   readonly empty?: boolean;
   readonly expires?: 'catalog' | 'coverage' | 'guest' | 'lane' | 'material';
   readonly facetEvidence?: 'foreign' | 'missing';
+  readonly groupLimits?: 'default' | 'configured';
   readonly lexicalFailure?: LexicalTooComplex | LexicalUnsupported;
   readonly longTitle?: boolean;
   readonly noCountCandidates?: boolean;
@@ -271,15 +283,32 @@ const proposedLanePatch = (
 
 const fixtureLaneId = (proposed: Settings['proposed']) => (proposed === undefined ? laneId : proposedLaneId);
 const fixtureLaneState = (proposed: Settings['proposed']) => (proposed === undefined ? 'SERVING' : 'VERIFIED');
-const fixtureGeneration = (customFacets: boolean, ruleCount: number) => Number(customFacets || ruleCount > 0);
+const fixtureGeneration = (customFacets: boolean, ruleCount: number, limits: Settings['groupLimits']) =>
+  Number(customFacets || ruleCount > 0 || limits === 'configured');
 const applyChangedDeadline = <Lane extends { readonly releaseDeadline: ReturnType<typeof releaseDeadline> }>(
   lane: Lane,
   now: DateTime.Utc,
   changed: Settings['changedDeadline'],
 ) => (changed === undefined ? lane : { ...lane, releaseDeadline: releaseDeadline(now, changed ?? undefined) });
 
-const fixtureDocumentIds = (staleContinuation: Settings['staleContinuation']) =>
-  staleContinuation === undefined ? ['3', '4'] : ['3', '4', '7'];
+const fixtureDocumentIds = ({ groupLimits, staleContinuation }: Settings) => {
+  if (groupLimits !== undefined) {
+    return ['3', '4', '5', '6', '7', '8', '9'];
+  }
+  return staleContinuation === undefined ? ['3', '4'] : ['3', '4', '7'];
+};
+
+const checkCoverageRefs = (
+  settings: Settings,
+  refs: readonly unknown[],
+  pages: readonly CoreSearchStructuredPage[],
+) => {
+  if (settings.groupLimits === undefined) {
+    expect(refs).toHaveLength(settings.empty === true || settings.optionalOnly === true ? 0 : 1);
+    return;
+  }
+  expect(refs).toEqual(pages.at(-1)?.hits.map(({ document }) => document.ref));
+};
 
 const fixtureProfile = (proposed: Settings['proposed']) => {
   const definitionRef = {
@@ -483,7 +512,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     { key: rangeKey, value: descriptiveMeasurement },
   ];
   const categoryValue = facetTermOf(category);
-  const documentIds = fixtureDocumentIds(settings.staleContinuation);
+  const documentIds = fixtureDocumentIds(settings);
   const roleTerms = (includeSecond: boolean) =>
     (includeSecond ? [axisValue, secondAxisValue] : [axisValue]).map((value) => ({
       kind: 'term' as const,
@@ -539,7 +568,8 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           },
         };
   const documents = documentIds.map((digit) => {
-    const title = settings.longTitle === true ? `${'é'.repeat(275)} table ${digit}` : `Table ${digit}`;
+    const matchingTitle = settings.longTitle === true ? `${'é'.repeat(275)} table ${digit}` : `Table ${digit}`;
+    const title = digit === '9' ? 'Chair' : matchingTitle;
     return {
       archived: false,
       facets: [],
@@ -729,7 +759,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const hasCustomFacets = () =>
     settings.range !== undefined || settings.dualRoles !== undefined || settings.dualRanges !== undefined;
   const rules = fixtureRules(now, documents[0]?.ref, settings);
-  const configurationGeneration = fixtureGeneration(hasCustomFacets(), rules.length);
+  const configurationGeneration = fixtureGeneration(hasCustomFacets(), rules.length, settings.groupLimits);
   const activeGeneration = () =>
     configurationGeneration + (catalogAnswered && settings.afterCatalog === 'activation' ? 1 : 0);
   const revisionId = () => `configuration-${activeGeneration()}`;
@@ -743,7 +773,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     answers: {
       coverage: (request) =>
         Effect.gen(function* coverageAnswer() {
-          expect(request.productRefs).toHaveLength(settings.empty === true || settings.optionalOnly === true ? 0 : 1);
+          checkCoverageRefs(settings, request.productRefs, providerPages);
           expect(Object.keys(request).toSorted()).toEqual([
             'channel',
             'languageTag',
@@ -833,6 +863,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           return Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION });
         },
         loadSections: (selectedRevision) => {
+          const limits =
+            settings.groupLimits === 'configured'
+              ? { autocompleteLimits: { categories: 1, content: 3, products: 4 } }
+              : {};
           const moved = catalogAnswered && settings.provenance === 'moved';
           const flag = {
             synonymsEnabled:
@@ -848,6 +882,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
                 {
                   kind: 'TENANT',
                   options: {
+                    ...limits,
                     facetSelections: [
                       { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
                       ...(settings.dualRoles === undefined && settings.dualRanges === undefined
@@ -1032,10 +1067,19 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             }),
           )
         : query;
+    const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+    const capabilities =
+      settings.groupLimits === undefined
+        ? CommerceSearchCapabilitiesLive
+        : commerceSearchCapabilitiesLayer({
+            ...commerceSearchCapabilityStates,
+            'catalog.category-public': installed,
+            'content.publication': installed,
+          });
     const provided = withPlanner.pipe(
       Effect.provideService(CoreSearchProjectionStore, projection),
       Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
-      Effect.provide([CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
+      Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
     );
     return settings.noKeyring === true ? provided : provided.pipe(Effect.provideService(CursorKeyring, tracedKeys));
   };
@@ -1128,6 +1172,8 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     expiresAt,
     intent,
     invalidate,
+    makeQuery,
+    provideQuery,
     providerPages,
     publish,
     requests,
@@ -2033,6 +2079,88 @@ describe('shared discovery pipeline', () => {
       expectReleaseOrder(steps, false);
     }),
   );
+
+  for (const [groupLimits, products, categories, content] of [
+    ['default', 5, 2, 2],
+    ['configured', 4, 1, 3],
+  ] as const) {
+    it.effect(`UNIT_REFERENCE #1708 H5-R08 Full and autocomplete share membership with ${groupLimits} limits`, () =>
+      Effect.gen(function* checkGroupLimits() {
+        const { makeQuery, provideQuery, requests } = yield* fixture({ groupLimits });
+        const query = { languageTag, query: 'table' };
+        const { context, request } = makeQuery(yield* decodeFullSearch(query));
+        const options = { resolveTerms: request.resolveTerms };
+        const digits = ['1', '2', '3', '4'];
+        const categoryHits = digits.map((digit) =>
+          Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+            identity: {
+              categoryRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: id(digit),
+                resourceType: 'commerce.catalog.product-category',
+                tenantId,
+              },
+              kind: categoryKind,
+            },
+            title: `Table category ${digit}`,
+          }),
+        );
+        const contentHits = digits.map((digit) =>
+          Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+            identity: {
+              contentRef: {
+                moduleId: 'content.test',
+                resourceId: id(digit),
+                resourceType: 'content.test.page',
+                tenantId,
+              },
+              kind: 'content',
+              language: languageTag,
+              pageUse: 'discovery',
+              publicationRevision: '1',
+              representationId: 'page',
+            },
+            title: `Table page ${digit}`,
+          }),
+        );
+        const limits: number[] = [];
+        const readers: OptionalGroupReaders<never, never> = {
+          categories: (_intent, _binding, limit) => {
+            limits.push(limit);
+            return Effect.succeed(categoryHits.slice(0, limit));
+          },
+          content: (_intent, _binding, limit) => {
+            limits.push(limit);
+            return Effect.succeed(contentHits.slice(0, limit));
+          },
+        };
+        const full = yield* provideQuery(runFullSearch(query, options, context, readers));
+        const suggestions = yield* provideQuery(runSuggestions(query, options, context, readers));
+        const hits = ['3', '4', '5', '6', '7', '8'].map((digit) =>
+          expect.objectContaining({
+            identity: { kind: 'product', productRef: expect.objectContaining({ resourceId: id(digit), tenantId }) },
+            title: `Table ${digit}`,
+          }),
+        );
+        expect(full).toMatchObject({
+          categories: { hits: categoryHits, state: 'ready' },
+          content: { hits: contentHits, state: 'ready' },
+          products: { hits, state: 'ready' },
+          state: 'results',
+        });
+        expect(suggestions).toEqual({
+          groups: [
+            { group: 'PRODUCTS', hits: hits.slice(0, products) },
+            { group: 'CATEGORIES', hits: categoryHits.slice(0, categories) },
+            { group: 'CONTENT', hits: contentHits.slice(0, content) },
+          ],
+          state: 'suggestions',
+        });
+        expect(requests.map(({ pageSize }) => pageSize)).toEqual([24, products]);
+        expect(limits).toEqual([24, 24, categories, content]);
+      }),
+    );
+  }
 
   it.effect('does not query matching Products for a Category group', () =>
     Effect.gen(function* checkGroupIsolation() {

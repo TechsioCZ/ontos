@@ -6,21 +6,19 @@ import type { RepresentationLocator } from './contracts.ts';
 const offsetUnit = 'utf16_code_unit';
 const position = Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }));
 
-type FragmentLocus = Extract<RepresentationLocator, { readonly kind: 'text_span' | 'csv_cell' }>;
+type FragmentLocus = Extract<RepresentationLocator, { readonly kind: 'text_span' | 'csv_cell' | 'html_text' }>;
 type FragmentLocusInput =
   | Omit<Extract<FragmentLocus, { kind: 'text_span' }>, 'offsetUnit'>
+  | Omit<Extract<FragmentLocus, { kind: 'html_text' }>, 'offsetUnit'>
   | Omit<Extract<FragmentLocus, { kind: 'csv_cell' }>, 'offsetUnit'>;
 
 /**
- * Half-open offsets into the original decoded source, before unquoting or removing a BOM.
+ * Half-open offsets into the original decoded source, before unquoting, decoding entities or removing a BOM.
  * CSV record and column are zero-based; quoted newlines do not advance the record.
+ * HTML element@N names the opening '<' at offset N; document denotes text outside an explicit element.
  */
 export const representationFragmentLocus = (locus: FragmentLocusInput): FragmentLocus => {
-  const { end, kind, start } = locus;
-  const candidate: FragmentLocus =
-    kind === 'csv_cell'
-      ? { column: locus.column, end, kind, offsetUnit, record: locus.record, start }
-      : { end, kind, offsetUnit, start };
+  const candidate: FragmentLocus = { ...locus, offsetUnit };
   Result.getOrThrow(
     Schema.decodeUnknownResult(RepresentationLocatorSchema, { errors: 'all', onExcessProperty: 'error' })(candidate),
   );

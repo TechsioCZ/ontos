@@ -22,20 +22,17 @@ const savedOrder = {
 } satisfies CustomerOrder;
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
-let emailStatus: number;
+let emailReply: () => Response;
 
 beforeEach(async () => {
-  emailStatus = 200;
+  emailReply = () =>
+    Response.json({
+      deliveries: [{ event: "ORDER_CREATED", sentAt: "2026-10-27T10:01:00.000Z", status: "SENT" }],
+    });
   network = await serveHttp((request) => {
     const path = new URL(request.url).pathname;
     if (path === "/api/ontos/order-emails" && request.method === "GET") {
-      return emailStatus === 200
-        ? Response.json({
-            deliveries: [
-              { event: "ORDER_CREATED", sentAt: "2026-10-27T10:01:00.000Z", status: "SENT" },
-            ],
-          })
-        : Response.json({ message: "unavailable" }, { status: emailStatus });
+      return emailReply();
     }
     if (path === "/api/ontos/order-status" && request.method === "POST") {
       return Response.json({
@@ -89,7 +86,7 @@ it("mounts one real receipt panel and polls with only the saved recipient and or
 });
 
 it("tells the customer calmly that the e-mail status will be retried when it cannot be loaded", async () => {
-  emailStatus = 503;
+  emailReply = () => Response.json({ message: "unavailable" }, { status: 503 });
 
   await act(async () => {
     render(<OrderConfirmation order={savedOrder} />);
@@ -162,6 +159,33 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   expect(emailRequest?.url).toBe(
     `${network.origin}/api/ontos/order-emails?email=guest%40example.test&orderNumber=OBJ-2026-0100`,
   );
+});
+
+it("does not promise a guest e-mail on empty polls and shows a later skipped receipt", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  emailReply = () => Response.json({ deliveries: [] });
+  window.sessionStorage.setItem(
+    "sf-guest-order",
+    JSON.stringify({
+      clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+      email: "guest@example.invalid",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
+    }),
+  );
+  render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  const noReceipt = "Stav odeslání potvrzovacího e-mailu zatím není znám.";
+  expect(await screen.findByText(noReceipt)).toBeDefined();
+  await act(async () => await vi.advanceTimersByTimeAsync(4000));
+  await settleBrowser();
+  expect(screen.getByText(noReceipt)).toBeDefined();
+  expect(screen.queryByText(/připravuje k odeslání|posíláme|Přeskočeno/u)).toBeNull();
+
+  emailReply = () =>
+    Response.json({ deliveries: [{ event: "ORDER_CREATED", sentAt: null, status: "SKIPPED" }] });
+  await act(async () => await vi.advanceTimersByTimeAsync(4000));
+  expect(await screen.findByText("Přeskočeno – nedoručitelná adresa příjemce")).toBeDefined();
+  expect(screen.queryByText(noReceipt)).toBeNull();
 });
 
 it("shows a loading placeholder before the browser reads its guest receipt", () => {

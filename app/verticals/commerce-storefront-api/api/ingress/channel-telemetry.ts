@@ -5,9 +5,9 @@ import {
   storefrontProblemCatalogue,
 } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
-import { Effect, Metric, Option, Schema, Struct } from 'effect';
+import { Context, Effect, Metric, Option, References, Schema, Struct } from 'effect';
 
-import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
+import { channelRouteBody, channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -255,6 +255,21 @@ const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: 
     ),
   );
 
+/**
+ * Effect merges ambient annotations, log span names and metric labels into the output after schema validation.
+ * A question starts with none of them: only the edge's own fields may reach a log, its trace event or a counter.
+ */
+const questionDiagnostics = Context.make(References.CurrentLogAnnotations, {}).pipe(
+  Context.add(References.CurrentLogSpans, []),
+  Context.add(Metric.CurrentMetricAttributes, {}),
+);
+const questionRoutes = new Set<ChannelRequestRecord['routeKey']>(
+  channelRouteKeys.filter((key) => channelRouteBody(key) === 'question'),
+);
+
+export const channelDiagnosticContext = (routeKey: ChannelRequestRecord['routeKey']) =>
+  questionRoutes.has(routeKey) ? questionDiagnostics : Context.empty();
+
 /** Writes through the existing Effect logger. An unusable record never changes the request result. */
 export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effect<void> =>
   Schema.decodeEffect(ChannelRequestRecordSchema)(record).pipe(
@@ -265,4 +280,5 @@ export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effec
       ),
     ),
     Effect.catchTag('SchemaError', () => Effect.logWarning('Commerce storefront request record rejected')),
+    Effect.provideContext(channelDiagnosticContext(record.routeKey)),
   );
