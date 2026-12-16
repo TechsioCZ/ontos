@@ -73,7 +73,9 @@ const declarationOf = (endpoint: StorefrontEndpoint): ChannelRouteDeclaration =>
   return { ...bodyOf(endpoint, form), channels: audience.channels, form, ownerCalls: ownerOperations };
 };
 
-export const channelRoutes = Record.map(channelEndpoints, declarationOf);
+export const channelRoutes = Record.map<ChannelRouteKey, StorefrontEndpoint, ChannelRouteDeclaration>(declarationOf)(
+  channelEndpoints,
+);
 
 /** The path relative to the mount prefix, with `:name` path selectors. */
 export const channelRoutePath = (routeKey: ChannelRouteKey) => channelEndpoints[routeKey].path;
