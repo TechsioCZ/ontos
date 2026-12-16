@@ -195,7 +195,7 @@
     "esbuild": "0.28.2",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-perfectionist": "5.12.1",
-    "eslint-plugin-sonarjs": "4.2.2",
+    "eslint-plugin-sonarjs": "4.2.3",
     "fallow": "3.22.0",
     "jose": "6.2.5",
     "jscpd": "5.1.2",
