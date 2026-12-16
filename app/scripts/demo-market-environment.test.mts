@@ -1,9 +1,6 @@
 import { ConfigProvider, Effect, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
-import {
-  channelRouteKeys,
-  channelRouteOwnerAttempts,
-} from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import { channelRouteKeys, channelRouteOwnerAttempts } from '@app/commerce-storefront-api-contracts/deployment';
 import { demoMarketEnvironment, withoutDemoMarketSettings } from './demo-market-environment.mts';
 
 const customer = 'commerce-customer-context';
@@ -36,7 +33,7 @@ it.effect('scopes MAIN market settings to released services and the hosted custo
         Object.fromEntries(Object.entries(settings).map(([name, value]) => [name, Redacted.value(value)])),
       ]),
     );
-    expect(plain).toEqual({ [customer]: context, [worker]: context, [storefront]: edge });
+    expect(plain).toEqual({ [customer]: context, [storefront]: edge, [worker]: context });
     expect({ ...context, ...edge, ...withoutDemoMarketSettings }).toStrictEqual(withoutDemoMarketSettings);
     expect([...(yield* resolve([customer], ['pricing'], context)).keys()]).toEqual([customer]);
     expect([...(yield* resolve([storefront], [storefront], edge)).keys()]).toEqual([storefront]);

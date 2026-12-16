@@ -146,6 +146,7 @@
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-order": "workspace:*",
     "@app/commerce-search": "workspace:*",
+    "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/communications": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/inventory": "workspace:*",

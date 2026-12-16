@@ -126,7 +126,7 @@ const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
 
 const program = Effect.gen(function* main() {
   const publicOrigin = yield* Config.String('ONTOS_PUBLIC_ORIGIN');
-  const { moduleAppIds, host: workerHost } = yield* readOutboxWorkerHostRelease(process.cwd());
+  const { host: workerHost, moduleAppIds } = yield* readOutboxWorkerHostRelease(process.cwd());
   const workerOwners = workerHost?.owners.map(({ ownerId }) => ownerId) ?? [];
   const market = yield* demoMarketEnvironment(moduleAppIds, workerOwners);
   const ports = yield* readDevelopmentPorts(process.cwd());

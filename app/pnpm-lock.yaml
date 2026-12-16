@@ -284,6 +284,9 @@ importers:
       '@app/commerce-search':
         specifier: workspace:*
         version: link:verticals/commerce-search
+      '@app/commerce-storefront-api-contracts':
+        specifier: workspace:*
+        version: link:packages/commerce-storefront-api-contracts
       '@app/communications':
         specifier: workspace:*
         version: link:verticals/communications
