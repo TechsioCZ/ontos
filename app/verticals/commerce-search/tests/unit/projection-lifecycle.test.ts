@@ -4,6 +4,8 @@ import {
   GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import { catalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import { catalogSearchDocumentDigestInput } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
@@ -15,6 +17,7 @@ import {
   TrustedPrincipalContextSchema,
   makeInMemoryCoreSearchProjectionStore,
 } from '@app/core-runtime';
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchStructuredProfileSchema,
@@ -23,7 +26,8 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { DateTime, Effect, Option, Predicate, Ref, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Ref, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -742,6 +746,94 @@ it.effect('keeps the previous generation active until the owner seals the build'
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
   }),
+);
+
+const verifyMultipartRebuild = (mode: 'valid' | 'restart' | 'foreign-basis' | 'altered-text') =>
+  Effect.gen(function* verify() {
+    const { browse, commands, offered, pages, ports, promotions, publications, run } = yield* setup('positive');
+    const decoded = Schema.decodeUnknownSync(CatalogSearchCandidateSchema, parse)(candidate);
+    const input = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
+    const docDigest = Hex.encode(yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(input), '5 seconds'));
+    const encode = Schema.encodeSync(Schema.fromJsonString(Schema.toCodecJson(CatalogSearchCandidateSchema)));
+    const text = encode({ ...decoded, docDigest });
+    const titleStart = text.indexOf(candidate.title.text);
+    expect(titleStart).toBeGreaterThan(1);
+    const split = Math.floor(titleStart / 2);
+    const chunks = [text.slice(0, split), text.slice(split, titleStart), text.slice(titleStart)];
+    const parts = chunks.map((chunk, part) => ({
+      _tag: 'CANDIDATE_PART',
+      docDigest,
+      part,
+      parts: chunks.length,
+      productRef,
+      text: mode === 'altered-text' && part === 2 ? chunk.replace(candidate.title.text, 'Jiné') : chunk,
+    }));
+    const requests = yield* Ref.make<readonly Parameters<DiscoveryRebuildPorts['owners']['catalog']>[0][]>([]);
+    const multipart: DiscoveryRebuildPorts = {
+      ...ports,
+      owners: {
+        ...ports.owners,
+        catalog: (request) =>
+          Ref.update(requests, (seen) => [...seen, request]).pipe(
+            Effect.map(() => {
+              if ('fromPart' in request) {
+                if (mode === 'restart' && request.fromPart === 2) {
+                  return decodeCatalog({ _tag: 'RESTART', currentBasis: basisB2 });
+                }
+                return decodeCatalog({
+                  _tag: 'PARTS',
+                  basis: mode === 'foreign-basis' && request.fromPart === 2 ? basisB2 : basis,
+                  parts: [parts[request.fromPart]],
+                });
+              }
+              return decodeCatalog({
+                _tag: pageTag,
+                basis,
+                interval: { _tag: root, throughProductId: productRef.resourceId },
+                position: terminal,
+                rows: [parts[0]],
+              });
+            }),
+          ),
+      },
+    };
+    const result = resumeDiscoveryRun(run, multipart);
+    if (mode === 'valid') {
+      expect(yield* result).toBe(active);
+      expect(yield* browse()).toEqual([productRef.resourceId]);
+      expect(yield* Ref.get(commands)).toEqual([beginCommand, stage, promote]);
+    } else {
+      if (mode === 'restart') {
+        expect(yield* result).toBe(abandoned);
+      } else {
+        yield* Effect.flip(result);
+      }
+      expect(yield* Ref.get(commands)).not.toContain(stage);
+      expect(yield* Ref.get(pages)).toEqual([]);
+      expect(yield* Ref.get(promotions)).toEqual([]);
+      expect(yield* Ref.get(publications)).toBe(0);
+    }
+    expect(yield* Ref.get(offered)).toEqual(mode === 'valid' ? [productRef.resourceId] : []);
+    const first = { _tag: root, limit: 30, locale: candidate.locale };
+    expect(yield* Ref.get(requests)).toEqual([
+      first,
+      { _tag: 'PARTS_FROM', basis, fromPart: 1, productRef },
+      { _tag: 'PARTS_FROM', basis, fromPart: 2, productRef },
+      ...(mode === 'valid' ? [first] : []),
+    ]);
+  });
+
+it.effect('activates a positive Product after two ordered Catalog continuations', () =>
+  verifyMultipartRebuild('valid'),
+);
+it.effect('abandons the unobserved page if Catalog restarts during a continuation', () =>
+  verifyMultipartRebuild('restart'),
+);
+it.effect('rejects a final continuation from another Catalog basis before staging', () =>
+  verifyMultipartRebuild('foreign-basis'),
+);
+it.effect('rejects altered candidate text despite matching part digests before staging', () =>
+  verifyMultipartRebuild('altered-text'),
 );
 
 it.effect('covers a positive untitled Product but serves only the positive candidate', () =>

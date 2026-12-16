@@ -22,6 +22,7 @@ import { Clock, DateTime, Effect, Option, Predicate, Result, Schema } from 'effe
 
 import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
+import { completeCatalogRows } from '../owner-sources/catalog-rows.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
 import { encodeDiscoveryLaneCoverage } from './activation-proof.ts';
 import { catchUpDiscoveryLane, invalidatedSince } from './catch-up.ts';
@@ -210,8 +211,19 @@ const prepareDocuments = Effect.fn('CommerceSearch.prepareDiscoveryDocuments')(f
 const matchesCatalogScope = ({ basis, rows }: CatalogPage, { context, slice }: ClaimedDiscoveryRun) =>
   basis.tenantId === context.tenantId && basis.locale === slice.languageTag && rows.length <= CATALOG_SEARCH_REF_LIMIT;
 
+const matchesCatalogPage = (
+  request: Parameters<OwnerSources['catalog']>[0],
+  answer: CatalogPage,
+  run: ClaimedDiscoveryRun,
+) => matchesCatalogScope(answer, run) && catalogSearchSourceResponseMatchesRequest(request, answer);
+
 const matchesOwnerPage = (response: StagedPage, buildId: string, pageOrdinal: number) =>
   response.buildId === buildId && response.pageOrdinal === pageOrdinal;
+
+const stagingFailure = (response: GuestCoverageBuildResponse) => {
+  const outcome = response.outcome === 'REJECTED' ? `REJECTED:${response.reason}` : response.outcome;
+  return unavailable(`Assortment did not stage the discovery owner page (${response.step}/${outcome})`);
+};
 
 type CatalogRestart = Extract<Effect.Success<ReturnType<OwnerSources['catalog']>>, { _tag: typeof restart }>;
 const matchesCatalogRestart = (
@@ -248,9 +260,13 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
   if (!Predicate.isTagged(answer, page)) {
     return yield* unavailable('Catalog did not return a discovery page');
   }
-  const { basis, interval, position, rows } = answer;
-  if (!matchesCatalogScope(answer, run)) {
+  const { basis, interval, position } = answer;
+  if (!matchesCatalogPage(request, answer, run)) {
     return yield* invalidDiscoveryRun('Discovery Catalog page does not match the claimed slice');
+  }
+  const rows = yield* completeCatalogRows(owners.catalog, answer);
+  if (rows === null) {
+    return { outcome: restart } as const;
   }
   const buildId = yield* Schema.decodeEffect(GuestCoverageBuildIdSchema)(run.runId);
   const catalogBasis = catalogSearchBasisStamp(basis);
@@ -279,8 +295,7 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
     return { outcome: restart } as const;
   }
   if (response.step !== page || response.outcome !== 'STAGED' || !matchesOwnerPage(response, buildId, pageOrdinal)) {
-    const outcome = response.outcome === 'REJECTED' ? `REJECTED:${response.reason}` : response.outcome;
-    return yield* unavailable(`Assortment did not stage the discovery owner page (${response.step}/${outcome})`);
+    return yield* stagingFailure(response);
   }
   const documents = yield* prepareDocuments(run, rows, response);
   const receipt = {

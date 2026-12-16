@@ -928,7 +928,7 @@ describe('catalog search source batch reader', () => {
       });
       // The emitted title carries the uses the publication gate decided, and the digest covers them.
       expect([...row.title.uses].toSorted()).toEqual(['DISPLAY', 'MATCH']);
-      expect(row.docDigest).toMatch(/^[0-9a-f]{64}$/u);
+      expect(row.docDigest).toBe('68a3ac0262ac953bbc0cb6020bc16b098ab553e2c3d6c3adf7173872806f8d7b');
       expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
       const [capture, ...rest] = script.owned;
       expect(capture?.sql).toContain("date_trunc('milliseconds', clock_timestamp())");

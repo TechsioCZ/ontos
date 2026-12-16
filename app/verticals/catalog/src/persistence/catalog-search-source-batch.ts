@@ -28,6 +28,10 @@ import type {
 import {
   CATALOG_SEARCH_FRAME_BYTES,
   CATALOG_SEARCH_PART_TEXT_BYTES,
+  CATALOG_SEARCH_PENDING_DIGEST,
+  catalogSearchDocumentDigestInput,
+  catalogSearchSourceCanonicalText,
+  catalogSearchSourceDigestInput,
   CatalogSearchSourceResponseSchema,
   CatalogSearchSourceRowSchema,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
@@ -120,8 +124,6 @@ const sku = 'SKU';
 const gtin = 'GTIN';
 const sequential = { concurrency: 1 } as const;
 const millisecondSpelling = sql.raw(`'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`);
-/** Stands in for the document digest while the digest itself is computed over the document. */
-const pendingDigest = '0'.repeat(64);
 const unavailable: CatalogSearchSourceResponse = { _tag: 'UNAVAILABLE' };
 
 /** Any owner read or assembly of one build read failed; the read answers UNAVAILABLE, never a guess. */
@@ -144,40 +146,13 @@ const productRefOf = (tenantId: string, productId: string) => ref(DISCOVERY_PROD
 // ---------------------------------------------------------------------------------------------
 // Canonical encoding and digests
 
-const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
-  Schema.Union([
-    Schema.Null,
-    Schema.Boolean,
-    Schema.Finite,
-    Schema.String,
-    Schema.Array(CanonicalJsonSchema),
-    Schema.Record(Schema.String, CanonicalJsonSchema),
-  ]),
-);
-const CanonicalJsonRecordSchema = Schema.Record(Schema.String, CanonicalJsonSchema);
-const CanonicalJsonStringSchema = Schema.fromJsonString(CanonicalJsonSchema);
 const compareText = (left: string, right: string) => (left < right ? -1 : Number(left > right));
-
-/** Sorted object keys at every depth, so the text depends on the value only. */
-const canonicalJson = (value: Schema.Json): Schema.Json => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJson);
-  }
-  if (Schema.is(CanonicalJsonRecordSchema)(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .toSorted(([left], [right]) => compareText(left, right))
-        .map(([key, child]) => [key, canonicalJson(child)]),
-    );
-  }
-  return value;
-};
-
 const canonicalText = (value: Schema.Json) =>
-  Schema.encodeEffect(CanonicalJsonStringSchema)(canonicalJson(value)).pipe(Effect.mapError(inconsistent));
-const digestOf = (domain: string, value: Schema.Json) =>
-  canonicalText(value).pipe(
-    Effect.map((text) => Hex.encode(sha256(utf8ToBytes(`catalog-search-source:v1:${domain}\n${text}`)))),
+  Effect.fromResult(catalogSearchSourceCanonicalText(value)).pipe(Effect.mapError(inconsistent));
+const digestOf = (input: ReturnType<typeof catalogSearchSourceDigestInput>) =>
+  Effect.fromResult(input).pipe(
+    Effect.mapError(inconsistent),
+    Effect.map((text) => Hex.encode(sha256(utf8ToBytes(text)))),
   );
 const sizeOf = (value: Schema.Json) => canonicalText(value).pipe(Effect.map((text) => utf8ToBytes(text).length));
 const sortedCanonically = (items: readonly Schema.Json[]) =>
@@ -187,7 +162,6 @@ const sortedCanonically = (items: readonly Schema.Json[]) =>
     ),
   );
 
-const encodeCandidate = Schema.encodeEffect(Schema.toCodecJson(CatalogSearchCandidateSchema));
 const encodeRow = Schema.encodeUnknownEffect(Schema.toCodecJson(CatalogSearchSourceRowSchema));
 const encodeMembers = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchRecordedMemberSchema)));
 const encodeValues = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchPublicValueSchema)));
@@ -1236,7 +1210,7 @@ const familyVector = Effect.fn('Catalog.digestCatalogSearchFamily')(function* fa
   publishedCount: number,
 ) {
   const ordered = yield* sortedCanonically(source);
-  const digest = yield* digestOf(`family:${name}`, { published, source: ordered });
+  const digest = yield* digestOf(catalogSearchSourceDigestInput(`family:${name}`, { published, source: ordered }));
   return { digest, state: source.length > 0 || publishedCount > 0 ? present : 'ESTABLISHED_EMPTY' };
 });
 
@@ -1436,7 +1410,7 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
       brand: parts.brand.claim,
       categories: parts.categories,
       ...optionalField('description', description),
-      docDigest: pendingDigest,
+      docDigest: CATALOG_SEARCH_PENDING_DIGEST,
       lifecycle: active,
       locale,
       productRef: productRefOf(tenantId, productId),
@@ -1448,8 +1422,7 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
     },
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(inconsistent));
-  const encoded = yield* encodeCandidate(provisional).pipe(Effect.mapError(inconsistent));
-  const docDigest = yield* digestOf('document', encoded);
+  const docDigest = yield* digestOf(catalogSearchDocumentDigestInput(provisional));
   return { ...provisional, docDigest };
 });
 

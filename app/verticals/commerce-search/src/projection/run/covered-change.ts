@@ -36,6 +36,7 @@ import { classifyProjectionObservation } from '../change/revisions.ts';
 import type { ProjectionSourceBasis } from '../change/revisions.ts';
 import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
+import { completeCatalogRows } from '../owner-sources/catalog-rows.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
 import { encodeDiscoveryChangeCoverage } from './activation-proof.ts';
 import { applyDiscoveryCoveredChange } from './registration.ts';
@@ -204,11 +205,15 @@ const readPatchRows = Effect.fn('CommerceSearch.readDiscoveryPatchRows')(functio
       if (!sameCatalogSearchBasis(response.basis, set.toBasis)) {
         return yield* new DiscoveryReadStopped({ historyLost: false });
       }
-      const valid = response.rows.every((row) => matchesObservation(row, response.basis, previous));
+      const rows = yield* completeCatalogRows(catalog, response);
+      if (rows === null) {
+        return yield* new DiscoveryReadStopped({ historyLost: true });
+      }
+      const valid = rows.every((row) => matchesObservation(row, response.basis, previous));
       if (!valid) {
         return yield* discoveryCatchUpUnavailable('Catalog observations do not cover the previous resource facts');
       }
-      return { productRefs, rows: response.rows };
+      return { productRefs, rows };
     }),
     { concurrency: 1 },
   );

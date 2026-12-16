@@ -13,7 +13,11 @@ import type {
   CatalogSearchBasis,
   CatalogSearchProductRef,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source-contract';
+import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import {
+  CatalogSearchSourceResponseSchema,
+  catalogSearchDocumentDigestInput,
+} from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import {
   GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
@@ -32,11 +36,13 @@ import {
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -1412,6 +1418,58 @@ const refsAt =
     }
     return Effect.succeed({ _tag: 'REFS', basis: snapshot, rows: request.productRefs.map((ref) => notFound(ref)) });
   };
+
+it.effect('patches a BY_REFS candidate only when its assembled content matches the advertised digest', () =>
+  Effect.gen(function* verifyCandidateParts() {
+    const world = yield* makeWorld;
+    const productRef = product(1);
+    const decoded = yield* Schema.decodeUnknownEffect(CatalogSearchCandidateSchema)(candidate(productRef));
+    const digestInput = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
+    const bytes = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(digestInput), '1 second');
+    const docDigest = Hex.encode(bytes);
+    const part = { _tag: 'CANDIDATE_PART', docDigest, parts: 2, productRef } as const;
+    const text = JSON.stringify({ ...candidate(productRef), docDigest });
+    const split = text.indexOf('Lamp');
+    const requests: CatalogRequest[] = [];
+    const prepare = (tail: string, coverage: Coverage) => {
+      const catalog: Catalog = (request) => {
+        requests.push(request);
+        if (Predicate.isTagged(request, 'PARTS_FROM')) {
+          return decodeResponse({ _tag: 'PARTS', basis: toBasis, parts: [{ ...part, part: 1, text: tail }] });
+        }
+        if (!Predicate.isTagged(request, 'BY_REFS')) {
+          return Effect.die('Expected exact reference read');
+        }
+        return decodeResponse({
+          _tag: 'REFS',
+          basis: toBasis,
+          rows: [{ ...part, part: 0, text: text.slice(0, split) }],
+        });
+      };
+      return prepareDiscoveryPatch(
+        firstChange(world),
+        { catalog, coverage },
+        { fromBasis: basis, productRefs: [productRef], toBasis },
+        { patchId: GuestCoverageBuildIdSchema.make(uuid(servingPatches, 2)), version: '2' },
+        new Map(),
+      );
+    };
+    const tail = text.slice(split);
+    yield* Effect.flip(prepare(tail.replace('Lamp', 'Desk'), coverageNever));
+    expect(world.patches).toHaveLength(0);
+    const patch = yield* prepare(
+      tail,
+      world.assortment(servingSeals, () => true),
+    );
+    expect(patch).toMatchObject({ affected: [{ live: true }], sourceParts: [{ rows: [{ ...decoded, docDigest }] }] });
+    expect(world.patches).toHaveLength(1);
+    const reads = [
+      { _tag: 'BY_REFS', productRefs: [productRef] },
+      { _tag: 'PARTS_FROM', basis: toBasis, fromPart: 1, productRef },
+    ];
+    expect(requests).toMatchObject([...reads, ...reads]);
+  }),
+);
 
 it.effect('rejects changed BY_REFS snapshots, stale observations and unrelated PATCH receipts', () =>
   Effect.gen(function* rejectBadEvidence() {

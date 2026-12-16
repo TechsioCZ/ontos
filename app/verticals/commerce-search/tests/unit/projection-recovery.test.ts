@@ -118,8 +118,18 @@ const candidate = {
   },
 };
 
+const candidateHead = {
+  _tag: 'CANDIDATE_PART',
+  docDigest: sourceDigest,
+  part: 0,
+  parts: 2,
+  productRef,
+  text: '{',
+};
+
 const reconcileFixture = Effect.fnUntraced(function* fixture(
   kind: 'clean' | 'coverage' | 'digest' | 'slice' | 'offline' | 'unverifiable',
+  row: typeof candidate | typeof candidateHead = candidate,
 ) {
   const pass = yield* Ref.make<ReconciliationPass>({
     enrolledExpiries: [],
@@ -154,18 +164,23 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
   };
   const ports: DiscoveryReconciliationPorts = {
     owners: {
-      catalog: (request) =>
-        Predicate.isTagged(request, 'BY_REFS')
-          ? record('refs').pipe(Effect.map(() => catalogAnswer({ _tag: 'REFS', basis, rows: [candidate] })))
-          : Effect.sync(() =>
-              catalogAnswer({
-                _tag: 'PAGE',
-                basis,
-                interval: { _tag: 'ROOT' },
-                position: { _tag: 'SUFFIX_EXHAUSTED' },
-                rows: [],
-              }),
-            ),
+      catalog: (request) => {
+        if (Predicate.isTagged(request, 'BY_REFS')) {
+          return record('refs').pipe(Effect.map(() => catalogAnswer({ _tag: 'REFS', basis, rows: [row] })));
+        }
+        if (Predicate.isTagged(request, 'PARTS_FROM')) {
+          return Effect.die('Digest reconciliation must not fetch candidate text');
+        }
+        return Effect.sync(() =>
+          catalogAnswer({
+            _tag: 'PAGE',
+            basis,
+            interval: { _tag: 'ROOT' },
+            position: { _tag: 'SUFFIX_EXHAUSTED' },
+            rows: [],
+          }),
+        );
+      },
       coverage: () =>
         record('coverage').pipe(
           Effect.map(() => {
@@ -336,6 +351,20 @@ it.effect('requests rebuild for independent coverage, slice and equal-stamp docu
   Effect.forEach(['coverage', 'unverifiable', 'slice', 'digest'] as const, checkDrift, {
     concurrency: 1,
     discard: true,
+  }),
+);
+
+it.effect('compares the first part digest without fetching the remaining candidate text', () =>
+  Effect.gen(function* verify() {
+    yield* TestClock.setTime(firstPass);
+    for (const kind of ['clean', 'digest'] as const) {
+      const { calls, ports } = yield* reconcileFixture(kind, candidateHead);
+      expect((yield* reconcileDiscoveryLanes({ deadlineMs, requests: [] }, ports)).pending).toBe(false);
+      const observed = yield* Ref.get(calls);
+      expect(observed.filter((call) => call === 'refs' || call === 'rebuild')).toEqual(
+        kind === 'clean' ? ['refs'] : ['refs', 'rebuild'],
+      );
+    }
   }),
 );
 

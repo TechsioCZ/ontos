@@ -180,7 +180,9 @@ const compareDigests = Effect.fn('CommerceSearch.compareDiscoveryDigests')(funct
     !sameCatalogSearchBasis(lane.catalogBasis, response.basis) ||
     response.rows.length !== batch.length ||
     !response.rows.every(
-      (row, index) => Predicate.isTagged(row, 'CANDIDATE') && row.docDigest === batch[index]?.docDigest,
+      (row, index) =>
+        (Predicate.isTagged(row, 'CANDIDATE') || (Predicate.isTagged(row, 'CANDIDATE_PART') && row.part === 0)) &&
+        row.docDigest === batch[index]?.docDigest,
     )
   ) {
     return rebuild;
