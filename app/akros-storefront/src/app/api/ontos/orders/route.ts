@@ -1,7 +1,10 @@
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
+import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { signMockPaymentToken } from "@/ontos/mock-payment";
 import {
   guard,
   jsonBody,
@@ -29,6 +32,8 @@ import {
   getDeliveryAddress,
 } from "@/features/checkout/checkout-state";
 
+const ORDER_UNCONFIRMED = "Uložení objednávky nebylo potvrzeno.";
+
 const billingCompanyOf = (draft: CheckoutDraft) => {
   const name = draft.company.trim();
   const ico = draft.companyId.trim();
@@ -46,12 +51,68 @@ const isOrderVerdict = Schema.is(
     outcome: Schema.String,
   }),
 );
-const isConfirmedOrder = Schema.is(
-  Schema.Struct({
-    orderNumber: Schema.String.check(Schema.isMinLength(1)),
-    outcome: Schema.Literals(["PLACED", "REPLAYED"]),
-  }),
-);
+const confirmedOrderSchema = Schema.Struct({
+  orderId: Schema.String.check(Schema.isMinLength(1)),
+  orderNumber: Schema.String.check(Schema.isMinLength(1)),
+  outcome: Schema.Literals(["PLACED", "REPLAYED"]),
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      method: Schema.String,
+      status: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  totalVatMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+const isConfirmedOrder = Schema.is(confirmedOrderSchema);
+type ConfirmedOrder = typeof confirmedOrderSchema.Type;
+
+const parseOrderBody = async (
+  request: Request,
+  t: ReturnType<typeof requestDictionary>,
+  lifetime: Operation,
+  options: Awaited<ReturnType<typeof readCheckoutOptions>>,
+) => {
+  const body = await jsonBody(request, t, lifetime);
+  const { cart, clientRequestId, draft } = body;
+  assertCart(cart, t, true);
+  if (
+    !isClientRequestId(clientRequestId) ||
+    !isCheckoutDraft(draft) ||
+    Object.keys(validateAddresses(draft)).length
+  ) {
+    throw new RequestError(400, t.server.orders.invalidDelivery);
+  }
+  const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId);
+  if (delivery === undefined) {
+    throw new RequestError(400, t.server.orders.invalidDelivery);
+  }
+  const payment = options.paymentMethods.find((method) => method.id === draft.paymentMethodId);
+  if (payment === undefined) {
+    throw new RequestError(400, t.server.orders.invalidPayment);
+  }
+  return { address: getDeliveryAddress(draft), cart, clientRequestId, delivery, draft, payment };
+};
+
+const onlinePaymentRedirectUrl = (
+  request: Request,
+  order: ConfirmedOrder,
+  market: { readonly currency: "CZK" | "EUR" | "PLN" },
+): string | undefined => {
+  if (order.payment?.method !== "ONLINE_GATEWAY" || order.payment.status === "PAID") {
+    return undefined;
+  }
+  const rawLocale = request.headers.get(MARKET_LOCALE_HEADER) ?? "cs";
+  const locale = /^[a-z]{2,3}$/u.test(rawLocale) ? rawLocale : "cs";
+  const token = signMockPaymentToken({
+    currency: market.currency,
+    locale,
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    totalMinor: order.totalMinor,
+  });
+  return `/${locale}/platba/mock?token=${encodeURIComponent(token)}`;
+};
 const isOwnerIssue = Schema.is(Schema.JsonObject);
 const ownerText = Schema.decodeUnknownOption(Schema.String);
 const ownerNumber = Schema.decodeUnknownOption(Schema.Number);
@@ -116,25 +177,12 @@ export const POST = async (request: Request) => {
     const reads = { operation: lifetime };
     const options = await readCheckoutOptions(reads, marketReads);
     // Shipping configuration and admitted identity are resolved before accepting the browser payload.
-    const body = await jsonBody(request, t, lifetime);
-    const { cart, clientRequestId, draft } = body;
-    assertCart(cart, t, true);
-    if (
-      !isClientRequestId(clientRequestId) ||
-      !isCheckoutDraft(draft) ||
-      Object.keys(validateAddresses(draft)).length
-    ) {
-      throw new RequestError(400, t.server.orders.invalidDelivery);
-    }
-    const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId);
-    if (delivery === undefined) {
-      throw new RequestError(400, t.server.orders.invalidDelivery);
-    }
-    const payment = options.paymentMethods.find((method) => method.id === draft.paymentMethodId);
-    if (payment === undefined) {
-      throw new RequestError(400, t.server.orders.invalidPayment);
-    }
-    const address = getDeliveryAddress(draft);
+    const { address, cart, clientRequestId, delivery, draft, payment } = await parseOrderBody(
+      request,
+      t,
+      lifetime,
+      options,
+    );
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
     const snapshot = account
@@ -223,7 +271,7 @@ export const POST = async (request: Request) => {
       },
     );
     if (!isOrderVerdict(result)) {
-      throw new Error("Uložení objednávky nebylo potvrzeno.");
+      throw new Error(ORDER_UNCONFIRMED);
     }
     const order = result;
     if (order.outcome === "REJECTED") {
@@ -280,9 +328,20 @@ export const POST = async (request: Request) => {
       );
     }
     if (!isConfirmedOrder(order)) {
-      throw new Error("Uložení objednávky nebylo potvrzeno.");
+      throw new Error(ORDER_UNCONFIRMED);
     }
-    return Response.json(order, { headers: responseHeaders });
+    const redirectUrl = onlinePaymentRedirectUrl(request, order, market);
+    if (redirectUrl === undefined) {
+      return Response.json(order, { headers: responseHeaders });
+    }
+    const orderJson = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.JsonObject)(order));
+    if (orderJson === undefined) {
+      throw new Error(ORDER_UNCONFIRMED);
+    }
+    return Response.json(
+      { ...orderJson, paymentRedirectUrl: redirectUrl },
+      { headers: responseHeaders },
+    );
   } catch (error) {
     return problem(error, t.server.outage.cart, responseHeaders);
   } finally {

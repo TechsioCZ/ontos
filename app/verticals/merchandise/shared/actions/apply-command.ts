@@ -15,6 +15,7 @@ import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/c
 import {
   QuantitySchema,
   ApplyPlaceStorefrontOrderCommandSchema,
+  RecordStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
@@ -541,6 +542,7 @@ export const MerchandiseCommandSchema = Schema.Union([
    * negative ORDER stock movement per line (reference = order number) in the same save; cancelling returns it.
    */
   ApplyPlaceStorefrontOrderCommandSchema,
+  RecordStorefrontPaymentCommandSchema,
   /** Staff-confirmed customer conversion; the server re-reads the native CUSTOMER before linking. */
   ApplyLinkOrderCustomerCommandSchema,
   /** Admin edit of an open order; each changed aspect appends a before/after history entry. */

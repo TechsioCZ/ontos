@@ -49,6 +49,9 @@ const orderEnvelope = Schema.Struct({
   orderId: Schema.optionalKey(Schema.Unknown),
   orderNumber: Schema.optionalKey(Schema.Unknown),
   outcome: Schema.optionalKey(Schema.Unknown),
+  paymentRedirectUrl: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^\/(?!\/)[^\s]{1,2048}$/u)),
+  ),
   totalMinor: Schema.optionalKey(Schema.Unknown),
   totalVatMinor: Schema.optionalKey(Schema.Unknown),
 });
@@ -152,6 +155,7 @@ export const readOrderResponse = async (
   return {
     orderId: value.orderId,
     orderNumber: value.orderNumber,
+    paymentRedirectUrl: body.paymentRedirectUrl,
     totalMinor: value.totalMinor,
     totalVatMinor: value.totalVatMinor,
   };

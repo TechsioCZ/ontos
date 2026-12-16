@@ -64,10 +64,22 @@ export const toStorefrontProduct = (record: ProductRecord, fields: 'card' | 'ful
 };
 
 /** Customer-safe status of one storefront order (no contact, address, lines or totals). */
-export const storefrontStatusOf = (order: Order): StorefrontOrderStatus => ({
-  id: order.id,
-  number: order.number,
-  status: order.status,
-  statusLabel: customerStatusLabels[order.status],
-  updatedAt: order.updatedAt,
-});
+export const storefrontStatusOf = (order: Order): StorefrontOrderStatus => {
+  const status = {
+    id: order.id,
+    number: order.number,
+    status: order.status,
+    statusLabel: customerStatusLabels[order.status],
+    updatedAt: order.updatedAt,
+  } satisfies Omit<StorefrontOrderStatus, 'payment'>;
+  return order.payment === undefined
+    ? status
+    : {
+        ...status,
+        payment: {
+          label: order.payment.label,
+          method: order.payment.method,
+          status: order.payment.status ?? 'UNPAID',
+        },
+      };
+};

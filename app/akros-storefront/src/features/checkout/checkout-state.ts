@@ -210,10 +210,11 @@ export const getCheckoutTotals = (
   cart: CartState,
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
+  paymentMethods: readonly PaymentMethod[] = [],
 ): CheckoutTotals => {
   const subtotal = getCartSubtotal(cart);
   const shipping = getDelivery(draft, methods)?.priceMinor ?? null;
-  const payment = 0;
+  const payment = getPayment(draft, paymentMethods)?.priceMinor ?? 0;
   return {
     subtotal,
     // Keep subtotal, shipping, payment, total, then tax in the public totals order.

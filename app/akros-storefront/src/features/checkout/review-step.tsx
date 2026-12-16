@@ -24,13 +24,13 @@ import { useServerTotals } from "./server-totals";
 
 const submitReview = async (
   completeOrder: ReturnType<typeof useCheckout>["completeOrder"],
-  onPlaced: (orderId: string) => void,
+  onPlaced: (orderId: string, redirectUrl?: string) => void,
   onSettled: () => void,
 ) => {
   try {
     const order = await completeOrder();
     if (order) {
-      onPlaced(order.orderId);
+      onPlaced(order.orderId, order.redirectUrl);
     }
   } catch (error) {
     globalThis.reportError(error);
@@ -51,7 +51,7 @@ export const ReviewStep = () => {
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
+  const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { totals } = server;
   const quote = useCartQuote();
   const verified = server.status === "ready";
@@ -83,8 +83,11 @@ export const ReviewStep = () => {
         setSending(true);
         void submitReview(
           completeOrder,
-          (orderId) =>
-            router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`)),
+          (orderId, redirectUrl) =>
+            router.push(
+              redirectUrl ??
+                storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`),
+            ),
           () => {
             sendingRef.current = false;
             setSending(false);

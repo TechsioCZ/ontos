@@ -73,8 +73,10 @@ it("offers owner shipping and payment methods without fictitious pickup location
     false,
   );
   expect(screen.queryByRole("combobox")).toBeNull();
-  expect(screen.getByText(/Online platební terminál není dostupný/u)).toBeTruthy();
   await user.click(screen.getByRole("radio", { name: /Bankovní převod/u }));
+  expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.paymentMethodId).toBe(
+    "BANK_TRANSFER_ADVANCE",
+  );
   await user.click(radio);
   await act(async () => {
     await user.click(screen.getByRole("button", { name: "Dodací údaje" }));

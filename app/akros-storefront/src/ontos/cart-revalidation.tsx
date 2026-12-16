@@ -5,7 +5,10 @@ import type { ReactNode } from "react";
 import { Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { useCart } from "@/features/cart/cart-provider";
-import { useCheckoutDeliveryId } from "@/features/checkout/checkout-provider";
+import {
+  useCheckoutDeliveryId,
+  useCheckoutPaymentMethodId,
+} from "@/features/checkout/checkout-provider";
 import {
   CartCutRequestSchema,
   cartLineKey,
@@ -26,6 +29,7 @@ interface QuoteLineIssue {
 }
 interface QuoteTotals {
   netMinor: number;
+  paymentMinor?: number;
   shippingMinor: number | null;
   totalMinor: number;
   totalVatMinor: number;
@@ -107,6 +111,7 @@ const isQuote = Schema.is(
       Schema.NullOr(
         Schema.Struct({
           netMinor: Schema.Number,
+          paymentMinor: Schema.optional(Schema.Number),
           shippingMinor: Schema.NullOr(Schema.Number),
           totalMinor: Schema.Number,
           totalVatMinor: Schema.Number,
@@ -179,6 +184,7 @@ interface QuoteScope {
   deliveryId: ReturnType<typeof useCheckoutDeliveryId>;
   dispatch: ReturnType<typeof useCart>["dispatch"];
   enabled: boolean;
+  paymentMethodId: ReturnType<typeof useCheckoutPaymentMethodId>;
   quoteFailure: string;
 }
 
@@ -197,6 +203,7 @@ const subscribeCartQuote = ({
   deliveryId,
   dispatch,
   enabled,
+  paymentMethodId,
   quoteFailure,
   update,
 }: QuoteSubscription) => {
@@ -213,7 +220,7 @@ const subscribeCartQuote = ({
     const timeout = window.setTimeout(() => controller.abort(), quoteLifetime);
     try {
       const response = await fetch("/api/ontos/cart", {
-        body: JSON.stringify({ cart, deliveryId }),
+        body: JSON.stringify({ cart, deliveryId, paymentMethodId }),
         cache: "no-store",
         headers: { "content-type": "application/json", ...marketRequestHeaders() },
         method: "POST",
@@ -229,7 +236,7 @@ const subscribeCartQuote = ({
         update({
           error: "",
           verified: {
-            fingerprint: JSON.stringify({ cart: nextCart, deliveryId }),
+            fingerprint: JSON.stringify({ cart: nextCart, deliveryId, paymentMethodId }),
             quote: body,
             startedAt,
           },
@@ -342,7 +349,8 @@ const useCartQuoteValue = (): CartQuoteState => {
     (line) => line.cut !== undefined && line.cutQuote === undefined,
   );
   const deliveryId = useCheckoutDeliveryId();
-  const fingerprint = JSON.stringify({ cart, deliveryId });
+  const paymentMethodId = useCheckoutPaymentMethodId();
+  const fingerprint = JSON.stringify({ cart, deliveryId, paymentMethodId });
   const [store, setStore] = useState(createQuoteStore);
   const { error, verified } = useSyncExternalStore(
     store.subscribe,
@@ -351,8 +359,15 @@ const useCartQuoteValue = (): CartQuoteState => {
   );
   useEffect(
     () =>
-      store.attach({ cart, deliveryId, dispatch, enabled: enabled && !pendingCut, quoteFailure }),
-    [cart, deliveryId, dispatch, enabled, pendingCut, quoteFailure, store],
+      store.attach({
+        cart,
+        deliveryId,
+        dispatch,
+        enabled: enabled && !pendingCut,
+        paymentMethodId,
+        quoteFailure,
+      }),
+    [cart, deliveryId, dispatch, enabled, paymentMethodId, pendingCut, quoteFailure, store],
   );
   const quote = !pendingCut && verified?.fingerprint === fingerprint ? verified.quote : null;
   const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;

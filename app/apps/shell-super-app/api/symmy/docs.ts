@@ -130,8 +130,10 @@ AKROS checkout records buyer-supplied company details in \`billingCompany\` when
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. Older orders may have only an editable \`note\`; no company data is inferred from it.
 \`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` for cash,
-\`BANK_TRANSFER_ADVANCE\` for bank transfer), \`label\` and \`priceMinor\` (the payment fee, zero for these methods).
-Older orders may omit it; cash and bank transfer are not recorded as paid at order placement.
+\`BANK_TRANSFER_ADVANCE\` for bank transfer, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
+\`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
+\`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
+Older orders may omit it or its status; cash and bank transfer are not recorded as paid at order placement.
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 ## 7. Request limits

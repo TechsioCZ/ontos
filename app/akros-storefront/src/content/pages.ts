@@ -219,7 +219,7 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žádný způsob platby není dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Způsob platby vyberete v košíku. Objednávku lze dokončit bez online platební brány; bankovní převod i platba v hotovosti při převzetí se evidují jako neuhrazené do potvrzení úhrady.",
+      "Způsob platby vyberete v košíku. Bankovní převod a platba v hotovosti se evidují jako neuhrazené do potvrzení úhrady. Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
@@ -231,7 +231,7 @@ export const shippingCopy: PerLocale<{
     noPayment: "No payment method is available.",
     paymentHeading: "Payment",
     paymentText:
-      "Choose the payment method in the checkout. You can complete the order without an online payment gateway; bank transfer and cash on delivery are recorded as unpaid until payment is confirmed.",
+      "Choose the payment method in the checkout. Bank transfer and cash on delivery are recorded as unpaid until payment is confirmed. Card payment opens a test payment gateway where no real payment details are entered.",
     title: "Delivery and payment information",
   },
   sk: {
@@ -243,7 +243,7 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žiadny spôsob platby nie je dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Spôsob platby vyberiete v košíku. Objednávku možno dokončiť bez online platobnej brány; bankový prevod aj platba v hotovosti pri prevzatí sa evidujú ako neuhradené do potvrdenia úhrady.",
+      "Spôsob platby vyberiete v košíku. Bankový prevod a platba v hotovosti sa evidujú ako neuhradené do potvrdenia úhrady. Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
     title: "Informácie o doprave a možnostiach platby",
   },
 };

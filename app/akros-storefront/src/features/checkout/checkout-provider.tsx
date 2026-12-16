@@ -91,6 +91,7 @@ interface ShippingOptions {
 interface PlacedOrder {
   id: string;
   orderId: string;
+  redirectUrl?: string;
 }
 
 const draftKey = "sf-checkout-v2";
@@ -510,7 +511,11 @@ const submitOrder = async ({
       );
     }
     setHasUnconfirmedOrder(false);
-    return { id: result.orderNumber, orderId: result.orderId };
+    const placedOrder: PlacedOrder = { id: result.orderNumber, orderId: result.orderId };
+    if (result.paymentRedirectUrl !== undefined) {
+      placedOrder.redirectUrl = result.paymentRedirectUrl;
+    }
+    return placedOrder;
   } catch (error) {
     checkoutDispatch({
       error:
@@ -679,6 +684,10 @@ export const CheckoutProvider = (props: { children: ReactNode; storage?: Checkou
 /** Chosen delivery id, or "" outside the checkout (the cart quote also runs in isolated tests). */
 export const useCheckoutDeliveryId = (): string =>
   useContext(CheckoutContext)?.draft.deliveryId ?? "";
+
+/** Chosen payment method id, or "" outside the checkout (the cart quote also runs in isolated tests). */
+export const useCheckoutPaymentMethodId = (): string =>
+  useContext(CheckoutContext)?.draft.paymentMethodId ?? "";
 
 export const useCheckout = () => {
   const value = useContext(CheckoutContext);

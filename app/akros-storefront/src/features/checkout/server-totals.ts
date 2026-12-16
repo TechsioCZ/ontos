@@ -42,6 +42,7 @@ export const useServerTotals = (local: CheckoutTotals) => {
     totals: {
       ...local,
       net: server.netMinor,
+      payment: server.paymentMinor ?? local.payment,
       shipping: server.shippingMinor ?? local.shipping,
       total: server.totalMinor,
       vat: server.totalVatMinor,

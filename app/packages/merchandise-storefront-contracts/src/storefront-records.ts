@@ -14,6 +14,7 @@ import {
   MinorAmountSchema,
   OrderIdReferenceSchema,
   OrderIdSchema,
+  OrderPaymentStatusSchema,
   OrderSchema,
   OrderStatusSchema,
   ProductIdReferenceSchema,
@@ -72,6 +73,13 @@ export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
 export const StorefrontOrderStatusSchema = Schema.Struct({
   id: OrderIdReferenceSchema,
   number: Schema.String,
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      label: Schema.String,
+      method: StorefrontPaymentMethodSchema,
+      status: OrderPaymentStatusSchema,
+    }),
+  ),
   status: OrderStatusSchema,
   statusLabel: Schema.String,
   updatedAt: Schema.DateTimeUtcFromString,

@@ -47,6 +47,7 @@
             "CREATED": "Order created",
             "LINES": "Items and prices",
             "NOTE": "Note",
+            "PAYMENT": "Payment",
             "SHIPPING": "Shipping",
             "STATUS": "Status change"
           },
@@ -170,6 +171,13 @@
           "backToDetail": "Back to details",
           "contact": "Contact",
           "payment": "Payment",
+          "paymentStatus": {
+            "CANCELLED": "Payment cancelled",
+            "FAILED": "Payment failed",
+            "PAID": "Paid",
+            "PENDING": "Awaiting payment",
+            "UNPAID": "Unpaid"
+          },
           "paymentNone": "You pay nothing (DEMO)",
           "paymentUnavailable": "Payment information is unavailable",
           "note": "Note",

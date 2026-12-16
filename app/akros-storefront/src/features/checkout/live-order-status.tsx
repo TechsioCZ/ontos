@@ -6,17 +6,33 @@ import { useDictionary, useMoney } from "@/ontos/market-context";
 /** Polling interval of the live OntOS order status on the confirmation page. */
 const LIVE_ORDER_STATUS_POLL_MS = 10_000;
 
+interface StatusPayment {
+  label: string;
+  status: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
+}
+
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; status: string | undefined; statusLabel: string; updatedAt: string }
+  | {
+      kind: "ready";
+      payment?: StatusPayment;
+      status: string | undefined;
+      statusLabel: string;
+      updatedAt: string;
+    }
   | { kind: "missing" }
   | { kind: "error" };
 
 const loadingState: State = { kind: "loading" };
 const isStatusText = Schema.is(Schema.String);
+const statusPaymentSchema = Schema.Struct({
+  label: Schema.String,
+  status: Schema.Literals(["UNPAID", "PENDING", "PAID", "FAILED", "CANCELLED"]),
+});
 const isStatusEnvelope = Schema.is(
   Schema.Struct({
     final: Schema.optionalKey(Schema.Unknown),
+    payment: Schema.optionalKey(statusPaymentSchema),
     status: Schema.optionalKey(Schema.Unknown),
     statusLabel: Schema.String,
     updatedAt: Schema.String.check(
@@ -65,12 +81,16 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
           return;
         }
         if (isStatusEnvelope(body)) {
-          setState({
+          const ready: Extract<State, { kind: "ready" }> = {
             kind: "ready",
             status: isStatusText(body.status) ? body.status : undefined,
             statusLabel: body.statusLabel,
             updatedAt: body.updatedAt,
-          });
+          };
+          if (body.payment !== undefined) {
+            ready.payment = { label: body.payment.label, status: body.payment.status };
+          }
+          setState(ready);
           final = body.final === true;
         } else {
           setState({ kind: "error" });
@@ -168,6 +188,11 @@ export const LiveOrderStatus = ({
               ? localizedStatus
               : state.statusLabel}
           </strong>
+          {state.payment !== undefined && (
+            <span className="block text-sm">
+              {copy.payment} {state.payment.label} · {account.paymentStatus[state.payment.status]}
+            </span>
+          )}
           <span className="block text-xs text-(--color-fg-secondary)">
             {copy.updated} {formatTime(state.updatedAt, locale)}
           </span>

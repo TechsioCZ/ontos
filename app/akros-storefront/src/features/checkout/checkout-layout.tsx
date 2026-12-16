@@ -33,7 +33,10 @@ const UnconfirmedOrder = () => {
     try {
       const order = await completeOrder();
       if (order) {
-        router.push(storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`));
+        router.push(
+          order.redirectUrl ??
+            storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
+        );
       }
     } catch (error) {
       sendingRef.current = false;

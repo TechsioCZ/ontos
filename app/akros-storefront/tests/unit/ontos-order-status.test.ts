@@ -95,6 +95,23 @@ describe("live order status BFF", () => {
       readName: "records",
     });
   });
+  it("returns the storefront payment method and status with live order status", async () => {
+    ownerAnswer = {
+      orderStatus: {
+        id: orderId,
+        number: "OBJ-2026-0031",
+        payment: { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "PAID" },
+        status: "PACKING",
+        updatedAt: "2026-10-20T21:40:00.000Z",
+      },
+    };
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      payment: { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "PAID" },
+      status: "PACKING",
+    });
+  });
   it.each([
     ["CANCELLED", "Stornovaná"],
     ["DELIVERED", "Dokončená"],

@@ -47,6 +47,7 @@
             "CREATED": "Objednávka vytvořena",
             "LINES": "Položky a ceny",
             "NOTE": "Poznámka",
+            "PAYMENT": "Platba",
             "SHIPPING": "Doprava",
             "STATUS": "Změna stavu"
           },
@@ -170,6 +171,13 @@
           "backToDetail": "Zpět na detail",
           "contact": "Kontakt",
           "payment": "Platba",
+          "paymentStatus": {
+            "CANCELLED": "Platba zrušena",
+            "FAILED": "Platba selhala",
+            "PAID": "Zaplaceno",
+            "PENDING": "Čeká na zaplacení",
+            "UNPAID": "Neuhrazeno"
+          },
           "paymentNone": "Nic neplatíte (DEMO)",
           "paymentUnavailable": "Informace o platbě nejsou k dispozici",
           "note": "Poznámka",

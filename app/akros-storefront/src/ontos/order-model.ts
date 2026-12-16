@@ -43,6 +43,12 @@ export interface CustomerOrder {
   /** Market the order was placed in (merchandise snapshot); orders without it are CZK. */
   market?: { currency: string; marketCode: string; marketId: string };
   number: string;
+  payment?: {
+    label: string;
+    method: string;
+    priceMinor: number;
+    status?: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
+  };
   pricesIncludeVat?: boolean;
   shipping?: { label: string; method: string; priceMinor: number; vatRate: number };
   status: OntosOrderStatus;

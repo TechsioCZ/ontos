@@ -11,6 +11,7 @@ import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owne
 import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import type { OwnerCall } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
+import { verifyMockPaymentToken } from "@/ontos/mock-payment";
 
 const account = {
   email: "verified@example.test",
@@ -36,6 +37,20 @@ interface CustomerOrdersFixture {
   totalOrders: number;
 }
 let customerOrders: CustomerOrdersFixture;
+let onlinePayment = false;
+interface MockStorefrontOrder {
+  orderId: string;
+  orderNumber: string;
+  outcome: "PLACED";
+  payment?: {
+    label: string;
+    method: string;
+    priceMinor: number;
+    status: string;
+  };
+  totalMinor: number;
+  totalVatMinor: number;
+}
 const gatewayReadSchema = Schema.Struct({
   audience: Schema.String,
   query: Schema.Struct({
@@ -91,6 +106,7 @@ beforeEach(async () => {
   authenticated = true;
   unmarketed = false;
   customerOrders = { orders: [], totalOrders: 0 };
+  onlinePayment = false;
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
   const owners = storefrontApiDouble(
@@ -151,10 +167,13 @@ beforeEach(async () => {
           const catalog = {
             checkout: {
               carrierTrackingAvailable: false,
-              paymentAvailable: false,
-              paymentMethods: [
-                { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
-              ],
+              paymentAvailable: onlinePayment,
+              paymentMethods: onlinePayment
+                ? [
+                    { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+                    { id: "ONLINE_GATEWAY", priceMinor: 0, title: "Platba kartou (demo)" },
+                  ]
+                : [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
               shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
             },
             products: [],
@@ -174,15 +193,22 @@ beforeEach(async () => {
         }
       }
       if (path === actionPath) {
-        return Response.json({
-          storefrontOrder: {
-            orderId: "order-1",
-            orderNumber: "OBJ-2026-0022",
-            outcome: "PLACED",
-            totalMinor: 13_425,
-            totalVatMinor: 2330,
-          },
-        });
+        const storefrontOrder: MockStorefrontOrder = {
+          orderId: "order-0001",
+          orderNumber: "OBJ-2026-0022",
+          outcome: "PLACED",
+          totalMinor: 13_425,
+          totalVatMinor: 2330,
+        };
+        if (onlinePayment) {
+          storefrontOrder.payment = {
+            label: "Platba kartou (demo)",
+            method: "ONLINE_GATEWAY",
+            priceMinor: 0,
+            status: "PENDING",
+          };
+        }
+        return Response.json({ storefrontOrder });
       }
       throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
     }),
@@ -417,6 +443,24 @@ describe("real order boundary", () => {
     });
     expect(JSON.stringify(payload)).not.toMatch(/DEMO|simulace|forged|attacker/u);
   });
+  it("redirects an online card order to the signed mock hosted payment page", async () => {
+    onlinePayment = true;
+    const response = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.payment).toMatchObject({ method: "ONLINE_GATEWAY", status: "PENDING" });
+    expect(body.paymentRedirectUrl).toMatch(/^\/cs\/platba\/mock\?token=/u);
+    const url = new URL(body.paymentRedirectUrl, network.origin);
+    const token = url.searchParams.get("token") ?? "";
+    expect(verifyMockPaymentToken(token)).toMatchObject({
+      currency: "CZK",
+      locale: "cs",
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      totalMinor: 13_425,
+    });
+  });
+
   it("places a plain CZK order without a market before any market exists", async () => {
     unmarketed = true;
     const response = await submit();

@@ -114,6 +114,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       LinkOrderCustomer: (value) => ({ ...NOTHING, orderIds: [value.id] }),
       PlaceStorefrontOrder: () => ({ ...NOTHING, orderIds: ids }),
       RecordStockMovement: (value) => ({ ...NOTHING, productIds: [value.productId] }),
+      RecordStorefrontPayment: (value) => ({ ...NOTHING, orderIds: [value.orderId] }),
       RemoveDemoOrder: (value) => ({ ...NOTHING, orderIds: [value.id] }),
       RemoveMarket: () => NOTHING,
       ResetDemoData: () => NOTHING,
