@@ -49,6 +49,7 @@ import {
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
+import { hashPassword } from 'better-auth/crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Config, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -1958,7 +1959,15 @@ it.live(
       { moduleKey: 'testing.first', state: 'active', tenantId: firstTenantId },
       { moduleKey: 'testing.second', state: 'active', tenantId: secondTenantId },
     ]);
-    const signIn = yield* authentication.signIn(multiEmail, password, new Headers({ origin: configuration.baseUrl }));
+    // An existing short credential still signs in after the minimum for new staff passwords changes.
+    const existingPassword = 'a'.repeat(8);
+    const existingHash = yield* Effect.promise(() => hashPassword(existingPassword));
+    yield* authDatabase.update(account).set({ password: existingHash }).where(eq(account.userId, betterAuthUserId));
+    const signIn = yield* authentication.signIn(
+      multiEmail,
+      existingPassword,
+      new Headers({ origin: configuration.baseUrl }),
+    );
     expect(signIn.identity.tenantId).toBe(firstTenantId);
     expect(signIn.identity.principalId).toBe(firstPrincipalId);
     const authenticatedCookie = cookieHeader(signIn.setCookieHeaders);

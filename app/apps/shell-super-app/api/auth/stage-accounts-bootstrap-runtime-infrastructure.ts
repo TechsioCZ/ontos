@@ -16,6 +16,7 @@ import type { SecureRandom } from 'effect/crypto';
 import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { staffPasswordLimits } from './staff-password-policy.ts';
 import { AuthDatabase } from './db/client.ts';
 import { account, session, user } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
@@ -24,6 +25,7 @@ import {
   StageAccountsBootstrapError,
   classifyExactStageAccountsRecord,
   parseStageAccountsBootstrapConfig,
+  requireStagePasswordForWrite,
 } from './stage-accounts-bootstrap-contract.ts';
 import type {
   StageAccountConfig,
@@ -120,6 +122,7 @@ const ensureAuthUser = Effect.fn('StageAccountsBootstrap.ensureAuthUser')(functi
       try: () => verifyPassword({ hash, password: Redacted.value(accountConfiguration.password) }),
     }).pipe(Effect.option, Effect.map(Option.getOrElse(() => false)), bootstrapSdkTimeout);
     if (!validPassword) {
+      yield* requireStagePasswordForWrite(accountConfiguration.password);
       const replacementHash = yield* Effect.tryPromise({
         catch: persistenceFailure,
         // oxlint-disable-next-line typescript/promise-function-async -- Effect owns the Better Auth crypto boundary.
@@ -136,10 +139,12 @@ const ensureAuthUser = Effect.fn('StageAccountsBootstrap.ensureAuthUser')(functi
     return { status: 'existing' as const, userId: existingUser.id };
   }
 
+  yield* requireStagePasswordForWrite(accountConfiguration.password);
   const authentication = betterAuth({
     baseURL: configuration.authBaseUrl,
     database: adapter,
     emailAndPassword: {
+      ...staffPasswordLimits,
       autoSignIn: false,
       disableSignUp: true,
       enabled: true,

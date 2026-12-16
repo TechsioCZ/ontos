@@ -10,6 +10,8 @@ import type {
 } from '@app/core-runtime/install/stage-accounts-file';
 import { Config, ConfigProvider, Effect, Redacted, Schema } from 'effect';
 
+import { staffPasswordLimits } from './staff-password-policy.ts';
+
 export { STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY } from '@app/core-runtime/install/stage-accounts-file';
 
 type Comparable = boolean | null | number | string;
@@ -71,6 +73,19 @@ const configurationFailure = (reason: string): StageAccountsBootstrapError =>
     code: 'stage_accounts_configuration_invalid',
     reason,
   });
+
+// The operator file can also describe an unchanged credential. Only the writer knows which case this is.
+export const requireStagePasswordForWrite = (
+  password: Redacted.Redacted,
+): Effect.Effect<void, StageAccountsBootstrapError> => {
+  const { maxPasswordLength, minPasswordLength } = staffPasswordLimits;
+  const { length } = Redacted.value(password);
+  return length >= minPasswordLength && length <= maxPasswordLength
+    ? Effect.void
+    : Effect.fail(
+        configurationFailure(`New stage passwords must be ${minPasswordLength}–${maxPasswordLength} characters`),
+      );
+};
 
 const StageEnvironmentSchema = Schema.Trim.pipe(Schema.decodeTo(Schema.Literal('stage')));
 const StageAuthSecretSchema = Schema.Redacted(Schema.Trim.check(Schema.isNonEmpty(), Schema.isMinLength(32)));

@@ -6,6 +6,7 @@ import {
   StageAccountsBootstrapError,
   classifyExactStageAccountsRecord,
   parseStageAccountsBootstrapConfig,
+  requireStagePasswordForWrite,
 } from '../../api/auth/stage-accounts-bootstrap-contract.ts';
 
 const ACCOUNTS_FILE_PATH = '/operator/stage-accounts.json';
@@ -78,6 +79,18 @@ it.effect('builds the stage configuration from the operator accounts file', () =
     expect(account.grants).toEqual({ owner: true, roles: [] });
     expect(Redacted.value(account.password)).toBe('fixture-a-password');
     expect(Redacted.isRedacted(account.password)).toBe(true);
+  }),
+);
+
+it.effect('accepts 12–128 for new staff passwords and never includes the rejected value in the error', () =>
+  Effect.gen(function* stagePasswordBounds() {
+    yield* requireStagePasswordForWrite(Redacted.make('a'.repeat(12)));
+    yield* requireStagePasswordForWrite(Redacted.make('a'.repeat(128)));
+    for (const password of ['a'.repeat(11), 'a'.repeat(129)]) {
+      const error = yield* Effect.flip(requireStagePasswordForWrite(Redacted.make(password)));
+      expect(error.code).toBe('stage_accounts_configuration_invalid');
+      expect(error.reason).not.toContain(password);
+    }
   }),
 );
 
