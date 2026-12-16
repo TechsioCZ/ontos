@@ -85,7 +85,6 @@ import {
   makeResolvedOwnerFixture,
   CATALOG_SELECTION_CONTRACT,
   makeActualCatalogSelectionFixture,
-  makeActualQuantityClientFixture,
   makeActualTaxClientFixture,
   makeActualCustomerContextAggregateFixture,
 } from './module-entrypoint-boundary-fixtures.mts';
@@ -1004,8 +1003,9 @@ for (const [name, operation, allowed] of [
   for (const throughSymlink of [false, true]) {
     it.live(`checks actual quantity governed client ${name}${throughSymlink ? ' through workspace symlink' : ''}`, () =>
       Effect.gen(function* actualQuantityGovernedClient() {
-        const root = yield* makeActualQuantityClientFixture();
         const file = 'verticals/catalog/src/api/quantity-preparation-client.ts';
+        // Follow the generated client, its gateway and contract, not the unrelated server mounts in Catalog's API.
+        const root = yield* makeActualCatalogSelectionFixture(file);
         if (!allowed) {
           const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
           yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
