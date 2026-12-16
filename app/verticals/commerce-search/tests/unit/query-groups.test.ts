@@ -60,6 +60,8 @@ import {
   SearchCostRecorder,
   recordSearchCost,
 } from '../../../../packages/core-runtime/tests/support/search-cost-recorder.ts';
+import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
@@ -103,7 +105,7 @@ const storefrontApplicationId = id('0');
 const languageTag = 'en';
 const categoryKind = 'category';
 const encodeFacet = facetKeyOf({ kind: categoryKind });
-const admitScope = (trustedStorefrontId: string) =>
+const admitScope = (trustedStorefrontId: string, registration?: string) =>
   trustVerifiedGatewayPrincipalContext(
     {
       authBindingId: id('e'),
@@ -115,6 +117,7 @@ const admitScope = (trustedStorefrontId: string) =>
       principalId,
       tenantId,
       trustedStorefrontId,
+      ...(registration === undefined ? undefined : { trustedStorefrontResourceId: registration }),
     },
     'a'.repeat(64),
     undefined,
@@ -679,6 +682,15 @@ const fixture = Effect.fnUntraced(function* fixture({
     return yield* memory.projectionStore.readGeneration(unit, scope);
   });
   let publication = yield* publish('1', 0, '0', '0');
+  let unsealedCore: typeof publication | undefined;
+  const moveCoreBeforeReseal = Effect.gen(function* moveCoreBeforeReseal() {
+    unsealedCore = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision).pipe(
+      Effect.orDie,
+    );
+  });
+  const generationPins: Parameters<StorefrontFenceReads['observe']>[3][] = [];
+  const pageBases: unknown[] = [];
+  const coverageStatuses: string[] = [];
   const replaceGeneration = Effect.gen(function* replaceGeneration() {
     publication = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision);
   });
@@ -784,17 +796,22 @@ const fixture = Effect.fnUntraced(function* fixture({
                 } as const;
               }
               const impacted = catalogState.catchUp;
-              return impacted === undefined
-                ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
-                : ({
-                    _tag: 'Ok',
-                    value: {
-                      rejectedProductRefs: input.productRefs.filter(({ resourceId }) => impacted.includes(resourceId)),
-                      status: 'CATCHING_UP',
-                      validFrom,
-                      validUntil,
-                    },
-                  } as const);
+              const answer =
+                impacted === undefined
+                  ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
+                  : ({
+                      _tag: 'Ok',
+                      value: {
+                        rejectedProductRefs: input.productRefs.filter(({ resourceId }) =>
+                          impacted.includes(resourceId),
+                        ),
+                        status: 'CATCHING_UP',
+                        validFrom,
+                        validUntil,
+                      },
+                    } as const);
+              coverageStatuses.push(answer.value.status);
+              return answer;
             }),
           ),
         ),
@@ -886,8 +903,13 @@ const fixture = Effect.fnUntraced(function* fixture({
             events.push('generations');
             return Option.some({ ...ownerGenerations });
           }),
-        observe: (key, observedLaneId, catalog) =>
+        observe: (key, observedLaneId, catalog, pin) =>
           Effect.sync(() => {
+            generationPins.push(pin);
+            const live = unsealedCore ?? publication;
+            const current =
+              live.activeRevision === pin.basis.activeRevision &&
+              live.invalidationRevision === pin.basis.invalidationRevision;
             events.push('fence');
             fencedLanes.push({ laneId: observedLaneId, marketId: key.marketId });
             if (policyEpoch === '1') {
@@ -904,7 +926,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
               entry:
-                !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
+                current && !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
                   ? laneEntry()
                   : Option.none(),
               generations: Option.some({ ...ownerGenerations }),
@@ -921,7 +943,13 @@ const fixture = Effect.fnUntraced(function* fixture({
         requests.push(request);
         events.push('page');
         // Occurrence evidence is read for page rows only.
-        const result = memory.structuredStore.queryPage(request, readScope).pipe(Effect.tap(reportEvidenceRows));
+        const result = memory.structuredStore.queryPage(request, readScope).pipe(
+          Effect.tap(reportEvidenceRows),
+          Effect.map((page) => {
+            pageBases.push(page.basis);
+            return page;
+          }),
+        );
         if (topK === undefined) {
           return result;
         }
@@ -958,15 +986,19 @@ const fixture = Effect.fnUntraced(function* fixture({
   return {
     catalogState,
     context,
+    coverageStatuses,
     events,
     facetValues,
     fencedLanes,
     fenceStatements,
+    generationPins,
     guestAnswer,
     listingOptions,
     localLaneReads,
+    moveCoreBeforeReseal,
     options,
     ownerGenerations,
+    pageBases,
     profile,
     provide,
     replaceGeneration,
@@ -3193,6 +3225,82 @@ describe('storefront fast path', () => {
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
   );
+  it.effect('withholds the warm signed listing when Core moves during link confirmation before lane reseal', () =>
+    Effect.gen(function* moveDuringConfirmation() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const read = () =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.listing,
+            )((linked) => runProductListing(query, selected.listingOptions, linked)),
+          memo,
+        );
+      yield* yield* read();
+      const start = selected.events.length;
+      const result = yield* read().pipe(
+        Effect.provideService(StorefrontAddressesLookupService, {
+          confirm: () =>
+            Effect.gen(function* confirm() {
+              yield* selected.moveCoreBeforeReseal;
+              selected.events.push('confirmed');
+              return new Map();
+            }),
+        }),
+      );
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
+      const pin = { basis: selected.pageBases.at(-1), unit: selected.unit };
+      expect(selected.generationPins.slice(-2)).toEqual([pin, pin]);
+      expect(selected.serving.sealRevision).toBe(1n);
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  for (const [status, scenario] of Object.entries({ CATCHING_UP: scenarios.catchingUp, CURRENT: scenarios.current })) {
+    it.effect(`admits the signed registration with one ${status} coverage call and no Guest call`, () =>
+      Effect.gen(function* admitRegistration() {
+        const selected = yield* fixture(scenario);
+        const result = yield* yield* answer(selected, () =>
+          runProductListing(query, selected.listingOptions, {
+            ...selected.context,
+            scope: admitScope(storefrontAppId, storefrontApplicationId),
+          }),
+        );
+        expect(result).toMatchObject({ state: 'results' });
+        expect(selected.coverageStatuses).toEqual([status]);
+        expect(selected.events.filter((event) => event.startsWith('call:'))).toEqual(['call:coverage']);
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
+
+  it.effect('never reuses a warm Guest admission across registrations of the same storefront', () =>
+    Effect.gen(function* isolateRegistrations() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = (registration: string) =>
+        answer(
+          selected,
+          () =>
+            runProductListing(query, selected.listingOptions, {
+              ...selected.context,
+              scope: admitScope(storefrontAppId, registration),
+            }),
+          memo,
+        );
+      yield* yield* read(storefrontApplicationId);
+      yield* yield* read(storefrontApplicationId);
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(1);
+      const other = yield* read(id('9'));
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(other)));
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();

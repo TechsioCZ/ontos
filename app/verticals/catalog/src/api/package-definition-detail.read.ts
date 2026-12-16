@@ -69,6 +69,7 @@ export const packageDefinitionDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.package-definition.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'package-definition', level: 'basic' },
       risk: 'routine',

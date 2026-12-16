@@ -60,6 +60,7 @@ export const catalogSearchSelectionsRead = defineRead(
     accessDeclaration: {
       key: declarationKey,
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'catalog-search-selections', level: 'basic' },
       risk: 'routine',

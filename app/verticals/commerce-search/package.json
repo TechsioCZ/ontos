@@ -54,6 +54,7 @@
     "@app/party-registry-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
+    "@app/storefront-url-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@effect/platform-node": "4.1.4",
     "@effect/sql-pg": "4.1.4",

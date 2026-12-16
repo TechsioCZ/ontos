@@ -23,7 +23,13 @@ import { answerPublishedContent } from '../../src/api/published-content.read.ts'
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../../src/services/published-content-query.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload, storefrontAnswers, storefrontConfirms } from '../support/model.fixture.ts';
+import {
+  contentModel,
+  draftPayload,
+  STOREFRONT_REGISTRATION,
+  storefrontAnswers,
+  storefrontConfirms,
+} from '../support/model.fixture.ts';
 import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
@@ -377,7 +383,7 @@ describe('the statements of the published reads', () => {
           model.actions
             .read(contentChangesRead, { after: 0, context })
             .pipe(Effect.provide(storefrontConfirms(confirmation)));
-        const eligible = { verification: 'ELIGIBLE' } as const;
+        const eligible = { storefrontApplicationId: STOREFRONT_REGISTRATION, verification: 'ELIGIBLE' } as const;
 
         // A Storefront the owner does not confirm for the channel is no context of the set or of the feed.
         const notEligible = { verification: 'NOT_ELIGIBLE' } as const;

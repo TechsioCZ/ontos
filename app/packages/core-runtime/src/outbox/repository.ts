@@ -17,7 +17,7 @@ import {
   workerCheckpoints,
 } from '../db/schema.ts';
 import type { CoreTransaction, CoreDbExecutor } from '../db/types.ts';
-import { tenantStatesAllowingAccess } from '../modules/module-state-gate.ts';
+import { tenantStatesAllowingAccess } from '../modules/module-state-access.ts';
 import {
   ApplicationCompositionAuthorityError,
   lockApplicationCompositionAuthority,

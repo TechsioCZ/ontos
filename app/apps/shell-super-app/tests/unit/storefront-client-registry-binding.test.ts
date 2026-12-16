@@ -14,6 +14,7 @@ import {
   storefrontClientAdmissionOf,
 } from '../../api/auth/storefront-client/admission.ts';
 import type { StorefrontClientPorts } from '../../api/auth/storefront-client/admission.ts';
+import type { StorefrontClientBinding } from '../../api/auth/storefront-client/bindings.ts';
 import { StorefrontRegistryBindingRefused } from '../../api/auth/storefront-client/registry-binding-refused.ts';
 import { readRegistryBinding, registryBindingOf } from '../../api/auth/storefront-client/registry-binding.ts';
 import {
@@ -123,7 +124,11 @@ it.effect('asks Registry as the client Principal for its own binding and returns
       }),
     );
     expect(yield* run).toEqual(
-      Option.some({ sellingLegalEntityIds: [legalEntityId], storefrontAppId: 'storefront-a' }),
+      Option.some({
+        sellingLegalEntityIds: [legalEntityId],
+        storefrontAppId: 'storefront-a',
+        storefrontApplicationId: applicationId,
+      }),
     );
     expect(observed.assertionPrincipals).toEqual([
       {
@@ -187,7 +192,7 @@ it.effect('surfaces a refused Registry workload as a refusal the caller must cla
 const classified = (
   workload: { readonly active: boolean; readonly held: boolean },
   read: Effect.Effect<
-    Option.Option<{ readonly sellingLegalEntityIds: string[]; readonly storefrontAppId: string }>,
+    Option.Option<StorefrontClientBinding>,
     StorefrontRegistryBindingRefused | StorefrontClientUnavailable
   >,
 ) => {
@@ -232,7 +237,11 @@ it.effect('keeps a refusal for a Principal without an active storefront workload
 
 it.effect('passes a binding and an owner outage through without asking for the workload', () =>
   Effect.gen(function* passesThrough() {
-    const bound = Option.some({ sellingLegalEntityIds: [legalEntityId], storefrontAppId: 'storefront-a' });
+    const bound = Option.some({
+      sellingLegalEntityIds: [legalEntityId],
+      storefrontAppId: 'storefront-a',
+      storefrontApplicationId: applicationId,
+    });
     const { run } = classified({ active: true, held: true }, Effect.succeed(bound));
     expect(yield* run).toEqual(bound);
     const outage = classified({ active: true, held: true }, Effect.fail(new StorefrontClientUnavailable({})));
@@ -251,7 +260,7 @@ it.effect('never turns an owner outage into a refusal', () =>
   }),
 );
 
-it.effect('reaches only the Registry release and its one binding Read', () =>
+it.effect('reaches only the Registry release and its two Reads', () =>
   Effect.gen(function* relayIsExact() {
     const base = yield* resolveStorefrontRegistryReleaseBase(releaseBase);
     expect(base.pathname).toBe('/module-api/storefront-registry/build-1/storefront-registry-api');
@@ -271,10 +280,24 @@ it.effect('reaches only the Registry release and its one binding Read', () =>
     for (const url of [
       `${base.origin}${base.pathname}/reads/current-storefront-application`,
       `${base.origin}${base.pathname}/reads/resolve-storefront-client-binding?x=1`,
+      `${base.origin}${base.pathname}/reads/storefront-consumer-endpoint`,
+      `${base.origin}${base.pathname}/reads/storefront-consumer-endpoint?x=1`,
+      `${base.origin}${base.pathname}/reads/storefront-consumer-endpoint/extra`,
+      `${base.origin}${base.pathname}/reads/storefront-applications`,
+      `${base.origin}${base.pathname}/storefront-registry/actions/register-storefront-consumer-endpoint`,
       'https://elsewhere.invalid/module-api/storefront-registry/build-1/storefront-registry-api/reads/resolve-storefront-client-binding',
     ]) {
       const refused = yield* Effect.flip(
         forwardStorefrontRegistryRelease(url, { method: 'POST' }).pipe(
+          Effect.provideService(ActiveApplicationCompositionService, authority),
+        ),
+      );
+      expect(Schema.is(StorefrontRegistryReleaseRefused)(refused)).toBe(true);
+    }
+    // Neither path accepts PUT.
+    for (const operation of ['resolve-storefront-client-binding', 'storefront-consumer-endpoint']) {
+      const refused = yield* Effect.flip(
+        forwardStorefrontRegistryRelease(`${base.origin}${base.pathname}/reads/${operation}`, { method: 'PUT' }).pipe(
           Effect.provideService(ActiveApplicationCompositionService, authority),
         ),
       );
@@ -289,7 +312,11 @@ const ports = (bound: Readonly<Record<string, string>>): StorefrontClientPorts =
       ? Effect.fail(new StorefrontClientUnavailable({}))
       : Effect.succeed(
           Option.fromNullishOr(bound[asked]).pipe(
-            Option.map((storefrontAppId) => ({ sellingLegalEntityIds: [legalEntityId], storefrontAppId })),
+            Option.map((storefrontAppId) => ({
+              sellingLegalEntityIds: [legalEntityId],
+              storefrontAppId,
+              storefrontApplicationId: applicationId,
+            })),
           ),
         ),
   companyActive: () => Effect.succeed(true),

@@ -1185,6 +1185,7 @@ const unitListRead = (
   overrides: {
     readonly accessKind?: 'detail' | 'list';
     readonly legalEntityScope?: 'optional' | 'required';
+    readonly notesFields?: readonly string[];
     readonly owner?: string;
     readonly resource?: string;
     readonly returnsCode?: boolean;
@@ -1196,10 +1197,14 @@ const unitListRead = (
     name: Schema.String,
     notes: Schema.optionalKey(Schema.String),
   };
+  // A caller without the group receives no `code`, so a group naming it needs it optional (O17).
+  const code = overrides.notesFields?.includes('code') === true ? Schema.optionalKey(Schema.String) : Schema.String;
   return defineRead(
     {
       accessDeclaration: { ...fixtureReadAccess(owner), key: `${owner}.${overrides.resource ?? 'unit'}.list` },
-      accessFieldGroups: [{ ...notesGroup, key: `${owner}.unit.read-notes` }],
+      accessFieldGroups: [
+        { ...notesGroup, fields: overrides.notesFields ?? notesGroup.fields, key: `${owner}.unit.read-notes` },
+      ],
       accessKind: overrides.accessKind ?? 'list',
       entrypoint: defineTenantModuleEntrypoint({
         access: 'read',
@@ -1214,9 +1219,7 @@ const unitListRead = (
       owningModuleKey: owner,
       policies: [],
       readKey: `${owner}.api.units`,
-      resultSchema: Schema.Array(
-        Schema.Struct(overrides.returnsCode === false ? item : { ...item, code: Schema.String }),
-      ),
+      resultSchema: Schema.Array(Schema.Struct(overrides.returnsCode === false ? item : { ...item, code })),
       schemaVersion: '1',
     },
     () => Effect.succeed({ evidence: { resultCount: 0 }, result: [] }),
@@ -1367,7 +1370,24 @@ it('admits a registration as indexed only with a representable bound list read',
   expect(project()?.[0]?.kind).toBe('exact-lookup-only');
   // A gated identifier cannot be hidden by any weight class.
   expect(
-    project({ fieldGates: coveringGates([UNIT_NOTES_GATE], [UNIT_NOTES_GATE]), read: unitListRead() })?.[0]?.kind,
+    project({
+      fieldGates: coveringGates([UNIT_NOTES_GATE], [UNIT_NOTES_GATE]),
+      read: unitListRead({ notesFields: ['notes', 'code'] }),
+    })?.[0]?.kind,
   ).toBe('exact-lookup-only');
   expect(project({ fieldGates: coveringGates(), read: unitListRead() })?.[0]?.kind).toBe('indexed');
+});
+
+it('refuses a gate over a field its group does not name, which no release could later see removed', () => {
+  // `code` is derived from the protected notes: the group has to name it beside them.
+  const aliased = coveringGates([UNIT_NOTES_GATE], [UNIT_NOTES_GATE]);
+  expect(defineBound({ fieldGates: aliased, read: unitListRead() })).toThrow(
+    /gates its mapped field code by a field read group that does not name it/u,
+  );
+  const recorded = unitListRead({ notesFields: ['notes', 'code'] });
+  expect(defineBound({ fieldGates: aliased, read: recorded })).not.toThrow();
+  // Once the group names it, dropping the registration's gate is refused as well.
+  expect(defineBound({ fieldGates: coveringGates(), read: recorded })).toThrow(
+    /omits a field read group that governs its mapped field code/u,
+  );
 });

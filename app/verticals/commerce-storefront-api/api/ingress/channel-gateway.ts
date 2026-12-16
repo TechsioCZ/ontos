@@ -72,6 +72,7 @@ import {
 } from './channel-concurrency.ts';
 import { storefrontCorsHeaders } from './channel-cors.ts';
 import {
+  requestOwnerAttempts,
   channelRouteBody,
   channelRouteKeys,
   channelRouteLimits,
@@ -634,13 +635,12 @@ export const forwardCustomerChange = Effect.fnUntraced(function* forwardChange<V
 
 const applicationAnswers = {
   CHANNEL_NOT_ALLOWED: { code: 'STOREFRONT_CHANNEL_FORBIDDEN' },
-  NOT_CURRENT: { code: 'STOREFRONT_NOT_CURRENT' },
   NOT_FOUND: { code: 'STOREFRONT_NOT_CURRENT' },
   STALE: authorizationUnavailable,
   UNAVAILABLE: authorizationUnavailable,
   UNVERIFIABLE: authorizationUnavailable,
 } as const satisfies Record<
-  Exclude<CurrentStorefrontApplicationResponse['outcome'], 'CURRENT'>,
+  Exclude<CurrentStorefrontApplicationResponse['outcome'], 'CURRENT' | 'NOT_CURRENT'>,
   StorefrontProblemCause
 >;
 
@@ -663,6 +663,9 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
     ),
   );
+  if (answer.outcome === 'NOT_CURRENT') {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_CURRENT', storefrontLifecycle: answer.lifecycle });
+  }
   if (answer.outcome !== 'CURRENT') {
     return yield* channel.refuse(applicationAnswers[answer.outcome]);
   }
@@ -871,7 +874,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
+      const claimAttempt = yield* makeAttemptBudget(
+        requestOwnerAttempts(routeKey, limits.maxOwnerAttempts, request.url),
+        fail,
+      );
       const delegation = { claimAttempt, discovery, owners, refuse: fail, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {

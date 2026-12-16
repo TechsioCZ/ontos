@@ -1204,6 +1204,7 @@ const storefrontPrincipal = {
   principalId: principal.principalId,
   tenantId: principal.tenantId,
   trustedStorefrontId: 'storefront-a',
+  trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
 };
 
 const storefrontIssuerLayer = (configuration: GatewayIssuerConfigValue) =>
@@ -1255,9 +1256,16 @@ it.effect('issues the storefront access token only for a complete API-key storef
     expect(claims.exp - claims.iat).toBe(300);
     expect(claims.targetBuildMarker).toBe('edge-build');
 
-    const { legalEntityId: _company, trustedStorefrontId: _storefront, ...tenantOnly } = storefrontPrincipal;
+    const {
+      legalEntityId: _company,
+      trustedStorefrontId: _storefront,
+      trustedStorefrontResourceId: _registration,
+      ...tenantOnly
+    } = storefrontPrincipal;
+    const { trustedStorefrontResourceId: _unregistered, ...withoutRegistration } = storefrontPrincipal;
     for (const incomplete of [
       tenantOnly,
+      withoutRegistration,
       { ...storefrontPrincipal, authMethod: 'session' as const },
       { ...tenantOnly, legalEntityId: storefrontPrincipal.legalEntityId },
     ]) {

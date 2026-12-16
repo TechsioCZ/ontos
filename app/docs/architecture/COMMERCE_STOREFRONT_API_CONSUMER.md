@@ -51,10 +51,81 @@ The examples are fictional and are not evidence that a route works in a deployme
    Purchase Currency), the Market's state and the interval it is the storefront's. Select one with
    `GET /context?marketId=`. A storefront of more than 10 Current Markets is `503`
    `STOREFRONT_CONFIGURATION_UNAVAILABLE`.
-9. A shopper who is signed in to the Commerce Portal with an account it already holds enrolls it with
-   `{"email": …, "journey": "EXISTING_ACCOUNT"}` and its portal session in `Ontos-Customer-Session`: the edge hands
-   only the portal cookies to the realm, which proves the session. Without one the start is `401`
-   `CUSTOMER_SESSION_INVALID`.
+9. Content is the Tenant's unless a read says otherwise. `contentScope=CHANNEL` or `contentScope=STOREFRONT` on the
+   five Content reads opts into the Content selected for the request's Channel, or for your application in it; you send
+   no application or channel value, and a read answers its own scope or a typed failure, never another scope's text.
+   Keep one cursor and one change position for each scope (and for each selling legal entity) and carry neither to
+   another: the edge refuses it with `400` `REQUEST_INVALID`. A scoped `changePosition`, on a point read as on a list
+   page and a feed, is yours to keep and return and never to compare or add to; a `400` on `after` means discard it and
+   start again from `0`, which is also what a rotation of the edge's cursor key asks of every scoped position. A scoped list page or feed answered `403` `STOREFRONT_NOT_CURRENT` means stop serving that scope.
+   Without `contentScope` every Content request and answer is what it was in v1.
+10. A shopper who is signed in to the Commerce Portal with an account it already holds enrolls it with
+    `{"email": …, "journey": "EXISTING_ACCOUNT"}` and its portal session in `Ontos-Customer-Session`: the edge hands
+    only the portal cookies to the realm, which proves the session. Without one the start is `401`
+    `CUSTOMER_SESSION_INVALID`.
+11. `GET /storefront/v1/host-bindings` answers which application the credential belongs to: its `storefrontAppId`,
+    its `storefrontApplicationId`, its `tenantId` and the hosts it is bound to now, each with its binding `revision`
+    and ordered by `host`. It names nothing in the request and answers only the credential's own application; a released
+    host is not listed. Compare the answer with the host you serve and with your configuration before you serve a
+    request, and refuse to serve when any of them differs. `403` `STOREFRONT_NOT_CURRENT` means the application is not
+    serving (suspended, retired, a draft or never bound: the API does not say which); `503` `AUTHORIZATION_UNAVAILABLE`
+    that the Registry cannot say, which is never an empty list. A query member is `400` `REQUEST_INVALID`. Ask on every
+    decision: the answer is not a permission to keep. Keep `tenantId` in your backend: it is for the comparison and is
+    never forwarded to a browser.
+    For a B2C page use `GET /storefront/v1/addresses?language=cs&host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka`.
+    For a link supply `language` and `target` instead, for example `target=product%3A<uuid>`. Pass the selected
+    `marketId` when required. Pass the same `routing.bindingSnapshot` from the host binding read as the
+    `bindingSnapshot` query parameter on each lookup for this page. A changed host or public route returns
+    `503` `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Start the page again from a fresh host binding read.
+    To recheck the canonical and request alternates, pass `alternates=true` on a target lookup.
+    Check `alternates.revision` against both primary address revisions even when no entries are returned.
+    Discard the page on a mismatch. A `COMPLETE` set contains only verified other languages. Include
+    the primary when publishing the set. Verify mandatory homepage Content uses in each language.
+    If more than eight other assignments exist or the owner budget runs out, `LIMIT_REACHED` keeps
+    the primary with no entries. `UNAVAILABLE` means verification failed. Omit all alternate links
+    in either case. Without the flag the API checks only the requested language.
+    Emit `x-default` only if `routing.xDefaultLanguage` names a verified member of a reciprocal alternate set.
+    The path setting `routing.defaultLanguage` alone never designates an alternate.
+    For an exact Product selection pass `variantId`. Require the same id in the answer and use
+    `routing.variantParameter` for the query on the Product page. A different or retired Variant
+    has no exact link. For an optional suggestion, send only `hintVariantId` and inspect
+    `navigationHint`. Neither selection changes the Product canonical.
+    A `FOUND` answer contains a target, language, assigned host, canonical path and revision.
+    Changing the preferred host leaves existing canonicals on their current hosts until they move. Follow
+    `PERMANENT` or `TEMPORARY` directly to the returned canonical address only after confirming the exact
+    selection. `UNKNOWN` covers hidden and absent pages. `GONE` means explicit withdrawal. A failed owner
+    call cannot establish either of those states.
+
+    Read `routing.languages` for enabled languages on current hosts. The following example shows the routing part
+    of a response after adding Slovak. Czech keeps `/produkt/vrtacka`. Slovak uses the prefix `/sk`. Both paths
+    still require separate address assignments and a published representation in the requested language.
+
+    ```json
+    {
+      "routing": {
+        "defaultLanguage": "cs",
+        "indexable": true,
+        "languages": [
+          {
+            "catalogLocale": "cs-CZ",
+            "language": "cs",
+            "namespaces": { "content": "clanky", "product": "produkt", "productCategory": "kategorie" },
+            "preferredHost": "obchod.example.cz"
+          },
+          {
+            "catalogLocale": "sk-SK",
+            "language": "sk",
+            "namespaces": { "content": "clanky", "product": "produkt", "productCategory": "kategorie" },
+            "preferredHost": "obchod.example.cz",
+            "urlSegment": "sk"
+          }
+        ]
+      }
+    }
+    ```
+
+    If the default is absent, never substitute the first language. An empty list means no language is enabled
+    on a current preferred host. An absent `routing` field provides no routing evidence.
 
 The OpenAPI 3.1 document of the API is served at `/commerce-storefront-api-api/storefront/v1/openapi.json` and a
 Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same document is committed as
@@ -154,8 +225,9 @@ one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read a
 malformed one is `400`, without declaring it
 ([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
 The interface is as shipped and is frozen
-([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)); a
-difference below is a fact of the shipped routes, not an agreement to change them.
+([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)), except
+for the two additions the [amendment of 11 December 2026](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-of-11-december-2026-scoped-content-and-the-host-binding-read)
+records; a difference below is a fact of the shipped routes, not an agreement to change them.
 
 **Which statuses a route can answer.** All 52 operations declare the same 13 error statuses (`400`, `401`, `403`,
 `404`, `409`, `412`, `413`, `422`, `428`, `429`, `500`, `503`, `504`) as `application/problem+json`, the public reads
@@ -293,6 +365,8 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `customer-enrollment-detail.read`                  | GET `/commerce-storefront-api-api/storefront/v1/customer-enrollments/:attemptId`                                                  | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (RD-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                             |
 | `customer-enrollments.start`                       | POST `/commerce-storefront-api-api/storefront/v1/customer-enrollments`                                                            | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (ACT-01, ACT-05); `verticals/commerce-customer-context/tests/integration/enrollment-journeys-http.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08) |
 | `guest-sessions.issue`                             | POST `/commerce-storefront-api-api/storefront/v1/guest-sessions`                                                                  | B2C      | Available        | none                      | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                      |
+| `host-bindings.read`                               | GET `/commerce-storefront-api-api/storefront/v1/host-bindings`                                                                    | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/host-bindings.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
+| `host-bindings.resolve`                            | GET `/commerce-storefront-api-api/storefront/v1/addresses`                                                                        | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/host-bindings.test.ts` (RD-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
 | `invitation-acceptance.accept`                     | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                     |
 | `markets.list`                                     | GET `/commerce-storefront-api-api/storefront/v1/markets`                                                                          | B2C, B2B | Available        | none                      | `commerce-storefront-price.test.ts` (ID-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                             |
 | `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                           |
@@ -374,6 +448,7 @@ is a selector the owner checks, never proof.
 | `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                  |
 | `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing             |
 | `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, `variantId`, the same                               | Assortment, Catalog, Customer Context, Pricing |
+| `host-bindings.read`                                     | None (Guest)       | none                                                                          | Storefront Registry                            |
 | `me.read`                                                | Customer Principal | none                                                                          | Customer Context                               |
 | `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                                                      | Customer Context                               |
 | `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                               |

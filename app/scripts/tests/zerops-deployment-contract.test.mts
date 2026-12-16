@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -185,10 +185,22 @@ const secretHolderSetups = (unitId: string, setups: ReadonlySet<string>) =>
     ? [...ownerRuntimeSetups(unitId, setups), OUTBOX_WORKER_HOST.stageSetup]
     : ownerRuntimeSetups(unitId, setups);
 
+// Locki exposes the host index through a restricted Git executable without -z support.
+const trackedFiles = (cwd: string): readonly string[] => {
+  const options = { cwd, encoding: 'utf-8' } as const;
+  if (!existsSync('/opt/locki/bin/high/git')) {
+    return execFileSync('/usr/bin/git', ['ls-files', '-z', '--', '.'], options).split('\0');
+  }
+  const names = execFileSync('/opt/locki/bin/high/git', ['ls-files', '--', '.'], options).split('\n');
+  if (names.some((file) => file.startsWith('"'))) {
+    throw new Error('Cannot inspect quoted source paths through Locki');
+  }
+  return names;
+};
+
 /** Committed production sources, never another test's transient generated runtime. */
 const verticalSourceFiles = (directory: string): readonly string[] =>
-  execFileSync('/usr/bin/git', ['ls-files', '-z', '--', '.'], { cwd: directory, encoding: 'utf-8' })
-    .split('\0')
+  trackedFiles(directory)
     .filter((file) => /\.m?ts$/u.test(file) && !file.split('/').includes('tests') && !/\.test\./u.test(file))
     .map((file) => path.join(directory, file));
 
@@ -289,6 +301,16 @@ it.live(
           for (const setup of secretHolders) {
             expect(environments.get(setup)?.[key]).toBe(`\${migrator_${key}}`);
           }
+        }
+        // A secret only the request service reads is given to no worker.
+        for (const key of configuration.requestServiceCredentialVariables ?? []) {
+          const holders = [...environments]
+            .filter(([, environment]) =>
+              Object.entries(environment).some(([name, value]) => name === key || value.includes(key)),
+            )
+            .map(([setup]) => setup);
+          expect(holders).toStrictEqual([unitId]);
+          expect(environments.get(unitId)?.[key]).toBe(`\${migrator_${key}}`);
         }
       }
     }).pipe(Effect.provide(NodeServices.layer)),

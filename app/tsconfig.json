@@ -156,6 +156,15 @@
     },
     {
       "path": "verticals/commerce-search"
+    },
+    {
+      "path": "packages/storefront-url-contracts"
+    },
+    {
+      "path": "packages/storefront-foundation"
+    },
+    {
+      "path": "apps/storefront-reference"
     }
   ]
 }

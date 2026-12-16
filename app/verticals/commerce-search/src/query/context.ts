@@ -61,6 +61,11 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
     readonly fast?: StorefrontFastHandle;
     /** A fresh Customer Context admission, never an input supplied by the storefront. */
     readonly retail?: RetailAdmission;
+    /**
+     * Present only when the caller wants to know it: the Market of the lane the answer is served from, which is the
+     * Market the page is verified for. The last lane a run bound stands, so a restarted attempt overwrites an earlier one.
+     */
+    readonly servedMarket?: Ref.Ref<Option.Option<string>>;
     /** Present only inside `withPublicationRestart`: the serving lane this attempt bound. */
     readonly servedPublication?: Ref.Ref<Option.Option<DiscoveryContext>>;
     readonly transaction: TransactionCapability<Services>;
@@ -166,6 +171,7 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
   }
   const verdict = yield* Ref.make<CoverageVerdict>('none');
   const lane = yield* Ref.make<LaneRead>({ kind: 'unread' });
+  // Assortment verifies the signed registration against both fresh Guest material and the sealed build.
   const deferred = yield* Effect.exit(run({ ...context, deferredAdmission: { key: key.value, lane, verdict } }));
   if ((yield* Ref.get(verdict)) === 'current') {
     return yield* deferred;
@@ -227,6 +233,8 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
       retail.tenantId !== context.scope.tenantId ||
       retail.sellingLegalEntityId !== context.scope.legalEntityId ||
       retail.storefrontAppId !== context.scope.trustedStorefrontId ||
+      (context.scope.trustedStorefrontResourceId !== undefined &&
+        retail.storefrontApplicationId !== context.scope.trustedStorefrontResourceId) ||
       retail.marketId !== requestedMarketId ||
       retail.languageTag !== languageTag ||
       retail.visibility !== 'PUBLIC' ||

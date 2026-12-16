@@ -41,6 +41,10 @@ import {
   makeModuleContractFixture,
 } from '@app/core-runtime/testing/module-contract';
 import { NodeHttpServer, NodeSocketServer } from '@effect/platform-node';
+import { PgClient } from '@effect/sql-pg';
+import { Reactivity } from 'effect/reactivity';
+import { accessCatalogOwnerPin } from '../../../packages/core-runtime/src/access/catalog/approval.ts';
+import { ensureApprovedTestCatalog } from './approved-test-catalog.mts';
 import {
   Config,
   Context,
@@ -778,7 +782,7 @@ const openPrivacyPublicCompletionSession = Effect.fn('PrivacyPublicSession.open'
       Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(partyDescriptionSchema))),
     );
     const base = yield* makeApplicationCompositionSnapshotFixture([privacyMarker.appId, party.marker.appId], suffix);
-    const modules = yield* Effect.forEach(
+    const owners = yield* Effect.forEach(
       base.composition.modules,
       Effect.fn('PrivacyCompletionTest.module')(function* module(value) {
         const isParty = value.deployment.appId === party.marker.appId;
@@ -804,15 +808,17 @@ const openPrivacyPublicCompletionSession = Effect.fn('PrivacyPublicSession.open'
         if (ownerRuntime.requirements !== undefined) {
           Object.assign(manifest, { requirements: ownerRuntime.requirements });
         }
+        const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(appRoot, moduleId);
         const contract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)({
           ...fixture,
+          accessCatalogSha256,
           manifest,
         });
         const document = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
           contract,
         );
         const hash = digest(document);
-        return {
+        const placement = {
           ...value,
           ...deriveModuleIntrinsicRequirements(contract.manifest.requirements),
           backend: { baseUrl: `https://${marker.appId}.fixture.example.test/`, transport: 'node-http' as const },
@@ -822,17 +828,21 @@ const openPrivacyPublicCompletionSession = Effect.fn('PrivacyPublicSession.open'
           moduleId,
           publicContract: { ...value.publicContract, id: moduleId, sha256: hash },
         };
+        return { contract, placement };
       }),
       { concurrency: 2 },
     );
-    const shellDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
-      shellDescription.runtimeContract,
-    );
+    const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(appRoot, shellDescription.marker.appId);
+    const shellDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))({
+      ...shellDescription.runtimeContract,
+      accessCatalogSha256,
+    });
     const composition = {
       ...base.composition,
-      modules,
+      modules: owners.map(({ placement }) => placement),
       shell: {
         ...base.composition.shell,
+        accessCatalogSha256,
         contributionAbi: shellDescription.runtimeContract.contributionAbi,
         coreCapabilities: shellDescription.runtimeContract.coreCapabilities,
         deployment: shellDescription.runtimeContract.deployment,
@@ -858,6 +868,18 @@ const openPrivacyPublicCompletionSession = Effect.fn('PrivacyPublicSession.open'
         }
         return yield* publishApplicationCompositionAuthority(transaction, snapshot);
       }),
+    );
+    // The historical dispatcher starts from an already active Composition, before
+    // any human Role bootstrap. Publish its field catalog before the first owner call.
+    const publisher = yield* Layer.build(
+      PgClient.layer({ maxConnections: 1, url: Redacted.make(input.connections.admin.connectionString) }).pipe(
+        Layer.provide(Reactivity.layer),
+      ),
+    );
+    yield* ensureApprovedTestCatalog(
+      Context.get(publisher, PgClient.PgClient),
+      owners.map(({ contract }) => contract),
+      snapshot,
     );
     const snapshotJson = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
       snapshot,

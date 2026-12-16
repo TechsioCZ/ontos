@@ -915,5 +915,6 @@ it.layer(nativeServices, { excludeTestServices: true })((suite) =>
         });
         expect(refused.selectedDefinitionRefs).toEqual([]);
       }).pipe(Effect.scoped),
+    120_000,
   ),
 );

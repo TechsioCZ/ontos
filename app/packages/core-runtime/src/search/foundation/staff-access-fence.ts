@@ -19,8 +19,8 @@ import type { PersistReadEvidenceInput } from '../../reads/repository.ts';
  *
  * It reads, for the scope's tenant and principal: the tenant's access intent generation (advanced by every write of
  * its access intent in the writer's own transaction), the revision and state of every access scope fence, the
- * tenant's module states and legal entities, and the principal with its auth bindings. Their digest is equal exactly
- * while none of them changed; a fence that is not Ready means a projection to the decision engine is in progress, and
+ * tenant's module states and legal entities, the principal with its auth bindings, and global release history with its
+ * recorded paths. Their digest is equal exactly while none of them changed; a fence that is not Ready means a projection to the decision engine is in progress, and
  * no admission is memoized or served across it. It also answers the next instant at which a time-bounded access fact
  * of the tenant starts or ends: a memo serves only before it.
  */
@@ -48,11 +48,15 @@ const tenantScopeFences = (tenantId: string): SQL =>
     from core.access_scope_fences f
     where f.tenant_id = ${tenantId}::uuid) as fences`;
 
+// Publication precedes tenant adoption. Snapshots and registered paths are append-only (including
+// against TRUNCATE), so their counts change on every publication or historical path registration.
 /** The fence digest and Ready columns over the `fences` row of `tenantScopeFences`. */
 const fenceDigestAndReady = (tenantId: string, principalId: string): SQL =>
   sql`md5(concat_ws('|',
       coalesce((select g.generation::text from core.access_intent_generations g where g.tenant_id = ${tenantId}::uuid), '0'),
       fences.digest,
+      (select count(*) from core.access_catalog_snapshots),
+      (select count(*) from core.access_catalog_field_paths),
       coalesce((select string_agg(m.module_key || ':' || m.state, ',' order by m.module_key) from core.tenant_module_states m where m.tenant_id = ${tenantId}::uuid), ''),
       coalesce((select string_agg(l.legal_entity_id::text || ':' || l.status, ',' order by l.legal_entity_id) from core.legal_entities l where l.tenant_id = ${tenantId}::uuid), ''),
       coalesce((select p.status from core.principals p where p.tenant_id = ${tenantId}::uuid and p.principal_id = ${principalId}::uuid), '-'),

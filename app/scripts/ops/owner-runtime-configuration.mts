@@ -52,6 +52,11 @@ export interface OwnerRuntimeConfiguration {
    */
   readonly moduleCredentialVariable: string;
   readonly operatorValues: readonly OperatorValue[];
+  /**
+   * Secrets only the unit's request service reads, so no worker of the unit is given them. Named like
+   * `credentialVariables`.
+   */
+  readonly requestServiceCredentialVariables?: readonly string[];
   readonly unitId: string;
 }
 
@@ -111,6 +116,8 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(SEARCH_UNIT),
     operatorValues: [],
+    // Search's own consumer identity per Tenant, to confirm storefront addresses in its storefront reads.
+    requestServiceCredentialVariables: ['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
     unitId: SEARCH_UNIT,
   },
   {

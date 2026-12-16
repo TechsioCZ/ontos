@@ -1,0 +1,225 @@
+import { DateTime, Effect, Layer, Result } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
+import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
+import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
+import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
+import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
+import type { PublishAccessReleaseInput } from '../../src/access/changes/release-publication.ts';
+import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { CatalogSnapshot } from '../../src/access/model.ts';
+import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
+
+/*
+ * What the publication job decides about the next release, over a history held in memory. Releases stored
+ * before a fact was recorded carry the same declarations as a build that records it, so they are compared
+ * without that fact and their own digests are never rewritten.
+ */
+
+const LIST = 'billing.invoices.invoice.list';
+const AGENTS = 'shell-super-app.access-admin.agents';
+
+const invoices = (risk: 'routine' | 'sensitive'): AccessCatalogModule => ({
+  descriptors: [
+    {
+      accessDeclaration: {
+        key: LIST,
+        kind: 'read',
+        modes: ['run'],
+        placement: { group: 'invoices', level: 'basic' },
+        risk,
+        selectors: [],
+      },
+      accessFieldGroups: [
+        {
+          fieldClass: 'margins',
+          fields: ['margins.gross'],
+          key: `${LIST}.margins`,
+          kind: 'field_read',
+          modes: ['run'],
+          placement: { group: 'invoices', level: 'extended' },
+          risk: 'sensitive',
+          selectors: [],
+        },
+      ],
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: 'billing.invoices.api.list',
+        moduleKey: 'billing.invoices',
+        role: 'api',
+      }),
+    },
+  ],
+  moduleId: 'billing.invoices',
+  searchAliasesRecorded: true,
+});
+
+const shell = (overrides: Partial<AccessDeclarationInput> = {}): AccessCatalogModule => ({
+  descriptors: [
+    {
+      accessDeclaration: {
+        key: AGENTS,
+        kind: 'admin',
+        modes: ['run'],
+        placement: { group: 'access', level: 'manage' },
+        risk: 'sensitive',
+        selectors: [],
+        ...overrides,
+      },
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: 'shell-super-app.page.access-agents',
+        moduleKey: 'shell-super-app',
+        role: 'page',
+      }),
+    },
+  ],
+  moduleId: 'shell-super-app',
+});
+
+const FIRST = [invoices('routine'), shell({ admitsAdminSurface: true })];
+const SECOND = [invoices('sensitive'), shell({ admitsAdminSurface: true })];
+
+const releaseAt = (modules: readonly AccessCatalogModule[], day: number): CatalogSnapshot =>
+  Result.getOrThrow(
+    buildAccessCatalogRelease({
+      modules,
+      publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(`2026-11-0${day}T09:00:00Z`)),
+    }),
+  );
+
+/** The release a binary without the two facts stored for these declarations. */
+const storedWithoutFacts = (modules: readonly AccessCatalogModule[], day: number): CatalogSnapshot => {
+  const release = releaseAt(modules, day);
+  const entries = release.entries.map(
+    ({ admitsAdminSurface: _admits, searchAliasesRecorded: _aliases, ...stored }) => stored,
+  );
+  const digest = catalogReleaseDigest(entries);
+  return { ...release, digest, entries, id: catalogReleaseId(digest) };
+};
+
+const storesOver = (history: CatalogSnapshot[]) =>
+  Layer.mergeAll(
+    Layer.mock(AccessChangesStore, {
+      loadReleaseHistory: () => Effect.sync(() => [...history]),
+      publishCatalog: ({ snapshot }) =>
+        Effect.sync(() => {
+          history.push(snapshot);
+          return { catalogSnapshotId: snapshot.id, inserted: true };
+        }),
+    }),
+    Layer.mock(AccessReleasePublicationStore, {
+      loadTenants: () => Effect.succeed([]),
+      recordFieldPaths: () => Effect.void,
+    }),
+    Layer.mock(TenantIntentLoader, {}),
+  );
+
+const publishOver = Effect.fnUntraced(function* publishOverHistory(
+  history: CatalogSnapshot[],
+  modules: readonly AccessCatalogModule[],
+  options: Pick<PublishAccessReleaseInput, 'check' | 'superseded'> = {},
+) {
+  const stores = yield* Layer.build(storesOver(history));
+  return yield* publishAccessCatalogRelease({ ...options, modules }).pipe(Effect.provideContext(stores));
+}, Effect.scoped);
+
+const history = () => [storedWithoutFacts(FIRST, 1), storedWithoutFacts(SECOND, 2)];
+
+it.effect('guards declarations superseded by releases stored before the facts', () =>
+  Effect.gen(function* supersededWithoutFacts() {
+    for (const check of [true, false]) {
+      const releases = history();
+      expect(yield* Effect.flip(publishOver(releases, FIRST, { check }))).toMatchObject({
+        code: 'access_catalog_release_superseded',
+      });
+      expect(yield* publishOver(releases, FIRST, { check, superseded: 'keep' })).toMatchObject({
+        outcome: 'kept_current',
+      });
+      expect(releases).toEqual(history());
+    }
+    // A deliberate return still rolls forward.
+    const releases = history();
+    expect((yield* publishOver(releases, FIRST, { superseded: 'publish' })).outcome).toBe('published');
+    expect(releases.at(-1)?.digest).toBe(releaseAt(FIRST, 3).digest);
+  }),
+);
+
+it.effect('publishes one plain successor that records the facts of the current declarations', () =>
+  Effect.gen(function* factRecordingSuccessor() {
+    for (const superseded of ['refuse', 'keep'] as const) {
+      const releases = history();
+      expect((yield* publishOver(releases, SECOND, { check: true, superseded })).outcome).toBe('publication_required');
+      expect((yield* publishOver(releases, SECOND, { superseded })).outcome).toBe('published');
+      expect(releases.slice(0, 2)).toEqual(history());
+      expect(releases[2]?.digest).toBe(releaseAt(SECOND, 3).digest);
+      expect((yield* publishOver(releases, SECOND, { superseded })).outcome).toBe('unchanged');
+      // Once the facts are recorded, the older declarations are still the superseded ones.
+      expect((yield* publishOver(releases, FIRST, { check: true, superseded: 'keep' })).outcome).toBe('kept_current');
+    }
+  }),
+);
+
+it.effect('gives the fact-recording successor its own identity when its content was released before', () =>
+  Effect.gen(function* factsAfterRepublication() {
+    const releases = [releaseAt(SECOND, 1), storedWithoutFacts(SECOND, 2)];
+    expect((yield* publishOver(releases, SECOND)).outcome).toBe('published');
+    expect(releases[2]?.id).not.toBe(releases[0]?.id);
+    expect(releases[2]?.digest).toBe(catalogReleaseDigest(releaseAt(SECOND, 3).entries, releases[1]?.digest));
+  }),
+);
+
+/* Page admission is structural, so no tenant is offered an item for a page of the Shell: the operator sees it. */
+const WITHDRAWN = [invoices('routine'), shell()];
+
+it.effect('names the administration pages whose admission the build changes, checking and publishing', () =>
+  Effect.gen(function* admissionChanges() {
+    const closed = [{ admits: false, key: AGENTS }];
+    for (const check of [true, false]) {
+      const releases = [releaseAt(FIRST, 1)];
+      expect((yield* publishOver(releases, WITHDRAWN, { check })).adminAdmissionChanges).toEqual(closed);
+    }
+    const opened = yield* publishOver([releaseAt(WITHDRAWN, 1)], FIRST, { check: true });
+    expect(opened.adminAdmissionChanges).toEqual([{ admits: true, key: AGENTS }]);
+    // A kept release still names it: the running build admits by its own declaration.
+    const kept = yield* publishOver([releaseAt(WITHDRAWN, 1), releaseAt(FIRST, 2)], WITHDRAWN, {
+      check: true,
+      superseded: 'keep',
+    });
+    expect({ changes: kept.adminAdmissionChanges, outcome: kept.outcome }).toEqual({
+      changes: closed,
+      outcome: 'kept_current',
+    });
+  }),
+);
+
+it.effect('names no admission change against a release that did not record it, or for an equal one', () =>
+  Effect.gen(function* noAdmissionChange() {
+    const unrecorded = yield* publishOver([storedWithoutFacts(FIRST, 1)], WITHDRAWN);
+    expect(unrecorded.adminAdmissionChanges).toEqual([]);
+    expect((yield* publishOver([releaseAt(FIRST, 1)], FIRST)).adminAdmissionChanges).toEqual([]);
+  }),
+);
+
+const upgraded = () => [storedWithoutFacts(FIRST, 1), releaseAt(FIRST, 2)];
+
+it.effect('publishes an admission withdrawn since a release that recorded it, whatever older releases omit', () =>
+  Effect.gen(function* admissionAfterUpgrade() {
+    for (const superseded of ['refuse', 'keep'] as const) {
+      const releases = upgraded();
+      expect((yield* publishOver(releases, WITHDRAWN, { check: true, superseded })).outcome).toBe(
+        'publication_required',
+      );
+      expect((yield* publishOver(releases, WITHDRAWN, { superseded })).outcome).toBe('published');
+    }
+    // With a removal held back, the admission no release published is reported as unpublished, not as held.
+    const kept = yield* publishOver(upgraded(), [shell()], { check: true, superseded: 'keep' });
+    expect({ heldAtCurrent: kept.heldAtCurrent, unpublished: kept.unpublished }).toEqual({
+      heldAtCurrent: [],
+      unpublished: [AGENTS],
+    });
+  }),
+);

@@ -32,8 +32,9 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
+import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { SecureRandom } from 'effect/crypto';
@@ -73,6 +74,12 @@ import {
   storefrontProductSearchRead,
 } from '../../src/api/storefront-product-search.read.ts';
 import { runStorefrontSearch, storefrontSearchRead } from '../../src/api/storefront-search.read.ts';
+import {
+  StorefrontAddressesLookupService,
+  StorefrontLinkCorrelation,
+} from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import type { ConfirmLinksRequest } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import {
   runStorefrontSearchSuggestions,
   storefrontSearchSuggestionsRead,
@@ -335,6 +342,7 @@ describe('native Commerce Search consumer module', () => {
     expect(descriptor.accessDeclaration).toEqual({
       key: 'commerce.search.preview.authorize',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',
@@ -820,6 +828,7 @@ const httpKeyId = 'configuration-http';
 const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function* mountConfigurationHttp(
   harness: Effect.Success<ReturnType<typeof bindingsHarness>>,
   useAttestedEvidence: boolean,
+  observability: Layer.Layer<never> = Layer.empty,
 ) {
   const { services } = harness.context(invocationId);
   const actions = yield* makeActionTestHarness({
@@ -865,6 +874,7 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
     RequestSchemaProblemLive,
     Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionText) }),
     nodeCryptoLayer,
+    observability,
   ).pipe(
     Layer.provideMerge(
       ConfigProvider.layer(
@@ -939,6 +949,21 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
   });
 });
 
+it.live('says once from the assembled host that no storefront address lookup is installed', () =>
+  Effect.gen(function* verifyStartDiagnostic() {
+    const warnings: unknown[] = [];
+    const send = yield* mountConfigurationHttp(
+      yield* bindingsHarness(),
+      false,
+      Logger.layer([Logger.make(({ message }) => warnings.push(message))]),
+    );
+    const candidate = { expectedGeneration: 0, revisionId, target: { kind: 'STOREFRONT', storefrontAppId } } as const;
+    yield* send('validate-search-configuration', 11, candidate);
+    yield* send('validate-search-configuration', 12, candidate);
+    expect(warnings.flat().filter((message) => message === STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED)).toHaveLength(1);
+  }),
+);
+
 it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
   Effect.gen(function* verifyConfigurationHttp() {
     const validateSlug = 'validate-search-configuration';
@@ -1006,22 +1031,25 @@ const pipelineStorefront = 'shop-test';
 const pipelineLanguage = 'en';
 const pipelineBasisKey = `v1:${'a'.repeat(64)}`;
 const pipelineParse = { onExcessProperty: 'error' } as const;
-const pipelineScope = trustVerifiedGatewayPrincipalContext(
-  {
-    authBindingId: pipelineId('e'),
-    authContextRef: 'unit:shop',
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'api_key',
-    correlationId: pipelineId('f'),
-    legalEntityId: pipelineSeller,
-    principalId: pipelinePrincipal,
-    tenantId: pipelineTenant,
-    trustedStorefrontId: pipelineStorefront,
-  },
-  'a'.repeat(64),
-  undefined,
-  { appId: 'commerce-storefront-api', buildMarker: 'storefront-read-test', principalId: pipelinePrincipal },
-);
+const pipelineSubject = {
+  authBindingId: pipelineId('e'),
+  authContextRef: 'unit:shop',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod: 'api_key',
+  correlationId: pipelineId('f'),
+  legalEntityId: pipelineSeller,
+  principalId: pipelinePrincipal,
+  tenantId: pipelineTenant,
+  trustedStorefrontId: pipelineStorefront,
+} as const;
+const relayScope = (registration?: string) =>
+  trustVerifiedGatewayPrincipalContext(
+    registration === undefined ? pipelineSubject : { ...pipelineSubject, trustedStorefrontResourceId: registration },
+    'a'.repeat(64),
+    undefined,
+    { appId: 'commerce-storefront-api', buildMarker: 'storefront-read-test', principalId: pipelinePrincipal },
+  );
+const pipelineScope = relayScope(pipelineStorefrontApplication);
 const pipelineTuple = {
   channel: 'B2C',
   languageTag: pipelineLanguage,
@@ -1133,13 +1161,18 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   const until = DateTime.add(now, { minutes: 1 });
   // Capture the order across Search's transactions and the intervening Assortment call.
   const releaseSteps: (readonly [string, readonly unknown[]])[] = [];
+  let contentPublished = true;
   const groups = storefrontGroupRoutineReads({
     invoke: <RowSchema extends Schema.ConstraintDecoder<object>>(
       routine: { readonly name: string; readonly resultSchema: RowSchema },
       values: readonly unknown[],
     ) =>
       Effect.sync(() => releaseSteps.push([routine.name, values])).pipe(
-        Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(pipelineRowsOf(routine.name))),
+        Effect.andThen(
+          Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
+            routine.name === 'published_content_search' && !contentPublished ? [] : pipelineRowsOf(routine.name),
+          ),
+        ),
         Effect.orDie,
       ),
     scope: { tenantId: pipelineTenant },
@@ -1469,6 +1502,9 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
       ),
     releaseReads: () => releaseSteps.map(([name]) => name),
     routineInputs: (name: string) => releaseSteps.flatMap(([asked, values]) => (asked === name ? [values] : [])),
+    withdrawContent: Effect.sync(() => {
+      contentPublished = false;
+    }),
   };
 });
 
@@ -2051,5 +2087,228 @@ describe('storefront reads on the discovery pipeline', () => {
         }),
       { concurrency: 1, discard: true },
     ),
+  );
+});
+
+interface AskedLinks {
+  readonly correlation: Option.Option<string>;
+  readonly request: ConfirmLinksRequest;
+}
+
+/** The application, scripted: it records what it was asked and answers every target with an address of its own. */
+const scriptedApplication = () => {
+  const asked: AskedLinks[] = [];
+  const layer = Layer.succeed(StorefrontAddressesLookupService, {
+    confirm: (request) =>
+      StorefrontLinkCorrelation.pipe(
+        Effect.map((correlation) => {
+          asked.push({ correlation, request });
+          return new Map(
+            request.targets.map(
+              ({ reference }) =>
+                [
+                  reference,
+                  { state: 'available', url: `https://shop.example.test/${reference.replace(':', '/')}` },
+                ] as const,
+            ),
+          );
+        }),
+      ),
+  });
+  return { asked, layer };
+};
+
+type ReadPipeline = Effect.Success<ReturnType<typeof storefrontPipeline>>;
+
+/** The three reads, each answering its public result as text, so one test covers them alike. */
+const linkedReads = [
+  {
+    deadline: Duration.millis(250),
+    entrypointKey: fullSearchKey,
+    name: 'Full Search',
+    run: (pipeline: ReadPipeline) =>
+      pipeline
+        .provide(runStorefrontSearch(tableQuery, pipeline.context))
+        .pipe(Effect.map(({ result }) => JSON.stringify(result))),
+  },
+  {
+    deadline: Duration.millis(250),
+    entrypointKey: listingKey,
+    name: 'listing',
+    run: (pipeline: ReadPipeline) =>
+      pipeline
+        .provide(runStorefrontProductSearch(tableQuery, pipeline.context))
+        .pipe(Effect.map(({ result }) => JSON.stringify(result))),
+  },
+  {
+    deadline: Duration.millis(120),
+    entrypointKey: suggestionsKey,
+    name: 'suggestions',
+    run: (pipeline: ReadPipeline) =>
+      pipeline
+        .provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context))
+        .pipe(Effect.map(({ result }) => JSON.stringify(result))),
+  },
+] as const;
+
+/**
+ * The three storefront reads give each Product and Category hit the address the owning application confirmed: the real
+ * `run*` functions, over the real pipeline, with only the application scripted.
+ */
+describe('storefront reads and the confirmed address of their hits', () => {
+  it.effect.each(linkedReads)(
+    'answers the $name hits with their confirmed address, asked in the page language, Market and deadline',
+    ({ deadline, entrypointKey, run }) =>
+      Effect.gen(function* confirmed() {
+        const application = scriptedApplication();
+        const pipeline = yield* storefrontPipeline(entrypointKey);
+        const result = yield* run(pipeline).pipe(Effect.provide(application.layer));
+        expect(application.asked).toHaveLength(1);
+        expect(application.asked[0]?.correlation).toStrictEqual(Option.some(pipelineId('f')));
+        expect(application.asked[0]?.request).toMatchObject({
+          deadline,
+          language: pipelineLanguage,
+          market: { marketId: pipelineTuple.marketId, sellingLegalEntityId: pipelineSeller },
+          storefrontAppId: pipelineStorefront,
+          storefrontApplicationId: pipelineStorefrontApplication,
+          tenantId: pipelineTenant,
+        });
+        const references = application.asked[0]?.request.targets.map(({ reference }) => reference) ?? [];
+        expect(references).toContain(`product:${pipelineId('4')}`);
+        expect(references.every((reference) => /^(?:product|category):/u.test(reference))).toBe(true);
+        expect(result).toContain(`"url":"https://shop.example.test/product/${pipelineId('4')}"`);
+      }),
+  );
+
+  it.effect.each(linkedReads)(
+    'answers the $name hits as unavailable when no application is installed, and still answers',
+    ({ entrypointKey, run }) =>
+      Effect.gen(function* notInstalled() {
+        const pipeline = yield* storefrontPipeline(entrypointKey);
+        const result = yield* run(pipeline);
+        expect(result).toContain('"link":{"reason":"TEMPORARILY_UNAVAILABLE","state":"unavailable"}');
+        expect(result).not.toContain('"state":"available"');
+      }),
+  );
+
+  it.effect.each(linkedReads)(
+    'withholds $name links without a signed registration even when the storefront name is present',
+    ({ entrypointKey, run }) =>
+      Effect.gen(function* missingRegistration() {
+        const application = scriptedApplication();
+        const pipeline = yield* storefrontPipeline(entrypointKey);
+        const result = yield* run({ ...pipeline, context: { ...pipeline.context, scope: relayScope() } }).pipe(
+          Effect.provide(application.layer),
+        );
+        expect(application.asked).toHaveLength(0);
+        expect(result).toContain('TEMPORARILY_UNAVAILABLE');
+      }),
+  );
+
+  it.effect('rejects Guest admission naming a different registration of the same storefront', () =>
+    Effect.gen(function* wrongRegistration() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const failure = yield* pipeline
+        .provide(
+          runStorefrontProductSearch(
+            { languageTag: pipelineLanguage, query: '   ' },
+            {
+              ...pipeline.context,
+              scope: relayScope(pipelineId('1')),
+            },
+          ),
+        )
+        .pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      expect(pipeline.calls()).toContain('guest');
+    }),
+  );
+
+  it.effect('asks nothing when the caller is not the relayed storefront, and runs the query as it is', () =>
+    Effect.gen(function* unrelayed() {
+      const application = scriptedApplication();
+      const pipeline = yield* storefrontPipeline(fullSearchKey);
+      const foreign = { ...pipeline.context, scope: { ...pipelineScope } };
+      const answer = yield* withRelayedStorefrontLinks(
+        foreign,
+        pipelineLanguage,
+        Duration.millis(250),
+      )(() => Effect.succeed({ state: 'empty_query' } as const)).pipe(Effect.provide(application.layer));
+      expect(answer).toStrictEqual({ state: 'empty_query' });
+      expect(application.asked).toHaveLength(0);
+    }),
+  );
+});
+
+// Move the boundary inside confirmation, not before the owner has released the page.
+const expectRefusal = <A, E, R>(
+  read: Effect.Effect<A, E, R>,
+  target: 'product' | 'category',
+  move: Effect.Effect<unknown> = TestClock.adjust(60_000),
+) =>
+  Effect.gen(function* checkRefusal() {
+    let confirmed = false;
+
+    const failure = yield* read.pipe(
+      Effect.provideService(StorefrontAddressesLookupService, {
+        confirm: ({ targets }) =>
+          Effect.gen(function* confirm() {
+            expect(targets).toContainEqual(
+              expect.objectContaining({ reference: expect.stringMatching(`^${target}:`) }),
+            );
+            yield* move;
+            confirmed = true;
+            return new Map();
+          }),
+      }),
+      Effect.flip,
+    );
+    expect(confirmed).toBe(true);
+    expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+  });
+
+describe('owner release after Registry confirmation', () => {
+  it.effect.each(linkedReads)('refuses $name when coverage expires during confirmation', ({ entrypointKey, run }) =>
+    Effect.gen(function* expired() {
+      const pipeline = yield* storefrontPipeline(entrypointKey);
+      yield* expectRefusal(run(pipeline), 'product');
+    }),
+  );
+  it.effect('refuses category-only suggestions when their release expires during confirmation', () =>
+    Effect.gen(function* optionalOnly() {
+      const pipeline = yield* storefrontPipeline(suggestionsKey, {
+        patch: { autocompleteLimits: { content: 0, products: 0 } },
+      });
+      yield* expectRefusal(linkedReads[2].run(pipeline), 'category');
+    }),
+  );
+  it.effect('discards the entire Full Search result when Content is withdrawn during confirmation', () =>
+    Effect.gen(function* withdrawnContent() {
+      const pipeline = yield* storefrontPipeline(fullSearchKey);
+      yield* expectRefusal(linkedReads[0].run(pipeline), 'product', pipeline.withdrawContent);
+    }),
+  );
+
+  it.effect('refuses a listing withdrawn during confirmation even when no time passes', () =>
+    Effect.gen(function* withdrawn() {
+      const [, { entrypointKey, run }] = linkedReads;
+      const pipeline = yield* storefrontPipeline(entrypointKey);
+      const { memory, unit, worker } = pipeline.index;
+      const remove = Effect.gen(function* remove() {
+        yield* memory.projectionStore.applyChange(
+          {
+            changeKey: 'withdraw-during-confirmation',
+            mutation: {
+              kind: 'delete',
+              projection: unit.projection,
+              projectionVersion: '2',
+              ref: catalogRef('product', '4'),
+            },
+          },
+          worker,
+        );
+      }).pipe(Effect.orDie);
+      yield* expectRefusal(run(pipeline), 'product', remove);
+    }),
   );
 });

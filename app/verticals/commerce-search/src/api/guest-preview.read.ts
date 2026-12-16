@@ -55,6 +55,7 @@ export const guestPreviewRead = defineRead(
     accessDeclaration: {
       key: 'commerce.search.guest-preview.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'guest-preview', level: 'basic' },
       risk: 'sensitive',

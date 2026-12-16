@@ -5,6 +5,7 @@ import {
 } from '@app/catalog-selection-contracts/guest-search-fence';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import type { ReadPermissionDenied } from '@app/core-runtime';
+import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
 
@@ -113,6 +114,8 @@ type MemoPart = typeof MemoPartSchema.Type;
 
 type Unavailable = InstanceType<typeof QueryUnavailable>;
 
+type FastEvidence = DiscoveryReleaseEvidence & { readonly core: CoreSearchPublicGenerationPin };
+
 /** What one fast attempt carries in its run context. */
 export interface StorefrontFastHandle {
   readonly cancelRestart: Effect.Effect<void>;
@@ -122,15 +125,23 @@ export interface StorefrontFastHandle {
   readonly laneMoved: Effect.Effect<never, Unavailable>;
   /** Decide the release of a page, rechecking after any live Assortment call. */
   readonly release: <R>(
-    evidence: DiscoveryReleaseEvidence,
+    evidence: FastEvidence,
     groupReads: DiscoveryReleaseContext['groupReads'],
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, R>,
     call: DiscoveryReleaseContext['call'],
   ) => Effect.Effect<VerifiedDiscoveryRelease, Unavailable, R>;
 }
 
-const memoKey = (key: DiscoveryLaneKey): string =>
-  [key.tenantId, key.sellingLegalEntityId, key.storefrontAppId, key.channel, key.languageTag, key.marketId ?? '']
+const memoKey = (key: DiscoveryLaneKey, registration: string | undefined): string =>
+  [
+    key.tenantId,
+    key.sellingLegalEntityId,
+    key.storefrontAppId,
+    key.channel,
+    key.languageTag,
+    key.marketId ?? '',
+    registration ?? '',
+  ]
     .map((part) => `${String(part.length)}:${part}`)
     .join('');
 
@@ -424,15 +435,20 @@ const prepare = Effect.fnUntraced(function* prepare(slot: MemoSlot, context: Fas
 /** The combined fence statement, in a governed Search transaction. */
 const observeStorefrontFence = Effect.fnUntraced(function* observeStorefrontFence(
   services: FastServices,
-  { catalogBasis, guest, identity, productRefs }: DiscoveryReleaseEvidence,
+  { catalogBasis, core, guest, identity, productRefs }: FastEvidence,
 ) {
   if (services.storefrontFence === undefined) {
     return yield* new TransactionAborted({ reason: 'owner_unavailable' });
   }
-  return yield* services.storefrontFence.observe(guest, identity.laneId, {
-    productIds: productRefs.map(({ resourceId }) => resourceId),
-    sourceEpoch: catalogBasis.sourceEpoch,
-  });
+  return yield* services.storefrontFence.observe(
+    guest,
+    identity.laneId,
+    {
+      productIds: productRefs.map(({ resourceId }) => resourceId),
+      sourceEpoch: catalogBasis.sourceEpoch,
+    },
+    core,
+  );
 });
 
 const fenceUnavailable = (
@@ -477,7 +493,7 @@ const makeHandle = ({
     );
   const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope, 'FastUndecided')));
   const checkFence = Effect.fnUntraced(function* checkFence<RR>(
-    evidence: DiscoveryReleaseEvidence,
+    evidence: FastEvidence,
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
     groupReads: DiscoveryReleaseContext['groupReads'],
     expectedPolicyEpoch: string,
@@ -552,14 +568,18 @@ const makeHandle = ({
     return decision;
   });
   const release = Effect.fnUntraced(function* releaseFromFence<RR>(
-    evidence: DiscoveryReleaseEvidence,
+    evidence: FastEvidence,
     groupReads: DiscoveryReleaseContext['groupReads'],
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
     call: DiscoveryReleaseContext['call'],
   ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
     const decision = yield* checkFence(evidence, recheck, groupReads, evidence.seal.policyEpoch);
+    const ownerFence = {
+      policyEpoch: decision.livePolicyEpoch ?? evidence.seal.policyEpoch,
+      sourceEpoch: decision.sourceEpoch,
+    };
     if (decision.livePolicyEpoch === undefined) {
-      return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
+      return { ...(yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected)), ownerFence };
     }
     // Assortment's policy moved past the seal while the runner reseals: the page is decided again under the live
     // policy, at the generation this fence observed, and a Product it does not admit now is dropped.
@@ -580,12 +600,13 @@ const makeHandle = ({
       return yield* moved('lane');
     }
     const { eligibleProductIds, validUntil } = live.value;
-    return yield* releaseProof(
+    const proof = yield* releaseProof(
       evidence,
       scope,
       earliest(decision.coverageEnd, latest.coverageEnd, validUntil),
       evidence.productRefs.filter(({ resourceId }) => rejected.has(resourceId) || !eligibleProductIds.has(resourceId)),
     );
+    return { ...proof, ownerFence };
   });
   return {
     cancelRestart: Ref.set(signal, 'none'),
@@ -624,7 +645,7 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
   if (Option.isNone(memo) || Option.isNone(relayed)) {
     return yield* full;
   }
-  const slot: MemoSlot = { key: memoKey(relayed.value), memos: memo.value };
+  const slot: MemoSlot = { key: memoKey(relayed.value, context.scope.trustedStorefrontResourceId), memos: memo.value };
   const guest: GuestRequest = { languageTag, requestedMarketId };
   const run = Effect.fnUntraced(function* runFastAttempt(
     restarts: number,

@@ -1,5 +1,5 @@
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
-import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { releaseCurrent } from './release.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -169,12 +169,7 @@ export const assembleProducts: (
 export const ensureGroupRelease: (observation: Observation) => Effect.Effect<void, Unavailable> = Effect.fnUntraced(
   function* checkRelease(observation: Observation) {
     const at = yield* DateTime.now;
-    const pricing = observation.retailPricing;
-    if (
-      !observation.proof.allowsReleaseAt(at) ||
-      (pricing !== undefined &&
-        (!DateTime.isLessThan(at, pricing.validUntil) || !catalogRetailSearchPricingCurrent(pricing.catalog, at)))
-    ) {
+    if (!releaseCurrent(observation.proof, at, observation.retailPricing)) {
       return yield* unavailableCoreQuery();
     }
     return yield* Effect.void;

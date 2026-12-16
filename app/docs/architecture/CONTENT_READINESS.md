@@ -4,6 +4,8 @@ What a consumer of Content (D24 Commerce Storefront API, D25 Storefront Applicat
 
 A registered API, a schema, a unit helper or a test double is not a connected owner. The matrix says which of the four apply.
 
+This is a dated reading. Since 2026-12-11 (#2230) Content admits the storefront client to [its channel and Storefront](CONTENT.md#the-storefront-client); the rows below that say it is refused them describe the basis commit.
+
 ## Basis
 
 | Fact           | Value                                                                                                                                                                                                                                                                                                                      |

@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { Clock, Context, DateTime, Effect, Layer, Match, Schema } from 'effect';
 
+import { recordInstallationHandoff } from '../access/changes/installation-handoff.ts';
 import { CoreDatabase } from '../db/client.ts';
 import type { ActionAuthMethod } from '../db/schema.ts';
 import { tenantModuleStateChanges, tenantModuleStates, tenants } from '../db/schema.ts';
@@ -538,6 +539,7 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
       state: input.newState,
       tenantId: input.tenantId,
     });
+    yield* recordInstallationHandoff(transaction, input.tenantId).pipe(Effect.mapError(persistenceUnavailable));
 
     return {
       moduleKey: input.moduleKey,

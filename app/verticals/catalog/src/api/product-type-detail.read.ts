@@ -66,6 +66,7 @@ export const productTypeDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.product-type.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'product-types', level: 'basic' },
       risk: 'routine',

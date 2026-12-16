@@ -68,6 +68,7 @@ export const attributeDefinitionDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.attribute-definition.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'attributes', level: 'basic' },
       risk: 'routine',

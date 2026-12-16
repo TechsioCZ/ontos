@@ -68,6 +68,7 @@ export const controlledAttributeValueDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.controlled-attribute-value.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'attributes', level: 'basic' },
       risk: 'routine',

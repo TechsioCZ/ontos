@@ -44,6 +44,7 @@ export const promotionDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.promotion.promotion.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'read-promotions', level: 'basic' },
       risk: 'routine',

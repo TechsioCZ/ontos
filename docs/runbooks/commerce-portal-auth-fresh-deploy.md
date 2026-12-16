@@ -202,9 +202,17 @@ portal_enrollment_attempt_id)` order, so a backlog of such Attempts cannot crowd
 ## Operator notes
 
 - `commerce_auth.recovery_reset_ledger` holds one row per live reset token (primary key
-  `token_digest`, `identifier_digest` indexed, not unique), so a customer with two unexpired links
+  `token_digest`), so a customer with two unexpired links
   has two rows; a row reaches `consumed` when the reset succeeds and `expired` when the sweep
   retires it, and both terminal states clear `provider_subject_id` and `email`.
+- Apply `retire-reset-email-fingerprint` before starting the new Auth writers. This drops the
+  unused index and makes `identifier_digest` nullable; new reset tokens no longer record an
+  email fingerprint. Older writers may still populate it during rollout or rollback. Existing
+  token keys and active bindings do not change. Check redemption of a pre-deploy test link and
+  issuance of a new one. Do not roll back the schema while new writers are running.
+- Historical fingerprints remain until cleanup. Once no older writer can run, drop the retired
+  column in a later migration rather than rewriting the whole ledger during deployment. Backups
+  age out separately under their retention policy.
 - Sign-in, password reset and email verification now write a strict `…-requested.v1` intent row
   before calling the provider, so an unreachable `commerce_auth.portal_auth_audit_event` table makes
   those three operations answer 503 instead of changing state without evidence — treat an audit

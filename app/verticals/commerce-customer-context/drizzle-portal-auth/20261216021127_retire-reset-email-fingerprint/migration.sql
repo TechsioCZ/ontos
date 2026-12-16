@@ -1,0 +1,2 @@
+DROP INDEX "commerce_auth"."commerce_auth_recovery_reset_ledger_identifier_digest_idx";--> statement-breakpoint
+ALTER TABLE "commerce_auth"."recovery_reset_ledger" ALTER COLUMN "identifier_digest" DROP NOT NULL;

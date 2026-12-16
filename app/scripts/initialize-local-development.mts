@@ -102,7 +102,11 @@ import { installOperationalScope } from '../packages/core-runtime/src/db/scoped-
 import { reconcileTenantStaffSearch } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 import type { TenantStaffSearchComposition } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 import type { OperationalScope } from '../packages/core-runtime/src/operations/context.ts';
-import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
+import {
+  accessCatalogOwnerPin,
+  approvedCatalogPins,
+  readApprovedAccessCatalog,
+} from '../packages/core-runtime/src/access/catalog/approval.ts';
 import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
 
 export interface LocalDevelopmentEnvironment {
@@ -1015,7 +1019,10 @@ export const initializeLocalDevelopment = (
     // release without the governed reads would leave the local user unable to read anything. The set is
     // the pinned catalog artifact, so this process root never scans source code; the drift check keeps it
     // current with the declarations in the tree.
-    const accessModules = yield* readAccessCatalogArtifact(workspaceRoot).pipe(
+    const accessModules = yield* accessCatalogOwnerPin(workspaceRoot, 'shell-super-app').pipe(
+      Effect.flatMap(({ accessCatalogSha256 }) =>
+        readApprovedAccessCatalog(workspaceRoot, approvedCatalogPins(contracts, accessCatalogSha256)),
+      ),
       Effect.mapError(() => failure('local_contract_invalid', 'The pinned access catalog artifact could not be read')),
     );
     const installedModuleKeys = installedModuleKeysOf(moduleIds, accessModules);

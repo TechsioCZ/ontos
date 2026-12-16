@@ -7,11 +7,22 @@ import {
   STOREFRONT_REGISTRY_SCHEMA_NAME,
   STOREFRONT_REGISTRY_TABLE_INVENTORY,
   STOREFRONT_REGISTRY_TABLES,
+  storefrontAddressRevisions,
   storefrontApplicationRevisions,
   storefrontApplications,
   storefrontClientBindingRevisions,
   storefrontClientBindings,
+  storefrontHostReservations,
+  storefrontHostRevisions,
 } from '../../src/database/schema.ts';
+
+const GLOBAL_TABLE_NAMES = new Set(
+  [gatewayAssertionRedemptions, storefrontHostReservations, storefrontHostRevisions].map(
+    (table) => getTableConfig(table).name,
+  ),
+);
+const isGlobalTable = (table: (typeof STOREFRONT_REGISTRY_TABLES)[number]) =>
+  GLOBAL_TABLE_NAMES.has(getTableConfig(table).name);
 
 describe('Storefront Registry database contract', () => {
   it('owns only the tenant application identity, immutable revisions, and owner generation', () => {
@@ -23,8 +34,10 @@ describe('Storefront Registry database contract', () => {
     expect(qualified).toEqual(
       STOREFRONT_REGISTRY_TABLE_INVENTORY.map((name) => `storefront_registry.${name}`).toSorted(),
     );
-    // The replay-identity table is global pre-authentication state and intentionally has no Tenant column or RLS.
-    for (const table of STOREFRONT_REGISTRY_TABLES.filter((candidate) => candidate !== gatewayAssertionRedemptions)) {
+    // The replay-identity table is global pre-authentication state and intentionally has no Tenant column or RLS. The
+    // host reservations are unique across every Tenant, so they too sit outside RLS and are reachable only through the
+    // owner routines.
+    for (const table of STOREFRONT_REGISTRY_TABLES.filter((candidate) => !isGlobalTable(candidate))) {
       const config = getTableConfig(table);
       expect(config.enableRLS).toBe(true);
       expect(config.columns.some(({ name, notNull }) => name === 'tenant_id' && notNull)).toBe(true);
@@ -38,6 +51,20 @@ describe('Storefront Registry database contract', () => {
     const config = getTableConfig(gatewayAssertionRedemptions);
     expect(config.enableRLS).toBe(false);
     expect(config.columns.some(({ name }) => name === 'tenant_id')).toBe(false);
+  });
+
+  it('holds each host once across every Tenant and keeps its history append-only', () => {
+    const reservation = getTableConfig(storefrontHostReservations);
+    const revision = getTableConfig(storefrontHostRevisions);
+    expect(reservation.enableRLS).toBe(false);
+    expect(revision.enableRLS).toBe(false);
+    expect(reservation.columns.find(({ name }) => name === 'host')?.primary).toBe(true);
+    expect(revision.uniqueConstraints.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'storefront_registry_host_revisions_number_uk',
+        'storefront_registry_host_revisions_invocation_uk',
+      ]),
+    );
   });
 
   it('enforces tenant application identity, immutable revision numbering, lifecycle, channels, and intervals', () => {
@@ -88,6 +115,15 @@ describe('Storefront Registry database contract', () => {
       ]),
     );
     expect(revision.enableRLS).toBe(true);
+  });
+
+  it('stores the scoped address journal without per-application consumer endpoints', () => {
+    const journal = getTableConfig(storefrontAddressRevisions);
+    expect(journal.foreignKeys.map((key) => key.getName())).toContain('storefront_address_application_fk');
+    expect(journal.uniqueConstraints.map(({ name }) => name)).toContain('storefront_address_path_revision_uk');
+    expect(journal.enableRLS).toBe(true);
+    expect(STOREFRONT_REGISTRY_TABLE_INVENTORY).not.toContain('storefront_consumer_endpoints');
+    expect(STOREFRONT_REGISTRY_TABLE_INVENTORY).not.toContain('storefront_consumer_endpoint_revisions');
   });
 
   it('publishes the client binding routines as least-privilege security definers over append-only history', () => {

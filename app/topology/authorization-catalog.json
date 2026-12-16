@@ -96,6 +96,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.assortment.applicability-binding.read",
             "kind": "read",
             "modes": [
@@ -279,6 +280,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.assortment.closed-assortment-boundary.read",
             "kind": "read",
             "modes": [
@@ -423,6 +425,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.assortment.decide-guest-discovery-now.read",
             "kind": "read",
             "modes": [
@@ -618,6 +621,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.assortment.rule-revision.read",
             "kind": "read",
             "modes": [
@@ -726,6 +730,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.assortment.stable-rule.read",
             "kind": "read",
             "modes": [
@@ -943,7 +948,8 @@
           }
         }
       ],
-      "moduleId": "commerce.assortment"
+      "moduleId": "commerce.assortment",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -983,7 +989,8 @@
           }
         }
       ],
-      "moduleId": "commerce.availability"
+      "moduleId": "commerce.availability",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -1221,7 +1228,8 @@
           }
         }
       ],
-      "moduleId": "commerce.cart"
+      "moduleId": "commerce.cart",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -1582,6 +1590,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.attribute-definition.read",
             "kind": "read",
             "modes": [
@@ -2042,6 +2051,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.catalog.catalog-retail-search-pricing.read",
             "kind": "read",
             "modes": [
@@ -2112,6 +2122,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.catalog.catalog-search-pricing.read",
             "kind": "read",
             "modes": [
@@ -2138,6 +2149,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.catalog.catalog-search-selections.read",
             "kind": "read",
             "modes": [
@@ -2616,6 +2628,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.controlled-attribute-value.read",
             "kind": "read",
             "modes": [
@@ -3971,6 +3984,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.package-definition.read",
             "kind": "read",
             "modes": [
@@ -5046,6 +5060,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.product-type.read",
             "kind": "read",
             "modes": [
@@ -5184,6 +5199,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.product-unit.read",
             "kind": "read",
             "modes": [
@@ -7409,6 +7425,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.variant.read",
             "kind": "read",
             "modes": [
@@ -7462,7 +7479,8 @@
           }
         }
       ],
-      "moduleId": "commerce.catalog"
+      "moduleId": "commerce.catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -7752,6 +7770,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-changes.read",
             "kind": "read",
             "modes": [
@@ -7787,6 +7806,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-set.read",
             "kind": "read",
             "modes": [
@@ -7822,6 +7842,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published.read",
             "kind": "read",
             "modes": [
@@ -8026,7 +8047,8 @@
           }
         }
       ],
-      "moduleId": "commerce.content"
+      "moduleId": "commerce.content",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -8086,6 +8108,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.customer-context.assortment-retail-profile-current.read",
             "kind": "read",
             "modes": [
@@ -10447,6 +10470,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.customer-context.issue-storefront-discovery-proof.read",
             "kind": "read",
             "modes": [
@@ -12883,7 +12907,8 @@
           }
         }
       ],
-      "moduleId": "commerce.customer-context"
+      "moduleId": "commerce.customer-context",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -13697,6 +13722,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.inventory.stock-location.read",
             "kind": "read",
             "modes": [
@@ -14023,7 +14049,8 @@
           }
         }
       ],
-      "moduleId": "commerce.inventory"
+      "moduleId": "commerce.inventory",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -14604,7 +14631,8 @@
           }
         }
       ],
-      "moduleId": "commerce.market-catalog"
+      "moduleId": "commerce.market-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -14981,6 +15009,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.order.order.read",
             "kind": "read",
             "modes": [
@@ -15105,12 +15134,14 @@
           }
         }
       ],
-      "moduleId": "commerce.order"
+      "moduleId": "commerce.order",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.pricing.alternatives.read",
             "kind": "read",
             "modes": [
@@ -15905,7 +15936,8 @@
           }
         }
       ],
-      "moduleId": "commerce.pricing"
+      "moduleId": "commerce.pricing",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -16195,6 +16227,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.promotion.promotion.read",
             "kind": "read",
             "modes": [
@@ -16446,6 +16479,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.promotion.voucher.read",
             "kind": "read",
             "modes": [
@@ -16471,12 +16505,14 @@
           }
         }
       ],
-      "moduleId": "commerce.promotion"
+      "moduleId": "commerce.promotion",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.search.guest-preview.read",
             "kind": "read",
             "modes": [
@@ -16512,6 +16548,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.search.preview.authorize",
             "kind": "read",
             "modes": [
@@ -16940,10 +16977,67 @@
           }
         }
       ],
-      "moduleId": "commerce.search"
+      "moduleId": "commerce.search",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.storefront-registry.storefront-address.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.change-storefront-address",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.storefront-registry.storefront-addresses.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "storefront-addresses",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.api.storefront-addresses",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
         {
           "accessDeclaration": {
             "key": "commerce.storefront-registry.storefront-application.list",
@@ -17172,9 +17266,155 @@
             "role": "action",
             "scope": "tenant"
           }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.storefront-registry.storefront-host.claim",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.claim-storefront-host",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.storefront-registry.storefront-host.release",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.release-storefront-host",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.storefront-registry.storefront-host.transfer",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.transfer-storefront-host",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.storefront-registry.storefront-language.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.change-storefront-language",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.storefront-registry.storefront-reader.manage",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.manage-storefront-reader",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "action",
+            "scope": "tenant"
+          }
         }
       ],
-      "moduleId": "commerce.storefront-registry"
+      "moduleId": "commerce.storefront-registry",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -17647,7 +17887,8 @@
           }
         }
       ],
-      "moduleId": "commerce.tax"
+      "moduleId": "commerce.tax",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18138,7 +18379,8 @@
           }
         }
       ],
-      "moduleId": "communications.core"
+      "moduleId": "communications.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18610,7 +18852,8 @@
           }
         }
       ],
-      "moduleId": "core.identity"
+      "moduleId": "core.identity",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18842,7 +19085,8 @@
           }
         }
       ],
-      "moduleId": "core.media"
+      "moduleId": "core.media",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18873,7 +19117,8 @@
           }
         }
       ],
-      "moduleId": "core.modules"
+      "moduleId": "core.modules",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18982,7 +19227,8 @@
           }
         }
       ],
-      "moduleId": "core.shell"
+      "moduleId": "core.shell",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -19039,12 +19285,14 @@
           }
         }
       ],
-      "moduleId": "core.themes"
+      "moduleId": "core.themes",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "integration.symmy.import-job.read",
             "kind": "read",
             "modes": [
@@ -19175,6 +19423,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "integration.symmy.sync-admission.read",
             "kind": "read",
             "modes": [
@@ -19200,7 +19449,8 @@
           }
         }
       ],
-      "moduleId": "integration.symmy"
+      "moduleId": "integration.symmy",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -19508,6 +19758,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "party.registry.counterparty-current.read",
             "kind": "read",
             "modes": [
@@ -21502,7 +21753,8 @@
           }
         }
       ],
-      "moduleId": "party.registry"
+      "moduleId": "party.registry",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -22135,7 +22387,8 @@
           }
         }
       ],
-      "moduleId": "payment.core"
+      "moduleId": "payment.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -22447,7 +22700,8 @@
           }
         }
       ],
-      "moduleId": "payment.term-catalog"
+      "moduleId": "payment.term-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -22699,7 +22953,8 @@
           }
         }
       ],
-      "moduleId": "pricing.price-group-catalog"
+      "moduleId": "pricing.price-group-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24531,7 +24786,8 @@
           }
         }
       ],
-      "moduleId": "privacy.core"
+      "moduleId": "privacy.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24799,7 +25055,8 @@
           }
         }
       ],
-      "moduleId": "projects.core"
+      "moduleId": "projects.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24966,7 +25223,8 @@
           }
         }
       ],
-      "moduleId": "shell-super-app"
+      "moduleId": "shell-super-app",
+      "searchAliasesRecorded": true
     }
   ],
   "schemaVersion": 1

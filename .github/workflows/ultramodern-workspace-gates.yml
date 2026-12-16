@@ -780,7 +780,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
         working-directory: app
         run: mise exec -- pnpm i18n:boundaries
-  # The pre-commit hook is the format and lint gate, run from the git root exactly as a commit runs it.
+  # The pre-commit hook is the format and lint gate, run from the git root in read-only mode.
   # It can only prove that already-committed files are formatted and linted, and the same lefthook hook
   # proves that at commit time, so it runs over the run's changed files instead of the whole tree. The one
   # real failure a changed-file sweep would miss is a changed formatter, linter or hook configuration,
@@ -901,26 +901,18 @@ jobs:
               exit 1
               ;;
           esac
-          # A failed lefthook chunk stops its own process. For a PR-wide sweep, give each bounded batch the
-          # original NUL-delimited file names and collect failures. Do not rerun the full build and integration
-          # matrix just to discover the next lint error. The final status is red if any batch failed.
-          mise exec --cd app -- bash -o pipefail -c '
+          # JS plugins are serial within Oxlint. Run two read-only batches per row so neither
+          # rewrites imports used by the other. Keep paths NUL-delimited, including literal newlines.
+          export ONTOS_FORMAT_MODE=--check ONTOS_LINT_MODE=--deny-warnings ONTOS_HOOK_THREADS=4
+          if [[ "$LINT_SWEEP" == all && ! -s "$files" ]]; then
+            echo '::error::A full lint sweep selected no tracked files.'
+            exit 1
+          fi
+          # Normalize failures: an exit of 255 would stop xargs before it checked the remaining files.
+          mise exec --cd app -- xargs -0 -r -n 1000 -P 2 bash -o pipefail -c '
             cd .. || exit 1
-            hook() { app/node_modules/.bin/lefthook run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed; }
-            if [[ "$GITHUB_EVENT_NAME" != pull_request || "$LINT_SWEEP" != all ]]; then hook; exit $?; fi
-            status=0
-            total=0
-            batch=()
-            flush() { printf "%s\0" "${batch[@]}" | hook || status=1; batch=(); }
-            while IFS= read -r -d "" file; do
-              batch+=("$file")
-              total=$((total + 1))
-              if (( ${#batch[@]} == 1000 )); then flush; fi
-            done
-            if (( ${#batch[@]} )); then flush; fi
-            if (( total == 0 )); then exit 1; fi
-            exit "$status"
-          ' <"$files"
+            printf "%s\0" "$@" | app/node_modules/.bin/lefthook run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed || exit 1
+          ' lint-batch <"$files"
           # Preserve the five strict, project-scoped Effect diagnostic checks in addition to path-selected Oxlint.
           if [[ "$LINT_ROW" == 1 ]]; then
             mise exec --cd app -- pnpm lint:effect-diagnostics
@@ -1564,6 +1556,19 @@ jobs:
           mise exec -- pnpm --filter @app/shell-super-app exec playwright test
           tests/e2e/login.spec.ts --grep 'reloads failed Contacts into a genuinely published R2'
           --workers 1
+
+      # The reference storefront under its *.localhost host names, which Chromium maps to loopback, with JavaScript
+      # on and off. It shares the Chromium build above and its traces land beside the other browser traces.
+      - name: Run the storefront browser project without retries
+        if: matrix.suite == 'browser'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront
+
+      # The reference storefront's own page components, rendered by the spec itself with JavaScript on and off.
+      - name: Run the reference storefront's browser checks without retries
+        if: matrix.suite == 'browser'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
 
       # Diagnostics are named per attempt: a re-run that fails again keeps both failures' evidence, and an
       # upload under a name the run already holds would fail instead of keeping either.

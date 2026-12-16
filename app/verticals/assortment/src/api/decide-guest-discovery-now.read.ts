@@ -145,6 +145,7 @@ export const decideGuestDiscoveryNowRead = defineRead(
     accessDeclaration: {
       key: 'commerce.assortment.decide-guest-discovery-now.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'decide-guest-discovery-now', level: 'basic' },
       risk: 'routine',

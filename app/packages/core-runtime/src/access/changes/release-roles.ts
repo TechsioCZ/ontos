@@ -47,7 +47,9 @@ export const planReleaseRoles = (
   for (const role of roles) {
     const followsTemplate = followsFullAccess(role);
     const kind = followsTemplate ? 'full-access' : 'retirement';
-    const target = stableUuid(`ontos.access.release.${kind}:${intent.tenantId}:${role.role.id}:${release.id}`);
+    const target = stableUuid(
+      `ontos.access.release.${kind}:${intent.tenantId}:${role.role.id}:${role.revision.id}:${release.id}`,
+    );
     const removed = role.revision.cells.filter(({ capabilityKey }) => retired.has(capabilityKey));
     const draft = planRoleCellEdit(role, followsTemplate ? compiled.success.cells : [], removed, target);
     if (draft === undefined) {

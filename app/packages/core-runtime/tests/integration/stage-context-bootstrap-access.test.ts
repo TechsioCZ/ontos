@@ -519,7 +519,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
     ),
   );
 
-  suite.effect('projects the shipped catalog for the installed modules only, and an exact retry adds nothing', () =>
+  suite.effect('releases the whole shipped catalog, grants installed modules only, and a retry adds nothing', () =>
     withStage((stage) =>
       Effect.gen(function* projectsShippedCatalog() {
         const { tenantId } = stage;
@@ -545,12 +545,10 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             `select distinct entry_json->>'moduleKey' as module_key from core.access_catalog_entries order by 1`,
           )
           .pipe(Effect.orDie);
-        // Exactly the installed modules that declare something entered the release.
+        // The release is global (#2250): it declares modules this tenant does not install, which grant nothing.
+        expect(installed.has('commerce.catalog')).toBe(false);
         expect(released.map(({ module_key: moduleKey }) => moduleKey)).toEqual(
-          declarations
-            .map(({ moduleId }) => moduleId)
-            .filter((moduleId) => installed.has(moduleId))
-            .toSorted(),
+          declarations.map(({ moduleId }) => moduleId).toSorted(),
         );
         expect(yield* workloadBindingsOf(stage)).toEqual([
           { principal_id: colleague, status: 'active', workload_key: WORKLOAD },

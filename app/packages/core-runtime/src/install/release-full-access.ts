@@ -147,7 +147,14 @@ const followTenant = Effect.fn('ReleaseFullAccess.tenant')(function* followTenan
   yield* Effect.forEach(
     retirements,
     ({ catalogSnapshotId, edit }) =>
-      store.recordRoleRevision({ catalogSnapshotId, decidedAt, edit, retiresCapabilities: true, scope }),
+      store.recordRoleRevision({
+        catalogSnapshotId,
+        decidedAt,
+        edit,
+        expectedCurrentId: release.id,
+        retiresCapabilities: true,
+        scope,
+      }),
     { concurrency: 1, discard: true },
   );
   yield* projection.reconcileTenant({ scope });

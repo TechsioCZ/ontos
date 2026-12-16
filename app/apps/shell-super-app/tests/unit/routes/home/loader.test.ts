@@ -31,6 +31,7 @@ const identity = {
   tenantId,
 };
 const compositionRevision = '1'.repeat(64);
+const unavailableDeployments = [{ appId: 'disabled-module', status: 'disabled' }] as const;
 const navigation = [
   {
     appId: 'future-generated',
@@ -67,7 +68,7 @@ const composition = Schema.decodeUnknownSync(ShellCompositionSchema)({
   compositionRevision,
   navigation,
   state: 'available',
-  unavailableDeployments: [],
+  unavailableDeployments,
 });
 
 /** The Shell BFF of a signed-in Ada with her Alpha company selected; a test overrides single reads. */
@@ -101,7 +102,7 @@ it.effect('resolves trusted context before returning one serializable compositio
       navigation: {
         items: navigation,
         state: 'available',
-        unavailableDeployments: [],
+        unavailableDeployments,
       },
       selectedLegalEntityId: legalEntityId,
       state: 'authenticated',
@@ -114,12 +115,12 @@ it.effect('resolves trusted context before returning one serializable compositio
       },
       theme: businessShellTheme,
     });
-    // The session is read first and the composition before either choice list and the tenant theme.
-    expect(endpoints(bff).slice(0, 2)).toEqual(['currentSession', 'shellComposition']);
-    expect(endpoints(bff).slice(2).toSorted()).toEqual([
+    expect(endpoints(bff)[0]).toBe('currentSession');
+    expect(endpoints(bff).slice(1).toSorted()).toEqual([
       'availableLegalEntities',
       'availableTenants',
       'executeTenantTheme',
+      'shellComposition',
     ]);
   }),
 );
@@ -189,11 +190,13 @@ it.effect('does not invent a selected legal entity while a tenant session requir
   }),
 );
 
-it.effect('uses the configured HTTPS origin for the server-side session request', () =>
+it.effect('never uses the demo loopback gateway from a browser build', () =>
   Effect.gen(function* verifyCase4() {
     const bff = signedInBff({ currentSession: () => Effect.succeed(session({ state: 'anonymous' })) });
     yield* loadModel(bff, new Request('http://shell.stage.example.test/en'), {
       BETTER_AUTH_URL: 'https://shell.stage.example.test',
+      ONTOS_SHELL_GATEWAY_BASE_URL: 'http://127.0.0.1:3020/shell-super-app-api',
+      PORT: '3020',
     });
     expect(bff.requests.at(-1)?.url).toBe('https://shell.stage.example.test/shell-super-app-api/auth/session');
   }),
@@ -207,7 +210,7 @@ it.effect('keeps the configured local HTTP origin for the server-side session re
   }),
 );
 
-it.effect('stops before legal-entity and tenant reads when composition is unavailable', () =>
+it.effect('discards parallel shell reads when composition is unavailable', () =>
   Effect.gen(function* verifyCase8() {
     const bff = signedInBff({
       shellComposition: () =>
@@ -221,12 +224,12 @@ it.effect('stops before legal-entity and tenant reads when composition is unavai
         ),
     });
     expect(yield* loadModel(bff)).toEqual({ state: 'unavailable' });
-    expect(endpoints(bff)).toEqual(['currentSession', 'shellComposition']);
+    expect(endpoints(bff)).toContain('shellComposition');
   }),
 );
 
-it.effect('requires a document reload before legal-entity and tenant reads for a stale release', () =>
-  Effect.gen(function* staleCompositionStopsOwnerReads() {
+it.effect('requires a document reload even with parallel shell reads for a stale release', () =>
+  Effect.gen(function* staleCompositionRequiresReload() {
     const bff = signedInBff({
       shellComposition: () =>
         Effect.fail(
@@ -238,7 +241,7 @@ it.effect('requires a document reload before legal-entity and tenant reads for a
         ),
     });
     expect(yield* loadModel(bff)).toEqual({ state: 'reload_required' });
-    expect(endpoints(bff)).toEqual(['currentSession', 'shellComposition']);
+    expect(endpoints(bff)).toContain('shellComposition');
   }),
 );
 

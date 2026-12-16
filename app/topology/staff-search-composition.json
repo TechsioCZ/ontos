@@ -28,6 +28,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.required",
               "key": "commerce.assortment.applicability-binding.read",
               "kind": "read",
               "modes": [
@@ -93,6 +94,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.required",
               "key": "commerce.assortment.closed-assortment-boundary.read",
               "kind": "read",
               "modes": [
@@ -154,6 +156,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.required",
               "key": "commerce.assortment.rule-revision.read",
               "kind": "read",
               "modes": [
@@ -211,6 +214,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.required",
               "key": "commerce.assortment.stable-rule.read",
               "kind": "read",
               "modes": [
@@ -324,6 +328,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.package-definition.read",
               "kind": "read",
               "modes": [
@@ -434,6 +439,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.attribute-definition.read",
               "kind": "read",
               "modes": [
@@ -485,6 +491,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.controlled-attribute-value.read",
               "kind": "read",
               "modes": [
@@ -539,6 +546,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.variant.read",
               "kind": "read",
               "modes": [
@@ -598,6 +606,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.product-unit.read",
               "kind": "read",
               "modes": [
@@ -692,6 +701,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.catalog.product-type.read",
               "kind": "read",
               "modes": [
@@ -740,9 +750,9 @@
             "body": [],
             "identifiers": [],
             "secondary": [
-              "postal-address"
+              "address.origin.postalAddress"
             ],
-            "title": "label"
+            "title": "address.label"
           },
           "listRead": {
             "accessDeclaration": {
@@ -780,13 +790,13 @@
             ],
             "fieldGates": [
               {
-                "field": "label",
+                "field": "address.label",
                 "gates": [
                   "commerce.customer-context.saved-address-detail.personal.read"
                 ]
               },
               {
-                "field": "postal-address",
+                "field": "address.origin.postalAddress",
                 "gates": [
                   "commerce.customer-context.saved-address-detail.personal.read"
                 ]
@@ -1224,6 +1234,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.forbidden",
               "key": "commerce.inventory.stock-location.read",
               "kind": "read",
               "modes": [
@@ -1698,6 +1709,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.optional",
               "key": "integration.symmy.sync-admission.read",
               "kind": "read",
               "modes": [
@@ -1762,6 +1774,7 @@
           },
           "listRead": {
             "accessDeclaration": {
+              "meaningVersion": "scope.optional",
               "key": "integration.symmy.import-job.read",
               "kind": "read",
               "modes": [

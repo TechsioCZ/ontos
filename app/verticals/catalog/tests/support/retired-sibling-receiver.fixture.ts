@@ -104,6 +104,8 @@ export const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelectio
       }
     | undefined,
   noDirectRetiredSet: boolean,
+  /** `unitlessAlternate` leaves the second Variant without a unit, as one whose unit nobody has set yet. */
+  options: { readonly unitlessAlternate?: boolean } = {},
 ) {
   const reason = 'Document observed native fixture product and its permitted configuration';
   const evidenceRefs: readonly [string, ...string[]] = ['fixture:1252:observed-matte-sample'];
@@ -455,10 +457,11 @@ export const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelectio
     },
     principalId,
   });
-  for (const [unitVariant, unitRevision] of [
+  const withUnit = [
     [variantRef, confirmedResult.revision],
     [alternateRef, alternateResult.revision],
-  ] as const) {
+  ] as const;
+  for (const [unitVariant, unitRevision] of options.unitlessAlternate === true ? withUnit.slice(0, 1) : withUnit) {
     yield* units.setTargetDivisibility({
       actionInvocationId: yield* nextId,
       payload: {

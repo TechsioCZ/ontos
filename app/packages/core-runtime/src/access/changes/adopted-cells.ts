@@ -1,6 +1,7 @@
 import { Result } from 'effect';
 
-import type { AccessChangeItem, CatalogSnapshotEntry, Cell, RoleRevision } from '../model.ts';
+import type { CapabilityKey } from '../ids.ts';
+import type { AccessChangeItem, CatalogSnapshot, CatalogSnapshotEntry, Cell, RoleRevision } from '../model.ts';
 import { cellSlotKey } from '../model.ts';
 import { lineageParents } from './catalog-diff.ts';
 import type { RoleWithRevision } from './role-edits.ts';
@@ -37,6 +38,44 @@ const carriedFrom = (request: AdoptedCellsRequest, predecessors: ReadonlySet<str
   return [...carried.values()];
 };
 
+/** Whether the Role holds the key now or held it in any earlier revision of its own. */
+export const everHeld = (role: RoleWithRevision, history: readonly RoleRevision[], capabilityKey: string): boolean =>
+  [role.revision, ...history.filter(({ roleId }) => roleId === role.role.id)].some((revision) =>
+    revision.cells.some((cell) => cell.capabilityKey === capabilityKey),
+  );
+
+/** Every key this capability descends from, so a split of a split still answers for its first parent. */
+const ancestorsOf = (
+  entry: CatalogSnapshotEntry,
+  item: AccessChangeItem,
+  releases: readonly CatalogSnapshot[],
+): ReadonlySet<CapabilityKey> => {
+  const ancestors = new Set([...item.lineageFrom, ...lineageParents(entry)]);
+  // A Set also visits what is added while it is iterated.
+  for (const key of ancestors) {
+    for (const earlier of releases.flatMap(({ entries }) => entries.filter((one) => one.key === key))) {
+      for (const parent of lineageParents(earlier)) {
+        ancestors.add(parent);
+      }
+    }
+  }
+  return ancestors;
+};
+
+/**
+ * Whether a person may state this Role's first grant of a split or risk-changed capability: the Role never
+ * held it or anything it descends from, so there is nothing to carry and nothing a person took away (#2252 Q1).
+ */
+export const takesFirstGrant = ({
+  entry,
+  history,
+  item,
+  releases,
+  role,
+}: AdoptedCellsRequest & { readonly releases: readonly CatalogSnapshot[] }): boolean =>
+  (item.kind === 'split' || item.kind === 'risk_changed') &&
+  ![entry.key, ...ancestorsOf(entry, item, releases)].some((key) => everHeld(role, history, key));
+
 /**
  * The cells of one adoption in one role. `declared` produces the release's own cells and may refuse,
  * so a capability a person has to choose a record scope for is never adopted blind.
@@ -46,10 +85,7 @@ export const adoptedCellsOf = <Failure>(
   declared: () => Result.Result<readonly Cell[], Failure>,
 ): Result.Result<readonly Cell[], Failure> => {
   const { entry, history, item, role } = request;
-  const everHeld = [role.revision, ...history.filter(({ roleId }) => roleId === role.role.id)].some((revision) =>
-    revision.cells.some(({ capabilityKey }) => capabilityKey === entry.key),
-  );
-  if (item.kind === 'declaration_changed' || everHeld) {
+  if (item.kind === 'declaration_changed' || everHeld(role, history, entry.key)) {
     return Result.succeed([]);
   }
   // A rename that raised the risk or widened the surface is listed as a risk change without a lineage
@@ -61,3 +97,11 @@ export const adoptedCellsOf = <Failure>(
   }
   return riskChanged ? Result.succeed([]) : declared();
 };
+
+/** Whether adopting a split or risk change without a choice carries this Role's own grant over. */
+export const carriesPredecessor = (request: AdoptedCellsRequest): boolean =>
+  (request.item.kind === 'split' || request.item.kind === 'risk_changed') &&
+  Result.getOrElse(
+    adoptedCellsOf(request, () => Result.succeed<readonly Cell[]>([])),
+    (): readonly Cell[] => [],
+  ).length > 0;

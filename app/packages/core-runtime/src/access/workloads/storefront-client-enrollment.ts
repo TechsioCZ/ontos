@@ -1,7 +1,7 @@
 import { Result, Schema } from 'effect';
 
-import type { PrincipalKind, PrincipalStatus } from '../../db/schema.ts';
-import type { WorkloadBindingStatus } from './store.ts';
+import { workloadKeysWithStatus } from './operator-enrollment.ts';
+import type { OperatorEnrollmentFacts } from './operator-enrollment.ts';
 
 /*
  * Operator enrollment of one Storefront Client's workload bindings (#1417): every decision, without I/O.
@@ -28,21 +28,6 @@ export const StorefrontClientEnrollmentWorkloadSchema = Schema.Literals([
 export type StorefrontClientEnrollmentWorkload = typeof StorefrontClientEnrollmentWorkloadSchema.Type;
 const isEnrollmentWorkload = Schema.is(StorefrontClientEnrollmentWorkloadSchema);
 
-export interface StorefrontClientWorkloadBinding {
-  readonly bindingId: string;
-  readonly status: WorkloadBindingStatus;
-  readonly workloadKey: string;
-}
-
-/** What Core holds about the named Principal in the named Tenant now. */
-export interface StorefrontClientFacts {
-  readonly bindings: readonly StorefrontClientWorkloadBinding[];
-  /** Whether the Principal has an API key that was not revoked. */
-  readonly hasApiKey: boolean;
-  readonly principal: { readonly kind: PrincipalKind; readonly status: PrincipalStatus } | null;
-  readonly tenantStatus: string | null;
-}
-
 export const StorefrontClientRefusalCodeSchema = Schema.Literals([
   'conflicting_workload',
   'not_a_storefront_client',
@@ -65,7 +50,7 @@ const refusal = (code: StorefrontClientRefusalCode, detail: string): StorefrontC
 const refuseWhen = (failed: boolean, code: StorefrontClientRefusalCode, detail: string) =>
   failed ? [refusal(code, detail)] : [];
 
-const principalRefusals = ({ principal }: StorefrontClientFacts): readonly StorefrontClientRefusal[] => {
+const principalRefusals = ({ principal }: OperatorEnrollmentFacts): readonly StorefrontClientRefusal[] => {
   if (principal === null) {
     return [refusal('principal_unknown', 'The Tenant has no such Principal')];
   }
@@ -76,17 +61,10 @@ const principalRefusals = ({ principal }: StorefrontClientFacts): readonly Store
   );
 };
 
-/** The workload keys of the Principal's bindings in one status. */
-export const workloadKeysWithStatus = (
-  facts: Pick<StorefrontClientFacts, 'bindings'>,
-  wanted: WorkloadBindingStatus,
-): ReadonlySet<string> =>
-  new Set(facts.bindings.flatMap(({ status, workloadKey }) => (status === wanted ? [workloadKey] : [])));
-
 /** The workloads a registration binds now; none when the client already holds every one asked for. */
 export const decideStorefrontClientRegistration = (
   request: { readonly identityProvider: boolean; readonly rebindRevoked: boolean },
-  facts: StorefrontClientFacts,
+  facts: OperatorEnrollmentFacts,
 ): Result.Result<readonly StorefrontClientEnrollmentWorkload[], readonly StorefrontClientRefusal[]> => {
   const active = workloadKeysWithStatus(facts, 'active');
   const requested: readonly StorefrontClientEnrollmentWorkload[] = request.identityProvider
@@ -137,7 +115,7 @@ export interface StorefrontClientRevokedBinding {
  * so a suspended client can be ended, but it ends nothing of a Principal that never was a Storefront Client.
  */
 export const decideStorefrontClientRevocation = (
-  facts: StorefrontClientFacts,
+  facts: OperatorEnrollmentFacts,
 ): Result.Result<readonly StorefrontClientRevokedBinding[], readonly StorefrontClientRefusal[]> => {
   const refusals = principalRefusals(facts);
   if (refusals.length > 0) {

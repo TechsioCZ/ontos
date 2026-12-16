@@ -50,6 +50,7 @@ interface ActorScope {
   readonly legalEntityId: string;
   readonly storefrontAppId: string;
   readonly tenantId: string;
+  readonly trustedStorefrontResourceId?: string | undefined;
 }
 
 /** The storefront dimension is the Registry application UUID; its slug is checked separately. */
@@ -297,6 +298,8 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   const material = admitted.materialBasis;
   if (
     material === undefined ||
+    (scope.trustedStorefrontResourceId !== undefined &&
+      material.storefrontApplicationId !== scope.trustedStorefrontResourceId) ||
     !matchesBuild(
       {
         channel: material.tuple.channel,

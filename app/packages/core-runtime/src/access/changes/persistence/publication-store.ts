@@ -2,9 +2,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 
 import { CoreDatabase } from '../../../db/client.ts';
-import { tenantModuleStates, tenants } from '../../../db/schema.ts';
+import { accessCatalogFieldPaths, tenantModuleStates, tenants } from '../../../db/schema.ts';
 import type { CoreTransaction } from '../../../db/types.ts';
-import { tenantStatesAllowingAccess } from '../../../modules/module-state-gate.ts';
+import { tenantStatesAllowingAccess } from '../../../modules/module-state-access.ts';
 import type { AccessChangeItem } from '../../model.ts';
 import type { AccessChangesDatabase } from './drizzle-store.ts';
 import { durable, readTenantChanges, writeChangeItem } from './drizzle-store.ts';
@@ -26,12 +26,16 @@ export interface AccessReleaseTenant extends Pick<AccessChangesState, 'items' | 
   readonly installedModuleKeys: ReadonlySet<string>;
 }
 
+export type RecordedFieldPath = typeof accessCatalogFieldPaths.$inferInsert;
+
 export interface AccessReleasePublicationStoreService {
   readonly loadTenant: (tenantId: string) => Effect.Effect<AccessReleaseTenant, AccessChangesStoreError>;
   readonly loadTenants: () => Effect.Effect<
     readonly { readonly follows: boolean; readonly tenantId: string }[],
     AccessChangesStoreError
   >;
+  /** Adds paths beside releases that carry none; a path already recorded stays. */
+  readonly recordFieldPaths: (paths: readonly RecordedFieldPath[]) => Effect.Effect<void, AccessChangesStoreError>;
   /** Records pending items; one already recorded stays as it was, decided or not. Returns how many are new. */
   readonly recordItems: (
     tenantId: string,
@@ -44,34 +48,33 @@ export class AccessReleasePublicationStore extends Context.Service<
   AccessReleasePublicationStoreService
 >()('@app/core-runtime/access/changes/persistence/publication-store/AccessReleasePublicationStore') {}
 
-const readReleaseTenant = Effect.fn('AccessReleasePublicationStore.readTenant')(function* readReleaseTenantEffect(
-  transaction: CoreTransaction,
-  tenantId: string,
-) {
-  const [state, installed] = yield* Effect.all(
-    [
-      readTenantChanges(transaction, { tenantId }),
-      transaction
-        .select({ moduleKey: tenantModuleStates.moduleKey })
-        .from(tenantModuleStates)
-        .where(
-          and(
-            eq(tenantModuleStates.tenantId, tenantId),
-            inArray(tenantModuleStates.state, [...INSTALLED_MODULE_STATES]),
+export const readReleaseTenant = Effect.fn('AccessReleasePublicationStore.readTenant')(
+  function* readReleaseTenantEffect(transaction: Pick<CoreTransaction, 'select'>, tenantId: string) {
+    const [state, installed] = yield* Effect.all(
+      [
+        readTenantChanges(transaction, { tenantId }),
+        transaction
+          .select({ moduleKey: tenantModuleStates.moduleKey })
+          .from(tenantModuleStates)
+          .where(
+            and(
+              eq(tenantModuleStates.tenantId, tenantId),
+              inArray(tenantModuleStates.state, [...INSTALLED_MODULE_STATES]),
+            ),
           ),
-        ),
-    ],
-    // One transaction holds one connection, so the two reads are ordered on purpose.
-    { concurrency: 1 },
-  );
-  const tenant: AccessReleaseTenant = {
-    installedModuleKeys: new Set(installed.map(({ moduleKey }) => moduleKey)),
-    items: state.items,
-    revisions: state.revisions,
-    roles: state.roles,
-  };
-  return tenant;
-});
+      ],
+      // One transaction holds one connection, so the two reads are ordered on purpose.
+      { concurrency: 1 },
+    );
+    const tenant: AccessReleaseTenant = {
+      installedModuleKeys: new Set(installed.map(({ moduleKey }) => moduleKey)),
+      items: state.items,
+      revisions: state.revisions,
+      roles: state.roles,
+    };
+    return tenant;
+  },
+);
 
 export const makeAccessReleasePublicationStore = (
   database: AccessChangesDatabase,
@@ -135,7 +138,20 @@ export const makeAccessReleasePublicationStore = (
     return inserted.filter(Boolean).length;
   });
 
-  return Object.freeze({ loadTenant, loadTenants, recordItems });
+  const recordFieldPaths: AccessReleasePublicationStoreService['recordFieldPaths'] = Effect.fn(
+    'AccessReleasePublicationStore.recordFieldPaths',
+  )(function* recordFieldPathsEffect(paths: readonly RecordedFieldPath[]) {
+    if (paths.length > 0) {
+      yield* durable(
+        database.executor
+          .insert(accessCatalogFieldPaths)
+          .values([...paths])
+          .onConflictDoNothing(),
+      );
+    }
+  });
+
+  return Object.freeze({ loadTenant, loadTenants, recordFieldPaths, recordItems });
 };
 
 export const AccessReleasePublicationStoreLive = Layer.effect(

@@ -548,6 +548,8 @@ const staffFenceSql = (backend: SearchGateBackend) => {
   expect(statements).toHaveLength(1);
   const sql = statements.join('');
   expect(backend.cycles.join(' ').match(/access_scope_fences/gu)).toHaveLength(1);
+  expect(sql).toContain('from core.access_catalog_snapshots');
+  expect(sql).toContain('from core.access_catalog_field_paths');
   expect(sql).toContain("coalesce(bool_and(f.state = 'Ready'), true) as ready");
   return sql;
 };

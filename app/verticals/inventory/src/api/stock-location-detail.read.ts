@@ -61,6 +61,7 @@ export const stockLocationDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.inventory.stock-location.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'stock-locations', level: 'basic' },
       risk: 'routine',

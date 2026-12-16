@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  claimInvitationEffect,
   claimWithReconciliation,
   commercePortalAuthEnrollmentBindingEstablished,
   commercePortalAuthEnrollmentClaimableAttempt,
@@ -27,6 +28,9 @@ import {
 } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
 import type { CommerceEnrollmentOwnerAttemptStore } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
 import { OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE } from '../../src/enrollment/journeys/retail-self-enrollment-contracts.ts';
+import { attemptUnavailable } from '../../src/enrollment/attempts/errors.ts';
+import { CommerceEnrollmentOwnerEffectUnavailable } from '../../src/enrollment/orchestration/owner-transition-errors.ts';
+import { makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 
 /**
@@ -220,3 +224,41 @@ for (const control of [
     }),
   );
 }
+
+it.effect('does not start enrollment redemption or admission when the claim module is unavailable', () =>
+  Effect.gen(function* moduleStateRefuses() {
+    const refusal = new CommerceEnrollmentOwnerEffectUnavailable({
+      code: 'counterparty_invitation_claim_unavailable',
+      reason: 'The claim module is unavailable',
+    });
+    const steps: string[] = [];
+    const seams = {
+      admitRecipient: () =>
+        Effect.sync(() => {
+          steps.push('admission');
+        }),
+      digest: makeCommerceAuthSha256(globalThis.crypto),
+      moduleStateGate: Effect.sync(() => {
+        steps.push('module state');
+      }).pipe(Effect.andThen(Effect.fail(refusal))),
+      run: () =>
+        Effect.sync(() => {
+          steps.push('redemption transaction');
+        }).pipe(Effect.andThen(Effect.fail(attemptUnavailable('Unexpected redemption transaction')))),
+      trustedScope: {
+        authMethod: 'session' as const,
+        correlationId: 'invitation-claim-module-state',
+        legalEntityId: randomUUID(),
+        principalId: randomUUID(),
+        tenantId: TENANT_ID,
+      },
+    };
+    const failure = yield* claimInvitationEffect(
+      seams,
+      { claimProofReference: 'test-proof', invitationId: randomUUID(), secret: Redacted.make('unused') },
+      () => Effect.die('Unexpected claim Action'),
+    ).pipe(Effect.flip);
+    expect(steps).toStrictEqual(['module state']);
+    expect(failure).toBe(refusal);
+  }),
+);

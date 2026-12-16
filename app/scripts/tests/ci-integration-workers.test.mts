@@ -17,6 +17,14 @@ const integrationSuitesScript = fileURLToPath(new URL('../ci/run-integration-sui
 
 const decode = Schema.decodeUnknownResult(IntegrationWorkerSettingsSchema);
 
+const decodeScheduledTasks = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({
+      integration: Schema.Array(Schema.Struct({ tasks: Schema.optionalKey(Schema.Array(Schema.String)) })),
+    }),
+  ),
+);
+
 const environment = {
   ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos_ci',
   ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci',
@@ -90,6 +98,24 @@ it('refuses a missing or unprovisioned slot instead of sharing the source cluste
   // An Rstest worker id grows past the provisioned clusters, so it never stands in for the lane's slot.
   expect(Result.isFailure(decode({ ...environment, RSTEST_WORKER_ID: '1' }))).toBe(true);
   expect(Result.isFailure(decode({ ...environment, ONTOS_CI_WORKER_SLOT: '5', RSTEST_WORKER_ID: '1' }))).toBe(true);
+});
+
+it('points every scheduled package suite at the services of its own lane', () => {
+  const app = new URL('../../', import.meta.url);
+  const scheduled = Result.getOrThrow(
+    decodeScheduledTasks(readFileSync(new URL('scripts/ci-matrices.json', app), 'utf-8')),
+  ).integration.flatMap(({ tasks }) => tasks ?? []);
+  const packages = new Set(scheduled.filter((task) => task.startsWith('./')).map((task) => task.split('#')[0] ?? task));
+  expect(packages.size).toBeGreaterThan(0);
+  // An owner row runs only the worker clusters: a suite without this setup connects to the job's source database,
+  // which no service of that row listens on.
+  const unprovisioned = [...packages].filter(
+    (directory) =>
+      !readFileSync(new URL(`${directory}/rstest.config.ts`, app), 'utf-8').includes(
+        'scripts/ci/integration-worker-setup.mts',
+      ),
+  );
+  expect(unprovisioned).toEqual([]);
 });
 
 it('keeps a single-worker package process in the scheduler-owned lane', () => {

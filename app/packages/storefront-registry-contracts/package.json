@@ -10,6 +10,9 @@
     "./current-storefront-application/client": "./src/api/current-storefront-application-client.ts",
     "./resolve-storefront-client-binding": "./src/apis/resolve-storefront-client-binding.ts",
     "./resolve-storefront-client-binding/client": "./src/api/resolve-storefront-client-binding-client.ts",
+    "./storefront-application-hosts": "./src/apis/storefront-application-hosts.ts",
+    "./storefront-application-hosts/client": "./src/api/storefront-application-hosts-client.ts",
+    "./storefront-host": "./src/storefront-host.ts",
     "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
     "./verify-current-storefront-application-v1": "./src/apis/verify-current-storefront-application-v1.ts",
     "./verify-current-storefront-application-v1/client": "./src/api/verify-current-storefront-application-v1-client.ts"
@@ -33,6 +36,7 @@
     "moduleApis": [
       "current-storefront-application",
       "resolve-storefront-client-binding",
+      "storefront-application-hosts",
       "verify-current-storefront-application-v1"
     ],
     "moduleId": "commerce.storefront-registry",

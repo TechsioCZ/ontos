@@ -1,6 +1,11 @@
 import type { AccessDeclaration, AccessFieldGroup, InstalledModuleCatalog, LegalEntityScope } from '@app/core-runtime';
-import { LIST_ACCESS_DIMENSIONS, ListAccessDimensionSchema } from '@app/core-runtime/access/enforcement';
-import type { ListAccessDimension } from '@app/core-runtime/access/enforcement';
+import {
+  LIST_ACCESS_DIMENSIONS,
+  ListAccessDimensionSchema,
+  hasUnrecordedSearchAliases,
+  isPendingFieldGroup,
+} from '@app/core-runtime/access/enforcement';
+import type { ListAccessDimension, OtherReadGates } from '@app/core-runtime/access/enforcement';
 import {
   admitCoreSearchStaffRegistration,
   coreSearchStaffUnitKey,
@@ -58,7 +63,7 @@ export interface OntosSearchFieldGate {
 /** What the one batched authority phase asks for an indexed unit. */
 export interface OntosSearchUnitCarrier {
   readonly accessDeclaration: AccessDeclaration;
-  /** Every field read gate governing indexed text, once each. */
+  /** Each field read gate, scoped to the paths of one indexed weight class. */
   readonly fieldGates: readonly OntosSearchFieldGate[];
   /** The company scope the unit's governed read is decided in (F-8). */
   readonly legalEntityScope: LegalEntityScope;
@@ -133,6 +138,14 @@ export const UNRESOLVED_FIELD_GATE = 'a named field gate is not a field read gat
 export const INEXPRESSIBLE_FIELD_GATES =
   'field gates differ within one weight class or gate an identifier, which hidden classes cannot represent';
 export const EXACT_READ_ONLY = 'the unit is not searchable, only read exactly by reference';
+export const UNRECORDED_SEARCH_ALIASES =
+  'a published release of its list read records no Search aliases, so a mapped field may carry text a removed gate protected';
+export const UNKNOWN_LIST_READ =
+  'a published release gates a mapped field under another read of the resource, and no release records which read listed the unit';
+export const UNISOLATED_FIELD_GATES =
+  'a published release gates this unit in a way its index cannot separate, such as its identifier';
+export const UNKNOWN_FIELD_PATHS =
+  'a published release of its list read records no field paths, so what its field groups governed is unknown';
 
 const isListDimension = Schema.is(ListAccessDimensionSchema);
 
@@ -144,14 +157,41 @@ type FieldGateResolution =
 const gateSetKey = (keys: readonly string[]): string =>
   coreSearchStableJson([...new Set(keys)].toSorted(compareCoreSearchText));
 
+// Match the owner manifest's nested field semantics. A removed group may now be
+// absent from the registration, so the manifest's gate keys alone are insufficient.
+const governsMappedField = (path: string, field: string): boolean =>
+  path === field || path.startsWith(`${field}.`) || field.startsWith(`${path}.`);
+
+const governsByPath = (group: AccessFieldGroup, field: string): boolean =>
+  group.fields.some((path) => governsMappedField(path, field));
+
+// Only this local index distinguishes live and pending paths of the same key.
+// Both still carry the owner's exact declaration key into Core.
+const gateIdentity = (group: AccessFieldGroup): string =>
+  isPendingFieldGroup(group) ? `pending:${group.key}` : group.key;
+
+const gateForFields = (group: AccessFieldGroup, mapped: readonly string[]): AccessFieldGroup => {
+  const paths = group.fields.filter((path) => mapped.some((field) => governsMappedField(path, field)));
+  // An explicit owner gate on an alias may have no corresponding field path.
+  // In that case the caller must hold the full group.
+  const alias = mapped.some((field) => !paths.some((path) => governsMappedField(path, field)));
+  return alias ? group : { ...group, fields: paths };
+};
+
 /**
  * The field gates of the unit. Every mapped field (title, secondary, body, identifier) has exactly
  * one entry naming field read gates of the list read. All fields of one role must be gated alike
  * and identifiers must be ungated; anything else is inexpressible.
  */
-const fieldGatesOf = (registration: OntosSearchStaffRegistration, listRead: ListReadBinding): FieldGateResolution => {
+const fieldGatesOf = (
+  registration: OntosSearchStaffRegistration,
+  listRead: {
+    readonly accessFieldGroups: readonly AccessFieldGroup[];
+    readonly fieldGates: readonly { readonly field: string; readonly gates: readonly string[] }[];
+  },
+): FieldGateResolution => {
   const { fields } = registration;
-  const groups = new Map(listRead.accessFieldGroups.map((group) => [group.key, group]));
+  const groups = new Map(listRead.accessFieldGroups.map((group) => [gateIdentity(group), group]));
   if (
     groups.size !== listRead.accessFieldGroups.length ||
     listRead.accessFieldGroups.some(({ kind }) => kind !== 'field_read')
@@ -187,15 +227,112 @@ const fieldGatesOf = (registration: OntosSearchStaffRegistration, listRead: List
   ) {
     return { kind: 'inexpressible' };
   }
-  const gates = [...groups.values()].flatMap((group): OntosSearchFieldGate[] => {
-    const classes: CoreSearchWeightClass[] = [
-      ...(title.has(group.key) ? [ROLE_CLASSES.title] : []),
-      ...(secondary.has(group.key) ? [ROLE_CLASSES.secondary] : []),
-      ...(body.has(group.key) ? [ROLE_CLASSES.body] : []),
-    ];
-    return classes.length === 0 ? [] : [{ classes, group, title: title.has(group.key) }];
-  });
+  // Ask Core about each weight class separately. A pin that covers the title
+  // need not cover newly added body text under the very same capability key.
+  const roles = [
+    { fields: [fields.title], keys: title, weight: ROLE_CLASSES.title },
+    { fields: fields.secondary, keys: secondary, weight: ROLE_CLASSES.secondary },
+    { fields: fields.body, keys: body, weight: ROLE_CLASSES.body },
+  ];
+  const gates = [...groups.values()].flatMap((group) =>
+    roles.flatMap((role): OntosSearchFieldGate[] => {
+      if (!role.keys.has(gateIdentity(group))) {
+        return [];
+      }
+      return [
+        {
+          classes: [role.weight],
+          group: gateForFields(group, role.fields),
+          title: role.weight === ROLE_CLASSES.title,
+        },
+      ];
+    }),
+  );
   return { gates, kind: 'gates' };
+};
+
+// Different releases can retire paths of the same key. All pending paths are
+// dark, so their union is one gate. Duplicate live keys remain a binding error.
+const mergePendingPaths = (groups: readonly AccessFieldGroup[]): readonly AccessFieldGroup[] => {
+  const pending = new Map<string, AccessFieldGroup>();
+  const live: AccessFieldGroup[] = [];
+  for (const group of groups) {
+    if (isPendingFieldGroup(group)) {
+      const fields = pending.get(group.key)?.fields ?? [];
+      pending.set(group.key, { ...group, fields: [...new Set([...fields, ...group.fields])] });
+    } else {
+      live.push(group);
+    }
+  }
+  return [...live, ...pending.values()];
+};
+
+/**
+ * Whether no alias gate can have been dropped. A release without the alias record may have been served
+ * with a gate that only a registration named, so every mapped field must still be gated by each such
+ * group, by the owner's gate or by one of the group's paths.
+ */
+export const aliasContinuityProven = (listRead: ListReadBinding, groups: readonly AccessFieldGroup[]): boolean => {
+  const stillGated = (key: string, { field, gates }: ListReadBinding['fieldGates'][number]): boolean =>
+    gates.some((gate) => gate === key) || groups.some((group) => group.key === key && governsByPath(group, field));
+  return groups
+    .filter(hasUnrecordedSearchAliases)
+    .every(({ key }) => listRead.fieldGates.every((gate) => stillGated(key, gate)));
+};
+
+// `path` names the whole of `field`, or an object that holds it.
+const coversField = (path: string, field: string): boolean => path === field || field.startsWith(`${path}.`);
+
+/**
+ * Whether no gate can have been left behind on another list read of the unit (#2251 C1): wherever another
+ * read's group may have protected part of a mapped field, this list read protects at least as much.
+ */
+export const listReadContinuityProven = (
+  listRead: ListReadBinding,
+  groups: readonly AccessFieldGroup[],
+  others: OtherReadGates,
+): boolean => {
+  const own = groups.flatMap((group) => group.fields);
+  const gated = (field: string): boolean => own.some((path) => coversField(path, field));
+  return listRead.fieldGates.every(
+    ({ field }) =>
+      gated(field) ||
+      (!others.everyField && others.paths.every((path) => !governsMappedField(path, field) || gated(path))),
+  );
+};
+
+/** Keep the owner's explicit gates and add every released path, including dark paths.
+ * A gated identifier or conflicting gates in one class cannot be isolated by the corpus,
+ * and an alias of unknown continuity cannot be shown to be ungated.
+ * Refuse that unit before any match or count, keeping unrelated units available.
+ */
+export const releasedSearchGates = (
+  registration: OntosSearchStaffRegistration,
+  listRead: ListReadBinding,
+  released: readonly AccessFieldGroup[],
+): readonly OntosSearchFieldGate[] | undefined => {
+  const groups = mergePendingPaths(released);
+  if (!aliasContinuityProven(listRead, groups)) {
+    return undefined;
+  }
+  const fieldGates = listRead.fieldGates.map(({ field, gates }) => {
+    const required = groups.filter((group) => governsByPath(group, field));
+    // An alias has no path to narrow its gate. Require both the live and pending
+    // parts of its group, preserving unresolved keys for the binding check.
+    const aliases = gates.flatMap((key) => {
+      if (required.some((group) => group.key === key)) {
+        return [];
+      }
+      const parts = groups.filter((group) => group.key === key);
+      return parts.length === 0 ? [key] : parts.map(gateIdentity);
+    });
+    return { field, gates: [...new Set([...aliases, ...required.map(gateIdentity)])] };
+  });
+  const result = fieldGatesOf(registration, {
+    accessFieldGroups: groups,
+    fieldGates,
+  });
+  return result.kind === 'gates' ? result.gates : undefined;
 };
 
 const blocked = (moduleId: string, reason: string, resourceType?: string): OntosSearchAdoptionReport =>

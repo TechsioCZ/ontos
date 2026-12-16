@@ -19,8 +19,20 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
 
+const addressResolutionOwners = [
+  'commerce.storefront-registry.api.current-storefront-application',
+  'commerce.storefront-registry.api.storefront-application-hosts',
+  'commerce.assortment.api.storefront-product-visibility',
+  'commerce.catalog.api.customer-product-detail',
+  'commerce.content.api.published-content',
+  'commerce.assortment.api.storefront-product-listing',
+];
+
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
+  if (routeKey === 'host-bindings.resolve') {
+    return addressResolutionOwners.length;
+  }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
     return 7;
@@ -57,10 +69,16 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('restricts address resolution to the binding and the owners that establish public visibility', () => {
+    expect(channelRoutes['host-bindings.resolve'].ownerCalls).toStrictEqual(addressResolutionOwners);
+    expect(channelRoutes['host-bindings.resolve'].form).toBe('publicRead');
+  });
+
+  it('keeps address resolution, Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       if (
+        routeKey === 'host-bindings.resolve' ||
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
@@ -155,6 +173,9 @@ describe('Commerce Storefront header admission', () => {
     Effect.gen(function* channelSelection() {
       expect(yield* admit('retail-profile.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
       expect(yield* rejection(admit('retail-profile.read', { 'ontos-channel': 'B2B' }))).toBe(
+        'STOREFRONT_CHANNEL_FORBIDDEN',
+      );
+      expect(yield* rejection(admit('host-bindings.resolve', { 'ontos-channel': 'B2B' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
       expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(

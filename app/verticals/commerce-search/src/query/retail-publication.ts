@@ -8,7 +8,7 @@ import {
   decodeGuestSearchFenceRow,
   guestSearchFenceVerdict,
 } from '@app/catalog-selection-contracts/guest-search-fence';
-import type { CoreSearchGenerationState } from '@app/core-runtime';
+import type { CoreSearchGenerationState, CoreSearchProjectionUnit } from '@app/core-runtime';
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredReadConstraint } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Equal, Option, Result } from 'effect';
@@ -46,6 +46,7 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
   discovery: DiscoveryContext,
   identity: DiscoveryReleaseIdentity,
   generation: CoreSearchGenerationState,
+  unit: CoreSearchProjectionUnit,
 ) {
   const { releasedPopulation, storefrontFence } = services;
   if (releasedPopulation === undefined || storefrontFence === undefined) {
@@ -62,10 +63,15 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
   // The Catalog routine exposes both the source epoch and classification fence. Do not accept catch-up,
   // even when a changed Product is outside this page. Policy generation is sampled in the same statement.
   const fence = yield* storefrontFence
-    .observe(dimensions, lane.laneId, {
-      productIds: [],
-      sourceEpoch: catalogBasis.sourceEpoch,
-    })
+    .observe(
+      dimensions,
+      lane.laneId,
+      {
+        productIds: [],
+        sourceEpoch: catalogBasis.sourceEpoch,
+      },
+      { basis: generation, sealedStage: true, unit },
+    )
     .pipe(Effect.catch(unavailableCoreQuery));
   const now = yield* DateTime.now;
   if (

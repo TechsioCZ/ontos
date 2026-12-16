@@ -31,7 +31,8 @@ import { storefrontProblemSchemas } from './problems.ts';
 /** The most Products one page lists, and how many it lists when the storefront states no `limit`. */
 export const STOREFRONT_PRODUCT_PAGE_MAXIMUM = 50;
 export const STOREFRONT_PRODUCT_PAGE_DEFAULT = 24;
-const VARIANT_MAXIMUM = 200;
+/** The most Variants the detail of one Product lists; a Variant not among them is not known to be absent. */
+export const STOREFRONT_PRODUCT_VARIANT_MAXIMUM = 200;
 
 /**
  * A public identifier is a lower-case UUID selector the owners check; it grants nothing. Anything else, including a
@@ -127,7 +128,7 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
       unitLabel: Schema.optionalKey(text(240)),
       variantId: variantSelector,
     }),
-  ).check(Schema.isMaxLength(VARIANT_MAXIMUM)),
+  ).check(Schema.isMaxLength(STOREFRONT_PRODUCT_VARIANT_MAXIMUM)),
   visibilityContext: Schema.Literal('PUBLIC'),
 });
 export type StorefrontProductsDetailResponse = typeof StorefrontProductsDetailResponseSchema.Type;

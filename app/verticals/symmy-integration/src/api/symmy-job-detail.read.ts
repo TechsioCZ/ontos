@@ -55,6 +55,7 @@ export const symmyJobDetailRead = defineRead(
     accessDeclaration: {
       key: 'integration.symmy.import-job.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'integrations', level: 'extended' },
       risk: 'sensitive',

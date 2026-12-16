@@ -121,7 +121,7 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 52 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+(optional) on all 56 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
 `Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 25 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
 on every operation. The two documentation routes are tokenless and not operations of the document. Eight changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
@@ -340,7 +340,10 @@ The token is the existing Ed25519 gateway assertion (version 2), audience
 `commerce-storefront-api`, lifetime 300 s
 (`packages/shared-contracts/src/gateway-context.ts`), pinned to the admitted Composition revision
 and target build. Its principal carries `authMethod: api_key`, the staff namespace, `tenantId`,
-`principalId`, `legalEntityId` and `trustedStorefrontId = storefrontAppId`.
+`principalId`, `legalEntityId`, `trustedStorefrontId = storefrontAppId` and
+`trustedStorefrontResourceId = storefrontApplicationId`, both from the Registry binding read for the
+exchange. The second tells apart two registrations of one application id; the schema admits it only
+beside the first.
 
 Only Shell sets `trustedStorefrontId`: Core accepts it solely from a verified gateway assertion
 (`packages/core-runtime/src/auth/system-principal-context-provenance.ts:679`) and requires a Legal
@@ -351,8 +354,8 @@ A staff-namespace assertion for this audience could otherwise come from another 
 Therefore, all _Implemented_:
 
 - the version 2 claims carry `tokenUse: storefront_client_access`, set only by the token endpoint's
-  private issuance wrapper; the schema admits it only with this audience, `api_key`, a company and a
-  Storefront;
+  private issuance wrapper; the schema admits it only with this audience, `api_key`, a company, a
+  Storefront and its registration;
 - Shell refuses audience `commerce-storefront-api` on every other issuance path;
 - the shared verifier's non-consuming `verifyAssertionClaims`
   (`packages/gateway-principal-verifier/src/server.ts`) returns `tokenUse`, and its `verify` and
@@ -368,7 +371,8 @@ key presented to the edge is refused.
 
 Every authenticated request makes at least one Shell exchange carrying the token. _Implemented_:
 each exchange, delegated or external, rechecks the key's enabled state and expiry, the Principal
-binding, the client binding Storefront Registry holds (Principal, Tenant, `storefrontAppId`, company), the active
+binding, the client binding Storefront Registry holds (Principal, Tenant, `storefrontAppId`,
+`storefrontApplicationId`, company), the active
 workload binding, the company and edge module state. A dead credential answers
 `authentication_required` (401), every other refusal `forbidden` (403), an unreadable fact 503. On
 the customer route a 403 that refuses the calling workload or its deployment carries
@@ -1260,18 +1264,46 @@ has published a `PURCHASE` rule, its storefront therefore shows no availability.
 
 ## Content
 
-_Implemented_ (`api/ingress/contents-ingress.ts`, `content-withholding.ts`), `B2C` only, anonymous: published
-Content of D23 for the storefront's Tenant (Content answers for the Tenant context only, D23-G16), asked of
-Content's machine reads as the storefront workload with a `tenant`-scoped assertion.
+_Implemented_ (`api/ingress/contents-ingress.ts`, `content-scope.ts`, `content-withholding.ts`), `B2C` only, anonymous:
+published Content of D23, asked of Content's machine reads as the storefront workload. A read states one scope with
+the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-of-11-december-2026-scoped-content-and-the-host-binding-read), #2231).
 
 | Route                                                                           | Route key               | Content read            |
 | ------------------------------------------------------------------------------- | ----------------------- | ----------------------- |
-| `GET contents/{useKey}?language[&marketId&contentId]`                           | `contents.read`         | `published-content`     |
+| `GET contents/{useKey}?language[&marketId&contentId&contentScope]`              | `contents.read`         | `published-content`     |
 | `GET products/{productId}/contents/{useKey}?language[...]`                      | `contents.product-read` | `published-content`     |
 | `GET products/{productId}/variants/{variantId}/contents/{useKey}?language[...]` | `contents.variant-read` | `published-content`     |
-| `GET contents?[useKey&language&limit&cursor&marketId]`                          | `contents.list`         | `published-content-set` |
-| `GET content-changes?after[&limit&marketId]`                                    | `contents.changes`      | `content-changes`       |
+| `GET contents?[useKey&language&limit&cursor&marketId&contentScope]`             | `contents.list`         | `published-content-set` |
+| `GET content-changes?after[&limit&marketId&contentScope]`                       | `contents.changes`      | `content-changes`       |
 
+- **`contentScope`** is `TENANT`, `CHANNEL` or `STOREFRONT` and names a kind only. The Channel is the request's
+  `Ontos-Channel` and the Storefront is the application of the verified token: a client sends neither, and an
+  undeclared member (`storefrontAppId`, `channel`, `appId`) or a repeated or unknown `contentScope` is `400`
+  `REQUEST_INVALID` before any owner is asked. Absent means `TENANT`, and the request, the owner call, the
+  `tenant`-scoped assertion, the answer and the cursor are exactly those of v1.
+
+  | `contentScope`   | Content's context              | Assertion                  | Reads                                                 |
+  | ---------------- | ------------------------------ | -------------------------- | ----------------------------------------------------- |
+  | absent, `TENANT` | `{}`                           | `tenant`                   | the Tenant's own selection                            |
+  | `CHANNEL`        | `{ channel }`                  | `subject`                  | what is selected for the request's Channel            |
+  | `STOREFRONT`     | `{ channel, storefrontAppId }` | `subject`, the token's app | what is selected for this application in that Channel |
+
+  A scope reads its exact target only: a Channel never inherits the Tenant's selection nor a Storefront the
+  Channel's, and nothing is answered with another scope's text when the asked one has none. The routes stay `B2C`:
+  a `B2B` request of any scope is `403` `STOREFRONT_CHANNEL_FORBIDDEN` before an owner (Q4/B opens no `B2B` browse).
+
+- **Positions and cursors of a scope.** A `CHANNEL` or `STOREFRONT` list cursor is sealed with the scope and the
+  Channel as well, so a cursor of another scope, Channel or Storefront is `400` `REQUEST_INVALID`; a Tenant cursor sealed
+  before scopes existed still opens for the Tenant. Content's change position is the Tenant's bare counter and cannot tell
+  one scope from another, so the edge hands a scoped position (`changePosition` of a page and of a point read,
+  `nextPosition` and each change's `changePosition`) out as a whole number bound to the Tenant, application, company, scope and Channel; it opens
+  only there, and a position of another Storefront (#2230, R8), another scope or a plain Tenant number is `400`
+  `REQUEST_INVALID`. `after=0` starts a feed of any scope. Keep one cursor and one position for each scope. A Tenant
+  position is the plain number it was.
+- **A Storefront the owner no longer confirms.** A scoped list page or feed whose owner read is `404` is `403`
+  `STOREFRONT_NOT_CURRENT`: stop serving that scope. A scoped point read the owner cannot select is the usual
+  `CONTENT_NOT_FOUND`, which does not tell a missing selection from an unconfirmed Storefront. A Content outage is
+  `503` `CONTENT_UNAVAILABLE` and never the Tenant's text.
 - `useKey` is a slug of at most 120 characters (`about-us`); `language` a canonical BCP 47 tag (`cs-CZ`).
 - **Product and Variant routes.** The Product is decided as Product detail decides it (Assortment, then Catalog):
   a Product the storefront does not show is `404` `PRODUCT_NOT_FOUND_OR_VISIBLE`, and a Variant route needs a
@@ -1288,8 +1320,8 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
   out never answers `complete: true`, on any page, and a consumer then drops no held use; the feed states no Variant
   selection change, so a consumer re-reads a Variant text it holds rather than wait for a signal. Uses about a hidden
   Product are left out as before and do not stop `complete`.
-- **Cursor.** The list cursor is sealed like the Product cursor, bound to the request and carrying whether an earlier page left a Variant use out; `content-changes`
-  pages by the feed position `after`.
+- **Cursor.** The list cursor is sealed like the Product cursor, bound to the request and its scope and carrying whether an earlier
+  page left a Variant use out; `content-changes` pages by the feed position `after`.
 - **A page can be short and still continue.** The edge drops withheld entries after the owner filled the page and does
   not refill it (`contents-ingress.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
   `limit` and still carry `nextCursor`, and a changes page can hold fewer than `limit` with `complete: false`. The
@@ -1300,6 +1332,31 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
 - **Failure.** Content that cannot be read is `503` `CONTENT_UNAVAILABLE`; a text not published for the use is
   `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
   feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
+
+## Host bindings
+
+_Implemented_ (`api/ingress/host-bindings-ingress.ts`), `B2C` and `B2B`, anonymous. `GET /storefront/v1/host-bindings`
+(route key `host-bindings.read`) is the one read by which a storefront backend proves that the hostname it serves, its
+configuration and the client credential the API verified name the same application and Tenant (ADR-0037, amendment of
+11 December 2026; #1568).
+
+- **Request.** No parameter, and a query member is `400` `REQUEST_INVALID`, as on the Content routes. Tenant and
+  Storefront come from the access token, like every route; nothing of the request reaches the Registry, so no host,
+  application or Tenant other than the credential's own can be asked.
+- **Owner.** The edge relays the credential's own identity to the Storefront Registry's
+  `storefront-application-hosts` read with the `tenant` delegation (the read states no Legal Entity), after the
+  Registry's Current application check every route makes. The Registry's `accessActor` admits only this edge.
+- **Answer.** `storefrontAppId`, `storefrontApplicationId`, `tenantId` and the Current hosts with their `revision`,
+  ordered by `host` in code-unit order, each host in the Registry's normalized form (lower-case ASCII labels, no port). A released host is not listed. The edge never relays an answer about another Tenant or application
+  than the verified token's: that is `503` `AUTHORIZATION_UNAVAILABLE`.
+- **Routing (#2244).** The optional `routing` object carries the effective Registry revision's `indexable` flag and
+  enabled language routes. The edge omits routes whose preferred host is no longer current. It omits
+  `defaultLanguage` if that language is unavailable. Neither list order nor the request host chooses a replacement.
+  A missing `urlSegment` preserves the existing prefixless path. A route alone establishes no public URL, translation,
+  Market, seller, page visibility or right to index a page. The response excludes reservations and address history.
+- **Failure.** An application that is not ACTIVE, or a client without a binding, is `403` `STOREFRONT_NOT_CURRENT`; a
+  Registry that cannot answer is `503` `AUTHORIZATION_UNAVAILABLE`. An answer is never an empty list for a failure and
+  is never cached: a released host or a revoked binding stops being listed with the next read.
 
 ## Search
 

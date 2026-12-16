@@ -37,6 +37,7 @@ import {
 } from '../../src/capabilities/registry.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
@@ -303,6 +304,21 @@ describe('guest discovery context', () => {
     }),
   );
 
+  it.effect('requires material evidence when the edge signs a storefront registration', () =>
+    Effect.gen(function* missingRegistration() {
+      const registered = relayed({ ...subjectFields, trustedStorefrontResourceId: principalId }, edgeActor);
+      const { context, steps } = fixture(yield* testNow, unexpectedLookup, 'admitted', registered);
+      const messages: string[] = [];
+      const failure = yield* runRequest(' ', undefined, context).pipe(
+        Effect.flip,
+        Effect.provide(captureDiagnostics(messages)),
+      );
+      expectRetryableUnavailable(failure);
+      expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
+      expect(steps.map(({ kind }) => kind)).toEqual(['call']);
+    }),
+  );
+
   it.effect('proceeds only on an admission for the signed tenant, seller, storefront and requested locale', () =>
     Effect.gen(function* checkAdmittedTuple() {
       const now = yield* testNow;
@@ -431,7 +447,14 @@ describe('guest discovery context', () => {
       const db = yield* recordingDatabase(statements);
       const fence = makeStorefrontFenceReads({ scope, select: db.select.bind(db) });
       const { laneId } = laneAt(guest.evaluatedAt);
-      const observed = yield* fence.observe(guest, laneId, { productIds: [principalId], sourceEpoch: '7' });
+      const unit = yield* discoveryProjectionUnit({ laneId, tenantId });
+      const basis = { activeRevision: '9007199254740993', invalidationRevision: '0', scopeId: '23' };
+      const observed = yield* fence.observe(
+        guest,
+        laneId,
+        { productIds: [principalId], sourceEpoch: '7' },
+        { basis, unit },
+      );
       expect(Option.isNone(observed.entry)).toBe(true);
       expect(statements).toHaveLength(1);
       const sql = statements[0]?.sql ?? '';
@@ -446,6 +469,11 @@ describe('guest discovery context', () => {
       }
       expect(sql).toContain('from (select 1) as fence_instant left join "commerce_search"."discovery_slices"');
       expect(statements[0]?.params.slice(0, 2)).toEqual(['7', [principalId]]);
+      expect(sql).toContain('from "core"."search_projection_rebuilds"');
+      expect(sql).toContain('join "core"."search_structured_scopes"');
+      expect(statements[0]?.params).toEqual(
+        expect.arrayContaining([laneId, basis.scopeId, basis.activeRevision, basis.invalidationRevision]),
+      );
       yield* fence.generations();
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('commerce_search');

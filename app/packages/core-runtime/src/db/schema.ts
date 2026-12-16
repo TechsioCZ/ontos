@@ -2915,6 +2915,7 @@ export const {
   accessAgentConnections,
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessChangeDecisions,
   accessChangeItems,
@@ -3132,8 +3133,9 @@ export const coreDatabaseSchema = {
  * advances the generation, or a test fails, until it is listed here with its reason.
  */
 export const ACCESS_INTENT_GENERATION_EXEMPT_TABLES = {
-  access_catalog_entries: 'the global release catalog; a memoized decision is keyed by its composition revision',
-  access_catalog_snapshots: 'the global release catalog; a memoized decision is keyed by its composition revision',
+  access_catalog_entries: 'global entries publish atomically with the snapshot observed by the staff access fence',
+  access_catalog_field_paths: 'global append-only registrations observed directly by the staff access fence',
+  access_catalog_snapshots: 'global append-only publications observed directly by the staff access fence',
   access_decision_logs: 'the evidence of decisions taken, not the intent they are taken from',
   access_operation_journals: 'the write journal; the scope fences it drives are read live',
   access_scope_fences: 'the writers lock; read live (revision and state) by every memo check',

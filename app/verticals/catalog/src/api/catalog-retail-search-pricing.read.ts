@@ -125,6 +125,7 @@ export const catalogRetailSearchPricingRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.catalog-retail-search-pricing.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'catalog-retail-search-pricing', level: 'basic' },
       risk: 'routine',

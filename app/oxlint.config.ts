@@ -10,8 +10,17 @@ import { testRestrictedImports } from './tools/oxlint/effect-native/shared/test-
 
 const baselineTestFiles = ['**/*.{test,spec,test-d,spec-d}.{ts,tsx,js,jsx}', '**/__tests__/**/*.{ts,tsx,js,jsx}'];
 const selectedJsPlugins = selectJsPlugins(['github', 'sonarjs', 'react-doctor']);
+// SonarJS 4.2.3 removed the filename guards. Keep 4.2.2's two scopes and Ultracite's severities.
+const {
+  'sonarjs/no-debug-commands-in-ui-tests': noDebugCommands,
+  'sonarjs/no-empty-test-file': noEmptyTestFile,
+  'sonarjs/no-fixed-wait-in-tests': noFixedWait,
+  'sonarjs/prefer-cypress-should': preferCypressShould,
+  ...globalJsRules
+} = selectedJsPlugins.rules;
 const jsPlugins = {
   ...selectedJsPlugins,
+  rules: globalJsRules,
   // Load GitHub's published rule-only entrypoint, not its ESLint configuration aggregator.
   // The aggregator eagerly imports eslint-plugin-import and the ESLint runner; the rules do not.
   jsPlugins: selectedJsPlugins.jsPlugins.map((plugin) =>
@@ -144,7 +153,11 @@ const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']
     },
   ],
   'effect-native/no-manual-config-in-scaffold-templates': 'error',
-  'effect-native/no-manual-cookie-serialization': 'error',
+  // The one module that names `__Host-` cookies; approved by the product owner on 13 December 2026 (open item 6).
+  'effect-native/no-manual-cookie-serialization': [
+    'error',
+    { allowPaths: ['packages/storefront-foundation/src/bff/cookie-names.ts'] },
+  ],
   'effect-native/no-manual-error-handling-in-scaffold-templates': 'error',
   'effect-native/no-manual-identity-annotations': [
     'error',
@@ -318,6 +331,18 @@ export default defineConfig({
     typeCheck: true,
   },
   overrides: [
+    {
+      files: ['**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}'],
+      rules: { 'sonarjs/no-empty-test-file': noEmptyTestFile },
+    },
+    {
+      files: ['**/*.{test,spec,cy,e2e,mock}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}', '**/{__tests__,__mocks__}/**/*'],
+      rules: {
+        'sonarjs/no-debug-commands-in-ui-tests': noDebugCommands,
+        'sonarjs/no-fixed-wait-in-tests': noFixedWait,
+        'sonarjs/prefer-cypress-should': preferCypressShould,
+      },
+    },
     {
       files: ['**/*.{test,spec}.{ts,tsx,mts}'],
       rules: {

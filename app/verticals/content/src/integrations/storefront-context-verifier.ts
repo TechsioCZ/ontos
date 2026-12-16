@@ -35,11 +35,16 @@ export interface StorefrontContext {
 }
 
 /**
- * What the owner confirms now. `NOT_ELIGIBLE` is the owner's answer that the Storefront is not Current for the channel,
+ * What the owner confirms now. A confirmation names the registration it confirms, so that an application id registered
+ * again is never taken for the one before it. `NOT_ELIGIBLE` is the owner's answer that the Storefront is not Current for the channel,
  * `NOT_PERMITTED` that it refuses this requester, and `OWNER_UNAVAILABLE` that there is no answer to hold to.
  */
 export type StorefrontConfirmation =
-  | { readonly nextApplicabilityBoundary?: string; readonly verification: 'ELIGIBLE' }
+  | {
+      readonly nextApplicabilityBoundary?: string;
+      readonly storefrontApplicationId: string;
+      readonly verification: 'ELIGIBLE';
+    }
   | { readonly verification: 'NOT_ELIGIBLE' | 'NOT_PERMITTED' | 'OWNER_UNAVAILABLE' };
 
 /** The declared call of the running read; Core carries the requester, the credential and the route. */
@@ -85,7 +90,8 @@ const askedNow = Effect.fnUntraced(function* askedNow({ channel, storefrontAppId
 
 /**
  * The owner's answer, held to the question. The published schema already requires a `CURRENT` answer to apply at the
- * asked instant and to allow the asked channel; an answer about anything else is no answer.
+ * asked instant and to allow the asked channel; an answer about anything else, or a `CURRENT` one that does not name
+ * the registration it is about, is no answer.
  */
 const judged = (
   asked: CurrentStorefrontApplicationRequest,
@@ -102,10 +108,13 @@ const judged = (
   return Match.value(answer).pipe(
     Match.discriminatorsExhaustive('outcome')({
       CHANNEL_NOT_ALLOWED: () => NOT_ELIGIBLE,
-      CURRENT: ({ nextApplicabilityBoundary }): StorefrontConfirmation =>
-        nextApplicabilityBoundary === undefined
-          ? { verification: 'ELIGIBLE' }
-          : { nextApplicabilityBoundary, verification: 'ELIGIBLE' },
+      CURRENT: ({ nextApplicabilityBoundary, storefrontApplicationId }): StorefrontConfirmation => {
+        if (storefrontApplicationId === undefined) {
+          return OWNER_UNAVAILABLE;
+        }
+        const confirmed = { storefrontApplicationId, verification: 'ELIGIBLE' as const };
+        return nextApplicabilityBoundary === undefined ? confirmed : { ...confirmed, nextApplicabilityBoundary };
+      },
       NOT_CURRENT: () => NOT_ELIGIBLE,
       NOT_FOUND: () => NOT_ELIGIBLE,
       STALE: () => OWNER_UNAVAILABLE,

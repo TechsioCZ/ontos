@@ -397,3 +397,14 @@ it.effect('does not observe Catalog or take a snapshot after the admission owner
     expect(steps).toStrictEqual(['admission']);
   }),
 );
+
+it.effect('rejects live material for a different storefront registration than the signed relay', () =>
+  Effect.gen(function* check() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(observedAt));
+    const steps: string[] = [];
+    const subject = relay({ ...seller, trustedStorefrontResourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a16' });
+    const answer = yield* runRegistered(subject, { fence: observedFence(classificationBasis), steps });
+    expect(answer.result.status).toBe('UNVERIFIABLE');
+    expect(steps).toStrictEqual(['admission']);
+  }),
+);

@@ -17,6 +17,8 @@ export const StorefrontClientTokenRequestSchema = Schema.Struct({
   grant_type: Schema.optionalKey(Schema.String),
   legal_entity_id: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(Schema.String),
+  /** Only recognized to reject application overrides. The authenticated client binding determines the application. */
+  storefront_application_id: Schema.optionalKey(Schema.String),
 }).pipe(HttpApiSchema.asFormUrlEncoded());
 
 export const StorefrontClientTokenResponseSchema = Schema.Struct({

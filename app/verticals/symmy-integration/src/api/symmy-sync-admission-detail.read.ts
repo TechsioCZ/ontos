@@ -66,6 +66,7 @@ export const symmySyncAdmissionDetailRead = defineRead(
     accessDeclaration: {
       key: 'integration.symmy.sync-admission.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'integrations', level: 'extended' },
       risk: 'sensitive',

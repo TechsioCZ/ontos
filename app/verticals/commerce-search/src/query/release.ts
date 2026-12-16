@@ -1,12 +1,15 @@
+import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import { recordCoverageVerdict } from './context.ts';
@@ -22,7 +25,7 @@ export type DiscoveryReleaseContext = Pick<
 > & {
   readonly deferredAdmission?: DeferredAdmission | undefined;
   /** Present only inside the storefront fast path: the release is decided by one fence statement. */
-  readonly fast?: StorefrontFastHandle | undefined;
+  readonly fast?: { readonly core: CoreSearchPublicGenerationPin; readonly handle: StorefrontFastHandle } | undefined;
   /**
    * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
    * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
@@ -49,8 +52,22 @@ export interface DiscoveryReleaseIdentity {
   readonly sliceBasisKey: string;
 }
 
+export type ReleaseGuard = Effect.Effect<void, InstanceType<typeof QueryUnavailable>>;
+
+/** Request-local: every verified attempt replaces the previous attempt's guard. */
+export const StorefrontReleaseGuard = Context.Reference<(guard: ReleaseGuard) => Effect.Effect<void>>(
+  '@app/commerce-search/query/release/StorefrontReleaseGuard',
+  { defaultValue: () => () => Effect.void },
+);
+
+export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailListingPricing) =>
+  proof.allowsReleaseAt(at) &&
+  (pricing === undefined ||
+    (DateTime.isLessThan(at, pricing.validUntil) && catalogRetailSearchPricingCurrent(pricing.catalog, at)));
+
 export interface VerifiedDiscoveryRelease {
   readonly allowsReleaseAt: (at: DateTime.Utc) => boolean;
+  readonly ownerFence?: { readonly policyEpoch: string; readonly sourceEpoch: string };
   readonly rejectedProductRefs?: VerifyGuestDiscoveryCoverageRequest['productRefs'];
   readonly releasedAt: DateTime.Utc;
   /** The exclusive end of the coverage answer: the seal, the Guest's material and its applicability boundary. */
@@ -194,7 +211,12 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       return yield* releaseProof(evidence, scope, validUntil);
     }
     if (context.fast !== undefined && fenceRecheck !== undefined) {
-      return yield* context.fast.release(evidence, context.groupReads, fenceRecheck, call);
+      return yield* context.fast.handle.release(
+        { ...evidence, core: context.fast.core },
+        context.groupReads,
+        fenceRecheck,
+        call,
+      );
     }
     const request = {
       channel: guest.channel,

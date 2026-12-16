@@ -222,6 +222,8 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     context.tenantId !== scope.tenantId ||
     context.sellingLegalEntityId !== relay.legalEntityId ||
     context.storefrontAppId !== relay.storefrontAppId ||
+    (scope.trustedStorefrontResourceId !== undefined &&
+      context.storefrontApplicationId !== scope.trustedStorefrontResourceId) ||
     context.marketId !== marketId ||
     context.languageTag !== language ||
     !admissionCurrent(context, now)

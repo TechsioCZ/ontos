@@ -95,6 +95,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     // Releases are published by the promotion step over the administrative identity; the runtime role only reads.
     { privileges: ['select'], table: 'core.access_catalog_snapshots' },
     { privileges: ['select'], table: 'core.access_catalog_entries' },
+    { privileges: ['select'], table: 'core.access_catalog_field_paths' },
     { privileges: ['select'], table: 'catalog.product_inventory_epochs' },
     { privileges: ['select', 'insert', 'update', 'delete'], table: 'catalog.products' },
     { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },

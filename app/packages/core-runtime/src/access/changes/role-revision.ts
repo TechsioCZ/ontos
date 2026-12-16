@@ -37,7 +37,12 @@ import {
   namesRoleTemplate,
 } from '../model.ts';
 import type { AccessConfigureBasis, GrantedCell, GrantorMembership } from './authority.ts';
-import { configureAuthorityIssue, configureBasisCoversRole, coveringGrantorAssignments } from './authority.ts';
+import {
+  configureAuthorityIssue,
+  configureBasisCoversRole,
+  coveringGrantorAssignments,
+  withGrantorHistory,
+} from './authority.ts';
 import { cellsWith, cellsWithout, toSortedCells } from './cells.ts';
 import { compareText } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
@@ -681,6 +686,15 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
     return { projection, roleRevisionId: request.edit.targetRevisionId };
   }
   const assignments = intent.scopes.flatMap((entry) => entry.assignments);
+  const membership =
+    bases.some((basis) => Predicate.isTagged(basis, 'DelegatedManager')) && request.edit.addedCells.length > 0
+      ? withGrantorHistory(
+          intent,
+          changes.releaseForGrant,
+          yield* store.loadReleaseHistory(),
+          request.catalogSnapshotId,
+        )
+      : intent;
   const authorityProblem = roleRevisionAuthorityIssue({
     actor,
     assignments,
@@ -689,7 +703,7 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
     catalog: Option.getOrUndefined(release),
     catalogSnapshotId: request.catalogSnapshotId,
     edit: request.edit,
-    membership: intent,
+    membership,
     roles: changes.roles,
     tenantId,
   });
@@ -733,6 +747,7 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
     catalogSnapshotId: pinnedRelease?.id ?? request.catalogSnapshotId,
     decidedAt: request.decidedAt,
     edit: request.edit,
+    expectedCurrentId: request.catalogSnapshotId,
     scope: request.scope,
   };
   // The grantor assignments that cover the added cells are locked as the edit commits, so the
@@ -746,7 +761,7 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
   });
   const grantorIntent = {
     assignments,
-    membership: intent,
+    membership,
     revisions: changes.roles.map(({ revision }) => revision),
   };
   const grantorCover = bases.flatMap((basis) =>
@@ -833,7 +848,7 @@ export const writeRoleCreation = Effect.fn('RoleRevision.writeRoleCreation')(fun
   };
   const revision: RoleRevision =
     request.templateKey === undefined ? revisionBase : { ...revisionBase, templateKey: request.templateKey };
-  yield* store.recordRole({ revision, role, scope: request.scope });
+  yield* store.recordRole({ expectedCurrentId: request.catalogSnapshotId, revision, role, scope: request.scope });
   const projection = yield* projectionWriter.reconcileTenant({ scope: request.scope });
   return { projection, roleId: request.targetRoleId, roleRevisionId: request.targetRevisionId };
 });

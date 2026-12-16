@@ -102,6 +102,7 @@ export const assortmentRetailProfileCurrentRead = defineRead(
     accessDeclaration: {
       key: 'commerce.customer-context.assortment-retail-profile-current.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'customer-profiles', level: 'extended' },
       risk: 'sensitive',

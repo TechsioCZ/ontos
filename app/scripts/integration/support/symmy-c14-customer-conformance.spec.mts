@@ -5,6 +5,7 @@ import {
 import { executeEnsureRetailCustomerProfileWithAuthorization } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action/client';
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
 import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-customer-context/testing/customer-profile-source-reader';
+import { ensureApprovedTestCatalog } from './approved-test-catalog.mts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { CreatePartyResultSchema } from '@app/party-registry/api';
@@ -483,6 +484,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       purpose: 'implementation-1096-registered-workload-gateway',
     });
     const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
+    yield* ensureApprovedTestCatalog(admin, contracts, snapshot);
     const shell = yield* makeApiKeyGatewayNativeFixture({
       additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),
       ownedDatabase: isolated,

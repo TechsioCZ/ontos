@@ -71,7 +71,12 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
   }
   const answer = yield* verifyGuestCoverage(
     input,
-    { legalEntityId, storefrontAppId: trustedStorefrontId, tenantId },
+    {
+      legalEntityId,
+      storefrontAppId: trustedStorefrontId,
+      tenantId,
+      trustedStorefrontResourceId: scope.trustedStorefrontResourceId,
+    },
     {
       admit: (request) =>
         context.call('admission', request).pipe(Effect.map(callAnswer), Effect.flatMap(requireOwnerAnswer)),

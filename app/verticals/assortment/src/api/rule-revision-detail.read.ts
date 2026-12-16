@@ -33,6 +33,7 @@ export const ruleRevisionDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.assortment.rule-revision.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'configuration', level: 'extended' },
       risk: 'sensitive',

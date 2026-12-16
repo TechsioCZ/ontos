@@ -25,7 +25,7 @@ const CORE_MODULE_PREFIX = 'core.';
 /**
  * The modules a tenant installs: the modules the operator or the developer activated, plus Core's own,
  * because a tenant without `core.identity` or `core.shell` is a tenant nobody can sign in to. A vertical
- * the tenant does not have stays out, so its capabilities never enter the release (O7, O67-Q7).
+ * the tenant does not have stays inactive even when its capabilities are in the global release.
  */
 export const installedModuleKeysOf = (
   tenantModuleKeys: readonly string[],

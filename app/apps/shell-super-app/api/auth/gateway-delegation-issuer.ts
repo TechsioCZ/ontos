@@ -139,7 +139,12 @@ interface AdmittedSubject {
  * exists only inside a Legal Entity, so it is dropped with it.
  */
 const tenantScopedPrincipal = (principal: TrustedPrincipalContext): TrustedPrincipalContext => {
-  const { legalEntityId: _legalEntityId, trustedStorefrontId: _trustedStorefrontId, ...tenantPrincipal } = principal;
+  const {
+    legalEntityId: _legalEntityId,
+    trustedStorefrontId: _trustedStorefrontId,
+    trustedStorefrontResourceId: _trustedStorefrontResourceId,
+    ...tenantPrincipal
+  } = principal;
   return preserveSystemPrincipalContextTrust(principal, tenantPrincipal);
 };
 

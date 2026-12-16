@@ -41,6 +41,7 @@ export const voucherDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.promotion.voucher.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'read-vouchers', level: 'basic' },
       risk: 'sensitive',

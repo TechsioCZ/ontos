@@ -30,6 +30,7 @@ export const stableRuleDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.assortment.stable-rule.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'configuration', level: 'extended' },
       risk: 'sensitive',

@@ -5,6 +5,7 @@ import type { ShellAuthenticationClientOptions } from '../../../api/auth-client.
 
 import type {
   ChangeDecision,
+  ChangeDecisionRequest,
   ChangeItemView,
   ChangePreviewView,
   ChangeReceiptView,
@@ -25,7 +26,7 @@ export interface ChangesListView {
 /** Route integration seam: production uses P1's generated client; tests supply Effects, never fetch. */
 export interface ChangesClient {
   readonly decide: (
-    preview: ChangePreviewView,
+    request: ChangeDecisionRequest,
     idempotencyKey: string,
   ) => Effect.Effect<ChangeReceiptView, ChangesClientFailure>;
   readonly list: (

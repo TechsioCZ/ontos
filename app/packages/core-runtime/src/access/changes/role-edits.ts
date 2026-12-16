@@ -125,8 +125,15 @@ export const planRoleCellEdit = (
   additions: readonly Cell[],
   removals: readonly Cell[],
   targetRevisionId: string,
+  renewMeaning = false,
 ): RoleCellEditDraft | undefined => {
-  const { addedCells, removedCells } = cellContentDifference(role.revision.cells, additions, removals);
+  const difference = cellContentDifference(role.revision.cells, additions, removals);
+  // A named adoption (or its undo) can change the meaning of an unchanged cell. Renew only
+  // those explicitly confirmed slots, so the former grant incarnation and Mandates end.
+  const held = new Set(role.revision.cells.map(cellContentKey));
+  const renewed = renewMeaning ? additions.filter((cell) => held.has(cellContentKey(cell))) : [];
+  const addedCells = [...difference.addedCells, ...renewed];
+  const removedCells = [...difference.removedCells, ...renewed];
   if (addedCells.length === 0 && removedCells.length === 0) {
     return undefined;
   }

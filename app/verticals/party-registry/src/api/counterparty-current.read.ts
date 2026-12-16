@@ -94,6 +94,7 @@ export const counterpartyCurrentRead = defineRead(
     accessDeclaration: {
       key: 'party.registry.counterparty-current.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'counterparty-current', level: 'basic' },
       risk: 'routine',

@@ -1,6 +1,10 @@
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
 
 import { CoreDatabase } from '../../db/client.ts';
+import { searchProjectionRebuilds, searchStructuredScopes } from '../../db/schema.ts';
+import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../../modules/application-composition-authority.ts';
@@ -23,6 +27,7 @@ import {
   coreSearchTransactionRunner,
   readCoreSearchProjectionRebuild,
   recordCoreSearchRetirement,
+  unitPredicate,
 } from '../persistence.ts';
 import type { CoreSearchPersistenceDatabase } from '../persistence.ts';
 import {
@@ -35,6 +40,7 @@ import {
   validateCoreSearchProjectionWriter,
 } from '../projection.ts';
 import type {
+  CoreSearchGenerationState,
   CoreSearchProjectionRegistration,
   CoreSearchProjectionUnavailableError,
   CoreSearchProjectionUnit,
@@ -50,6 +56,7 @@ import {
   matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
+  CoreSearchStructuredPageBasis,
   CoreSearchStructuredScopeIdSchema,
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredPageRequestInput,
@@ -85,6 +92,60 @@ import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } 
  * page rows share one snapshot. A closed gate is `CoreSearchProjectionUnavailable`, truthful and
  * retryable. No query text reaches an error or a log: only the kind of a failure is kept.
  */
+
+export interface CoreSearchPublicGenerationPin {
+  readonly basis:
+    | Pick<CoreSearchStructuredPageBasis, 'scopeId' | 'activeRevision' | 'invalidationRevision'>
+    | Pick<CoreSearchGenerationState, 'activeGenerationKey' | 'activeRevision' | 'invalidationRevision'>;
+  /** A complete inventory requires the sealed stage itself, not just its still-serving generation. */
+  readonly sealedStage?: boolean;
+  readonly unit: CoreSearchProjectionUnit;
+}
+
+/** Recheck a public page in the owner's scoped statement. Its scope id pins the generation
+ * even when a successor has been staged; the page fingerprint identifies the request, not the generation. */
+export const coreSearchGenerationCurrentSql = ({
+  basis,
+  registrations,
+  sealedStage,
+  tx,
+  unit,
+}: CoreSearchPublicGenerationPin & {
+  readonly registrations: readonly CoreSearchProjectionRegistration[];
+  readonly tx: Pick<ScopedTransactionExecutor, 'scope'>;
+}): SQL<boolean> => {
+  if (
+    unit.tenantId !== tx.scope.tenantId ||
+    findCoreSearchProjectionRegistration(registrations, unit.projection, unit) === undefined
+  ) {
+    return sql<boolean>`false`;
+  }
+  const rebuild = searchProjectionRebuilds;
+  const scope = searchStructuredScopes;
+  const generation =
+    'scopeId' in basis
+      ? sql`${scope.scopeId} = ${basis.scopeId}::bigint`
+      : sql`${rebuild.activeGenerationKey} = ${basis.activeGenerationKey}`;
+  const stage =
+    sealedStage === true ? sql`and ${rebuild.stagingJson}->>'generationKey' = ${rebuild.activeGenerationKey}` : sql``;
+  return sql<boolean>`exists (
+    select 1 from ${rebuild}
+    join ${scope} on ${scope.tenantId} = ${rebuild.tenantId}
+      and ${scope.sourceModuleKey} = ${rebuild.sourceModuleKey}
+      and ${scope.sourceResourceType} = ${rebuild.sourceResourceType}
+      and ${scope.writerModuleKey} = ${rebuild.writerModuleKey}
+      and ${scope.projectionKey} = ${rebuild.projectionKey}
+      and ${scope.sliceKey} = ${rebuild.sliceKey}
+      and ${scope.generationKey} = ${rebuild.activeGenerationKey}
+    where ${unitPredicate(unit)}
+      and ${scope.corpusKind} = 'public'
+      and ${generation} ${stage}
+      and ${rebuild.activeRevision} = ${basis.activeRevision}::bigint
+      and ${rebuild.invalidationRevision} = ${basis.invalidationRevision}::bigint
+      and ${rebuild.coverageVerified}
+      and ${rebuild.invalidationRevision} <= ${rebuild.coveredInvalidationRevision}
+  )`;
+};
 
 /** A structured store reads each slice binding from the deployment registrations. */
 export interface CoreSearchStructuredDeployment {

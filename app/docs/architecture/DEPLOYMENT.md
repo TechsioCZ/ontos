@@ -182,6 +182,25 @@ Codesmith or another approved generator must update these surfaces atomically. U
 
 Change planning must fail closed when a changed path under `apps/*`, `packages/*`, or `verticals/*` cannot be mapped to known delivery units. An unknown new vertical must never produce a no-op deploy.
 
+### Storefront applications
+
+A Storefront Application is a delivery unit of its own kind
+([ADR-0040](../../../docs/adr/0040-storefront-applications-are-separate-delivery-units.md)). It is
+declared under `storefrontApplications` in `topology/reference-topology.json` and in
+`topology/ownership.json`, never as a vertical or a shared package, and its path is a direct child of
+`apps/`. CI builds and tests it with the workspace. The OntOS deployment plan never deploys it: its
+sources and the packages only storefront applications consume change no OntOS unit,
+migrator or SpiceDB step. The plan refuses a storefront application that depends on the Shell or a
+vertical, and any workspace package that depends on a storefront application.
+
+Release each storefront independently. Apply routing migrations with Storefront Registry through
+the OntOS migrator. The storefront needs no database, migration step or address recovery files.
+Configure its Storefront Client binding and D24 connection, then claim the approved hosts, revise
+the application's languages and assign addresses through Registry Actions. After a restart verify
+the same canonical URLs, withdrawn aliases and disabled-language responses. See the
+[internal consumer handoff](STOREFRONT_ADDRESS_CONSUMER_API.md) before enabling downstream publication.
+No stage or production release pipeline for storefront applications exists yet.
+
 ### Change-impact rules
 
 The generated plan must conservatively include:
@@ -321,6 +340,7 @@ Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensur
 | `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below); `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64); `ONTOS_GUEST_SESSION_LIFETIME` (how long a Guest session stays Current, for example `24 hours`; no default, without it no Guest session is issued) |
 | `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `commerce-search`           | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_SEARCH`           | See [Registry reader credentials](STOREFRONT_ADDRESS_CONSUMER_API.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook                                                                                                                                                                                                                                                                                                                                                    |
 | `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)                                                                                                                                                                                                                                                                                                                            |
 | `content`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT`                   | Verify the Core Media integrity principal per Tenant ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); Content does not create it                                                                                                                                                                                                                                                                                                                                                                         |
@@ -356,10 +376,33 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
+The host binding read (#1568) adds `host-bindings.read` (at least 2 owner attempts: Storefront Registry's Current
+application, then its hosts of the client's own application). **A deployment must add that entry to
+`ONTOS_STOREFRONT_ROUTE_LIMITS` before or with the release**: without it the one route answers 503
+`STOREFRONT_CONFIGURATION_UNAVAILABLE` and no storefront backend can prove its host. The environment template and the
+local generator carry it; an existing value, a local `.env` included, does not get it by itself.
+`ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
+and cursor a storefront holds, and storefronts restart their Content feeds from `0`.
 Set `search.list` to at least 3 owner attempts: Storefront Registry, Customer Context for a signed-in
 Retail selection, then Commerce Search. `search.full` and `search.suggestions` need at least 2 each
-(Registry, Search). Existing Retail roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
+(Registry, Search). Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
 before their holders can use signed-in discovery.
+
+**Isolated MAIN demo (`zerops-demo.yml`).** Before running `scripts/deploy-demo.sh`, check the target
+`topology/application-release-intent.json` and set these runtime variables directly on Zerops service `app`,
+not in the build archive or on a separate migrator. Use independent, stable secrets (each 32 random bytes in
+canonical base64). The host checks them before migration and startup; correct the named variable and restart
+if validation fails. It never generates replacements.
+
+- `commerce-customer-context` requires `ONTOS_PURCHASING_CONTEXT_KEY`. Its hosted Outbox Worker shares that key
+  only when the release runs that owner.
+- Only `commerce-storefront-api` requires `ONTOS_STOREFRONT_CURSOR_KEY` and `ONTOS_STOREFRONT_ROUTE_LIMITS`.
+  Supply the exact route set for that release, including `markets.list`, with measured limits as above.
+  The default MAIN release includes Customer Context but not this edge. To serve `/storefront/v1/markets`,
+  select the edge in the release intent for both build and runtime, provision the module credentials and
+  matching Shell bindings above, and activate it for the tenant as described in the
+  [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md).
+  Configuring the keys does not grant access or change release membership.
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
@@ -513,32 +556,34 @@ Rollback restores the previous application artifact. A rollback must not resurre
 
 ### Access catalog release
 
-A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` and `topology/access-catalog-retirements.json`. After recording pending Novinky items, the live command follows unchanged full-access roles and removes explicitly retired capabilities from all roles. The check never writes.
+The approved Application Composition determines the global [authorization catalog](./AUTHORIZATION.md). Installation affects use. Bootstrap pins the current release, creating the first release only if none exists. Later publication records changes for explicit review in Novinky. Publishing alone never grants access. The live command then follows unchanged full-access Roles and removes explicitly retired capabilities from every Role. Review `topology/access-catalog-retirements.json` with the catalog: each retirement names the key, module, reason and retiring change. Keep it until no environment can still hold the capability. An explicit retirement can publish with `--keep-superseded`. A removal without lineage or retirement can publish without that flag, but does not retire the capability from Roles.
 
-**Publication is the last step of a promotion, and MAIN runs it after installation and smoke checks. For a manual promotion, use the same order.** The migrator runs before the application deploys and never publishes. An instance of the previous build does not know the item kind `declaration_changed`, and reading a Tenant's changes then fails for the whole Tenant, which breaks Novinky and the role editor. So:
+**Build and retain evidence.** Run `mise exec -- pnpm authorization:catalog:artifact:check` before building. The committed `topology/authorization-catalog.json` supplies declaration data. Each generated deployment contract pins the SHA-256 of that owner's decoded declarations, including the owner ID and even an explicitly empty set. The Shell runtime contract pins Shell and Core together. Keep the original inventory with each immutable release. The approved Composition binds these pins to exact deployments through their contract documents and the observed Shell runtime.
 
-1. Apply the additive Core migration (the migrator does it). The migrator also runs the command with `--check`, read-only, and logs whether a publication is owed (`Access catalog release publication is pending…`); a forgotten step shows there. It never publishes.
-2. Deploy the application and wait until every instance of every service serves the new build.
-3. Publish, on the `migrator` service, which the plan deploys first and which keeps running, so it carries the promoted build's `app/scripts` and `app/topology`:
+- For the first upgrade from contracts without pins, deploy readers supporting the optional fields before promoting contracts that carry them. Build and approve all previously unpinned owners and Shell through the existing release process. The catalog publisher refuses a missing pin. Keep existing database history intact.
+- A selective build retains the original approved deployment and contract of each unchanged owner. If the current inventory differs from that owner's pin, ship its original inventory at `app/topology/authorization-catalog/<accessCatalogSha256>.json` on the publisher and bootstrap host. The owner slice must match independently. Missing or conflicting evidence stops publication. Only an explicit change to approved membership can drop an owner.
+- Keep the administrative identity and approval source on the target environment. Use the existing active source (`ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL` and its read credential when required) or pass `--approved-snapshot <path>` to the CLI with the complete captured active snapshot. A supplied file still undergoes lease, contract and revision validation. The target database must hold that exact active, unexpired Composition revision. The shared runtime role has SELECT only on the release tables.
 
-   ```sh
-   cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
-   ```
+**Publish last.** The migrator applies additive migrations and uses `--check --keep-superseded` for a read-only reminder. The check sees the active Composition at that instant. An unavailable source or a still-active predecessor cannot prove a forthcoming release is current. Promote the approved Composition, verify all serving instances have the intended builds and repeat the check on that revision. Run the operator command on the migrator with its existing `DATABASE_ADMIN_URL`.
 
-   The migrator artifact ships Node, `app/scripts`, `app/packages`, `app/topology`, `app/node_modules` and the verticals (`zerops.yaml`), but not the pnpm and mise toolchain, so `mise exec -- pnpm authorization:catalog:publish` does not exist there; that form is for a workstation. The administrative identity is `DATABASE_ADMIN_URL`, a variable of the `migrator` service itself (`zerops.yaml` builds it from the database superuser), and the follow step uses the runtime `DATABASE_URL` and configured SpiceDB transport.
+MAIN publishes after installation and smoke checks. The migrator artifact ships Node, `app/scripts`, `app/packages`, `app/topology`, `app/node_modules` and the verticals (`zerops.yaml`), but not the pnpm and mise toolchain, so `mise exec -- pnpm authorization:catalog:publish` does not exist there; that form is for a workstation. The administrative identity is `DATABASE_ADMIN_URL`, a variable of the `migrator` service itself (`zerops.yaml` builds it from the database superuser), and the follow step uses the runtime `DATABASE_URL` and configured SpiceDB transport.
 
-4. Roll forward after publishing. A build from before this change cannot read the recorded items of that kind, so rolling the application back to one breaks the Tenants that hold such an item. A build that knows the kind can be rolled back freely, and from this build on an item of a kind it does not know is left out of what it reads instead of failing the Tenant.
+```sh
+cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
+```
 
-`--application-live` is an attestation, not a measurement: nothing in the repository can observe which build an instance serves, so the command trusts the operator that step 2 is done and refuses to run without the flag. The deployment plan (`pnpm deployment-impact:plan`) reports `catalogPublication: true` when the committed catalog or its retirements changed or the whole plan deploys, and a changed catalog also deploys the migrator, so the publish step runs from the right artifact.
+The workstation equivalent uses `mise exec -- pnpm authorization:catalog:publish --keep-superseded --application-live` from `app/`. The flag attests that rollout finished. Approval and actual target checks remain mandatory. Keep the attempt ID, Composition revision, Shell build marker and returned catalog ID with the promotion evidence. Different builds may publish identical canonical content.
 
-- **`--check`** plans the same run without publishing or recording anything and exits non-zero when the build differs from the current release (`publication_required`, or a kept release). It needs no `--application-live`.
-- **Tenants it would freeze.** (A role-editor save that only takes authority away is still accepted in a frozen Tenant; a save that adds a cell is refused until the repair.) Before publishing a new release, the compiler checks each Tenant with the planned template additions and retirement removals, including the effect of a later role save that first adopts the release. A retry checks only active Tenants with module state and uses the catalog revisions their roles actually pin after those edits. A compiler refusal (for instance a capped delegation over a role whose cell carries no ceiling, for a capability that gains an amount input) stops publication. `--check` lists the affected Tenants. Repair their roles first, or explicitly name them with `--accept-frozen-tenants <id,...>`. Only named Tenants the compiler actually refuses skip the role revisions and projection reconciliation. Pending change items are still recorded. A retry checks them again and follows repaired Tenants normally. A role-editor save that only removes authority can still revoke using the existing release pin. The planning and the publication are two steps, not one transaction: a role saved between them is not covered, and that small window is accepted.
-- **Idempotent.** An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
-- **No release rollback.** `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. A run with the flag never publishes a removal.
-- **A kept run that also adds a capability fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
-- Without a flag the command refuses content that equals an earlier release and publishes any other. `--republish-superseded` publishes the earlier content as a new release.
-- A refusal prints its reason once, without a stack trace, and ends with a non-zero status.
-- The shared runtime role holds `SELECT` only on the release tables (`core.access_catalog_snapshots`, `core.access_catalog_entries`). A release is global, so only this command, over the administrative identity, can publish one.
+The deployment plan (`pnpm deployment-impact:plan`) reports `catalogPublication: true` when the committed catalog or its retirements changed or the whole plan deploys, and a changed catalog also deploys the migrator, so the publish step runs from the right artifact.
+
+- **Release facts.** Releases carry `searchAliasesRecorded` on field read groups and `admitsAdminSurface` on admin capabilities. A release stored without them does not equal a build that records them, so the first build after the upgrade owes one publication even with identical declarations. It records no Novinky item. An older build, including `main` before this change, refuses a stored entry carrying either field. Once such a release is published, or created by a first bootstrap, that build cannot project the affected Tenants: a revocation is recorded but not applied. Do not roll back the application. Roll forward.
+- **Admission changes.** The publication and `--check` output name each page whose recorded administration admission the build opens or closes. The first publication after the upgrade names none, because the current release records none. Review them with the promotion evidence.
+- **No effect.** `--check` never writes and exits nonzero for `publication_required` or any frozen Tenant, even on a kept or unchanged release. With `no_release_yet`, the first authorized bootstrap creates the snapshot. `--keep-superseded` keeps the head on unexplained removal. An addition, or a changed declaration no release has published, held back together with a removal exits nonzero. A rollback exits zero only when the current release has every capability the build declares and each changed declaration was released before; its verdict says the kept release is not verified equal to the approved revision and names the capabilities that keep the current declaration. A deliberate return to an earlier declaration cannot be told apart and passes the same way. A rollback past a removal, rename or split exits nonzero because that capability is not served: publish nothing and recover forward. Omit that flag only after reviewing a removal not explained by lineage or retirement. Use `--republish-superseded` only for an intentional forward successor with earlier content.
+- **Incompatible or conflicting.** Repair the reported Roles first. Compatibility checks include planned full-access additions and retirement removals. No override can freeze a Tenant. A concurrent incompatible save or changed head requires fresh validation. Revocation remains available. A pending or declined Adoption by itself never blocks publication.
+- **Verified commit.** Compare the reported Composition and release IDs with the intended transition. Core verifies the stored head, digest and actual entries before handing off changes. An unchanged retry repairs missing items without replacing decisions.
+- **Partial handoff.** A verified global release can have incomplete Novinky for named Tenants. The command exits nonzero and lists them. Healthy Tenants continue. Repair the local failure and repeat the authorized run. Verify complete lists without duplicate decisions or grants. Activating a module for a Tenant records what earlier publications changed in it, in the same transaction, so an installation needs no repeated run. If the stored history cannot say what is owed, the installation still happens and that Tenant's Novinky stays unavailable until a repaired run succeeds.
+- **Releases without field paths.** A release published before releases carried the paths of its field groups makes every read of those parents unavailable, because no later build can say what it governed. Record them once from the build that published it: `node scripts/authorization-catalog-publish.mts --historical-declarations <that build's topology/authorization-catalog.json>`. Nothing is published and no release row changes. A release takes paths only when the file reproduces its stored digest, which covers everything about an entry except the paths, so keep the file of the build you actually deployed. A wrong path therefore changes who reads what, and a recorded path cannot be taken back: add `--check` first, which lists each release, group and path without writing. The first file recorded for a group decides its paths; run the command again for another build only to cover releases the first file did not reproduce. The command lists releases that still lack paths. Recorded paths are read as the release's own, so a Role pinned on it keeps the effect it was reviewed with, and nothing else is granted.
+- **Unknown result.** After a timeout, lost response or interruption, inspect current authority and use the read-only check before retrying. If a newer approval won, reconcile from that revision. Never force the old attempt over it. Roll back application code only if every reader safely supports persisted pins, changes and revocations, including declaration `meaningVersion`, the two release facts above and the `acceptedDecision` and `undoneDecision` markers on Role cells. Otherwise roll forward. No rollback rewrites the catalog.
 
 ### Stage accounts bootstrap
 
@@ -614,6 +659,7 @@ never revives it. The accepted keys are `STAGE_DECLARED_WORKLOAD_KEYS` in
 ```text
 commerce.storefront-client
 commerce.storefront-registry.storefront-client
+commerce.storefront-registry.address-reader
 commerce.search.discovery-projection
 core.identity-provider
 core.media.ingest
@@ -1264,6 +1310,13 @@ Stated limit: any dispatched measure whose status is not `SUCCEEDED`, such as `B
 An existing base-schema authority first receives the additive opt-in Core completion and dead-delivery resolution migrations through the normal Drizzle journal. Only that compatible expansion runs before drain verification; the full owner migrator remains deferred until the old authority is verified and sealed. Repeated migration skips the already journaled expansion.
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
+
+## Portal Auth password reset upgrade
+
+Apply `20261216021127_retire-reset-email-fingerprint` before starting the new Portal Auth API.
+The new writer omits `identifier_digest`, so the column must be nullable. Keep the column while an
+older writer can still run, including during rollback. Check both an existing reset link and a newly
+issued one; see the [operator notes](../../../docs/runbooks/commerce-portal-auth-fresh-deploy.md#operator-notes).
 
 ## Portal Auth e-mail route
 

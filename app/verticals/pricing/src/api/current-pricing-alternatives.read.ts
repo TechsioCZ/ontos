@@ -65,6 +65,7 @@ export const currentPricingAlternativesRead = defineRead(
     accessDeclaration: {
       key: 'commerce.pricing.alternatives.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'pricing-decisions', level: 'basic' },
       risk: 'sensitive',

@@ -61,6 +61,7 @@ export const catalogSearchPricingRead = defineRead(
     accessDeclaration: {
       key: declarationKey,
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'catalog-search-pricing', level: 'basic' },
       risk: 'routine',

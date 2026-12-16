@@ -149,10 +149,37 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
   );
 
   /**
+   * The paths of a field group whose release was published before releases recorded them. A release is
+   * immutable, so an operator adds them beside it from the declarations that published it. One row per
+   * path: two builds that differ only in paths share one release, and both builds' paths stay governed.
+   */
+  const accessCatalogFieldPaths = core.table(
+    'access_catalog_field_paths',
+    {
+      capabilityKey: text('capability_key').notNull(),
+      catalogSnapshotId: uuid('catalog_snapshot_id').notNull(),
+      createdAt: createdAt(),
+      fieldPath: text('field_path').notNull(),
+    },
+    (t) => [
+      primaryKey({
+        columns: [t.catalogSnapshotId, t.capabilityKey, t.fieldPath],
+        name: 'access_catalog_field_paths_pk',
+      }),
+      foreignKey({
+        columns: [t.catalogSnapshotId, t.capabilityKey],
+        foreignColumns: [accessCatalogEntries.catalogSnapshotId, accessCatalogEntries.capabilityKey],
+        name: 'access_catalog_field_paths_entry_fk',
+      }).onDelete('restrict'),
+      check('access_catalog_field_path_ck', sql`length(${t.fieldPath}) between 1 and 200`),
+    ],
+  );
+
+  /**
    * Canonical XOR scope identity. NULL legal entity never means every legal entity. Every tenant
    * table below carries the same four `ontos_runtime` policies, bound to the transaction's
    * `ontos.tenant_id`, and the migration forces row security on all 19 of them, which Drizzle cannot
-   * emit and so states in SQL beside the policies. The two release-catalog tables above stay without
+   * emit and so states in SQL beside the policies. The release-catalog tables above stay without
    * row security: a release is global, never one tenant's data (O50).
    */
   const accessScopes = core.table.withRLS(
@@ -417,6 +444,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       decision: text('decision').$type<AccessChangeDecisionKind>().notNull(),
       decisionId: uuid('decision_id').primaryKey(),
       itemId: uuid('item_id').notNull(),
+      receiptJson: jsonb('receipt_json'),
       roleRevisionIds: uuid('role_revision_ids').array().notNull(),
       tenantId: tenantId(),
       undoesDecisionId: uuid('undoes_decision_id'),
@@ -1054,6 +1082,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     accessAgentConnections,
     accessAssignments,
     accessCatalogEntries,
+    accessCatalogFieldPaths,
     accessCatalogSnapshots,
     accessChangeDecisions,
     accessChangeItems,
@@ -1080,6 +1109,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
   const ACCESS_TABLE_INVENTORY = [
     'access_catalog_snapshots',
     'access_catalog_entries',
+    'access_catalog_field_paths',
     'access_scopes',
     'access_roles',
     'access_role_revisions',

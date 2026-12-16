@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { I18nNavigationProvider, useI18nRouterAdapter } from '@modern-js/plugin-i18n/runtime';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppThemeProvider } from '@techsio/ui-kit/theme/theme-provider';
 import { Effect } from 'effect';
@@ -12,6 +13,7 @@ import { AuthenticatedDashboardLayout } from '../../src/routes/shell-frame';
 import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
 import { ShellI18n, shellTestCopy } from '../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../support/shell-router.tsx';
+import type { ShellRouter } from '../support/shell-router.tsx';
 
 const copy = shellTestCopy('en', {
   'shell.accessAdmin.accessible.navigation': 'Access administration',
@@ -189,6 +191,98 @@ test('renders the default Home dashboard contract and preserves page children', 
   expect(links.slice(1).every((link) => link.tabIndex === 0)).toBe(true);
   expect(navigationElement.textContent).not.toContain('inactive');
 });
+
+const SidebarDashboard = () => (
+  <I18nNavigationProvider
+    value={{ ...useI18nRouterAdapter(), createLinkProps: ({ pathname, prefetch }) => ({ prefetch, to: pathname }) }}
+  >
+    <AuthenticatedDashboardLayout
+      {...tenantProps}
+      identity={identity}
+      logoutPending={false}
+      navigation={[
+        ...navigation,
+        { enabled: false, href: '/blocked', label: 'Blocked', moduleId: 'blocked', state: 'active', unavailable: true },
+      ]}
+      onLogout={noopLogout}
+    >
+      Content
+    </AuthenticatedDashboardLayout>
+  </I18nNavigationProvider>
+);
+
+const holdFirstPreload = (router: ShellRouter) => {
+  const first = Promise.withResolvers<[]>();
+  const started = Promise.withResolvers<true>();
+  const finished = Promise.withResolvers<true>();
+  const preload = rstest
+    .spyOn(router, 'preloadRoute')
+    .mockImplementation(async ({ to }) => {
+      if (to?.endsWith('/access/why') === true) {
+        finished.resolve(true);
+      }
+      return [];
+    })
+    .mockImplementationOnce(async () => {
+      started.resolve(true);
+      return await first.promise;
+    });
+  return {
+    finished: finished.promise,
+    first,
+    paths: () => preload.mock.calls.map(([options]) => options.to),
+    started: started.promise,
+  };
+};
+
+it.effect('preloads every available localized destination serially while focus bypasses a stalled preload', () =>
+  Effect.gen(function* sidebarPreload() {
+    const router = makeShellRouter({ page: { component: SidebarDashboard, path: '/' }, url: '/cs/' });
+    const { finished, first, paths, started } = holdFirstPreload(router);
+    yield* renderShellRoute(router, shellTestCopy('cs', {}));
+    yield* Effect.promise(() => started);
+    try {
+      expect(paths()).toEqual(['/cs/modules/future-generated']);
+      fireEvent.focus(screen.getByRole('link', { name: 'Testing one' }));
+      expect(paths()).toEqual(['/cs/modules/future-generated', '/cs/modules/testing.one']);
+    } finally {
+      first.reject(new Error('Module unavailable'));
+    }
+    yield* Effect.promise(() => finished);
+    expect(paths().slice(2)).toEqual([
+      '/cs/modules/testing.one',
+      '/cs/access/roles',
+      '/cs/access/people',
+      '/cs/access/changes',
+      '/cs/pristupy/ke-schvaleni',
+      '/cs/access/why',
+    ]);
+  }),
+);
+
+it.effect('keeps navigation immediate and only one background preload in flight across sidebar remounts', () =>
+  Effect.gen(function* leaveSidebar() {
+    const router = makeShellRouter({
+      page: { component: SidebarDashboard, path: 'access/roles' },
+      url: '/en/access/roles',
+    });
+    const { finished, first, paths, started } = holdFirstPreload(router);
+    yield* renderShellRoute(router, copy);
+    yield* Effect.promise(() => started);
+    try {
+      yield* Effect.promise(() => router.navigate({ to: '/en/' }));
+      expect(screen.queryByRole('complementary')).toBeNull();
+      yield* Effect.promise(() => router.navigate({ to: '/en/access/roles' }));
+      yield* Effect.promise(() => screen.findByRole('complementary'));
+      expect(paths()).toEqual(['/en']);
+    } finally {
+      first.resolve([]);
+    }
+    yield* Effect.promise(() => finished);
+    expect(paths()).not.toContain('/en/access/roles');
+    expect(paths().filter((path) => path === '/en/modules/testing.one')).toHaveLength(1);
+  }),
+);
 
 test('supports an alternate title and current MicroVertical without changing children', () => {
   visit('/en/modules/testing.one');

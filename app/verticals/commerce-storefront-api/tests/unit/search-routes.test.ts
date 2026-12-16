@@ -316,6 +316,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
             principalId,
             tenantId,
             trustedStorefrontId: 'shop-a',
+            trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
           },
           targetBuildMarker: ultramodernApiMarker.buildMarker,
           tokenUse,
@@ -569,6 +570,8 @@ describe('Commerce Search routes: admission before anything is decoded', () => {
         const undeclared = yield* edge.send(routeKey, { body: { ...questionOf(routeKey, 'drill'), extra: 1 } });
         for (const answered of [valid, undeclared]) {
           expect(problemCode(answered.text)).toBe('STOREFRONT_NOT_CURRENT');
+          // The Registry's lifecycle of the client's own application, so its server can tell why it does not serve.
+          expect(answered.text).toContain('"storefrontLifecycle":"SUSPENDED"');
         }
         expect(kindsOf(edge.owners.calls)).toEqual([
           'storefront-registry',
@@ -1723,6 +1726,44 @@ describe('Commerce Search routes: the answer', () => {
       for (const owned of ownerOnly) {
         expect(answered.text).not.toContain(owned);
       }
+    }),
+  );
+
+  it.effect('projects the address Search confirmed, or why there is none, on each hit of a Full Search', () =>
+    Effect.gen(function* linkedFullSearch() {
+      const edge = yield* makeEdge();
+      const address = 'https://shop.example.test/produkt/vrtacka?varianta=1';
+      edge.owners.answers.search = searchAnswer({
+        categories: {
+          hits: [{ ...categoryHit, link: { reason: 'NO_ROUTE', state: 'unavailable' } }],
+          state: 'ready',
+        },
+        content: {
+          hits: [{ ...contentHit, link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } }],
+          state: 'ready',
+        },
+        products: {
+          hits: [{ ...productHit, link: { navigationHint: 'not_applied', state: 'available', url: address } }],
+          state: 'ready',
+        },
+        state: 'results',
+      });
+      const answered = yield* edge.send('search.full', { body: questionOf('search.full', 'drill') });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.text)).toEqual({
+        categories: {
+          items: [{ ...publicCategory, link: { reason: 'NO_ROUTE', state: 'unavailable' } }],
+          state: 'ready',
+        },
+        content: {
+          items: [{ ...publicContent, link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } }],
+          state: 'ready',
+        },
+        products: {
+          items: [{ ...publicProduct, link: { navigationHint: 'not_applied', state: 'available', url: address } }],
+        },
+        state: 'results',
+      });
     }),
   );
 

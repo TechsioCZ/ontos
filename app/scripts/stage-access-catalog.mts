@@ -11,6 +11,7 @@ import type {
   AccessCatalogDescriptor,
   AccessCatalogModule,
 } from '../packages/core-runtime/src/authorization/access-declaration.ts';
+import { scopeVersionIssue } from './authorization/legacy-scope.mts';
 import { ModuleEntrypointSchema } from '../packages/core-runtime/src/modules/module-entrypoint.ts';
 import {
   decodeCarrierActor,
@@ -181,6 +182,13 @@ const descriptorOf = (
         ),
       ),
     );
+    const issue =
+      carrier.carrier === 'action' || carrier.carrier === 'read'
+        ? scopeVersionIssue(carrier.legalEntityScope, [accessDeclaration, ...groups])
+        : undefined;
+    if (issue !== undefined) {
+      return yield* Result.fail(refusal('stage_access_catalog_scan_refused', `${carrierRef(carrier)}: ${issue}`));
+    }
     const withGroups =
       groups.length === 0
         ? { accessDeclaration, entrypoint }
@@ -256,6 +264,8 @@ export const stageAccessModulesFromSources = (
     const modules: readonly AccessCatalogModule[] = moduleOrder.map((moduleId): AccessCatalogModule => ({
       descriptors: descriptorsByModule.get(moduleId) ?? [],
       moduleId,
+      // These sources build under the manifest rule, so their releases may attest the Search aliases.
+      searchAliasesRecorded: true,
     }));
     // Core's own collector is the last word: a release that cannot be collected must not be published.
     const collected = collectAccessCatalog(modules);

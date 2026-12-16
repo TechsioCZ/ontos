@@ -35,6 +35,7 @@ export const closedAssortmentBoundaryDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.assortment.closed-assortment-boundary.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'configuration', level: 'extended' },
       risk: 'sensitive',

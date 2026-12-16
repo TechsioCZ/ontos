@@ -66,6 +66,7 @@ export const productUnitDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.product-unit.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'product-units', level: 'basic' },
       risk: 'routine',

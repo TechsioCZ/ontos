@@ -24,6 +24,8 @@ import { runProductListing } from '../query/listing.ts';
 import { retailQueryCalls } from '../requirements/query-calls.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
 
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
+
 const entrypointKey = 'commerce.search.api.storefront-product-search';
 
 const storefrontProductSearchCalls = {
@@ -65,14 +67,24 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
   const { retail, ...intent } = input;
   const query =
     retail === undefined
-      ? runProductListing(intent, storefrontListingQueryOptions(intent), context)
+      ? withRelayedStorefrontLinks(
+          context,
+          intent.languageTag,
+          LINK_DEADLINES.listing,
+        )((linked) => runProductListing(intent, storefrontListingQueryOptions(intent), linked))
       : admitStorefrontRetail(intent.languageTag, retail, context).pipe(
           Effect.flatMap((admission) => {
             const listing = { ...intent, languageTag: admission.context.languageTag };
-            return runProductListing(
-              listing,
-              { ...storefrontListingQueryOptions(listing), requestedMarketId: admission.context.marketId },
+            return withRelayedStorefrontLinks(
               { ...context, retail: admission },
+              listing.languageTag,
+              LINK_DEADLINES.listing,
+            )((linked) =>
+              runProductListing(
+                listing,
+                { ...storefrontListingQueryOptions(listing), requestedMarketId: admission.context.marketId },
+                linked,
+              ),
             );
           }),
         );

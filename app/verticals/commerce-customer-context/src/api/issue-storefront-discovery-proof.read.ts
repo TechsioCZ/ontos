@@ -98,6 +98,7 @@ export const issueStorefrontDiscoveryProofRead = defineRead(
     accessDeclaration: {
       key: 'commerce.customer-context.issue-storefront-discovery-proof.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'portal-access', level: 'extended' },
       risk: 'sensitive',

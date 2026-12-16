@@ -57,6 +57,7 @@ export const orderDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.order.order.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'orders', level: 'basic' },
       risk: 'sensitive',

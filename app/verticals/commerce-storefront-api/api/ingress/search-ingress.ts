@@ -33,6 +33,7 @@ import type {
   StorefrontSearchFacet,
   StorefrontSearchFacetValue,
   StorefrontSearchFacets,
+  StorefrontSearchLink,
   StorefrontSearchMatch,
   StorefrontSearchProduct,
   StorefrontSearchRequest,
@@ -52,6 +53,7 @@ import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
   StorefrontListingRequestSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
+import type { StorefrontSearchLink as StorefrontSearchLinkOfSearch } from '@app/commerce-search-contracts/domain/storefront-link';
 import type {
   StorefrontFullSearchRequest,
   StorefrontFullSearchResponse,
@@ -266,27 +268,39 @@ const projectExactTarget: (target: ExactTarget) => StorefrontSearchExactTarget =
   }),
 );
 
+const projectLink = (link: StorefrontSearchLinkOfSearch): StorefrontSearchLink =>
+  link.state === 'available'
+    ? {
+        state: 'available',
+        url: link.url,
+        ...stated('navigationHint', link.navigationHint),
+      }
+    : { reason: link.reason, state: 'unavailable' };
+
 const projectProduct = ({
   exactTarget,
   identity,
+  link,
   matchReasons,
   title,
-}: DiscoveryProductHit): StorefrontSearchProduct => {
-  const matches = projectMatches(matchReasons);
-  const productId = identity.productRef.resourceId;
-  return exactTarget === undefined
-    ? { matches, name: title, productId }
-    : { exactTarget: projectExactTarget(exactTarget), matches, name: title, productId };
-};
+}: DiscoveryProductHit): StorefrontSearchProduct => ({
+  ...stated('exactTarget', exactTarget === undefined ? undefined : projectExactTarget(exactTarget)),
+  ...stated('link', link === undefined ? undefined : projectLink(link)),
+  matches: projectMatches(matchReasons),
+  name: title,
+  productId: identity.productRef.resourceId,
+});
 
-const projectCategory = ({ identity, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
+const projectCategory = ({ identity, link, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
   categoryId: identity.categoryRef.resourceId,
+  ...stated('link', link === undefined ? undefined : projectLink(link)),
   name: title,
 });
 
-const projectContent = ({ identity, title }: CommerceSearchContentHit): StorefrontSearchContent => ({
+const projectContent = ({ identity, link, title }: CommerceSearchContentHit): StorefrontSearchContent => ({
   contentId: identity.contentRef.resourceId,
   language: identity.language,
+  ...stated('link', link === undefined ? undefined : projectLink(link)),
   name: title,
   useKey: identity.pageUse,
 });

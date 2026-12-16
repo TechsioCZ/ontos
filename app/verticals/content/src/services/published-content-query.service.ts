@@ -17,17 +17,28 @@ import {
   externalHosts,
   useSelections,
 } from '../database/schema.ts';
-import { nullableColumn, scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
+import {
+  nullableColumn,
+  ofRegistration,
+  scopeColumns,
+  scopeOfColumns,
+  variantScopeColumns,
+} from '../database/scope-columns.ts';
 import type { Determination, VariantPublication } from '../domain/resolution.ts';
 
 /** The only machine client admitted to the published reads; which contexts it may read is decided by them. */
 export const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
 
+/** The exact target read, with the registration its Storefront's owner confirmed; none for the other targets. */
+export interface ReadTarget {
+  readonly storefrontApplicationId?: string | undefined;
+  readonly target: ContentScope;
+}
+
 /** The uses whose determinations are read together: one language, subject and exact target. */
-export interface DeterminationFilter {
+export interface DeterminationFilter extends ReadTarget {
   readonly language: string;
   readonly subjectKey: SubjectKey;
-  readonly target: ContentScope;
   readonly useKeys: readonly string[];
 }
 
@@ -38,10 +49,9 @@ export interface SetKey {
   readonly useKey: string;
 }
 
-export interface SetFilter {
+export interface SetFilter extends ReadTarget {
   readonly after: SetKey | undefined;
   readonly language: string | undefined;
-  readonly target: ContentScope;
   readonly useKey: string | undefined;
 }
 
@@ -167,13 +177,14 @@ export const placedBlockReads = (transaction: ScopedTransactionExecutor, tenantI
 const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) => {
   const { tenantId } = scope;
 
-  const ofTarget = (target: ContentScope) => {
+  const ofTarget = ({ storefrontApplicationId, target }: ReadTarget) => {
     const { channel, scopeKind, storefrontAppId } = scopeColumns(target);
     return and(
       eq(useSelections.tenantId, tenantId),
       eq(useSelections.targetKind, scopeKind),
       nullableColumn(useSelections.channel, channel),
       nullableColumn(useSelections.storefrontAppId, storefrontAppId),
+      ofRegistration(useSelections.storefrontApplicationId, target, storefrontApplicationId),
     );
   };
 
@@ -212,7 +223,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
      * a change is never rewritten, so such a range is final.
      */
     changes: Effect.fn('PublishedContent.changes')(function* changes(
-      target: ContentScope,
+      { storefrontApplicationId, target }: ReadTarget,
       after: number,
       upTo: number,
       limit: number,
@@ -251,6 +262,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
                 eq(contentChanges.targetKind, scopeKind),
                 nullableColumn(contentChanges.channel, channel),
                 nullableColumn(contentChanges.storefrontAppId, storefrontAppId),
+                ofRegistration(contentChanges.storefrontApplicationId, target, storefrontApplicationId),
               ),
               and(inArray(contentChanges.kind, ['PUBLICATION_CHANGED', 'REFERENCE_BINDING_CHANGED']), fitting(target)),
             ),
@@ -287,6 +299,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
     /** The determinations of the named uses at the exact target. */
     determinations: Effect.fn('PublishedContent.determinations')(function* determinations({
       language,
+      storefrontApplicationId,
       subjectKey,
       target,
       useKeys,
@@ -297,7 +310,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         .leftJoin(contentVariants, determinedVariant)
         .where(
           and(
-            ofTarget(target),
+            ofTarget({ storefrontApplicationId, target }),
             eq(useSelections.language, language),
             eq(useSelections.subjectKey, subjectKey),
             inArray(useSelections.useKey, [...useKeys]),
@@ -387,7 +400,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
      * removed determination is none. `bytes` sizes what a published one would answer from.
      */
     setRows: Effect.fn('PublishedContent.setRows')(function* setRows(
-      { after, language, target, useKey }: SetFilter,
+      { after, language, storefrontApplicationId, target, useKey }: SetFilter,
       limit: number,
     ) {
       const rows = yield* transaction
@@ -409,7 +422,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         )
         .where(
           and(
-            ofTarget(target),
+            ofTarget({ storefrontApplicationId, target }),
             ne(useSelections.choice, 'UNSET'),
             language === undefined ? undefined : eq(useSelections.language, language),
             useKey === undefined ? undefined : eq(useSelections.useKey, useKey),

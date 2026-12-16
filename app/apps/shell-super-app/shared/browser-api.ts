@@ -1,3 +1,4 @@
+import { ModuleElementSchema } from './module-document.ts';
 import { GatewayContextApiGroup } from '@app/shared-contracts';
 import {
   accessAdminApprovalsGroup,
@@ -508,6 +509,7 @@ export const ShellCompositionRequestSchema = Schema.Struct({
 export const ResolveModuleTargetPayloadSchema = Schema.Struct({
   canonicalPath: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40_000))),
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  documentLanguage: Schema.optionalKey(Schema.Literals(['cs', 'en'])),
   entrypointKey: Schema.optionalKey(EntrypointKeySchema),
   moduleId: Schema.optionalKey(ModuleIdSchema),
 }).check(
@@ -532,6 +534,7 @@ export const ResolvedModuleTargetSchema = Schema.Struct({
     }),
     remoteName: Schema.NonEmptyString,
   }),
+  initialPage: Schema.optionalKey(ModuleElementSchema),
   moduleId: ModuleIdSchema,
   routeParameters: Schema.Record(Schema.String, Schema.String),
   writable: Schema.Boolean,

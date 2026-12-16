@@ -79,8 +79,10 @@ it('never adds a mode a person removed when the capability only changed its risk
       item: { capabilityKey: KEY, kind, risk: 'sensitive' },
       roles: [roleState({ cells: [cell(KEY)] })],
     });
-    expect(narrowed.addedCells).toEqual([]);
-    expect(narrowed.removedCells).toEqual([]);
+    // A named declaration review can renew the held slot, never the missing mode.
+    const renewal = kind === 'declaration_changed' ? [{ cell: cell(KEY), roleId: ROLE }] : [];
+    expect(narrowed.addedCells).toEqual(renewal);
+    expect(narrowed.removedCells).toEqual(renewal);
     // The whole capability was removed after the item was recorded: acknowledging gives nothing back.
     const revoked = facts({
       entry: declared,

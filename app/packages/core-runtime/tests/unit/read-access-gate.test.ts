@@ -6,7 +6,7 @@ import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import { governedFieldGroups } from '../../src/access/enforcement/released-field-paths.ts';
+import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
 import type {
   ReleasedFieldEntry,
   ReleasedFieldPathsService,
@@ -566,13 +566,20 @@ it.effect('keeps a group the deploy deleted dark until a release without it is p
   }),
 );
 
+it('keeps a retired group with a 200-character key dark without manufacturing a capability', () => {
+  const key = SALARY_KEY.padEnd(200, 'a');
+  const retired = governedFieldGroups(PERSON_KEY, [], [releasedEntry(key, PERSON_KEY, ['salary'])]);
+  expect(retired.map(isPendingFieldGroup)).toEqual([true]);
+  expect(retired.map((group) => group.key)).toEqual([key]);
+});
+
 it('governs a deleted write group under its own parent declaration only (T1-2)', () => {
   const released = [
     releasedEntry(SALARY_KEY, PERSON_KEY, ['salary'], 'field_write'),
     releasedEntry('core.shell.invoice.write-total', 'core.shell.invoice.update', ['total'], 'field_write'),
   ];
   expect(governedFieldGroups(PERSON_KEY, [], released).map(({ fields, key, kind }) => ({ fields, key, kind }))).toEqual(
-    [{ fields: ['salary'], key: `${SALARY_KEY}.pending-release`, kind: 'field_write' }],
+    [{ fields: ['salary'], key: SALARY_KEY, kind: 'field_write' }],
   );
 });
 
@@ -825,3 +832,26 @@ it('refuses a record-scoped read that declares field groups without the record t
   // Negative control: a row-scoped read has no single record, and is accepted as declared.
   expect(() => listRead({})).not.toThrow();
 });
+
+it.effect('projects a newly published path out until the holder adopts its meaning, retaining the old path', () =>
+  Effect.gen(function* pinnedFieldChange() {
+    const field = (fields: readonly string[]) => ({
+      ...releasedEntry(SALARY_KEY, PERSON_KEY, fields),
+      fieldClass: 'salaries',
+      moduleKey: RECORD_MODULE,
+      selectors: [],
+    });
+    const holder = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        {
+          ...cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+          meaning: { current: field(['salary', 'bonus']), pinned: field(['salary']) },
+        },
+      ],
+    });
+    const runtime = yield* makeRuntime(holder, evidenceCapture(), scope, releaseNaming('salary', 'bonus'));
+    const read = personRead({ groupFields: ['salary', 'bonus'], withFieldGroup: true });
+    expect(yield* runRead(runtime, read)).toEqual({ name: 'Ada', salary: 120_000 });
+  }),
+);

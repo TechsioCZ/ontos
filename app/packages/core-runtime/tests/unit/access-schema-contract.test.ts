@@ -14,6 +14,7 @@ import {
   CORE_TABLES,
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessChangeItems,
   accessConsentSnapshots,
@@ -44,8 +45,9 @@ import {
 const drizzleDirectory = fileURLToPath(new URL('../../drizzle/', import.meta.url));
 const MIGRATION_SUFFIX = '_authorization-v2-access-intent';
 const PROVENANCE_MIGRATION_SUFFIX = '_access-write-provenance';
+const FIELD_PATHS_MIGRATION_SUFFIX = '_access-catalog-field-paths';
 /** Access tables a later migration of their own creates; the access intent migration holds every other one. */
-const LATER_TABLES: ReadonlySet<string> = new Set(['access_write_provenance']);
+const LATER_TABLES: ReadonlySet<string> = new Set(['access_write_provenance', 'access_catalog_field_paths']);
 const INTENT_TABLE_INVENTORY = ACCESS_TABLE_INVENTORY.filter((table) => !LATER_TABLES.has(table));
 /** Evidence the runtime may only read and append. */
 const APPEND_ONLY_POLICY_TABLES: ReadonlySet<string> = new Set(['access_frozen_commands', 'access_write_provenance']);
@@ -62,8 +64,12 @@ const readMigrationNamed = Effect.fn('readMigrationNamed')(function* readMigrati
 const readMigration = readMigrationNamed(MIGRATION_SUFFIX);
 
 const dialect = new PgDialect();
-/** A release is global, so the two catalog tables never carry tenant row security. */
-const CATALOG_TABLE_NAMES: ReadonlySet<string> = new Set(['access_catalog_snapshots', 'access_catalog_entries']);
+/** A release is global, so the catalog tables never carry tenant row security. */
+const CATALOG_TABLE_NAMES: ReadonlySet<string> = new Set([
+  'access_catalog_snapshots',
+  'access_catalog_entries',
+  'access_catalog_field_paths',
+]);
 const checks = (table: Parameters<typeof getTableConfig>[0]) =>
   new Map(
     getTableConfig(table).checks.map((constraint) => [constraint.name, dialect.sqlToQuery(constraint.value).sql]),
@@ -132,13 +138,14 @@ it('registers every access intent table once in the Core schema inventory', () =
 });
 
 it('keeps the global release catalog outside tenant RLS and every intent table inside it', () => {
-  for (const table of [accessCatalogSnapshots, accessCatalogEntries]) {
+  const releaseTables = [accessCatalogSnapshots, accessCatalogEntries, accessCatalogFieldPaths];
+  for (const table of releaseTables) {
     const config = getTableConfig(table);
     expect(config.enableRLS).toBe(false);
     expect(config.policies).toHaveLength(0);
   }
   const tenantTables = Object.values(accessDatabaseSchema).filter(
-    (table) => table !== accessCatalogSnapshots && table !== accessCatalogEntries,
+    (table) => !releaseTables.some((release) => release === table),
   );
   for (const table of tenantTables) {
     const config = getTableConfig(table);
@@ -645,10 +652,8 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
     Effect.fnUntraced(function* appendsProvenance() {
       const { folders, migration } = yield* readMigrationNamed(PROVENANCE_MIGRATION_SUFFIX);
       expect(folders).toHaveLength(1);
-      for (const table of LATER_TABLES) {
-        expect(migration).toContain(`CREATE TABLE "core"."${table}"`);
-        expect(migration).toContain(`ALTER TABLE "core"."${table}" FORCE ROW LEVEL SECURITY;`);
-      }
+      expect(migration).toContain('CREATE TABLE "core"."access_write_provenance"');
+      expect(migration).toContain('ALTER TABLE "core"."access_write_provenance" FORCE ROW LEVEL SECURITY;');
       expect(migration).toContain('BEFORE UPDATE OR DELETE ON core.access_write_provenance');
       expect(migration).toContain('BEFORE TRUNCATE ON core.access_write_provenance');
       expect(migration).toContain('GRANT SELECT, INSERT ON core.access_write_provenance TO ontos_runtime');
@@ -657,6 +662,19 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
       expect(migration).not.toContain('DROP COLUMN');
       // No row is inferred for access written before this migration: those executors stay unknown.
       expect(migration).not.toContain('INSERT INTO');
+    }),
+  );
+
+  suite.effect(
+    'records the field paths of older releases beside them as append-only global facts',
+    Effect.fnUntraced(function* recordsFieldPaths() {
+      const created = yield* readMigrationNamed(FIELD_PATHS_MIGRATION_SUFFIX);
+      expect(created.folders).toHaveLength(1);
+      expect(created.migration).toContain('CREATE TABLE "core"."access_catalog_field_paths"');
+      expect(created.migration).toContain('REFERENCES "core"."access_catalog_entries"');
+      const guarded = yield* readMigrationNamed(`${FIELD_PATHS_MIGRATION_SUFFIX}-append-only`);
+      expect(guarded.migration).toContain('BEFORE UPDATE OR DELETE ON core.access_catalog_field_paths');
+      expect(guarded.migration).toContain('BEFORE TRUNCATE ON core.access_catalog_field_paths');
     }),
   );
 });

@@ -252,8 +252,29 @@ export const StorefrontSearchExactTargetSchema = Schema.Union([
 });
 export type StorefrontSearchExactTarget = typeof StorefrontSearchExactTargetSchema.Type;
 
+/**
+ * Search passes on only addresses confirmed for this answer. An exact choice must be preserved by the address;
+ * neither a Product link nor an optional navigation hint establishes a Variant or package selection.
+ */
+export const StorefrontSearchLinkSchema = Schema.Union([
+  Schema.Struct({
+    navigationHint: Schema.optionalKey(Schema.Literals(['applied', 'not_applied'])),
+    state: Schema.Literal('available'),
+    url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  }),
+  Schema.Struct({
+    reason: Schema.Literals(['NO_ROUTE', 'TEMPORARILY_UNAVAILABLE']),
+    state: Schema.Literal('unavailable'),
+  }),
+]).annotate({
+  description:
+    'The public address confirmed by the owning storefront for this answer. An exactTarget requires an address selecting that exact choice; a navigationHint is never proof of selection. NO_ROUTE means the target has no public route. TEMPORARILY_UNAVAILABLE means no address was confirmed, including for Content hits.',
+});
+export type StorefrontSearchLink = typeof StorefrontSearchLinkSchema.Type;
+
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
@@ -262,13 +283,18 @@ export const StorefrontSearchProductSchema = Schema.Struct({
 });
 export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 
-export const StorefrontSearchCategorySchema = Schema.Struct({ categoryId, name });
+export const StorefrontSearchCategorySchema = Schema.Struct({
+  categoryId,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
+  name,
+});
 export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Type;
 
 /** One published Content unit: the use (`useKey`) and language it is published for. */
 export const StorefrontSearchContentSchema = Schema.Struct({
   contentId: Schema.toEncoded(name.pipe(Schema.brand('ContentId'))),
   language: name,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   name,
   useKey: Schema.toEncoded(name.pipe(Schema.brand('ContentUseKey'))),
 });

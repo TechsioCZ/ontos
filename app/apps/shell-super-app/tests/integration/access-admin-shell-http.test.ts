@@ -1,17 +1,23 @@
+import { makeReleasedSearchPaths } from '@app/core-runtime/access/enforcement';
+import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/manifest';
+import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
+import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
+import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
-import { LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
+import { CapabilityKeySchema, LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { accessPortalWritesForTransaction, defineAccessPortalRole } from '@app/core-runtime/access/portal';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
+import { DatabaseConfig, makeTenantModuleStateService, parseDatabaseConfig } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { bindShellSystemReadAccess } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
 import type { AuthenticationServiceContract } from '../../api/auth/service.ts';
@@ -26,7 +32,17 @@ import {
   PreviewAccessChangesResponseSchema,
 } from '../../shared/access-admin-api.ts';
 import { ManagedApiKeyListResponseSchema, shellAuthenticationApiContract } from '../../shared/browser-api.ts';
-import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { ontosSearchRelease } from '../../api/ontos-search/discovery.ts';
+import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+
+import {
+  DECISION_AT,
+  openRuntimeCoreDatabase,
+  templateDatabaseLayer,
+  withAccessAdminCase,
+} from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
 /*
@@ -370,12 +386,14 @@ interface Decision {
   readonly idempotencyKey: string;
   readonly persona?: Persona;
   readonly previewToken?: string;
+  /** The release the person reviewed, when it is not the one the list reports. */
+  readonly reviewedRelease?: string;
 }
 
 const decide = (handler: ShellHandler, listed: Listed, input: Decision) => {
   const item = itemOf(listed, input.capabilityKey);
   const base = {
-    catalogSnapshotId: listed.catalogSnapshotId,
+    catalogSnapshotId: input.reviewedRelease ?? listed.catalogSnapshotId,
     decision: input.decision,
     itemIds: [item.id],
     legalEntityId: null,
@@ -405,9 +423,365 @@ const revisionsOf = (accessCase: AccessAdminCase) =>
       Effect.orDie,
     );
 
+const PARTY = 'party.registry';
+const PARTY_LIST = 'party.registry.party.search';
+const PARTY_NAME = 'party.registry.party-search-identity.read';
+const unit = { moduleId: PARTY, resourceType: 'party.registry.party', writerModuleKey: PARTY };
+
+const beforePartyTitle = (catalog: AccessAdminCase['catalog']): AccessAdminCase['catalog'] =>
+  catalog.map((module) => ({
+    ...module,
+    descriptors: module.descriptors.map((descriptor) =>
+      descriptor.accessDeclaration?.key === PARTY_LIST
+        ? {
+            ...descriptor,
+            accessFieldGroups: (descriptor.accessFieldGroups ?? []).map((group) =>
+              group.key === PARTY_NAME ? { ...group, fields: ['formerTitle'] } : group,
+            ),
+          }
+        : descriptor,
+    ),
+  }));
+
+const PARTY_BROWSE = 'party.registry.party.browse';
+
+/** A second list read of the Party resource, without the field group the Party list read carries. */
+const withPartyBrowse = (catalog: AccessAdminCase['catalog']): AccessAdminCase['catalog'] =>
+  catalog.map((module) => ({
+    ...module,
+    descriptors: module.descriptors.flatMap((descriptor) => {
+      const declaration = descriptor.accessDeclaration;
+      return declaration?.key === PARTY_LIST
+        ? [
+            descriptor,
+            {
+              ...descriptor,
+              accessDeclaration: { ...declaration, key: PARTY_BROWSE },
+              accessFieldGroups: [],
+              entrypoint: { ...descriptor.entrypoint, entrypointKey: 'party.registry.search.browse-parties' },
+            },
+          ]
+        : [descriptor];
+    }),
+  }));
+
+// Bind the Party registration to its real published owner declarations from the
+// application artifact. The P14 fixture supplies the actor and the disposable database.
+const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(
+  accessCase: AccessAdminCase,
+  deployed: AccessAdminCase['catalog'] = accessCase.catalog,
+  titleGates: readonly string[] = [PARTY_NAME],
+  listKey: string = PARTY_LIST,
+) {
+  const descriptor = deployed
+    .find(({ moduleId }) => moduleId === PARTY)
+    ?.descriptors.find(({ accessDeclaration }) => accessDeclaration?.key === listKey);
+  const registration = yield* Schema.decodeUnknownEffect(OntosStaffSearchRegistrationSchema)({
+    declaration: {
+      dimensions: ['legal-entity', 'record-key'],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'optional',
+      searchable: true,
+    },
+    fields: { body: [], identifiers: [], secondary: [], title: 'title' },
+    listRead: {
+      accessDeclaration: descriptor?.accessDeclaration,
+      accessFieldGroups: descriptor?.accessFieldGroups,
+      fieldGates: [{ field: 'title', gates: [...titleGates] }],
+      readKey: descriptor?.entrypoint.entrypointKey,
+    },
+    unit,
+  });
+  const contract = makeModuleContractFixture({ appId: 'party-registry', moduleId: PARTY });
+  const catalog = makeInstalledModuleCatalogLoader(
+    makeCompositionSnapshot([
+      {
+        ...contract,
+        manifest: {
+          ...contract.manifest,
+          publicSurface: {
+            ...contract.manifest.publicSurface,
+            resourceTypes: [
+              {
+                capabilities: {
+                  graphVisible: false,
+                  linkable: true,
+                  mediaAttachable: false,
+                  searchable: true,
+                  timelineVisible: false,
+                },
+                description: 'Party records',
+                key: unit.resourceType,
+                label: 'Party',
+                owningModuleId: PARTY,
+              },
+            ],
+            staffSearch: [registration],
+          },
+        },
+      },
+    ]),
+  );
+  const owner = yield* accessCase.scopeFor('owner');
+  const { binding, corpus } = yield* ontosSearchCorpusDeployment(accessCase.tenantId);
+  const store = yield* makeInMemoryCoreSearchStaffCorpus({ binding, corpus, units: [registration] });
+  const writer = store.writer(PARTY);
+  const epoch = yield* writer.changeEpoch({ kind: 'begin', unit }, owner);
+  yield* writer.changeEpoch(
+    { expectedEpoch: epoch.servingEpoch, kind: 'flip', nextEpoch: epoch.buildingEpoch ?? '', unit },
+    owner,
+  );
+  const title = 'Orchidea';
+  const resourceId = 'record-2251';
+  yield* writer.write(
+    {
+      columns: { listAccess: { recordKey: resourceId, teamIds: [] }, unit },
+      kind: 'upsert',
+      resourceId,
+      structured: { codes: [], facets: [], fields: [{ role: 'title', text: title }], members: [], metrics: [] },
+      title,
+      version: '1',
+    },
+    owner,
+  );
+  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const { executor } = yield* openRuntimeCoreDatabase(accessCase);
+
+  return Effect.fn('P14.partySearch.discover')(function* discover(persona: Persona) {
+    const scope = yield* accessCase.scopeFor(persona);
+    const now = DateTime.makeUnsafe(DECISION_AT);
+    const admission = yield* executor.transaction((transaction) =>
+      Effect.gen(function* transactionAdmission() {
+        const scoped = yield* installOperationalScope(transaction, scope);
+        const access = yield* Effect.fromNullishOr(
+          bindShellSystemReadAccess(accessCase.boundGate, transaction, scope, now),
+        );
+        return yield* makeOntosSearchAdmission({
+          access,
+          catalog,
+          moduleStates: makeTenantModuleStateService({ executor: scoped }),
+          release: ontosSearchRelease,
+          releasedFieldPaths: makeReleasedSearchPaths({ executor: scoped }),
+        }).prepare({ now: access.now, scope }, { query: title });
+      }),
+    );
+    if (admission.kind === 'answered') {
+      return { answer: admission.response, suggestions: [] };
+    }
+    const answer = yield* pages.page(admission);
+    const { suggestions } = yield* pages.suggest(admission);
+    return { answer, suggestions };
+  });
+});
+
+const chooseTitleFor = (handler: ShellHandler, decision: 'adopt' | 'undo') =>
+  Effect.gen(function* chooseTitle() {
+    const listed = yield* listChanges(handler, 'owner');
+    const preview = yield* previewOf(handler, listed, PARTY_NAME, decision);
+    const result = yield* decide(handler, listed, {
+      capabilityKey: PARTY_NAME,
+      decision,
+      idempotencyKey: `party-title-${decision}`,
+      previewToken: preview.previewToken,
+    });
+    expect({ status: result.status, text: result.status === 200 ? '' : result.text }).toEqual({
+      status: 200,
+      text: '',
+    });
+  });
+
+/**
+ * Adds an older release to the history, as an upgraded database holds one: a copy of the newest release
+ * published before alias bindings (and, with `paths`, before field paths) were recorded.
+ */
+const publishedBeforeAliasRecords = (
+  accessCase: AccessAdminCase,
+  digestCharacter: string,
+  paths: 'recorded' | 'unrecorded' = 'recorded',
+) =>
+  accessCase.admin
+    .unsafe(
+      `with newest as (
+         select catalog_snapshot_id from core.access_catalog_snapshots order by published_at desc limit 1
+       ), legacy as (
+         insert into core.access_catalog_snapshots (catalog_snapshot_id, digest, published_at)
+         values (gen_random_uuid(), repeat('${digestCharacter}', 64), 'epoch')
+         returning catalog_snapshot_id
+       )
+       insert into core.access_catalog_entries (catalog_snapshot_id, capability_key, entry_json)
+       select legacy.catalog_snapshot_id, entry.capability_key,
+         entry.entry_json - 'searchAliasesRecorded'${paths === 'unrecorded' ? " - 'fields'" : ''}
+       from legacy, newest join core.access_catalog_entries as entry using (catalog_snapshot_id)`,
+    )
+    .pipe(Effect.orDie);
+
+/** A release older than every published one, holding the entries `select` takes from the newest. */
+const addedOldRelease = (accessCase: AccessAdminCase, digestCharacter: string, select: string) =>
+  accessCase.admin
+    .unsafe(
+      `with newest as (
+         select catalog_snapshot_id from core.access_catalog_snapshots order by published_at desc limit 1
+       ), old as (
+         insert into core.access_catalog_snapshots (catalog_snapshot_id, digest, published_at)
+         values (gen_random_uuid(), repeat('${digestCharacter}', 64), 'epoch')
+         returning catalog_snapshot_id
+       )
+       insert into core.access_catalog_entries (catalog_snapshot_id, capability_key, entry_json)
+       select old.catalog_snapshot_id, added.* from old, (${select}) as added`,
+    )
+    .pipe(Effect.orDie);
+
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
   'the Shell serves Novinky writes against the real gate',
   (suite) => {
+    suite.effect(
+      'keeps a Party title alias dark after its registration drops the gate, across publication and Undo',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyTitleAlias() {
+                // The deployed code still derives the title from `formerTitle` and no longer names the gate.
+                const discover = yield* partySearch(accessCase, beforePartyTitle(accessCase.catalog), []);
+                const hidden = Effect.gen(function* hiddenTitle() {
+                  const { answer, suggestions } = yield* discover('owner');
+                  expect(answer.total).toBe(0);
+                  expect(answer.results).toEqual([]);
+                  expect(suggestions).toEqual([]);
+                  expect((yield* discover('member')).answer.total).toBe(0);
+                });
+                // A release that records aliases attests there was none, so only an older one withholds it.
+                expect((yield* discover('owner')).answer.total).toBe(1);
+                yield* publishedBeforeAliasRecords(accessCase, 'a');
+                yield* hidden;
+                expect((yield* publishCurrentBuild(accessCase)).outcome).toBe('published');
+                yield* hidden;
+                const handler = yield* shellHandlerFor(accessCase);
+                yield* chooseTitleFor(handler, 'adopt');
+                // The new release names `title`, so the group gates it by path for whoever adopted it.
+                expect((yield* discover('owner')).answer.results[0]?.title).toBe('Orchidea');
+                expect((yield* discover('member')).answer.total).toBe(0);
+                yield* chooseTitleFor(handler, 'undo');
+                yield* hidden;
+                // A release from before field paths cannot be interpreted at all.
+                yield* publishedBeforeAliasRecords(accessCase, 'b', 'unrecorded');
+                yield* hidden;
+              }),
+            ),
+          { bootstrapCatalog: beforePartyTitle },
+        ),
+      { timeout: 150_000 },
+    );
+    suite.effect(
+      'withholds a Party title whose list read moves to a sibling read without its field group',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyListReadMove() {
+                const listed = yield* partySearch(accessCase);
+                expect((yield* listed('owner')).answer.results[0]?.title).toBe('Orchidea');
+                // The same releases, but the build lists Parties under the other read and drops the title gate.
+                const moved = yield* partySearch(accessCase, withPartyBrowse(accessCase.catalog), [], PARTY_BROWSE);
+                const withheld = Effect.gen(function* withheldTitle() {
+                  const { answer, suggestions } = yield* moved('owner');
+                  expect({ results: answer.results, suggestions, total: answer.total }).toEqual({
+                    results: [],
+                    suggestions: [],
+                    total: 0,
+                  });
+                  expect(answer.partial).toBe(true);
+                  expect(answer.reports).toMatchObject([{ state: 'blocked' }]);
+                  expect((yield* moved('member')).answer.total).toBe(0);
+                });
+                yield* withheld;
+                yield* publishedBeforeAliasRecords(accessCase, 'c');
+                yield* withheld;
+                expect((yield* listed('owner')).answer.results[0]?.title).toBe('Orchidea');
+              }),
+            ),
+          { bootstrapCatalog: withPartyBrowse },
+        ),
+      { timeout: 150_000 },
+    );
+    suite.effect(
+      'reads the gates of a former resource name once a release declares the rename',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* renamedPartyResource() {
+                const { executor } = yield* openRuntimeCoreDatabase(accessCase);
+                const paths = makeReleasedSearchPaths({ executor })
+                  .otherReadGates({ moduleId: PARTY, parentKey: PARTY_BROWSE, resourceType: unit.resourceType })
+                  .pipe(Effect.map((gates) => gates.paths));
+                // The newest field groups, as an earlier release held them under the resource's former name.
+                yield* addedOldRelease(
+                  accessCase,
+                  'd',
+                  `select entry.capability_key, jsonb_set(
+                   replace(entry.entry_json::text, 'party.registry.party.', 'party.registry.contact.')::jsonb,
+                   '{fields}', '["formerName"]')
+                 from newest join core.access_catalog_entries as entry using (catalog_snapshot_id)
+                 where entry.entry_json->>'kind' = 'field_read'`,
+                );
+                expect(yield* paths).not.toContain('formerName');
+                // The running list read declares that name before any release does.
+                const declared = yield* makeReleasedSearchPaths({ executor }).otherReadGates({
+                  lineage: { renamedFrom: [CapabilityKeySchema.make('party.registry.contact.list')] },
+                  moduleId: PARTY,
+                  parentKey: PARTY_BROWSE,
+                  resourceType: unit.resourceType,
+                });
+                expect(declared.paths).toContain('formerName');
+                yield* addedOldRelease(
+                  accessCase,
+                  'e',
+                  `select entry.capability_key, jsonb_set(
+                   entry.entry_json, '{lineage}', '{"renamedFrom":["party.registry.contact.search"]}')
+                 from newest join core.access_catalog_entries as entry using (catalog_snapshot_id)
+                 where entry.capability_key = '${PARTY_LIST}'`,
+                );
+                expect(yield* paths).toContain('formerName');
+              }),
+            ),
+          { bootstrapCatalog: withPartyBrowse },
+        ),
+      { timeout: 150_000 },
+    );
+    suite.effect(
+      'keeps a moved Party title dark in Search until explicit Adoption and after undo',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* partyTitleRelease() {
+                const discover = yield* partySearch(accessCase);
+                const hidden = Effect.gen(function* hiddenTitle() {
+                  const { answer, suggestions } = yield* discover('owner');
+                  expect(answer.total).toBe(0);
+                  expect(answer.results).toEqual([]);
+                  expect(suggestions).toEqual([]);
+                });
+                yield* hidden;
+                expect((yield* publishCurrentBuild(accessCase)).outcome).toBe('published');
+                yield* hidden;
+                const handler = yield* shellHandlerFor(accessCase);
+                yield* chooseTitleFor(handler, 'adopt');
+                const shown = yield* discover('owner');
+                expect(shown.answer.total).toBe(1);
+                expect(shown.answer.results[0]?.title).toBe('Orchidea');
+                expect(shown.suggestions).toHaveLength(1);
+                expect((yield* discover('member')).answer.total).toBe(0);
+                yield* chooseTitleFor(handler, 'undo');
+                yield* hidden;
+              }),
+            ),
+          { bootstrapCatalog: beforePartyTitle },
+        ),
+      { timeout: 150_000 },
+    );
     suite.effect(
       'adopts, declines and undoes a later release, and refuses stale, foreign and company writes',
       () =>
@@ -509,6 +883,15 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 expect(stale.status).toBe(409);
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
 
+                // A decline is bound to the release the person reviewed, so another one is refused.
+                const staleDecline = yield* decide(handler, listed, {
+                  capabilityKey: STOCK_LIST,
+                  decision: 'decline',
+                  idempotencyKey: 'stale-decline',
+                  reviewedRelease: '00000000-0000-4000-8000-00000000f7f7',
+                });
+                expect(staleDecline.status).toBe(409);
+
                 const declined = yield* decide(handler, listed, {
                   capabilityKey: STOCK_LIST,
                   decision: 'decline',
@@ -517,9 +900,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 expect(declined.status).toBe(200);
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
 
-                // Acknowledging the changed declaration adds none of its new modes to any role.
+                // Renewal pins the held run slot to the successor without acquiring propose or approve.
                 const acknowledged = yield* previewOf(handler, listed, RESERVATION_CREATE);
-                expect(addedKeysOf(acknowledged)).toEqual([]);
+                const [renewed] = acknowledged.items;
+                const slot = { cell: { capabilityKey: RESERVATION_CREATE, mode: 'run' } };
+                expect(renewed?.addedCells).toMatchObject([slot]);
+                expect(renewed?.removedCells).toMatchObject([{ ...slot, roleId: renewed?.addedCells[0]?.roleId }]);
                 const acknowledge = yield* decide(handler, listed, {
                   capabilityKey: RESERVATION_CREATE,
                   decision: 'adopt',
@@ -533,7 +919,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                   status: 200,
                   text: '',
                 });
-                expect(yield* revisionsOf(accessCase)).toEqual({ ...afterAdoption, cells: 0 });
+                expect(yield* revisionsOf(accessCase)).toEqual({ cells: 0, revisions: afterAdoption.revisions + 1 });
 
                 const undoPreview = yield* previewOf(
                   handler,
@@ -557,6 +943,83 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                   'declined',
                   'undone',
                 ]);
+
+                // Reconsidering a Decline is a new decision into Roles the person names.
+                const [declineId] = (yield* decodeBody(DecideAccessChangesResponseSchema, declined.text)).decisionIds;
+                const relisted = yield* listChanges(handler, 'owner');
+                const offered = itemOf(relisted, STOCK_LIST);
+                const reconsidered = {
+                  catalogSnapshotId: relisted.catalogSnapshotId,
+                  itemIds: [offered.id],
+                  legalEntityId: null,
+                  roleChoices: [
+                    { itemId: offered.id, reconsiderDeclineId: declineId, roleIds: offered.suggestedRoleIds },
+                  ],
+                };
+                const again = yield* post(handler, {
+                  path: '/shell/access/changes/preview',
+                  payload: { ...reconsidered, decision: 'adopt' },
+                  persona: 'owner',
+                });
+                expect(again.status).toBe(200);
+                const reconsidering = yield* decodeBody(PreviewAccessChangesResponseSchema, again.text);
+                const readopted = yield* post(handler, {
+                  idempotencyKey: 'owner-reconsider',
+                  path: '/shell/access/changes/decide',
+                  payload: { ...reconsidered, decision: 'adopt', previewToken: reconsidering.previewToken },
+                  persona: 'owner',
+                });
+                expect({ status: readopted.status, text: readopted.status === 200 ? '' : readopted.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
+              }),
+            ),
+          { bootstrapCatalog: olderBuild },
+        ),
+      { timeout: 150_000 },
+    );
+
+    suite.effect(
+      'adopts the new routine capabilities of one release together',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* novinkyBatch() {
+                yield* publishCurrentBuild(accessCase);
+                const handler = yield* shellHandlerFor(accessCase);
+                const listed = yield* listChanges(handler, 'owner');
+                const batch = {
+                  catalogSnapshotId: listed.catalogSnapshotId,
+                  decision: 'adopt' as const,
+                  itemIds: [itemOf(listed, RESERVATION_READ).id, itemOf(listed, STOCK_LIST).id],
+                  legalEntityId: null,
+                };
+                const previewed = yield* post(handler, {
+                  path: '/shell/access/changes/preview',
+                  payload: batch,
+                  persona: 'owner',
+                });
+                expect({ status: previewed.status, text: previewed.status === 200 ? '' : previewed.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                const { previewToken } = yield* decodeBody(PreviewAccessChangesResponseSchema, previewed.text);
+                const committed = yield* post(handler, {
+                  idempotencyKey: 'owner-batch',
+                  path: '/shell/access/changes/decide',
+                  payload: { ...batch, previewToken },
+                  persona: 'owner',
+                });
+                expect({ status: committed.status, text: committed.status === 200 ? '' : committed.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('ALLOWED');
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
+                expect(yield* mayRead(accessCase, RESERVATION_READ, 'member')).toBe('DENIED');
               }),
             ),
           { bootstrapCatalog: olderBuild },

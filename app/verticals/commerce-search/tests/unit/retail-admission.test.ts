@@ -46,6 +46,7 @@ const client = {
   principalId: id(5),
   tenantId,
   trustedStorefrontId: storefrontAppId,
+  trustedStorefrontResourceId: id(10),
 } as const;
 const trusted = trustVerifiedGatewayPrincipalContext(client, 'a'.repeat(64), undefined, {
   appId: 'commerce-storefront-api',
@@ -174,6 +175,18 @@ it.effect('refuses Retail before any owner call when Core reuses a successfully 
         evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, admitted.evidenceRef),
         ownerModuleId: guestDiscoveryOwner,
       },
+      materialBasis: {
+        basisKey: admitted.evidenceRef,
+        interval: { validUntil: at(500) },
+        revisions: {
+          marketAssociationId: id(13),
+          marketAssociationRevision: 1,
+          marketDefinitionRevisionId: id(14),
+          registryOwnerRevision: '1',
+        },
+        storefrontApplicationId: admitted.storefrontApplicationId,
+        tuple: { ...tuple, sellingLegalEntityId, storefrontAppId, tenantId },
+      },
       sellingLegalEntityId,
       storefrontAppId,
       subject: { kind: 'GUEST', subjectRef: admitted.evidenceRef },
@@ -229,6 +242,7 @@ it.effect('rejects a stale, future, foreign or mismatched CCC admission before c
       { tenantId: id(21) },
       { sellingLegalEntityId: id(22) },
       { storefrontAppId: 'another-shop' },
+      { storefrontApplicationId: id(25) },
       { marketId: id(23) },
       { languageTag: 'en' },
       { retailProfileId: id(24) },

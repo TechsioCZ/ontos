@@ -13,7 +13,7 @@ import type {
 const NONE_KEY = 'shell.accessAdmin.common.none';
 const NOT_AVAILABLE_KEY = 'shell.accessAdmin.common.notAvailable';
 
-const scopeKeys = {
+export const scopeKeys = {
   all: 'shell.accessAdmin.role.scopeAll',
   assigned: 'shell.accessAdmin.role.scopeAssigned',
   entrusted: 'shell.accessAdmin.role.scopeEntrusted',
@@ -71,9 +71,18 @@ const declarationRows = (
       label: 'selectors',
       value: (facts) => joined(facts.selectors.map((selector) => t(scopeKeys[selector])).toSorted()),
     },
+    { label: 'fields', value: (facts) => (facts.fields === undefined ? undefined : joined(facts.fields.toSorted())) },
+    { label: 'meaningVersion', value: (facts) => facts.meaningVersion },
     { label: 'fieldClass', value: (facts) => facts.fieldClass },
     { label: 'amountInput', value: (facts) => facts.amountInput },
     { label: 'parentKey', value: (facts) => facts.parentKey },
+    {
+      label: 'admitsAdminSurface',
+      value: (facts) =>
+        facts.admitsAdminSurface === undefined
+          ? undefined
+          : t(`shell.accessAdmin.changes.declaration.${facts.admitsAdminSurface ? 'yes' : 'no'}`),
+    },
     {
       label: 'ephemeral',
       value: (facts) => (facts.ephemeral === true ? t('shell.accessAdmin.changes.declaration.yes') : undefined),
@@ -101,7 +110,10 @@ export const ChangeDeclaration = ({ declaration }: { readonly declaration: Chang
         : row.before !== row.after;
     return listed ? [row] : [];
   });
-  return (
+  // A path leaving a group does not become visible to anyone, which the two columns alone would suggest.
+  const kept = new Set(after?.fields);
+  const removed = (before?.fields ?? []).filter((path) => !kept.has(path)).toSorted();
+  const table = (
     <Table>
       <Table.Caption>{t('shell.accessAdmin.changes.declaration.title')}</Table.Caption>
       <Table.Header>
@@ -124,6 +136,14 @@ export const ChangeDeclaration = ({ declaration }: { readonly declaration: Chang
       </Table.Body>
     </Table>
   );
+  return removed.length === 0 ? (
+    table
+  ) : (
+    <div className="grid gap-100">
+      {table}
+      <p>{t('shell.accessAdmin.changes.declaration.fieldsRemoved', { fields: removed.join(', ') })}</p>
+    </div>
+  );
 };
 
 export const ChangeRoleDiff = ({ changes }: { readonly changes: readonly RoleChangeView[] | null }) => {
@@ -139,6 +159,11 @@ export const ChangeRoleDiff = ({ changes }: { readonly changes: readonly RoleCha
       {changes.map((change) => (
         <section className="grid gap-150" key={change.roleId}>
           <h4>{change.roleName}</h4>
+          <p>
+            {change.legalEntityId === undefined
+              ? t('shell.accessAdmin.role.createScopeTenant')
+              : t('shell.accessAdmin.role.companyScope', { id: change.legalEntityId })}
+          </p>
           <dl>
             <dt>{t('shell.accessAdmin.changes.roleRevision')}</dt>
             <dd>{change.expectedRevisionId}</dd>

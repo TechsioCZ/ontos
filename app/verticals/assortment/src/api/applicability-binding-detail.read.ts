@@ -35,6 +35,7 @@ export const applicabilityBindingDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.assortment.applicability-binding.read',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'configuration', level: 'extended' },
       risk: 'sensitive',

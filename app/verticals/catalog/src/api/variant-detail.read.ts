@@ -63,6 +63,7 @@ export const variantDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.catalog.variant.read',
       kind: 'read',
+      meaningVersion: 'scope.forbidden',
       modes: ['run'],
       placement: { group: 'variant', level: 'basic' },
       risk: 'routine',

@@ -22,6 +22,8 @@ export type ContentChange =
       readonly kind: 'SELECTION_CHANGED';
       readonly language: string;
       readonly previousVariantId?: string;
+      /** The registration a Storefront target was determined for; null for the other targets. */
+      readonly storefrontApplicationId: string | null;
       /** The use's reversible subject key; absent when the use has no subject. */
       readonly subjectKey?: string;
       readonly target: ContentScope;

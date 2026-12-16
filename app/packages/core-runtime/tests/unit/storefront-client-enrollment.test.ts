@@ -5,7 +5,7 @@ import {
   decideStorefrontClientRegistration,
   decideStorefrontClientRevocation,
 } from '../../src/access/workloads/storefront-client-enrollment.ts';
-import type { StorefrontClientFacts } from '../../src/access/workloads/storefront-client-enrollment.ts';
+import type { OperatorEnrollmentFacts } from '../../src/access/workloads/operator-enrollment.ts';
 
 /*
  * What an operator may do to one Storefront Client's workload bindings, decided from the Current facts alone: a
@@ -17,7 +17,7 @@ const CLIENT = 'commerce.storefront-client';
 const LOOKUP = 'commerce.storefront-registry.storefront-client';
 const IDENTITY = 'core.identity-provider';
 
-const facts = (overrides: Partial<StorefrontClientFacts> = {}): StorefrontClientFacts => ({
+const facts = (overrides: Partial<OperatorEnrollmentFacts> = {}): OperatorEnrollmentFacts => ({
   bindings: [],
   hasApiKey: false,
   principal: { kind: 'service', status: 'active' },

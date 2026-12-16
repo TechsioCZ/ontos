@@ -28,8 +28,13 @@ export const storefrontConfirms = (confirmation: StorefrontConfirmation) =>
     verify: () => Effect.succeed(confirmation),
   });
 
+/** The Registry's identity of the application a scripted confirmation is about. */
+export const STOREFRONT_REGISTRATION = '55555555-5555-4555-8555-555555555555';
+
 export const storefrontAnswers = (verification: StorefrontConfirmation['verification']) =>
-  storefrontConfirms({ verification });
+  storefrontConfirms(
+    verification === 'ELIGIBLE' ? { storefrontApplicationId: STOREFRONT_REGISTRATION, verification } : { verification },
+  );
 
 export type SelectionTarget = typeof changeSelectionAction.descriptor.payloadSchema.Encoded.target;
 type Choice = { readonly choice: 'VARIANT'; readonly variantId: string } | { readonly choice: 'NONE' | 'UNSET' };

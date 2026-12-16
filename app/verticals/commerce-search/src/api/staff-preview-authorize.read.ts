@@ -27,6 +27,7 @@ export const staffPreviewAuthorizeRead = defineRead(
     accessDeclaration: {
       key: 'commerce.search.preview.authorize',
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',

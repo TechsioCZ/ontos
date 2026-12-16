@@ -1,6 +1,7 @@
 import { Context, Effect, Option, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
 import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
 import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import { planReleaseRoles } from '../../src/access/changes/release-roles.ts';
@@ -39,7 +40,6 @@ import {
   TENANT as delegatedTenantId,
   UNTIL,
   assignment,
-  catalog as makeCatalog,
   catalogEntry,
   delegation,
   revision as makeRevision,
@@ -68,15 +68,17 @@ const OLD_KEY = 'test.access.invoice.read';
 const NEW_KEY = 'test.access.invoice.export';
 const NOT_INSTALLED_KEY = 'test.other.report.read';
 
-const release = (entries: readonly CatalogSnapshotEntry[], index: number, digest: string): CatalogSnapshot =>
-  decodeWith('catalog snapshot', CatalogSnapshotSchema, {
-    digest: digest.repeat(64),
+const release = (entries: readonly CatalogSnapshotEntry[], index: number): CatalogSnapshot => {
+  const digest = catalogReleaseDigest(entries);
+  return decodeWith('catalog snapshot', CatalogSnapshotSchema, {
+    digest,
     entries,
-    id: fixedId(900 + index),
+    id: catalogReleaseId(digest),
     publishedAt: instant(index),
   });
+};
 
-const previous = release([entry({ key: OLD_KEY, moduleKey: installed })], 1, 'a');
+const previous = release([entry({ key: OLD_KEY, moduleKey: installed })], 1);
 const newest = release(
   [
     entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
@@ -84,7 +86,6 @@ const newest = release(
     entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
   ],
   2,
-  'b',
 );
 
 const fullAccessCells = (catalog: CatalogSnapshot) => {
@@ -190,7 +191,7 @@ const harness = Effect.gen(function* harness() {
   });
   const store: AccessChangesStoreService = {
     loadPublishedCatalog: () => Effect.succeed(Option.some(newest)),
-    loadReleaseHistory: unused,
+    loadReleaseHistory: () => Effect.succeed([previous, newest]),
     loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
     publishCatalog: unused,
     recordAdoption: unused,
@@ -265,6 +266,39 @@ it.effect('gives the unchanged full-access role exactly the installed new capabi
   }),
 );
 
+it('extends the same release after another module install without reusing the first revision ID', () => {
+  const first = Result.getOrThrow(planReleaseRoles(newest, [fullAccess], intent)).follows.at(0)?.edit;
+  if (first === undefined) {
+    throw new Error('expected the first follow');
+  }
+  const current = {
+    ...fullAccess,
+    revision: decodeWith('first follow', RoleRevisionSchema, {
+      ...fullAccess.revision,
+      catalogSnapshotId: newest.id,
+      cells: first.cells,
+      createdBy: releaseActorId(TENANT),
+      id: first.targetRevisionId,
+      revision: 2,
+    }),
+  };
+  const expanded = {
+    ...intent,
+    scopes: intent.scopes.map((scope) => ({
+      ...scope,
+      installations: [...scope.installations, { moduleKey: ModuleKeySchema.make('test.other') }],
+    })),
+  };
+  const plan = () => Result.getOrThrow(planReleaseRoles(newest, [current, manual, changedByPerson], expanded));
+  const second = plan().follows.at(0)?.edit;
+  expect(plan().follows).toHaveLength(1);
+  expect(second?.sourceRevisionId).toBe(first.targetRevisionId);
+  expect(second?.targetRevisionId).not.toBe(first.targetRevisionId);
+  expect(plan().follows.at(0)?.edit.targetRevisionId).toBe(second?.targetRevisionId);
+  expect(second?.addedCells.map(({ capabilityKey }) => capabilityKey)).toEqual([NOT_INSTALLED_KEY]);
+  expect(second?.removedCells).toEqual([]);
+});
+
 it.effect('refuses a stale publication before writing a role or reconciling', () =>
   Effect.gen(function* stalePublication() {
     const { context, reconciled, revisions } = yield* harness;
@@ -303,11 +337,16 @@ it('pins retirement-only custom edits to the old release while the template foll
   expect(plan.retirements[0]?.edit.cells).toEqual([]);
 });
 
-it.effect('preflights template growth on kept retries and accepts only a confirmed freeze', () =>
+it.effect('reports and refuses template growth that freezes an active delegated tenant on kept retries', () =>
   Effect.gen(function* keptRetry() {
     const { context } = yield* harness;
-    const current = makeCatalog([catalogEntry({ key: CAP_PAY }), catalogEntry({ key: CAP_NOTE })], newest.id);
-    const revision = makeRevision({ provenance: 'template', templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY });
+    const baseline = release([catalogEntry({ key: CAP_PAY })], 1);
+    const current = release([...baseline.entries, catalogEntry({ key: CAP_NOTE })], 2);
+    const revision = makeRevision({
+      catalogSnapshotId: baseline.id,
+      provenance: 'template',
+      templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY,
+    });
     const projection = tenantIntent({
       scopes: [
         scopeIntent({
@@ -325,7 +364,7 @@ it.effect('preflights template growth on kept retries and accepts only a confirm
     const services = context.pipe(
       Context.add(AccessChangesStore, {
         ...Context.get(context, AccessChangesStore),
-        loadReleaseHistory: () => Effect.succeed([current]),
+        loadReleaseHistory: () => Effect.succeed([baseline, current]),
       }),
       Context.add(TenantIntentLoader, {
         ...Context.get(context, TenantIntentLoader),
@@ -344,18 +383,22 @@ it.effect('preflights template growth on kept retries and accepts only a confirm
             { follows: true, tenantId: delegatedTenantId },
             { follows: false, tenantId: fixedId(987) },
           ]),
-        recordItems: () => Effect.succeed(0),
+        recordFieldPaths: unused,
+        recordItems: unused,
       }),
     );
-    const retry = (acceptFrozen: readonly string[]) =>
-      publishAccessCatalogRelease({ acceptFrozen, modules: [], superseded: 'keep' }).pipe(
-        Effect.provideContext(services),
-      );
-    expect((yield* retry([fixedId(987)]).pipe(Effect.flip)).code).toBe('access_catalog_release_tenants_would_freeze');
-    const report = yield* retry([delegatedTenantId, fixedId(987)]);
+    const retry = (check: boolean) =>
+      publishAccessCatalogRelease({ check, modules: [], superseded: 'keep' }).pipe(Effect.provideContext(services));
+    const report = yield* retry(true);
+    expect(report.catalogSnapshotId).toBe(current.id);
+    expect(report.recordedItems).toBe(0);
     expect(report.outcome).toBe('kept_current');
     expect(report.tenants).toBe(2);
     expect(report.frozen.map(({ tenantId }) => tenantId)).toEqual([delegatedTenantId]);
     expect(report.frozen[0]?.issue).toContain('access_projection_delegation_containment');
+    const refusal = yield* retry(false).pipe(Effect.flip);
+    expect(refusal.code).toBe('access_catalog_release_tenants_would_freeze');
+    expect(refusal.reason).toContain(delegatedTenantId);
+    expect(refusal.reason).not.toContain(fixedId(987));
   }),
 );
