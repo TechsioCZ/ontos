@@ -44,6 +44,7 @@ const fixture = () => {
     const reply = replies[requests.length];
     requests.push({ url, ...options });
     assert.equal(url, reply.url);
+    if (reply.raw) return new Response(reply.raw, { status: reply.status });
     return Response.json(reply.body, { status: reply.status });
   };
   return { requests, replies, run: (override) => verifyStageMarkets({ env: { ...env, ...override }, fetchImpl }) };
@@ -94,8 +95,11 @@ test('rejects duplicate and blank credentials before OAuth', async () => {
     const { list } = replies[4].body;
     if (duplicate) list.push(list[1]);
     else list[1].content = ' ';
+    replies.splice(5, 2);
     await assert.rejects(run(), /storefront credentials/);
-    assert.equal(requests.length, 5);
+    assert.equal(requests.length, 11);
+    assert.equal(requests[5].url, replies[5].url);
+    assert.equal(requests.at(-1).headers.authorization, 'Bearer token-three');
   }
 });
 
@@ -103,8 +107,11 @@ test('rejects invalid token or status even with otherwise valid JSON', async () 
   for (const patch of [{ status: 401 }, { body: { access_token: ' ' } }]) {
     const { run, replies, requests } = fixture();
     Object.assign(replies[5], patch);
-    await assert.rejects(run(), /storefront OAuth/);
-    assert.equal(requests.length, 6);
+    replies.splice(6, 1);
+    await assert.rejects(run(), patch.status ? /storefront OAuth: HTTP 401/ : /storefront OAuth: malformed response/);
+    assert.equal(requests.length, 12);
+    assert.equal(requests[6].url, replies[6].url);
+    assert.equal(requests.at(-1).headers.authorization, 'Bearer token-three');
   }
 });
 
@@ -121,4 +128,32 @@ test('requires a priced AKROS market and validates status, channel and market ro
     Object.assign(replies[index], patch);
     await assert.rejects(run(), /B2C markets/);
   }
+});
+
+test('reports independent failures without disclosing response or credential data', async () => {
+  const { run, replies, requests } = fixture();
+  Object.assign(replies[6], { status: 503, body: { code: 'AUTHORIZATION_UNAVAILABLE', detail: 'secret-one' } });
+  replies[9].raw = 'not JSON: token-two';
+  replies[12].body.markets = [{ ...priced, state: 'RETIRED', currencyCode: 'tenant-private' }];
+  await assert.rejects(run(), (error) => {
+    assert.match(error.message, /storefront B2C markets: HTTP 503 \(AUTHORIZATION_UNAVAILABLE\)/);
+    for (const name of ['shop', 'n1']) assert.ok(error.message.includes(`${name} B2C markets: malformed response`));
+    assert.doesNotMatch(error.message, /secret|token|tenant|Bearer|Basic|provider|not JSON/);
+    return true;
+  });
+  assert.equal(requests.length, 13);
+});
+
+test('only allowlisted codes accompany HTTP failures; valid but unpriced AKROS is distinct', async () => {
+  const { run, replies } = fixture();
+  replies[6].body.markets = [market, { ...priced, state: 'SUSPENDED' }];
+  Object.assign(replies[9], { status: 403, body: { code: 'TENANT_PRIVATE', message: 'secret-two' } });
+  Object.assign(replies[11], { status: 401, body: { error: 'invalid_client', error_description: 'secret-three' } });
+  await assert.rejects(run(), (error) => {
+    assert.match(error.message, /storefront B2C markets: missing active priced market/);
+    assert.match(error.message, /shop B2C markets: HTTP 403;/);
+    assert.match(error.message, /n1 OAuth: HTTP 401 \(invalid_client\)/);
+    assert.doesNotMatch(error.message, /TENANT_PRIVATE|secret|token|Bearer|Basic/);
+    return true;
+  });
 });

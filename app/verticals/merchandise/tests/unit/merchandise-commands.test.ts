@@ -8,7 +8,7 @@ import {
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { ProductIdSchema, StockMovementSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderStatus, ProductUnit } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { exactStockDelta } from '@app/merchandise-storefront-contracts/order-quantity';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
 import { evolveMerchandiseState, percentChangedPriceMinor } from '../../src/services/persistence.service.ts';
@@ -56,7 +56,13 @@ it.effect('stores listing preferences independently per storefront and preserves
   }),
 );
 
-const addProduct = (state: MerchandiseState, resourceId: string, sku: string, priceMinor: number) =>
+const addProduct = (
+  state: MerchandiseState,
+  resourceId: string,
+  sku: string,
+  priceMinor: number,
+  unit: ProductUnit = 'ks',
+) =>
   apply(
     state,
     {
@@ -68,7 +74,7 @@ const addProduct = (state: MerchandiseState, resourceId: string, sku: string, pr
       priceMinor,
       sku,
       taxClassificationCode: 'cz.vat.standard',
-      unit: 'ks',
+      unit,
     },
     resourceId,
   );
@@ -429,7 +435,7 @@ it.effect('RecordStockMovement rejects a receipt that does not increase stock', 
 
 it.effect('CreateOrder snapshots the line, totals it with VAT and numbers it in sequence', () =>
   Effect.gen(function* case7() {
-    const created = yield* addProduct(empty, 'product-1', 'KAB-1', 19_900);
+    const created = yield* addProduct(empty, 'product-1', 'KAB-1', 19_900, 'm');
     const stocked = yield* receive(created.state, 'product-1', 10, 'rec-1');
     const first = yield* placeOrder(stocked.state, 'order-1', [{ productId: 'product-1', quantity: 2 }], 'ord-1');
     const second = yield* placeOrder(first.state, 'order-2', [{ productId: 'product-1', quantity: 1 }], 'ord-2');
@@ -443,6 +449,7 @@ it.effect('CreateOrder snapshots the line, totals it with VAT and numbers it in 
       sku: 'KAB-1',
       taxClassificationCode: 'cz.vat.standard',
       taxRuleRevisionId: 'revision-standard',
+      unit: 'm',
       unitPriceMinor: 19_900,
       vatRate: 21,
     });

@@ -28554,6 +28554,9 @@
                                 "sku": {
                                   "type": "string"
                                 },
+                                "unit": {
+                                  "type": "string"
+                                },
                                 "unitPriceMinor": {
                                   "type": "integer",
                                   "minimum": 0,
@@ -31780,6 +31783,9 @@
                                   "exclusiveMinimum": 0
                                 },
                                 "sku": {
+                                  "type": "string"
+                                },
+                                "unit": {
                                   "type": "string"
                                 },
                                 "unitPriceMinor": {

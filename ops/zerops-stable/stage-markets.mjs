@@ -25,6 +25,22 @@ const market = (item) =>
   ['ACTIVE', 'SUSPENDED', 'RETIRED'].includes(item.state) && nonempty(item.validity?.from) &&
   (item.currencyCode === undefined || (typeof item.currencyCode === 'string' && /^[A-Z]{3}$/u.test(item.currencyCode)));
 
+const marketCodes = new Set([
+  'AUTHORIZATION_UNAVAILABLE', 'INTERNAL_ERROR', 'ORIGIN_NOT_ALLOWED', 'OWNER_SERVICE_TIMEOUT',
+  'REQUEST_INVALID', 'REQUEST_LIMIT_EXCEEDED', 'REQUEST_TOO_LARGE', 'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN', 'STOREFRONT_CONFIGURATION_UNAVAILABLE', 'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+]);
+const oauthCodes = new Set(['invalid_client', 'invalid_request', 'invalid_scope', 'unauthorized_client', 'unsupported_grant_type']);
+
+const httpFailure = async (response, oauth = false) => {
+  const { status } = response;
+  if (!Number.isInteger(status) || status < 100 || status > 599) return 'invalid HTTP status';
+  const body = await response.json().catch(() => null);
+  const code = oauth ? body?.error : body?.code;
+  return (oauth ? oauthCodes : marketCodes).has(code) ? `HTTP ${status} (${code})` : `HTTP ${status}`;
+};
+
 export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch } = {}) => {
   const services = {
     storefront: env.ZEROPS_STOREFRONT_SERVICE_ID,
@@ -39,12 +55,16 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
     token: env.ZEROPS_TOKEN,
     fetchImpl: (url, options) => fetchImpl(url, { ...options, redirect: 'error' }),
   };
-  let phase = 'service identity';
   try {
     await assertProjectServices({ projectId, services }, { client: createZeropsClient(provider) });
-    const store = createSecretStore(provider);
-    for (const [name] of storefronts) {
-      phase = `${name} credentials`;
+  } catch {
+    throw new Error('STABLE markets proof failed: service identity');
+  }
+  const store = createSecretStore(provider);
+  const failures = [];
+  for (const [name] of storefronts) {
+    let phase = `${name} credentials`;
+    try {
       const entries = await store.list(services[name]);
       const id = credential(entries, 'ONTOS_STOREFRONT_CLIENT_ID');
       const secret = credential(entries, 'ONTOS_STOREFRONT_CLIENT_SECRET');
@@ -57,7 +77,11 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
         },
         body: 'grant_type=client_credentials',
       });
-      if (auth.status !== 200) throw new Error();
+      if (auth.status !== 200) {
+        failures.push(`${phase}: ${await httpFailure(auth, true)}`);
+        continue;
+      }
+      phase += ': malformed response';
       const token = (await auth.json()).access_token;
       if (!nonempty(token)) throw new Error();
       phase = `${name} B2C markets`;
@@ -66,16 +90,23 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(20_000),
         headers: { authorization: `Bearer ${token}`, 'ontos-channel': 'B2C' },
       });
-      if (response.status !== 200) throw new Error();
+      if (response.status !== 200) {
+        failures.push(`${phase}: ${await httpFailure(response)}`);
+        continue;
+      }
+      phase += ': malformed response';
       const { channel, markets } = await response.json();
       if (channel !== 'B2C' || !Array.isArray(markets) || !markets.every(market)) throw new Error();
       // Empty catalogs and unpriced markets are valid, but AKROS must demonstrate a priced market.
-      if (name === 'storefront' && !markets.some((item) => item.state === 'ACTIVE' && item.currencyCode !== undefined)) throw new Error();
+      if (name === 'storefront' && !markets.some((item) => item.state === 'ACTIVE' && item.currencyCode !== undefined)) {
+        failures.push(`${name} B2C markets: missing active priced market`);
+      }
+    } catch {
+      // Only local labels may cross the boundary, never provider or parser errors.
+      failures.push(phase);
     }
-  } catch {
-    // Never propagate provider errors, response bodies or credentials.
-    throw new Error(`STABLE markets proof failed: ${phase}`);
   }
+  if (failures.length) throw new Error(`STABLE markets proof failed: ${failures.join('; ')}`);
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
