@@ -8,7 +8,7 @@ import { Hex } from 'effect/encoding';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogQuantityHandoffReady } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
-import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionBasisListSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
@@ -21,11 +21,7 @@ import {
   PricingPurposeEquivalenceRequestSchema,
   PricingPurposeEquivalenceResponseSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import {
-  isPlainPackageSelection,
-  packagePricingLeaseEnd,
-  pricingLeaseEnd,
-} from '../../shared/domain/catalog-quantity-handoff.ts';
+import { isPlainPackageSelection, packagePricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { catalogQuantityHandoffForScope } from '../persistence/catalog-quantity-handoff.ts';
 
 const pricingPurposeEquivalenceEntrypoint = defineTenantModuleEntrypoint({

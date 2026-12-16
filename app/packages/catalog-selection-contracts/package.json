@@ -21,6 +21,10 @@
     "./catalog-search-facts": "./src/domain/catalog-search-facts.ts",
     "./catalog-search-impact": "./src/domain/catalog-search-impact.ts",
     "./catalog-search-member": "./src/domain/catalog-search-member.ts",
+    "./catalog-search-pricing": "./src/apis/catalog-search-pricing.ts",
+    "./catalog-search-pricing/client": "./src/api/catalog-search-pricing-client.ts",
+    "./catalog-search-selections": "./src/apis/catalog-search-selections.ts",
+    "./catalog-search-selections/client": "./src/api/catalog-search-selections-client.ts",
     "./catalog-search-source": "./src/apis/catalog-search-source.ts",
     "./catalog-search-source-contract": "./src/domain/catalog-search-source-contract.ts",
     "./catalog-search-source/client": "./src/api/catalog-search-source-client.ts",
@@ -56,7 +60,8 @@
     "./resources/product": "./src/resources/product.ts",
     "./resources/product-category": "./src/resources/product-category.ts",
     "./resources/product-unit": "./src/resources/product-unit.ts",
-    "./resources/variant": "./src/resources/variant.ts"
+    "./resources/variant": "./src/resources/variant.ts",
+    "./testing/catalog-search-pricing": "./src/testing/catalog-search-pricing.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -79,6 +84,8 @@
       "assortment-product-current",
       "catalog-product-inventory",
       "catalog-search-currentness",
+      "catalog-search-pricing",
+      "catalog-search-selections",
       "catalog-search-source",
       "discovery-classifications",
       "guest-product-classification",

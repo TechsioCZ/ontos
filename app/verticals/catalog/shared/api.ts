@@ -38,6 +38,8 @@ import { CatalogMediaContentApi } from './apis/catalog-media-content.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
+import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
@@ -295,6 +297,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogSourceProductPageApi
   | typeof CatalogProductInventoryApi
   | typeof CatalogSearchCurrentnessApi
+  | typeof CatalogSearchPricingApi
+  | typeof CatalogSearchSelectionsApi
   | typeof CatalogSearchSourceApi
   | typeof CatalogSourceResolutionApi
   | typeof ChangeLocalOverrideActionApi
@@ -529,6 +533,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogProductInventoryApi)
   .addHttpApi(CatalogSearchCurrentnessApi)
+  .addHttpApi(CatalogSearchPricingApi)
+  .addHttpApi(CatalogSearchSelectionsApi)
   .addHttpApi(CatalogSearchSourceApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
@@ -970,6 +976,22 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-search-pricing': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-pricing',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-search-selections': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-selections',
     scope: 'tenant',
     version: '1',
   },
@@ -2638,6 +2660,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-product-inventory',
     'commerce.catalog.read.catalog-search-currentness',
+    'commerce.catalog.read.catalog-search-pricing',
+    'commerce.catalog.read.catalog-search-selections',
     'commerce.catalog.read.catalog-search-source',
     'commerce.catalog.read.catalog-source-product-page',
     'commerce.catalog.read.discovery-classifications',

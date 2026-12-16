@@ -97,6 +97,8 @@ import { catalogMediaContentReadApiLive } from './catalog-media-content-read-ser
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
 import { catalogProductInventoryReadApiLive } from './catalog-product-inventory-read-server.ts';
 import { catalogSearchCurrentnessReadApiLive } from './catalog-search-currentness-read-server.ts';
+import { catalogSearchPricingReadApiLive } from './catalog-search-pricing-read-server.ts';
+import { catalogSearchSelectionsReadApiLive } from './catalog-search-selections-read-server.ts';
 import { catalogSearchSourceReadApiLive } from './catalog-search-source-read-server.ts';
 import { catalogSourceProductPageReadApiLive } from './catalog-source-product-page-read-server.ts';
 import { catalogSourceProductsReadApiLive } from './catalog-source-products-read-server.ts';
@@ -533,6 +535,8 @@ export const makeCatalogApiRuntime = (
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogProductInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchCurrentnessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogSearchPricingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogSearchSelectionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

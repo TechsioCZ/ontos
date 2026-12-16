@@ -11,7 +11,7 @@ import { Clock, Effect, Option, Predicate, Result } from 'effect';
 
 import { PROJECTION_RECONCILIATION_INTERVAL_MS } from '../../configuration/lifecycle/status.ts';
 
-import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
+import type { GuestDiscoverySources as Sources } from '../owner-sources/clients.ts';
 
 import type { RunnerRequest } from './run.ts';
 
@@ -19,7 +19,6 @@ interface ReconcileInput {
   readonly deadlineMs: number;
   readonly requests: readonly RunnerRequest[];
 }
-type Sources = ReturnType<typeof makeDiscoveryBuildSources>;
 type Request<K extends keyof Sources> = Parameters<Sources[K]>[0];
 type OwnerFailure = Effect.Error<ReturnType<Sources['catalog']>>;
 

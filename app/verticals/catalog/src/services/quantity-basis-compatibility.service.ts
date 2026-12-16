@@ -1,16 +1,12 @@
 import { Schema } from 'effect';
-import {
-  isPlainPackageSelection,
-  packagePricingLeaseEnd,
-  pricingLeaseEnd,
-} from '../../shared/domain/catalog-quantity-handoff.ts';
+import { isPlainPackageSelection, packagePricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
 
 import type {
   CatalogQuantityBasis,
   CatalogQuantityHandoff,
   CatalogQuantityHandoffReady,
 } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
-import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type {
   QuantityBasisCompatibilityRequest,

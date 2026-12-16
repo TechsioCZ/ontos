@@ -1,5 +1,6 @@
 import { Config, Duration, Effect, Layer, RcRef, Redacted, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
+import { CommerceSearchCapabilities, withGuestPreview } from '../src/capabilities/registry.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import { PreviewKeys, previewKeyId } from '../src/query/preview-authorization.ts';
 
@@ -7,7 +8,7 @@ const configuration = Schema.fromJsonString(
   Schema.NonEmptyArray(
     Schema.Struct({
       id: previewKeyId,
-      key: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u)),
+      key: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)),
     }),
   ),
 );
@@ -44,22 +45,36 @@ const importKey = (encoded: string) =>
       }),
   );
 
+// A canonical 32-byte base64url key ends in four data bits and two zero padding bits.
+const configuredEntries = Effect.gen(function* readConfiguration() {
+  const entries = yield* Effect.acquireUseRelease(
+    Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS'),
+    (secret) => Schema.decodeUnknownEffect(configuration)(Redacted.value(secret)),
+    wipe,
+  );
+  if (
+    new Set(entries.map(({ key }) => key)).size !== entries.length ||
+    new Set(entries.map(({ id }) => id)).size !== entries.length
+  ) {
+    return yield* unavailable();
+  }
+  return entries;
+}).pipe(Effect.catchTags({ ConfigError: failUnavailable, SchemaError: failUnavailable }));
+
+/** Probe configuration at HTTP host assembly without opening the scoped keyring. */
+export const previewCapabilitiesLayer = Layer.effect(
+  CommerceSearchCapabilities,
+  Effect.gen(function* previewCapabilities() {
+    return yield* (yield* Effect.isSuccess(configuredEntries)) ? withGuestPreview : CommerceSearchCapabilities;
+  }),
+);
+
 /** Import on first authorized use, share across requests, and wipe on host shutdown. */
 export const previewKeysLayer = Layer.effect(
   PreviewKeys,
   RcRef.make({
     acquire: Effect.gen(function* open() {
-      const entries = yield* Effect.acquireUseRelease(
-        Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS'),
-        (secret) => Schema.decodeUnknownEffect(configuration)(Redacted.value(secret)),
-        wipe,
-      );
-      if (
-        new Set(entries.map(({ key }) => key)).size !== entries.length ||
-        new Set(entries.map(({ id }) => id)).size !== entries.length
-      ) {
-        return yield* unavailable();
-      }
+      const entries = yield* configuredEntries;
       const keys = yield* Effect.forEach(
         entries,
         ({ id, key }) =>
@@ -67,9 +82,7 @@ export const previewKeysLayer = Layer.effect(
         { concurrency: 1 },
       );
       return { activeKeyId: entries[0].id, keys: new Map(keys) };
-    }).pipe(
-      Effect.catchTags({ ConfigError: failUnavailable, EncodingError: failUnavailable, SchemaError: failUnavailable }),
-    ),
+    }).pipe(Effect.catchTags({ EncodingError: failUnavailable })),
     idleTimeToLive: Duration.infinity,
   }).pipe(Effect.map((ring) => ({ open: RcRef.get(ring) }))),
 );

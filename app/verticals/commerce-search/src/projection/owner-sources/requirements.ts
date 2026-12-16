@@ -1,4 +1,6 @@
 import { sealGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { catalogSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { catalogSearchSelectionsOperation } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
 import { guestDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import type { OntosOperationRequirementSchema, OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
@@ -12,6 +14,20 @@ export const discoveryBuildDestinations = {
     evidence: 'commerce.catalog.evidence.catalog-search-source',
     operationRequirementKey: 'commerce.search.requirement.catalog-search-source',
     provider: catalogSearchSourceOperation.provider,
+  },
+  catalogPricing: {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.catalog-search-pricing.read',
+    evidence: 'commerce.catalog.evidence.catalog-search-pricing',
+    operationRequirementKey: 'commerce.search.requirement.catalog-search-pricing',
+    provider: catalogSearchPricingOperation.provider,
+  },
+  catalogSelections: {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.catalog-search-selections.read',
+    evidence: 'commerce.catalog.evidence.catalog-search-selections',
+    operationRequirementKey: 'commerce.search.requirement.catalog-search-selections',
+    provider: catalogSearchSelectionsOperation.provider,
   },
   coverage: {
     audience: 'assortment',
