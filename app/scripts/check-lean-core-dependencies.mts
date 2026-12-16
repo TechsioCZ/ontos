@@ -1107,6 +1107,8 @@ interface WorkspacePackage {
 
 /** One place that makes an edge: a dependency field of a manifest, or a specifier at a source line. */
 interface EdgeSite {
+  /** The source reaches the other package by a path or a `#` alias, not by its package name. */
+  readonly byPath?: boolean;
   readonly class: EdgeClass;
   readonly field?: (typeof dependencyFields)[number];
   readonly file: string;
@@ -2525,8 +2527,9 @@ const derivePackageGraph = (
       const siteClass: EdgeClass = isTestSource(relative) ? 'test' : 'runtime';
       for (const { index, specifier } of loads.value.references) {
         const line = sourceLine(source, index);
+        const byPath = /^[#./]/u.test(specifier);
         for (const target of referenceTargets(workspacePackage, relative, specifier)) {
-          recordSite(workspacePackage.directory, target, { class: siteClass, file: relative, line });
+          recordSite(workspacePackage.directory, target, { byPath, class: siteClass, file: relative, line });
         }
       }
     }
@@ -2812,6 +2815,74 @@ const runtimeCycleGroups = (graph: PackageGraph): readonly (readonly string[])[]
   );
 };
 
+// --- Storefront boundary: crossed by package name only ----------------------
+
+const storefrontTopologyName = 'topology/reference-topology.json';
+const StorefrontTopologyFromJson = Schema.fromJsonString(
+  Schema.Struct({
+    storefrontApplications: Schema.optionalKey(Schema.Array(Schema.Struct({ path: Schema.String }))),
+  }),
+);
+
+/** The directories of the storefront applications the topology of the tree at root declares. */
+const storefrontApplicationDirectories = (
+  root: string,
+): Effect.Effect<readonly string[], PlatformError, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* storefrontApplicationDirectoriesProgram() {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const file = path.join(root, storefrontTopologyName);
+    if (!(yield* fileSystem.exists(file))) {
+      return [];
+    }
+    const raw = yield* fileSystem.readFileString(file, 'utf-8');
+    const topology = yield* Schema.decodeUnknownEffect(StorefrontTopologyFromJson)(raw).pipe(Effect.orDie);
+    return (topology.storefrontApplications ?? []).map((application) => application.path);
+  });
+
+/**
+ * A storefront application and the packages only it consumes deploy apart from OntOS, which delivery planning
+ * decides from package.json. A path into or out of them would load source that no manifest names, so a
+ * change to it would plan no deployment, and a storefront could reach private OntOS source.
+ */
+const storefrontBoundaryViolations = (
+  graph: PackageGraph,
+  applications: readonly string[],
+): readonly LeanCoreDependencyViolation[] => {
+  const edges = [...graph.edges.values()];
+  const declared = edges.filter((edge) => edge.sites.some((site) => site.field !== undefined));
+  const storefront = new Set(applications);
+  // A package joins when a storefront member declares it and nothing outside the storefront does. Whatever else
+  // consumes it (core-runtime, the contract packages) is shared with OntOS and stays under the OntOS rules.
+  // A set also visits what is added to it while it is iterated.
+  for (const directory of storefront) {
+    for (const edge of declared) {
+      if (
+        edge.from === directory &&
+        !storefront.has(edge.to) &&
+        declared.every((consumer) => consumer.to !== edge.to || storefront.has(consumer.from))
+      ) {
+        storefront.add(edge.to);
+      }
+    }
+  }
+  return edges.flatMap((edge) =>
+    storefront.has(edge.from) || storefront.has(edge.to)
+      ? edge.sites.flatMap(({ byPath, file, line }) =>
+          byPath === true
+            ? [
+                {
+                  file,
+                  line,
+                  reason: `${edge.from} loads ${edge.to} by path across the storefront boundary: delivery planning reads package.json, so declare the dependency and import the package by its name`,
+                },
+              ]
+            : [],
+        )
+      : [],
+  );
+};
+
 export interface ModuleEdgeFreezeReport {
   readonly computedLoadCounts: { readonly files: number; readonly loads: number };
   readonly cycleGroups: readonly (readonly string[])[];
@@ -2942,7 +3013,10 @@ export const checkModuleEdgeFreeze = (
           }
         : yield* checkShrinkOnly(root, options.base, baseline);
 
-    violations.push(...computedLoadViolations(graph, baseline.computedLoads));
+    violations.push(
+      ...computedLoadViolations(graph, baseline.computedLoads),
+      ...storefrontBoundaryViolations(graph, yield* storefrontApplicationDirectories(root)),
+    );
 
     return {
       computedLoadCounts: {

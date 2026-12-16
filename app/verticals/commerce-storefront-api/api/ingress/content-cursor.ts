@@ -3,6 +3,8 @@
  * it leaves the edge only sealed with the deployment's cursor key: encrypted, authenticated, bound to the exact
  * storefront and filters it answered, and expiring. The edge keeps no state; any instance with the key opens it.
  */
+import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontContentScope } from '@app/commerce-storefront-api-contracts/contents';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
 import type { PublishedContentSetCursor } from '@app/content-contracts/published-content-set';
 import { Clock, Duration, Effect, Schema } from 'effect';
@@ -12,13 +14,22 @@ import { Base64Url } from 'effect/encoding';
 const CURSOR_LIFETIME = Duration.minutes(30);
 const NONCE_BYTES = 12;
 
-/** The verified request context and filters a cursor belongs to. A cursor of any other one does not open. */
-export interface ContentCursorBinding {
-  readonly language: string | null;
-  readonly marketSelector: string | null;
+/**
+ * The verified request context a Content cursor or a scoped change position belongs to. Anything of another one does not
+ * open. The Tenant scope names neither scope nor Channel, so a cursor sealed before scopes existed still opens for it.
+ */
+export interface ContentScopeBinding {
+  readonly channel: StorefrontChannel;
+  readonly scope: StorefrontContentScope;
   readonly sellingLegalEntityId: string;
   readonly storefrontAppId: string;
   readonly tenantId: string;
+}
+
+/** The context and filters a cursor belongs to. */
+export interface ContentCursorBinding extends ContentScopeBinding {
+  readonly language: string | null;
+  readonly marketSelector: string | null;
   readonly useKey: string | null;
 }
 
@@ -39,7 +50,10 @@ export interface ContentCursorPosition {
 const encodeContext = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const utf8 = new TextEncoder();
 
-/** An absent filter is the empty string, which no stated filter can be. */
+/**
+ * An absent filter is the empty string, which no stated filter can be. A scoped cursor appends its scope and Channel,
+ * so it is another length than a Tenant one and neither opens as the other.
+ */
 const associatedData = (binding: ContentCursorBinding) =>
   encodeContext([
     'ontos.storefront.content-cursor.v1',
@@ -49,6 +63,7 @@ const associatedData = (binding: ContentCursorBinding) =>
     binding.language ?? '',
     binding.useKey ?? '',
     binding.marketSelector ?? '',
+    ...(binding.scope === 'TENANT' ? [] : [binding.scope, binding.channel]),
   ]).pipe(
     Effect.map((context) => utf8.encode(context)),
     Effect.orDie,

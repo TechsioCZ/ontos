@@ -27,6 +27,8 @@ const RESTORE_INTEGRATION_WORKERS = 'bash scripts/ci/restore-integration-workers
 const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const INTEGRATION_DATABASE_ARTIFACT = 'integration-database';
 const BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e';
+const STOREFRONT_BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront';
+const STOREFRONT_REFERENCE_BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/storefront-reference test:browser';
 
 const CUSTOMER_CONTEXT_SELECTOR = './verticals/commerce-customer-context';
 const TriggerSchema = Schema.Struct({ 'paths-ignore': Schema.optional(Schema.Array(Schema.String)) });
@@ -240,6 +242,8 @@ const OUTBOX_WORKER_HOST_PROOF_STEP = 'Build and run the Outbox Worker host arti
 const BOOTSTRAP_ARTIFACT_UNPACK_STEP = "Unpack the Node artifacts after the bootstrap's source-only proofs";
 const BACKEND_ARTIFACT_ENV = { GH_TOKEN: GITHUB_TOKEN_EXPRESSION, SUITE: expression('matrix.suite') };
 const BACKEND_INTEGRATION_CONDITION = "matrix.suite == 'integration'";
+/** The integration matrix row that runs the browser checks. */
+const BROWSER_ROW_CONDITION = "matrix.suite == 'browser'";
 /** The integration matrix row that proves the built topology of every delivery unit. */
 const NODE_PROOF_SUITE = BOOTSTRAP_SUITE;
 const NODE_PROOF_CONDITION = `matrix.suite == '${NODE_PROOF_SUITE}'`;
@@ -1275,6 +1279,7 @@ const ArtifactBuildWorkflowSchema = Schema.Struct({
 });
 const TopologyUnitsSchema = Schema.Struct({
   shell: Schema.Struct({ id: Schema.String, path: Schema.String }),
+  storefrontApplications: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
 });
 
@@ -1285,7 +1290,7 @@ it('builds every delivery unit of the topology in exactly one build shard of eac
   const topology = Schema.decodeUnknownSync(TopologyUnitsSchema)(
     JSON.parse(readFileSync(new URL('../../topology/reference-topology.json', import.meta.url), 'utf-8')),
   );
-  const units = [topology.shell, ...topology.verticals].map((unit) => unit.path);
+  const units = [topology.shell, ...topology.verticals, ...topology.storefrontApplications].map((unit) => unit.path);
   for (const [job, script, shards] of [
     [NODE_ARTIFACT_BUILD_JOB, 'build', jobs[NODE_ARTIFACT_BUILD_JOB].strategy.matrix.include.map(({ shard }) => shard)],
   ] as const) {
@@ -2091,12 +2096,40 @@ it('runs retained-release browser recovery separately with one worker and its pu
   const recovery = steps.findIndex(({ env }) => env?.['ONTOS_E2E_RETAINED_PARTY_R2'] !== undefined);
   expect(normal).toBeGreaterThan(-1);
   expect(recovery).toBeGreaterThan(normal);
-  expect(steps[recovery]?.if).toBe("matrix.suite == 'browser'");
+  expect(steps[recovery]?.if).toBe(BROWSER_ROW_CONDITION);
   expect(steps[recovery]?.env).toEqual({ ONTOS_E2E_RETAINED_PARTY_R2: 'true' });
   expect(steps[recovery]?.run).toContain(
     "tests/e2e/login.spec.ts --grep 'reloads failed Contacts into a genuinely published R2'",
   );
   expect(steps[recovery]?.run).toContain('--workers 1');
+});
+
+it('runs the storefront browser project once, in the browser row, after the Shell browser tests', () => {
+  const { steps } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs[
+    BROWSER_INTEGRATION_JOB
+  ];
+  const shell = steps.findIndex(({ run }) => run === BROWSER_TEST_COMMAND);
+  const storefront = steps.filter(({ run }) => run === STOREFRONT_BROWSER_TEST_COMMAND);
+  expect(storefront).toHaveLength(1);
+  expect(steps.findIndex(({ run }) => run === STOREFRONT_BROWSER_TEST_COMMAND)).toBeGreaterThan(shell);
+  expect(storefront[0]?.if).toBe(BROWSER_ROW_CONDITION);
+  const manifest = Schema.decodeUnknownSync(Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }))(
+    JSON.parse(readFileSync(new URL('../../apps/shell-super-app/package.json', import.meta.url), 'utf-8')),
+  );
+  expect(manifest.scripts['test:e2e:storefront']).toBe('playwright test --config playwright-storefront.config.mts');
+});
+
+it("runs the reference storefront's own browser checks once, in the browser row", () => {
+  const { steps } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs[
+    BROWSER_INTEGRATION_JOB
+  ];
+  const checks = steps.filter(({ run }) => run === STOREFRONT_REFERENCE_BROWSER_TEST_COMMAND);
+  expect(checks).toHaveLength(1);
+  expect(checks[0]?.if).toBe(BROWSER_ROW_CONDITION);
+  const manifest = Schema.decodeUnknownSync(PackageScriptsSchema)(
+    JSON.parse(readFileSync(new URL('../../apps/storefront-reference/package.json', import.meta.url), 'utf-8')),
+  );
+  expect(manifest.scripts?.['test:browser']).toBe('playwright test');
 });
 
 it('publishes the verified database from its own producer and restores it only in jobs that need that producer', () => {
@@ -2477,7 +2510,8 @@ it('names every package integration suite and keeps native proofs one per runner
   });
   expect(run?.run?.trim()).toBe('bash scripts/ci/run-integration-suites.sh');
   const rows = integrationRows();
-  // Every package whose own manifest defines an integration suite is named by some row.
+  // Every package that has integration test files, or whose own manifest defines an integration suite, is named by
+  // some row: a suite under another script name is otherwise never run.
   const namedPackages = [...new Set(rows.flatMap(shardFilters))];
   const tested = (['apps', 'packages', 'verticals'] as const).flatMap((group) =>
     readdirSync(new URL(`../../${group}`, import.meta.url), { withFileTypes: true })
@@ -2490,7 +2524,11 @@ it('names every package integration suite and keeps native proofs one per runner
         const { scripts: own } = Schema.decodeUnknownSync(PackageScriptsSchema)(
           JSON.parse(readFileSync(manifest, 'utf-8')),
         );
-        return own?.['test:integration'] === undefined ? [] : [`./${group}/${entry.name}`];
+        const directory = `${group}/${entry.name}`;
+        const hasFiles =
+          existsSync(new URL(`../../${directory}/tests/integration`, import.meta.url)) &&
+          integrationFiles(`${directory}/tests/integration`, '.test.ts').length > 0;
+        return own?.['test:integration'] === undefined && !hasFiles ? [] : [`./${directory}`];
       }),
   );
   expect(sorted(tested)).toEqual(sorted(namedPackages));
@@ -2890,6 +2928,39 @@ it('refuses root native integration when the same-run build archives are missing
         stdio: ['ignore', 'pipe', 'pipe'],
       }),
     ).toThrow(/No shard build outputs/u);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('fails the unpack step when no shard built a storefront application', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-unpack-units-'));
+  try {
+    for (const folder of ['bin', 'scripts', 'topology', 'artifacts/shard-1', 'apps/shell-super-app/.output']) {
+      mkdirSync(path.join(directory, folder), { recursive: true });
+    }
+    writeFileSync(
+      path.join(directory, 'scripts/unpack-unit-build-outputs.sh'),
+      readFileSync(new URL('../unpack-unit-build-outputs.sh', import.meta.url), 'utf-8'),
+    );
+    writeFileSync(
+      path.join(directory, 'topology/reference-topology.json'),
+      Schema.encodeSync(Schema.fromJsonString(TopologyUnitsSchema))({
+        shell: { id: 'shell-super-app', path: 'apps/shell-super-app' },
+        storefrontApplications: [{ id: 'storefront-reference', path: 'apps/storefront-reference' }],
+        verticals: [],
+      }),
+    );
+    // The archive is already unpacked here, so the check runs without GNU tar or zstd.
+    writeFileSync(path.join(directory, 'artifacts/shard-1/units.tar.zst'), '');
+    writeFileSync(path.join(directory, 'bin/tar'), '#!/bin/sh\n', { mode: 0o755 });
+    expect(() =>
+      execFileSync('/bin/bash', ['scripts/unpack-unit-build-outputs.sh', 'artifacts', '.output'], {
+        cwd: directory,
+        env: { PATH: [path.join(directory, 'bin'), path.dirname(process.execPath), STEP_PATH].join(':') },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).toThrow(/Delivery unit apps\/storefront-reference has no \.output/u);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }

@@ -26,6 +26,11 @@ export interface Determined {
   readonly variantId: string | null;
 }
 
+/** A determination as written: of a Storefront target, also the registration of its application it was made for. */
+export interface Recorded extends Determined {
+  readonly storefrontApplicationId: string | null;
+}
+
 const keyColumns = ({ language, subjectKey, target, useKey }: DeterminationKey) => {
   const { channel, scopeKind, storefrontAppId } = scopeColumns(target);
   return { channel, language, storefrontAppId, subjectKey, targetKind: scopeKind, useKey };
@@ -45,6 +50,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         .select({
           choice: useSelections.choice,
           id: useSelections.id,
+          storefrontApplicationId: useSelections.storefrontApplicationId,
           variantId: useSelections.variantId,
           version: useSelections.version,
         })
@@ -68,7 +74,8 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       if (Option.isNone(choice)) {
         return yield* contentPersistenceUnavailable();
       }
-      return Option.some({ choice: choice.value, id: row.id, variantId: row.variantId, version: row.version });
+      const { id, storefrontApplicationId, variantId, version } = row;
+      return Option.some({ choice: choice.value, id, storefrontApplicationId, variantId, version });
     }, withContentPersistenceFailure),
     /** What the selection rules judge of a variant; none when the Tenant holds no such variant. */
     selectableVariant: Effect.fn('SelectionDetermination.selectableVariant')(function* selectableVariant(
@@ -102,14 +109,18 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       readonly contentId: string | undefined;
       readonly current: Option.Option<{ readonly id: string; readonly version: number }>;
       readonly key: DeterminationKey;
-      readonly next: Determined;
-      readonly previous: Determined;
+      readonly next: Recorded;
+      readonly previous: Recorded;
       readonly principalId: string;
     }) {
       const { current, key, next, previous } = input;
       const columns = keyColumns(key);
       const version = Option.match(current, { onNone: () => 1, onSome: (row) => row.version + 1 });
-      const values = { choice: next.choice, variantId: next.variantId, version };
+      const { storefrontApplicationId } = next;
+      const values = { choice: next.choice, storefrontApplicationId, variantId: next.variantId, version };
+      // The feed is read by the registration it is told for, which is told nothing of an earlier one.
+      const previousVariantId =
+        previous.storefrontApplicationId === storefrontApplicationId ? previous.variantId : null;
       const [written] = yield* Option.match(current, {
         onNone: () =>
           transaction
@@ -128,13 +139,10 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         return Option.none();
       }
       const changePosition = yield* feed.record({
-        ...determinedIds({
-          contentId: input.contentId,
-          previousVariantId: previous.variantId,
-          variantId: next.variantId,
-        }),
+        ...determinedIds({ contentId: input.contentId, previousVariantId, variantId: next.variantId }),
         kind: 'SELECTION_CHANGED',
         language: key.language,
+        storefrontApplicationId,
         subjectKey: key.subjectKey,
         target: key.target,
         useKey: key.useKey,
@@ -149,6 +157,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
           previousChoice: previous.choice,
           previousVariantId: previous.variantId,
           principalId: input.principalId,
+          storefrontApplicationId,
           tenantId,
         })
         .returning({ id: selectionEvents.id });

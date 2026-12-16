@@ -27,6 +27,15 @@
           "required": true,
           "type": "string"
         },
+        "query.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "query.limit": {
           "enum": [],
           "required": false,
@@ -155,6 +164,15 @@
         },
         "header.x-correlation-id": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
           "required": false,
           "type": "string"
         },
@@ -394,6 +412,15 @@
           "required": false,
           "type": "string"
         },
+        "query.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "query.language": {
           "enum": [],
           "required": true,
@@ -442,6 +469,15 @@
         },
         "query.contentId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
           "required": false,
           "type": "string"
         },
@@ -503,6 +539,15 @@
         },
         "query.contentId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
           "required": false,
           "type": "string"
         },
@@ -3421,6 +3466,303 @@
         "201.issuedAt": {
           "enum": [],
           "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "host-bindings.read": {
+      "method": "GET",
+      "path": "/storefront/v1/host-bindings",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.hosts": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.hosts[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.hosts[].host": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.hosts[].revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.routing": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.routing.defaultLanguage": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.routing.indexable": {
+          "enum": [],
+          "required": true,
+          "type": "boolean"
+        },
+        "200.routing.languages": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.routing.languages[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.routing.languages[].catalogLocale": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].namespaces": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.routing.languages[].namespaces.content": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].namespaces.product": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].namespaces.productCategory": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].preferredHost": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.routing.languages[].urlSegment": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.routing.variantParameter": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.storefrontAppId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.storefrontApplicationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.tenantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "host-bindings.resolve": {
+      "method": "GET",
+      "path": "/storefront/v1/addresses",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.hintVariantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.host": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.path": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.target": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200._tag": {
+          "enum": [
+            "FOUND",
+            "GONE",
+            "UNKNOWN"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.disposition": {
+          "enum": [
+            "CANONICAL",
+            "PERMANENT",
+            "TEMPORARY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.host": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.language": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.navigationHint": {
+          "enum": [
+            "APPLIED",
+            "NOT_APPLIED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.path": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.target": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.target.categoryId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.target.contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.target.contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.target.kind": {
+          "enum": [
+            "CONTENT",
+            "HOMEPAGE",
+            "PRODUCT",
+            "PRODUCT_CATEGORY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.target.productId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.target.useKey": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantId": {
+          "enum": [],
+          "required": false,
           "type": "string"
         }
       }
@@ -6491,6 +6833,40 @@
           "required": false,
           "type": "string"
         },
+        "200.categories.items[].link": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.categories.items[].link.navigationHint": {
+          "enum": [
+            "applied",
+            "not_applied"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.categories.items[].link.reason": {
+          "enum": [
+            "NO_ROUTE",
+            "TEMPORARILY_UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.categories.items[].link.state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.categories.items[].link.url": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.categories.items[].name": {
           "enum": [],
           "required": false,
@@ -6529,6 +6905,40 @@
           "required": false,
           "type": "string"
         },
+        "200.content.items[].link": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.content.items[].link.navigationHint": {
+          "enum": [
+            "applied",
+            "not_applied"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.content.items[].link.reason": {
+          "enum": [
+            "NO_ROUTE",
+            "TEMPORARILY_UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.content.items[].link.state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.content.items[].link.url": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.content.items[].name": {
           "enum": [],
           "required": false,
@@ -6561,6 +6971,40 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.products.items[].link": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].link.navigationHint": {
+          "enum": [
+            "applied",
+            "not_applied"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].link.reason": {
+          "enum": [
+            "NO_ROUTE",
+            "TEMPORARILY_UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].link.state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].link.url": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.products.items[].matches": {
           "enum": [],
@@ -7003,6 +7447,40 @@
           "required": false,
           "type": "object"
         },
+        "200.items[].link": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].link.navigationHint": {
+          "enum": [
+            "applied",
+            "not_applied"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].link.reason": {
+          "enum": [
+            "NO_ROUTE",
+            "TEMPORARILY_UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].link.state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].link.url": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.items[].matches": {
           "enum": [],
           "required": false,
@@ -7214,6 +7692,40 @@
           "type": "string"
         },
         "200.groups[].items[].language": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].link": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.groups[].items[].link.navigationHint": {
+          "enum": [
+            "applied",
+            "not_applied"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].link.reason": {
+          "enum": [
+            "NO_ROUTE",
+            "TEMPORARILY_UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].link.state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].link.url": {
           "enum": [],
           "required": false,
           "type": "string"

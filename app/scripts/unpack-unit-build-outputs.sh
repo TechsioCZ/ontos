@@ -27,7 +27,9 @@ done
 missing=0
 for unit in $(node -e '
   const topology = require("./topology/reference-topology.json");
-  for (const unit of [topology.shell, ...topology.verticals]) console.log(unit.path);
+  for (const unit of [topology.shell, ...topology.verticals, ...(topology.storefrontApplications ?? [])]) {
+    console.log(unit.path);
+  }
 '); do
   if [ ! -d "$unit/$output_name" ]; then
     echo "Delivery unit $unit has no $output_name: no build shard built it." >&2

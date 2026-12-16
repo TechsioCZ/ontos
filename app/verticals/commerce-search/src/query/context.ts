@@ -40,6 +40,11 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
   GuestAdmissionContext & {
     /** Present only inside `withDeferredAdmission`. */
     readonly deferredAdmission?: DeferredAdmission;
+    /**
+     * Present only when the caller wants to know it: the Market of the lane the answer is served from, which is the
+     * Market the page is verified for. The last lane a run bound stands, so a restarted attempt overwrites an earlier one.
+     */
+    readonly servedMarket?: Ref.Ref<Option.Option<string>>;
     /** Present only inside `withPublicationRestart`: the serving lane this attempt bound. */
     readonly servedPublication?: Ref.Ref<Option.Option<DiscoveryContext>>;
     readonly transaction: TransactionCapability<Services>;

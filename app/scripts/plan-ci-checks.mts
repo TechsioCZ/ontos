@@ -100,6 +100,12 @@ const ManifestSchema = Schema.Struct({
   peerDependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
+const PackageOwnerSchema = Schema.Struct({ package: Schema.String, path: Schema.String });
+const OwnershipSchema = Schema.Struct({
+  owners: Schema.Array(PackageOwnerSchema),
+  storefrontApplications: Schema.optionalKey(Schema.Array(PackageOwnerSchema)),
+});
+
 class WorkspaceUnreadable extends Schema.TaggedError<WorkspaceUnreadable>()('WorkspaceUnreadable', {
   reason: Schema.String,
 }) {}
@@ -148,21 +154,13 @@ const readWorkspace = Effect.gen(function* readCiWorkspace() {
       ),
     { concurrency: 4 },
   );
-  const ownership = yield* fs.readFileString(path.join(app, 'topology/ownership.json')).pipe(
-    Effect.flatMap(
-      Schema.decodeUnknownEffect(
-        Schema.fromJsonString(
-          Schema.Struct({
-            owners: Schema.Array(Schema.Struct({ package: Schema.String, path: Schema.String })),
-          }),
-        ),
-      ),
-    ),
-  );
+  const ownership = yield* fs
+    .readFileString(path.join(app, 'topology/ownership.json'))
+    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(OwnershipSchema))));
   const topology = yield* fs
     .readFileString(path.join(app, 'topology/reference-topology.json'))
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(CiTopologySchema))));
-  return ciWorkspacePackages({ manifests, owners: ownership.owners, topology });
+  return ciWorkspacePackages({ manifests, ownership, topology });
 });
 
 const cli = Command.make(

@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -8,8 +7,8 @@ import {
 } from '../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import type { StorefrontClientEnrollmentReceipt } from '../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { CoreDatabase } from '../packages/core-runtime/src/db/client.ts';
-import { applicationCompositionAuthority } from '../packages/core-runtime/src/db/schema.ts';
 import { StorefrontClientCommandError } from './storefront-client-error.mts';
+import { activeCompositionRevision } from './storefront-operator.mts';
 
 /** The Core side of an enrollment, apart from I/O so a test can stand in for the database. */
 export class StorefrontClientCore extends Context.Service<
@@ -34,20 +33,7 @@ export const StorefrontClientCoreLive = Layer.effect(
   Effect.gen(function* storefrontClientCore() {
     const { executor } = yield* CoreDatabase;
     return {
-      activeCompositionRevision: executor
-        .select({ revision: applicationCompositionAuthority.revision })
-        .from(applicationCompositionAuthority)
-        .where(eq(applicationCompositionAuthority.authorityKey, 'active'))
-        .pipe(
-          Effect.mapError(
-            () => new StorefrontClientCommandError({ reason: 'The active composition could not be read' }),
-          ),
-          Effect.flatMap(([row]) =>
-            row === undefined
-              ? Effect.fail(new StorefrontClientCommandError({ reason: 'No application composition is active' }))
-              : Effect.succeed(row.revision),
-          ),
-        ),
+      activeCompositionRevision: activeCompositionRevision(executor),
       change: (command) => changeStorefrontClientEnrollment(executor, command).pipe(Effect.mapError(refusedBy)),
       preview: (request) => previewStorefrontClientRegistration(executor, request).pipe(Effect.mapError(refusedBy)),
     };

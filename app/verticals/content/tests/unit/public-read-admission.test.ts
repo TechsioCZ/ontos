@@ -27,6 +27,9 @@ const tenantId = '11111111-1111-4111-8111-111111111111';
 const at = '2026-12-01T10:00:00.000Z';
 const earlier = '2026-11-01T00:00:00.000Z';
 const later = '2027-01-01T00:00:00.000Z';
+/** The Registry's own identity of the application registered now, and of one that held the same id before it. */
+const registered = '55555555-5555-4555-8555-555555555555';
+const former = '66666666-6666-4666-8666-666666666666';
 
 const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
   authBindingId: '99999999-9999-4999-8999-999999999999',
@@ -55,6 +58,16 @@ const current = answering({
   observedAt: earlier,
   outcome: 'CURRENT',
   ownerRevision: 'r1',
+  storefrontApplicationId: registered,
+});
+const unidentified = answering({
+  allowedChannels: ['B2C'],
+  allowedOrigins: [],
+  effectiveInterval: { effectiveFrom: earlier, effectiveTo: later },
+  lifecycle: 'ACTIVE',
+  observedAt: earlier,
+  outcome: 'CURRENT',
+  ownerRevision: 'r1',
 });
 const channelNotAllowed = answering({
   allowedChannels: ['B2C'],
@@ -63,14 +76,36 @@ const channelNotAllowed = answering({
   reason: 'not registered for the channel',
 });
 
+/** What a verified assertion may carry besides the Tenant: a company, and inside it a trusted Storefront. */
+const company = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+  ...principal,
+  legalEntityId: '77777777-7777-4777-8777-777777777777',
+});
+const storefrontOf = (appId: string, resourceId?: string) => {
+  const named = { ...company, trustedStorefrontId: appId };
+  return Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(
+    resourceId === undefined ? named : { ...named, trustedStorefrontResourceId: resourceId },
+  );
+};
+const withCompany: OperationalScope = { ...company, correlationId: 'content-admission' };
+const inStorefront = (appId: string, resourceId: string | undefined = registered): OperationalScope => ({
+  ...storefrontOf(appId, resourceId),
+  correlationId: 'content-admission',
+});
+
 interface Asking {
   readonly answer?: Answer;
+  readonly asking?: OperationalScope;
   readonly collection?: boolean;
   readonly machine?: boolean;
+  readonly personOnly?: true;
 }
 
 /** One admission. Without an `answer`, asking the owner at all dies. */
-const admission = (context: Record<string, string>, { answer, collection = false, machine = false }: Asking = {}) => {
+const admission = (
+  context: Record<string, string>,
+  { answer, asking = scope, collection = false, machine = false, personOnly }: Asking = {},
+) => {
   const standIn = makeExecutionStandIn(publishedContentCalls, {
     answers: answer === undefined ? {} : { storefrontCurrent: (asked) => Effect.sync(() => answer(asked)) },
     operationAt: DateTime.makeUnsafe(at),
@@ -80,8 +115,11 @@ const admission = (context: Record<string, string>, { answer, collection = false
     yield* TestClock.setTime(Date.parse(at));
     const asked = yield* Schema.decodeUnknownEffect(RequestContextSchema)(context).pipe(Effect.orDie);
     const admit = collection ? admittedCollectionContext : admittedContext;
-    return yield* admit(asked, { scope, transaction: standIn.transaction }, (request) =>
-      standIn.call('storefrontCurrent', request),
+    return yield* admit(
+      asked,
+      { scope: asking, transaction: standIn.transaction },
+      (request) => standIn.call('storefrontCurrent', request),
+      personOnly === undefined ? undefined : { personOnly },
     );
   }).pipe(Effect.provide(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer))));
   return { run, steps: () => standIn.steps.map((step) => (step.kind === 'call' ? { input: step.input } : step.kind)) };
@@ -107,7 +145,7 @@ describe('Content published read admission', () => {
     }),
   );
 
-  it.effect('refuses the storefront client a channel or Storefront context before anyone is asked', () =>
+  it.effect('refuses a tenant-scoped storefront client a channel or Storefront context before anyone is asked', () =>
     Effect.gen(function* machine() {
       for (const context of [{ channel: 'B2C' }, shop]) {
         const asked = admission(context, { machine: true });
@@ -123,6 +161,7 @@ describe('Content published read admission', () => {
       expect(yield* asked.run).toEqual({
         nextApplicabilityBoundary: later,
         storefront: 'ELIGIBLE',
+        storefrontApplicationId: registered,
         target: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'shop-cz' },
       });
       expect(asked.steps()).toEqual([
@@ -149,6 +188,141 @@ describe('Content published read admission', () => {
       for (const collection of [false, true]) {
         yield* refusedAs(admission(shop, { answer: forbidden, collection }).run, 'ReadPermissionDenied');
         yield* refusedAs(admission(shop, { answer: down, collection }).run, 'ReadHandlerUnavailable');
+      }
+    }),
+  );
+
+  it.effect(
+    'admits the storefront client to its own channel and Storefront context only while its owner confirms it',
+    () =>
+      Effect.gen(function* scoped() {
+        for (const [context, target] of [
+          [{ channel: 'B2C' }, { channel: 'B2C', kind: 'CHANNEL' }],
+          [shop, { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'shop-cz' }],
+        ] as const) {
+          for (const collection of [false, true]) {
+            const asked = admission(context, {
+              answer: current,
+              asking: inStorefront('shop-cz'),
+              collection,
+              machine: true,
+            });
+            expect(yield* asked.run).toEqual({
+              nextApplicabilityBoundary: later,
+              storefront: 'ELIGIBLE',
+              storefrontApplicationId: registered,
+              target,
+            });
+            // The owner is asked about the application the verified assertion names, with no transaction open.
+            expect(asked.steps()).toEqual([
+              'begin',
+              'end',
+              { input: { effectiveAt: at, requestedChannel: 'B2C', storefrontAppId: 'shop-cz', tenantId } },
+            ]);
+          }
+        }
+      }),
+  );
+
+  it.effect('refuses a client verified for an earlier registration of its application id, or for none', () =>
+    Effect.gen(function* reRegistered() {
+      // Spread directly: passing `undefined` to the helper would take its default registration.
+      for (const asking of [inStorefront('shop-cz', former), { ...withCompany, trustedStorefrontId: 'shop-cz' }]) {
+        for (const context of [{ channel: 'B2C' }, shop]) {
+          for (const collection of [false, true]) {
+            const asked = admission(context, { answer: current, asking, collection, machine: true });
+            yield* refusedAs(asked.run, 'ReadPermissionDenied');
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect('answers nothing from an owner that confirms an application without naming its registration', () =>
+    Effect.gen(function* withoutIdentity() {
+      for (const asking of [inStorefront('shop-cz'), scope]) {
+        const machine = asking !== scope;
+        for (const collection of [false, true]) {
+          const asked = admission(shop, { answer: unidentified, asking, collection, machine });
+          yield* refusedAs(asked.run, 'ReadHandlerUnavailable');
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses another application, whatever it names, before any lookup or owner call', () =>
+    Effect.gen(function* foreignApplication() {
+      for (const collection of [false, true]) {
+        // The same refusal for an application that exists and for one that does not.
+        for (const storefrontAppId of ['shop-sk', 'no-such-shop']) {
+          const asked = admission(
+            { channel: 'B2C', storefrontAppId },
+            { asking: inStorefront('shop-cz'), collection, machine: true },
+          );
+          yield* refusedAs(asked.run, 'ReadPermissionDenied');
+          expect(asked.steps()).toEqual(['begin', 'end']);
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses a storefront client that carries a company but no trusted Storefront', () =>
+    Effect.gen(function* noStorefront() {
+      for (const context of [{ channel: 'B2C' }, shop]) {
+        const asked = admission(context, { asking: withCompany, machine: true });
+        yield* refusedAs(asked.run, 'ReadPermissionDenied');
+        expect(asked.steps()).toEqual(['begin', 'end']);
+      }
+    }),
+  );
+
+  it.effect('holds a channel its owner does not confirm for the client as no context at all', () =>
+    Effect.gen(function* channelRefused() {
+      const asking = inStorefront('shop-cz');
+      const context = { channel: 'B2B' };
+      expect(yield* admission(context, { answer: channelNotAllowed, asking, machine: true }).run).toEqual({
+        storefront: 'NOT_ELIGIBLE',
+        target: { channel: 'B2B', kind: 'CHANNEL' },
+      });
+      yield* refusedAs(
+        admission(context, { answer: channelNotAllowed, asking, collection: true, machine: true }).run,
+        'ReadHandlerNotFound',
+      );
+      for (const collection of [false, true]) {
+        const asked = { answer: forbidden, asking, collection, machine: true };
+        yield* refusedAs(admission(context, asked).run, 'ReadPermissionDenied');
+        yield* refusedAs(admission(context, { ...asked, answer: down }).run, 'ReadHandlerUnavailable');
+      }
+    }),
+  );
+
+  it.effect('refuses a person with a selected company or trusted Storefront every published context', () =>
+    Effect.gen(function* personWithCompany() {
+      // Staff in a Shell browser session, and a customer session the edge could relay.
+      for (const asking of [withCompany, inStorefront('shop-cz')]) {
+        for (const context of [{}, { channel: 'B2C' }, shop]) {
+          for (const collection of [false, true]) {
+            const asked = admission(context, { asking, collection });
+            yield* refusedAs(asked.run, 'ReadPermissionDenied');
+            expect(asked.steps().every(Predicate.isString)).toBe(true);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect('keeps a person-only read open to a selected company and closed to the storefront client', () =>
+    Effect.gen(function* personOnlyRead() {
+      const staff = { asking: withCompany, collection: true, personOnly: true } as const;
+      expect(yield* admission({}, staff).run).toEqual({ target: { kind: 'TENANT' } });
+      expect(yield* admission({ channel: 'B2C' }, staff).run).toEqual({
+        target: { channel: 'B2C', kind: 'CHANNEL' },
+      });
+      expect(yield* admission(shop, { ...staff, answer: current }).run).toMatchObject({ storefront: 'ELIGIBLE' });
+      for (const context of [{ channel: 'B2C' }, shop]) {
+        const asked = admission(context, { asking: inStorefront('shop-cz'), machine: true, personOnly: true });
+        yield* refusedAs(asked.run, 'ReadPermissionDenied');
+        expect(asked.steps()).toEqual(['begin', 'end']);
       }
     }),
   );

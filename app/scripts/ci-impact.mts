@@ -105,6 +105,8 @@ export interface WorkspaceGlob {
 }
 
 const SHELL_DIRECTORY = 'apps/shell-super-app';
+/** The browser suite also runs the storefront project of the Shell's tests against this application. */
+const STOREFRONT_REFERENCE_DIRECTORY = 'apps/storefront-reference';
 const WORKSPACE_ENTRY = /^\s*-\s+(?<pattern>\S+)(?:\s+#.*|\s*)$/u;
 const EXPANDABLE_GLOB = /^[A-Za-z0-9@_*?-][A-Za-z0-9@._*?-]*(?:\/[A-Za-z0-9@_*?-][A-Za-z0-9@._*?-]*)*$/u;
 
@@ -213,16 +215,26 @@ export const workspacePackageDirectories = (
   };
 };
 
+interface CiPackageOwner {
+  readonly package: string;
+  readonly path: string;
+}
+
 /**
  * The planner's view of the workspace. Both entry points read the same files and call this one mapping:
  * the installed CLI through Effect, ci-plan through plain Node before any dependency is installed.
  */
 export const ciWorkspacePackages = (input: {
   readonly manifests: readonly { readonly directory: string; readonly manifest: CiPackageManifest }[];
-  readonly owners: readonly { readonly package: string; readonly path: string }[];
+  /** topology/ownership.json: storefront applications are owned beside the OntOS delivery units. */
+  readonly ownership: {
+    readonly owners: readonly CiPackageOwner[];
+    readonly storefrontApplications?: readonly CiPackageOwner[] | undefined;
+  };
   readonly topology: typeof CiTopologySchema.Type;
 }): readonly CiWorkspacePackage[] => {
   const names = new Set(input.manifests.map(({ manifest }) => manifest.name));
+  const owners = [...input.ownership.owners, ...(input.ownership.storefrontApplications ?? [])];
   const groups = (manifest: CiPackageManifest) => [
     manifest.dependencies,
     manifest.devDependencies,
@@ -243,8 +255,7 @@ export const ciWorkspacePackages = (input: {
       directory,
       name: manifest.name,
       uncertain:
-        (directory !== '.' &&
-          !input.owners.some((owner) => owner.package === manifest.name && owner.path === directory)) ||
+        (directory !== '.' && !owners.some((owner) => owner.package === manifest.name && owner.path === directory)) ||
         groups(manifest).some((group) =>
           Object.values(group ?? {}).some((version) => /^(?:file:|link:|workspace:(?:[./]|.*[:/]))/u.test(version)),
         ),
@@ -378,7 +389,9 @@ export const planCiChecks = (input: {
       return [entry];
     }
     if (entry.suite === 'browser') {
-      return affectedDirectories.has(SHELL_DIRECTORY) ? [entry] : [];
+      return affectedDirectories.has(SHELL_DIRECTORY) || affectedDirectories.has(STOREFRONT_REFERENCE_DIRECTORY)
+        ? [entry]
+        : [];
     }
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     const tasks = (entry.tasks ?? []).filter((task) => {

@@ -11,6 +11,7 @@ import { Reactivity } from 'effect/reactivity';
 import { guestVisibilityFixture } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import type { GuestVisibilityIdentities } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import { produceCatalogSelection } from '../../../../verticals/catalog/tests/support/retired-sibling-receiver.fixture.ts';
+import { nameProductInLocale } from '../../../../verticals/catalog/tests/support/localized-name.fixture.ts';
 import { withUnrecordedStaffWrites } from '../../../../verticals/catalog/tests/support/recording-staff-writers.ts';
 import { allowUnrecordedAxisValue } from '../../../../verticals/catalog/tests/support/unrecorded-axis-value.fixture.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
@@ -46,25 +47,29 @@ const catalogJobScope = (tenantId: string, principalId: string) =>
 export interface SeededProduct {
   readonly categoryId: string;
   readonly productId: string;
+  /** Set for the Product one of whose Variants was given no unit. */
+  readonly unitless?: true;
 }
 
 /** `count` Catalog-ready ACTIVE Products named in `en` only, each with one Category of its own, in id order. */
 export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
   accessCase: AccessAdminCase,
-  input: { readonly count: number; readonly tenantId: string },
+  input: { readonly count: number; readonly tenantId: string; readonly withOneUnitlessVariant?: true },
 ) {
   const runtime = yield* caseDatabase(accessCase.databases.runtime.connectionString);
   const principalId = globalThis.crypto.randomUUID();
   const scope = catalogJobScope(input.tenantId, principalId);
   const effectiveAt = DateTime.toDateUtc(yield* DateTime.now);
   // The seeded Products are storefront facts; their OntOS Search staff entries are not part of these suites.
-  const productIds = yield* runtime.transaction((transaction) =>
+  const { made: productIds, unitlessProductId } = yield* runtime.transaction((transaction) =>
     Effect.gen(function* produceProducts() {
       const scoped = yield* installOperationalScope(transaction, scope);
       const made: string[] = [];
       const first = yield* produceCatalogSelection(scoped, scope, principalId, effectiveAt, undefined, false);
       made.push(first.selected.productRef.resourceId);
+      let unitlessId: string | undefined;
       while (made.length < input.count) {
+        const unitless = input.withOneUnitlessVariant === true && made.length === input.count - 1;
         const next = yield* produceCatalogSelection(
           scoped,
           scope,
@@ -72,10 +77,12 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
           effectiveAt,
           first.ownerDefinitions,
           false,
+          { unitlessAlternate: unitless },
         );
         made.push(next.selected.productRef.resourceId);
+        unitlessId = unitless ? next.selected.productRef.resourceId : unitlessId;
       }
-      return made;
+      return { made, unitlessProductId: unitlessId };
     }).pipe(withUnrecordedStaffWrites),
   );
   const assigned = yield* accessCase.admin
@@ -85,9 +92,50 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
     )
     .pipe(Effect.orDie);
   const categories = new Map(assigned.map((row) => [row.product_id, row.category_id]));
-  return productIds
-    .toSorted()
-    .map((productId): SeededProduct => ({ categoryId: categories.get(productId) ?? '', productId }));
+  return productIds.toSorted().map((productId): SeededProduct => {
+    const seeded = { categoryId: categories.get(productId) ?? '', productId };
+    return productId === unitlessProductId ? { ...seeded, unitless: true } : seeded;
+  });
+});
+
+/**
+ * Names Products in further locales through Catalog's own localized-facts persistence, with its staff writers stubbed:
+ * the producer above names them in `en` only, and a storefront reads a Product in the locale of its language.
+ */
+export const nameCatalogProducts = Effect.fn(function* nameCatalogProducts(
+  accessCase: AccessAdminCase,
+  input: { readonly locales: readonly string[]; readonly productIds: readonly string[]; readonly tenantId: string },
+) {
+  const runtime = yield* caseDatabase(accessCase.databases.runtime.connectionString);
+  const principalId = globalThis.crypto.randomUUID();
+  const scope = catalogJobScope(input.tenantId, principalId);
+  const names = input.productIds.flatMap((productId, index) =>
+    input.locales.map((locale) => ({ locale, name: `Fixture product ${index + 1} ${locale}`, productId })),
+  );
+  return yield* runtime.transaction((transaction) =>
+    installOperationalScope(transaction, scope).pipe(
+      Effect.flatMap((scoped) =>
+        Effect.forEach(
+          names,
+          ({ locale, name, productId }) =>
+            nameProductInLocale(scoped, scope, {
+              actionInvocationId: globalThis.crypto.randomUUID(),
+              locale,
+              name,
+              principalId,
+              productId,
+            }),
+          { concurrency: 1 },
+        ),
+      ),
+      Effect.flatMap((outcomes) =>
+        outcomes.every(({ kind }) => kind === 'CHANGED')
+          ? Effect.void
+          : Effect.die('Catalog did not record a localized name'),
+      ),
+      withUnrecordedStaffWrites,
+    ),
+  );
 });
 
 /** Lets the Product's Variant Axis take a value that none of its recorded Variants has. */

@@ -21,6 +21,8 @@ import {
 import { runSuggestions } from '../query/suggestions.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
+
 const entrypointKey = 'commerce.search.api.storefront-search-suggestions';
 
 const storefrontSearchSuggestionsCalls = {
@@ -61,7 +63,11 @@ export const runStorefrontSearchSuggestions = Effect.fn('CommerceSearch.storefro
   context: StorefrontQueryContext,
 ) {
   return yield* answerStorefrontQuery(
-    runSuggestions(input, storefrontSuggestionsQueryOptions, context, storefrontGroupReaders(context)),
+    withRelayedStorefrontLinks(
+      context,
+      input.languageTag,
+      LINK_DEADLINES.suggestions,
+    )((linked) => runSuggestions(input, storefrontSuggestionsQueryOptions, linked, storefrontGroupReaders(linked))),
     StorefrontSearchSuggestionsResponseSchema,
   );
 });

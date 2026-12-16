@@ -84,8 +84,8 @@ export const readRegistryBinding = Effect.fn('StorefrontClientRegistryBinding.re
     ),
   );
   return yield* Match.value(answer).pipe(
-    Match.discriminator('outcome')('BOUND', ({ sellingLegalEntityIds, storefrontAppId }) =>
-      Effect.succeed(Option.some({ sellingLegalEntityIds, storefrontAppId })),
+    Match.discriminator('outcome')('BOUND', ({ sellingLegalEntityIds, storefrontAppId, storefrontApplicationId }) =>
+      Effect.succeed(Option.some({ sellingLegalEntityIds, storefrontAppId, storefrontApplicationId })),
     ),
     Match.discriminator('outcome')('NOT_BOUND', () => Effect.succeed(Option.none<StorefrontClientBinding>())),
     Match.discriminator('outcome')('UNAVAILABLE', () => Effect.fail(storefrontClientUnavailable())),

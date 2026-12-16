@@ -45,8 +45,19 @@ export const portalSession = {
   subjectType: 'user',
 };
 
-export const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const decodeAsk = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.optionalKey(Schema.String) }));
+export const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodeAsk = Schema.decodeUnknownSync(
+  Schema.Struct({
+    audience: Schema.optionalKey(Schema.String),
+    subject: Schema.optionalKey(Schema.Struct({ sourceAssertion: Schema.String })),
+  }),
+);
+const decodeAssertionTenant = Schema.decodeUnknownSync(
+  Schema.Struct({ principal: Schema.Struct({ tenantId: Schema.String.pipe(Schema.brand('TenantId')) }) }),
+);
+const tenantOfAssertion = (assertion: string): string =>
+  decodeAssertionTenant(decodeJson(Buffer.from(assertion.split('.')[1] ?? '', 'base64url').toString('utf-8'))).principal
+    .tenantId;
 
 export const json = (status: number, body: Schema.Json) =>
   Response.json(body, {
@@ -86,17 +97,25 @@ export interface Wire {
   readonly text: string;
 }
 
-const routeLimitsOf = (deadlineMillis: number) =>
+const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
   JSON.stringify(
     Object.fromEntries(
       Struct.keys(channelRoutes).map((routeKey) => [
         routeKey,
-        { deadlineMillis, maxBodyBytes: 65_536, maxOwnerAttempts: channelRouteOwnerAttempts(routeKey) },
+        {
+          deadlineMillis,
+          maxBodyBytes: 65_536,
+          maxOwnerAttempts:
+            routeKey === 'host-bindings.resolve' && addressAttempts !== undefined
+              ? addressAttempts
+              : channelRouteOwnerAttempts(routeKey),
+        },
       ]),
     ),
   );
 
 interface WireOptions {
+  readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
 }
 
@@ -140,37 +159,40 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     ),
     nodeCryptoLayer,
   );
-  const bearer = yield* Effect.promise(
-    async () =>
-      await new SignJWT({
-        compositionRevision: composition.composition.revision,
-        principal: {
-          authBindingId: '30000000-0000-4000-8000-000000000001',
-          authContextRef: 'storefront-key',
-          authenticationNamespaceId: 'ontos.identity.better-auth.v1',
-          authMethod: 'api_key',
-          legalEntityId: client.sellingLegalEntityId,
-          principalId: client.principalId,
-          tenantId: client.tenantId,
-          trustedStorefrontId: client.storefrontAppId,
-        },
-        targetBuildMarker: ultramodernApiMarker.buildMarker,
-        tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
-        ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
-      })
-        .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
-        .setIssuer(issuer)
-        .setAudience('commerce-storefront-api')
-        .setSubject(client.principalId)
-        .setIssuedAt()
-        .setExpirationTime('5m')
-        .setJti('60000000-0000-4000-8000-000000000001')
-        .sign(privateKey),
-  );
+  const bearerFor = (holder: typeof client, jti: string) =>
+    Effect.promise(
+      async () =>
+        await new SignJWT({
+          compositionRevision: composition.composition.revision,
+          principal: {
+            authBindingId: '30000000-0000-4000-8000-000000000001',
+            authContextRef: 'storefront-key',
+            authenticationNamespaceId: 'ontos.identity.better-auth.v1',
+            authMethod: 'api_key',
+            legalEntityId: holder.sellingLegalEntityId,
+            principalId: holder.principalId,
+            tenantId: holder.tenantId,
+            trustedStorefrontId: holder.storefrontAppId,
+            trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
+          },
+          targetBuildMarker: ultramodernApiMarker.buildMarker,
+          tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+          ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
+          .setIssuer(issuer)
+          .setAudience('commerce-storefront-api')
+          .setSubject(holder.principalId)
+          .setIssuedAt()
+          .setExpirationTime('5m')
+          .setJti(jti)
+          .sign(privateKey),
+    );
+  const bearer = yield* bearerFor(client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
   /** Every credential the edge asked Shell for, as it asked. */
-  const delegations: unknown[] = [];
+  const delegations: Schema.Json[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
@@ -178,19 +200,23 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
       // Shell issues every credential, the workload's and the customer's, for the audience asked.
-      delegations.push(body);
-      const audience = decodeAsk(body).audience ?? 'unknown';
+      delegations.push(body ?? null);
+      const asked = decodeAsk(body);
+      const audience = asked.audience ?? 'unknown';
+      // Shell binds a credential to the Tenant of the verified assertion it was asked about, as the real Shell does.
+      const tenantId = asked.subject === undefined ? client.tenantId : tenantOfAssertion(asked.subject.sourceAssertion);
       return json(200, {
         apiBaseUrl: `/${audience}-api`,
         compositionRevision: composition.composition.revision,
         expiresAt: delegationExpiresAt,
-        token: 'delegated',
+        token: tenantId === client.tenantId ? 'delegated' : `delegated:${tenantId}`,
       });
     }
     if (pathname.endsWith('/api/portal-auth/get-session')) {
       return json(200, { session: portalSession, state: 'authenticated' });
     }
-    if (pathname.startsWith('/storefront-registry-api')) {
+    // The Registry's own reads beside the Current application one are the test's owners to answer.
+    if (pathname.startsWith('/storefront-registry-api') && pathname.endsWith('/reads/current-storefront-application')) {
       const asked = Schema.decodeUnknownSync(CurrentStorefrontApplicationRequestSchema)(body);
       return json(200, {
         ...asked,
@@ -218,7 +244,11 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
     ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
-    ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(options.deadlineMillis ?? defaultDeadlineMillis),
+    ONTOS_STOREFRONT_CURSOR_KEY: Buffer.alloc(32, 9).toString('base64'),
+    ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(
+      options.deadlineMillis ?? defaultDeadlineMillis,
+      options.addressAttempts,
+    ),
   });
   const web = yield* Effect.acquireRelease(
     Effect.promise(
@@ -269,5 +299,5 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         text: await response.text(),
       };
     });
-  return { bearer, calls, delegations, send };
+  return { bearer, bearerFor, calls, delegations, send };
 });

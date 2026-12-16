@@ -4,6 +4,7 @@ import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-a
 import { STOREFRONT_CONTENT_PAGE_MAXIMUM } from '@app/commerce-storefront-api-contracts/contents';
 import type {
   StorefrontContentChangesQuery,
+  StorefrontContentScope,
   StorefrontContentListQuery,
   StorefrontContentReadQuery,
 } from '@app/commerce-storefront-api-contracts/contents';
@@ -26,14 +27,16 @@ import { executePublishedContentSetWithAuthorization } from '@app/content-contra
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Array as EffectArray, Effect, Option, Schema } from 'effect';
-import { Aead } from 'effect/crypto';
+import { Aead, Mac } from 'effect/crypto';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { CONTENT_VISIBILITY_BATCH_BUDGET, CONTENT_VISIBILITY_BATCH_SIZE } from './channel-routes.ts';
 import { openContentCursor, sealContentCursor } from './content-cursor.ts';
-import type { ContentCursorBinding } from './content-cursor.ts';
+import type { ContentCursorBinding, ContentScopeBinding } from './content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from './content-outcome-mapping.ts';
+import { contentPositionKey, openContentPosition, sealContentPosition } from './content-position.ts';
+import { contentCredential, contentTargetOf } from './content-scope.ts';
 import {
   namedCatalog,
   namesVariant,
@@ -56,12 +59,11 @@ export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-/**
- * Content reads of a storefront client are answered for the Tenant context only (D23-G16), and Content's machine read
- * forbids a Legal Entity, so the credential is Tenant-scoped and the context is always `{}`.
+/*
+ * A Content read is answered for one scope (#2231): the Tenant's, which is what a request without `contentScope` has
+ * always been, or the Channel's or the Storefront's own. `content-scope.ts` derives Content's context and the
+ * delegation it needs from the kind and the verified request, never from anything the client sent.
  */
-const contentCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('content', 'tenant');
-const TENANT_CONTEXT = {} as const;
 
 /** A Content request this edge cannot state is Content being unavailable, never an empty answer. */
 const contentRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Schema.Codec<A, I>, input: I) =>
@@ -137,6 +139,51 @@ interface RouteProduct {
   readonly variantIds: ReadonlySet<string>;
 }
 
+/** The key is unusable, so nothing could be continued without exposing its position: the route answers nothing. */
+const keyUnusable = (channel: StorefrontChannelRequestContext) => (error: { readonly _tag: string }) =>
+  Effect.logError('The storefront cursor key is unusable', { failure: error._tag }).pipe(
+    Effect.andThen(channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
+  );
+
+/**
+ * The change positions of one scope: a client's `after` opened into the owner's counter, and the owner's positions
+ * sealed for the client. The Tenant scope passes them through untouched. A position of another scope, Channel or
+ * Storefront, or one that was never handed out, is `REQUEST_INVALID` before the owner is asked (#2230, R8).
+ */
+const positionsOf = Effect.fnUntraced(function* positionsOf(
+  channel: StorefrontChannelRequestContext,
+  binding: ContentScopeBinding,
+) {
+  if (binding.scope === 'TENANT') {
+    return {
+      open: (position: number) => Effect.succeed(position),
+      seal: (position: number) => Effect.succeed(position),
+    };
+  }
+  const key = yield* contentPositionKey.pipe(Effect.catch(keyUnusable(channel)));
+  return {
+    open: (position: number) =>
+      openContentPosition(key, binding, position).pipe(
+        Effect.catchTag('ContentPositionRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
+      ),
+    seal: (position: number) =>
+      sealContentPosition(key, binding, position).pipe(
+        Effect.catchTag('ContentPositionRefused', () => channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
+      ),
+  };
+});
+
+const scopeBinding = (
+  channel: StorefrontChannelRequestContext,
+  scope: StorefrontContentScope,
+): ContentScopeBinding => ({
+  channel: channel.channel,
+  scope,
+  sellingLegalEntityId: channel.sellingLegalEntityId,
+  storefrontAppId: channel.storefrontAppId,
+  tenantId: channel.tenantId,
+});
+
 /** One published text of one use, with every unit about a Product or Variant the storefront does not show withheld. */
 const readText = Effect.fnUntraced(function* readText(
   channel: StorefrontChannelRequestContext,
@@ -145,6 +192,8 @@ const readText = Effect.fnUntraced(function* readText(
   product?: RouteProduct,
 ) {
   const { contentId } = query;
+  const target = contentTargetOf(channel, query.contentScope);
+  const positions = yield* positionsOf(channel, scopeBinding(channel, target.scope));
   const expectedContentRef =
     contentId === undefined
       ? undefined
@@ -157,13 +206,13 @@ const readText = Effect.fnUntraced(function* readText(
   const payload = yield* contentRequest(
     channel,
     PublishedContentRequestSchema,
-    withField({ context: TENANT_CONTEXT, language: query.language, use }, 'expectedContentRef', expectedContentRef),
+    withField({ context: target.context, language: query.language, use }, 'expectedContentRef', expectedContentRef),
   );
-  const [credential, options] = ownerCall(yield* contentCredential(channel));
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
     channel,
     executePublishedContentWithAuthorization(payload, credential, channel.correlationId, options),
-    mapContentReadFailure('published'),
+    mapContentReadFailure('published', target.scope),
   );
   if (answer.outcome !== 'PUBLISHED') {
     return yield* channel.refuse(contentOutcomeRefusals[answer.outcome]);
@@ -180,7 +229,11 @@ const readText = Effect.fnUntraced(function* readText(
   };
   return yield* Option.match(projectContent(answer, shown), {
     onNone: () => channel.refuse(contentOutcomeRefusals.NOT_FOUND),
-    onSome: (content): Effect.Effect<StorefrontContent> => Effect.succeed(content),
+    onSome: (content) =>
+      // The position the text was read at is the scope's own, sealed exactly as a list and a feed state it (#2231).
+      positions
+        .seal(content.changePosition)
+        .pipe(Effect.map((changePosition): StorefrontContent => ({ ...content, changePosition }))),
   });
 });
 
@@ -277,20 +330,15 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
   { query }: { readonly query: StorefrontContentListQuery },
   channel: StorefrontChannelRequestContext,
 ) {
+  const target = contentTargetOf(channel, query.contentScope);
   // Without the key no page could be continued without exposing its position, so the route answers nothing.
-  const key = yield* productCursorKey.pipe(
-    Effect.catch((error) =>
-      Effect.logError('The storefront cursor key is unusable', { failure: error._tag }).pipe(
-        Effect.andThen(channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
-      ),
-    ),
-  );
+  const key = yield* productCursorKey.pipe(Effect.catch(keyUnusable(channel)));
+  const scoped = scopeBinding(channel, target.scope);
+  const positions = yield* positionsOf(channel, scoped);
   const binding: ContentCursorBinding = {
+    ...scoped,
     language: query.language ?? null,
     marketSelector: query.marketId ?? null,
-    sellingLegalEntityId: channel.sellingLegalEntityId,
-    storefrontAppId: channel.storefrontAppId,
-    tenantId: channel.tenantId,
     useKey: query.useKey ?? null,
   };
   const opened =
@@ -300,18 +348,18 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
           Effect.catchTag('ContentCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
         );
   const position = opened?.position;
-  const page = { context: TENANT_CONTEXT, limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM };
+  const page = { context: target.context, limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM };
   const filtered = withField(withField(page, 'language', query.language), 'useKey', query.useKey);
   const payload = yield* contentRequest(
     channel,
     PublishedContentSetRequestSchema,
     withField(filtered, 'cursor', position),
   );
-  const [credential, options] = ownerCall(yield* contentCredential(channel));
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
     channel,
     executePublishedContentSetWithAuthorization(payload, credential, channel.correlationId, options),
-    mapContentReadFailure('set'),
+    mapContentReadFailure('set', target.scope),
   );
   // The subjects come first: only they decide whether an entry is dropped from a page that may claim completeness,
   // and a page has fewer of them than the visibility budget holds.
@@ -330,7 +378,7 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
       : yield* sealContentCursor(key, binding, { position: answer.nextCursor, undecidedUseLeftOut });
   const contentPage: StorefrontContentPage = withField(
     {
-      changePosition: answer.changePosition,
+      changePosition: yield* positions.seal(answer.changePosition),
       complete: answer.completeness !== undefined && !undecidedUseLeftOut,
       entries: answer.entries.flatMap((entry) => projectEntry(entry, shown)),
     },
@@ -340,12 +388,17 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
   return contentPage;
 });
 
-const projectChange = (change: ContentChangeEntry, shown: ShownCatalog): readonly StorefrontContentChange[] => {
+/** One change as ids and keys only, at the position the storefront may keep for its scope. */
+const projectChange = (
+  change: ContentChangeEntry,
+  changePosition: number,
+  shown: ShownCatalog,
+): readonly StorefrontContentChange[] => {
   if (change.kind === 'EXTERNAL_DOMAIN_CHANGED') {
-    return [{ changePosition: change.changePosition, hostKey: change.hostKey, kind: change.kind }];
+    return [{ changePosition, hostKey: change.hostKey, kind: change.kind }];
   }
   if (change.kind !== 'SELECTION_CHANGED') {
-    const { changePosition, contentId, kind, revisionId, variantId } = change;
+    const { contentId, kind, revisionId, variantId } = change;
     return [{ changePosition, contentId, kind, revisionId, variantId }];
   }
   const { subject } = change.use;
@@ -353,7 +406,7 @@ const projectChange = (change: ContentChangeEntry, shown: ShownCatalog): readonl
     return [];
   }
   const selection = {
-    changePosition: change.changePosition,
+    changePosition,
     kind: change.kind,
     language: change.language,
     useKey: change.use.useKey,
@@ -369,16 +422,18 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
   { query }: { readonly query: StorefrontContentChangesQuery },
   channel: StorefrontChannelRequestContext,
 ) {
+  const target = contentTargetOf(channel, query.contentScope);
+  const positions = yield* positionsOf(channel, scopeBinding(channel, target.scope));
   const payload = yield* contentRequest(channel, ContentChangesRequestSchema, {
-    after: query.after,
-    context: TENANT_CONTEXT,
+    after: yield* positions.open(query.after),
+    context: target.context,
     limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM,
   });
-  const [credential, options] = ownerCall(yield* contentCredential(channel));
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
     channel,
     executeContentChangesWithAuthorization(payload, credential, channel.correlationId, options),
-    mapContentReadFailure('changes'),
+    mapContentReadFailure('changes', target.scope),
   );
   const decided = yield* decideProducts(
     channel,
@@ -388,10 +443,15 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
     ),
   );
   const shown = shownProducts(decided);
+  const positioned = yield* Effect.forEach(
+    answer.changes,
+    (change) => positions.seal(change.changePosition).pipe(Effect.map((position) => [change, position] as const)),
+    { concurrency: 1 },
+  );
   return {
-    changes: answer.changes.flatMap((change) => projectChange(change, shown)),
+    changes: positioned.flatMap(([change, position]) => projectChange(change, position, shown)),
     complete: answer.complete,
-    nextPosition: answer.nextPosition,
+    nextPosition: yield* positions.seal(answer.nextPosition),
   } satisfies StorefrontContentChangesPage;
 });
 
@@ -402,4 +462,8 @@ export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefron
     .handle('variant-read', publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, answerVariantRead))
     .handle('list', publicRead({ channels: ['B2C'], routeKey: 'contents.list' }, answerList))
     .handle('changes', publicRead({ channels: ['B2C'], routeKey: 'contents.changes' }, answerChanges)),
-).pipe(Layer.provide(storefrontChannelBoundaryLive(contentsChannelEntrypoint)), Layer.provide(Aead.layerWebCrypto));
+).pipe(
+  Layer.provide(storefrontChannelBoundaryLive(contentsChannelEntrypoint)),
+  Layer.provide(Aead.layerWebCrypto),
+  Layer.provide(Mac.layerWebCrypto),
+);

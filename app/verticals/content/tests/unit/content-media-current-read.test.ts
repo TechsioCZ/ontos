@@ -152,6 +152,7 @@ const storefrontAnswer = (asked: CurrentStorefrontApplicationRequest, verificati
           observedAt: '1969-01-01T00:00:00.000Z',
           outcome: 'CURRENT',
           ownerRevision: 'r1',
+          storefrontApplicationId: '55555555-5555-4555-8555-555555555555',
         }
       : { outcome: 'NOT_FOUND', reason: 'none' };
   return callOkSchema(CurrentStorefrontApplicationResponseSchema).make({

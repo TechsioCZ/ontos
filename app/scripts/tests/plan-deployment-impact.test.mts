@@ -54,6 +54,8 @@ interface FixtureOptions {
   readonly omitVerticalWorkerName?: boolean;
   readonly setupIds?: readonly string[];
   readonly shellVerticalRefs?: readonly string[];
+  /** A storefront application with its URL-contract and foundation packages. */
+  readonly storefront?: FixtureStorefront;
   readonly verticalDependencies?: Readonly<Record<string, readonly string[]>>;
   readonly verticalId?: string;
   readonly workerOwnerIds?: readonly string[];
@@ -65,9 +67,23 @@ interface FixtureOwner {
   readonly path: string;
 }
 
+interface FixtureStorefront {
+  readonly alsoInOwners?: boolean;
+  readonly appDependencies?: Readonly<Record<string, string>>;
+  readonly appId?: string;
+  readonly appPath?: string;
+  readonly foundationDependencies?: Readonly<Record<string, string>>;
+  readonly kind?: string;
+  readonly listedTwice?: boolean;
+  readonly ownershipPackage?: string;
+  readonly ownershipWithoutTopology?: boolean;
+  readonly verticalDependencies?: Readonly<Record<string, string>>;
+}
+
 interface FixtureOwnership {
   readonly owners: readonly FixtureOwner[];
   readonly schemaVersion?: number;
+  readonly storefrontApplications?: readonly FixtureOwner[];
 }
 
 interface FixtureTopology {
@@ -79,6 +95,7 @@ interface FixtureTopology {
     readonly package: string;
     readonly verticalRefs: readonly string[];
   };
+  readonly storefrontApplications?: readonly (FixtureOwner & { readonly kind: string })[];
   readonly verticals: readonly {
     readonly cloudflare?: { readonly workerName: string };
     readonly id: string;
@@ -122,6 +139,21 @@ const SHELL_OWNER = {
   package: SHELL_PACKAGE,
   path: 'apps/shell-super-app',
 } as const satisfies FixtureOwner;
+const STOREFRONT_OWNER = {
+  id: 'storefront-reference',
+  package: '@app/storefront-reference',
+  path: 'apps/storefront-reference',
+} as const satisfies FixtureOwner;
+const STOREFRONT_FOUNDATION_OWNER = {
+  id: 'storefront-foundation',
+  package: '@app/storefront-foundation',
+  path: 'packages/storefront-foundation',
+} as const satisfies FixtureOwner;
+const STOREFRONT_CONTRACTS_OWNER = {
+  id: 'storefront-url-contracts',
+  package: '@app/storefront-url-contracts',
+  path: 'packages/storefront-url-contracts',
+} as const satisfies FixtureOwner;
 const CLOUDFLARE_PLACEMENT_PATH = 'topology/cloudflare-placement.json';
 const OWNERSHIP_PATH = 'topology/ownership.json';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
@@ -160,6 +192,48 @@ const writeWorkspaceProject = (root: string, owner: FixtureOwner, inputs: Fixtur
     );
   });
 
+const fixtureStorefrontPath = (storefront: FixtureStorefront) => ({
+  ...STOREFRONT_OWNER,
+  id: storefront.appId ?? STOREFRONT_OWNER.id,
+  path: storefront.appPath ?? STOREFRONT_OWNER.path,
+});
+
+const fixtureStorefront = (storefront: FixtureStorefront | undefined) => {
+  if (storefront === undefined) {
+    return { alsoOwners: [], applicationOwners: [], applications: [], sharedPackages: [] };
+  }
+  const application = fixtureStorefrontPath(storefront);
+  const declared = { ...application, kind: storefront.kind ?? 'storefront-application' };
+  return {
+    alsoOwners: storefront.alsoInOwners === true ? [application] : [],
+    applicationOwners: [{ ...application, package: storefront.ownershipPackage ?? application.package }],
+    applications: [
+      ...(storefront.ownershipWithoutTopology === true ? [] : [declared]),
+      ...(storefront.listedTwice === true ? [declared] : []),
+    ],
+    sharedPackages: [STOREFRONT_CONTRACTS_OWNER, STOREFRONT_FOUNDATION_OWNER],
+  };
+};
+
+const writeStorefrontProjects = (root: string, storefront: FixtureStorefront | undefined) =>
+  Effect.gen(function* writeStorefrontProjectsEffect() {
+    if (storefront === undefined) {
+      return;
+    }
+    yield* writeWorkspaceProject(root, fixtureStorefrontPath(storefront), {
+      dependencies: storefront.appDependencies ?? {
+        [STOREFRONT_CONTRACTS_OWNER.package]: WORKSPACE_DEPENDENCY,
+        [STOREFRONT_FOUNDATION_OWNER.package]: WORKSPACE_DEPENDENCY,
+      },
+    });
+    yield* writeWorkspaceProject(root, STOREFRONT_CONTRACTS_OWNER);
+    yield* writeWorkspaceProject(root, STOREFRONT_FOUNDATION_OWNER, {
+      dependencies: storefront.foundationDependencies ?? {
+        [STOREFRONT_CONTRACTS_OWNER.package]: WORKSPACE_DEPENDENCY,
+      },
+    });
+  });
+
 const fixtureWorkerOwners = (options: FixtureOptions, verticalId: string): readonly string[] =>
   options.workerOwnerIds ?? (options.includeWorker === true ? [verticalId] : []);
 
@@ -176,6 +250,13 @@ const makeFixture = (options: FixtureOptions = {}) =>
     ];
     const verticalPackage = `@app/${verticalId}`;
     const verticalPath = `verticals/${verticalId}`;
+    const storefront = fixtureStorefront(options.storefront);
+    const sharedPackages = [
+      CORE_RUNTIME_OWNER,
+      SHARED_CONTRACTS_OWNER,
+      ...storefront.sharedPackages,
+      ...(options.extraSharedPackages ?? []),
+    ];
     const vertical: FixtureTopology['verticals'][number] = {
       id: verticalId,
       moduleFederation: { remotes: [], verticalRefs: [] },
@@ -184,13 +265,14 @@ const makeFixture = (options: FixtureOptions = {}) =>
     };
     yield* writeJson(root, TOPOLOGY_PATH, {
       schemaVersion: 1,
-      sharedPackages: [CORE_RUNTIME_OWNER, SHARED_CONTRACTS_OWNER, ...(options.extraSharedPackages ?? [])],
+      sharedPackages,
       shell: {
         cloudflare: { workerName: SHELL_WORKER },
         id: SHELL_ID,
         package: SHELL_PACKAGE,
         verticalRefs: options.shellVerticalRefs ?? [verticalId],
       },
+      storefrontApplications: storefront.applications,
       verticals: [
         options.omitVerticalWorkerName === true
           ? vertical
@@ -227,16 +309,16 @@ const makeFixture = (options: FixtureOptions = {}) =>
     );
     yield* writeJson(root, OWNERSHIP_PATH, {
       owners: [
-        CORE_RUNTIME_OWNER,
-        SHARED_CONTRACTS_OWNER,
+        ...sharedPackages,
         SHELL_OWNER,
-        ...(options.extraSharedPackages ?? []),
+        ...storefront.alsoOwners,
         ...(options.includeContactOwner === false
           ? []
           : [{ id: verticalId, package: verticalPackage, path: verticalPath }]),
         ...extraVerticalOwners,
       ],
       schemaVersion: 1,
+      storefrontApplications: storefront.applicationOwners,
     });
     yield* Effect.tryPromise(() =>
       writeFile(
@@ -248,7 +330,12 @@ const makeFixture = (options: FixtureOptions = {}) =>
     for (const owner of [CORE_RUNTIME_OWNER, SHARED_CONTRACTS_OWNER, SHELL_OWNER]) {
       yield* writeWorkspaceProject(root, owner);
     }
-    yield* writeWorkspaceProject(root, { id: verticalId, package: verticalPackage, path: verticalPath });
+    yield* writeWorkspaceProject(
+      root,
+      { id: verticalId, package: verticalPackage, path: verticalPath },
+      { dependencies: options.storefront?.verticalDependencies ?? {} },
+    );
+    yield* writeStorefrontProjects(root, options.storefront);
     for (const owner of extraVerticalOwners) {
       yield* writeWorkspaceProject(root, owner);
     }
@@ -1919,4 +2006,150 @@ it.live('changing a topology identity changes the plan without editing planner s
       { verticalId: 'relationships' },
     );
   }),
+);
+
+const STOREFRONT_CONTRACTS_SOURCE = 'packages/storefront-url-contracts/src/index.ts';
+const STOREFRONT_SOURCES = [
+  'apps/storefront-reference/drizzle/0000_snapshot.sql',
+  'apps/storefront-reference/src/db/schema.ts',
+  'apps/storefront-reference/src/routes/page.tsx',
+  'packages/storefront-foundation/package.json',
+  'packages/storefront-foundation/src/address/schema.ts',
+  STOREFRONT_CONTRACTS_SOURCE,
+] as const;
+
+it.live('deploys no OntOS unit or infrastructure for a storefront application and its own packages', () =>
+  Effect.gen(function* storefrontOnlyChanges() {
+    yield* withFixture(
+      (root) =>
+        Effect.gen(function* planStorefrontOnly() {
+          const plan = yield* planDeploymentImpact({ changedPaths: STOREFRONT_SOURCES, rootDirectory: root });
+          expect(plan.any).toBe(false);
+          expect(plan.phases).toEqual([]);
+          expect(plan.units.migrator).toBe(false);
+          expect(plan.units.spicedb).toBe(false);
+          const full = yield* planDeploymentImpact({ rootDirectory: root });
+          expect(full.phases.map((phase) => phase.id)).toEqual(['migrator', 'spicedb', 'contacts', SHELL_ID]);
+        }),
+      { storefront: {} },
+    );
+  }),
+);
+
+it.live('still deploys the OntOS consumers of a package a storefront application shares with them', () =>
+  Effect.gen(function* sharedWithVertical() {
+    yield* withFixture(
+      (root) =>
+        Effect.gen(function* planSharedPackage() {
+          const plan = yield* planDeploymentImpact({
+            changedPaths: [STOREFRONT_CONTRACTS_SOURCE],
+            rootDirectory: root,
+          });
+          expect(plan.phases.map((phase) => phase.id)).toEqual(['contacts', SHELL_ID]);
+        }),
+      { storefront: { verticalDependencies: { [STOREFRONT_CONTRACTS_OWNER.package]: WORKSPACE_DEPENDENCY } } },
+    );
+  }),
+);
+
+it.live('deploys every unit for a package no storefront application or unit consumes', () =>
+  Effect.gen(function* unconsumedPackage() {
+    yield* withFixture(
+      (root) =>
+        Effect.gen(function* planUnconsumedPackage() {
+          const plan = yield* planDeploymentImpact({
+            changedPaths: [STOREFRONT_CONTRACTS_SOURCE],
+            rootDirectory: root,
+          });
+          expect(plan.units.providers).toEqual(['contacts']);
+          expect(plan.units.shell).toBe(true);
+        }),
+      { storefront: { appDependencies: {}, foundationDependencies: {} } },
+    );
+  }),
+);
+
+it.live('deploys every unit for a common package, even one only a storefront application depends on', () =>
+  Effect.gen(function* commonPackage() {
+    yield* withFixture(
+      (root) =>
+        Effect.gen(function* planCommonPackage() {
+          const plan = yield* planDeploymentImpact({ changedPaths: [SHARED_CONTRACT_PATH], rootDirectory: root });
+          expect(plan.units.providers).toEqual(['contacts']);
+          expect(plan.units.shell).toBe(true);
+        }),
+      { storefront: { appDependencies: { [SHARED_CONTRACTS_OWNER.package]: WORKSPACE_DEPENDENCY } } },
+    );
+  }),
+);
+
+const REJECTED_STOREFRONTS: readonly (readonly [string, FixtureStorefront, string])[] = [
+  ['reusing a delivery identity', { appId: SHELL_ID }, `reuses delivery identity "${SHELL_ID}"`],
+  ['listed twice', { listedTwice: true }, 'reuses delivery identity "storefront-reference"'],
+  ['outside apps/', { appPath: 'verticals/storefront-reference' }, 'must be a direct child of apps/'],
+  ['of another kind', { kind: 'vertical' }, 'storefront-application'],
+  [
+    'that ownership disagrees with',
+    { ownershipPackage: '@app/other' },
+    'topology and ownership disagree for storefront application "storefront-reference"',
+  ],
+  [
+    'with an owner and no topology identity',
+    { ownershipWithoutTopology: true },
+    'storefront application owner "storefront-reference" has no matching topology identity',
+  ],
+  ['owned as an OntOS unit', { alsoInOwners: true }, 'must not also be listed in topology/ownership.json owners'],
+  [
+    'depending on a vertical',
+    { appDependencies: { [CONTACTS_PACKAGE]: WORKSPACE_DEPENDENCY } },
+    'storefront application "@app/storefront-reference" must not depend on delivery unit "@app/contacts"',
+  ],
+  [
+    'depending on the Shell through its foundation',
+    { foundationDependencies: { [SHELL_PACKAGE]: WORKSPACE_DEPENDENCY } },
+    'storefront application "@app/storefront-reference" must not depend on delivery unit "@app/shell-super-app"',
+  ],
+  [
+    'that an OntOS unit depends on',
+    { verticalDependencies: { [STOREFRONT_OWNER.package]: WORKSPACE_DEPENDENCY } },
+    'workspace package "@app/contacts" must not depend on storefront application "@app/storefront-reference"',
+  ],
+];
+
+for (const [name, storefront, message] of REJECTED_STOREFRONTS) {
+  it.live(`rejects a storefront application ${name}`, () =>
+    Effect.gen(function* rejectedStorefront() {
+      yield* withFixture(
+        (root) =>
+          Effect.gen(function* planRejectedStorefront() {
+            const failure = yield* planningFailure(
+              planDeploymentImpact({ changedPaths: [DOCUMENTATION_PATH], rootDirectory: root }),
+            );
+            expect(failure).toContain(message);
+          }),
+        { storefront },
+      );
+    }),
+  );
+}
+
+const planRepositoryChange = (changedPath: string) =>
+  planDeploymentImpact({ changedPaths: [changedPath], rootDirectory: path.resolve(import.meta.dirname, '../..') });
+
+it.live('plans no OntOS delivery for the repository storefront application', () =>
+  Effect.gen(function* storefrontApplication() {
+    const plan = yield* planRepositoryChange('apps/storefront-reference/src/routes/page.tsx');
+    expect(plan.phases).toEqual([]);
+    expect(plan.units.cloudflare).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+// Commerce Search builds with the address contracts and the Shell's own tests with the foundation
+it.live('plans the delivery of the OntOS units that depend on a repository storefront library', () =>
+  Effect.gen(function* storefrontLibraries() {
+    const contracts = yield* planRepositoryChange(STOREFRONT_CONTRACTS_SOURCE);
+    expect(contracts.phases.map(({ id }) => id)).toEqual(expect.arrayContaining(['commerce-search', SHELL_ID]));
+    const foundation = yield* planRepositoryChange('packages/storefront-foundation/src/host/index.ts');
+    expect(foundation.phases.map(({ id }) => id)).toContain(SHELL_ID);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

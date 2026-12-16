@@ -58,6 +58,11 @@ const TABLE: readonly (readonly [row: string, input: Partial<ResolutionInput>, o
     { outcome: 'NOT_FOUND' },
   ],
   [
+    '2 the owner does not confirm the channel for the storefront client that asks',
+    { determinations: [variant(published, channel)], storefront: 'NOT_ELIGIBLE', target: channel },
+    { outcome: 'NOT_FOUND' },
+  ],
+  [
     '3 the expected Content does not exist in the Tenant',
     { determinations: [variant()], expected: expecting() },
     { outcome: 'NOT_FOUND' },

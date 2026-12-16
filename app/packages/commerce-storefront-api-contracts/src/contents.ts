@@ -43,17 +43,30 @@ const pageLimit = Schema.optionalKey(
 );
 
 /**
+ * Whose Content a read answers (ADR-0037, amendment of 2026-12-11; #2231). Only the kind is stated: the Channel is the
+ * request's `Ontos-Channel` and the Storefront is the application of the verified token, so a client names neither.
+ * `TENANT` is the Tenant's own Content and what an absent `contentScope` means, unchanged since v1. `CHANNEL` is the
+ * Content selected for the request's Channel and `STOREFRONT` the Content selected for this storefront application in
+ * it. Each reads only its own exact target and never falls back to another.
+ */
+export const StorefrontContentScopeSchema = Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']);
+export type StorefrontContentScope = typeof StorefrontContentScopeSchema.Type;
+const contentScope = Schema.optionalKey(StorefrontContentScopeSchema);
+
+/**
  * The language asked for, the Market Product visibility is decided in where the storefront has several, and the
  * Content the storefront expects, which lets a missing language be told apart from no selection.
  */
 export const StorefrontContentReadQuerySchema = Schema.Struct({
   contentId: Schema.optionalKey(contentId),
+  contentScope,
   language: StorefrontContentLanguageSchema,
   marketId,
 });
 export type StorefrontContentReadQuery = typeof StorefrontContentReadQuerySchema.Type;
 
 export const StorefrontContentListQuerySchema = Schema.Struct({
+  contentScope,
   cursor: Schema.optionalKey(StorefrontContentCursorSchema),
   language: Schema.optionalKey(StorefrontContentLanguageSchema),
   limit: pageLimit,
@@ -64,6 +77,7 @@ export type StorefrontContentListQuery = typeof StorefrontContentListQuerySchema
 
 export const StorefrontContentChangesQuerySchema = Schema.Struct({
   after: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  contentScope,
   limit: pageLimit,
   marketId,
 });
@@ -93,7 +107,7 @@ const contentCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 const textCodes = [...contentCodes, 'CONTENT_LANGUAGE_MISSING', 'CONTENT_NOT_FOUND'] as const;
-const subjectTextCodes = [...textCodes, 'PRODUCT_DATA_UNAVAILABLE', 'PRODUCT_NOT_FOUND_OR_VISIBLE'] as const;
+export const subjectTextCodes = [...textCodes, 'PRODUCT_DATA_UNAVAILABLE', 'PRODUCT_NOT_FOUND_OR_VISIBLE'] as const;
 
 const contentTest = composed('detail-components', 'RD-07');
 
@@ -109,7 +123,7 @@ const contentRead = (entry: {
     positive: [contentTest],
   });
 
-const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED_CONTENT] as const;
+export const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED_CONTENT] as const;
 
 const contentsEndpoints = [
   HttpApiEndpoint.get('read', '/storefront/v1/contents/:useKey', {
@@ -157,31 +171,31 @@ export const contentsGroupDefinition = HttpApiGroup.make('contents')
         errorCodes: [...contentCodes, 'CONTENT_CHANGES_RESTART_REQUIRED'],
         ownerOperations: [CONTENT_CHANGES],
         purpose:
-          'The Content changes after a change position, to refresh held Content. A position ahead of every change answers CONTENT_CHANGES_RESTART_REQUIRED: discard what is held and start again from the first page.',
+          'The Content changes after a change position, to refresh held Content. A position ahead of every change answers CONTENT_CHANGES_RESTART_REQUIRED: discard what is held and start again from the first page. Without `contentScope` the feed is the Tenant’s and a position is the Tenant’s own number. With `CHANNEL` or `STOREFRONT` the feed is that scope’s and a position is bound to it: keep one position for each scope, and a position of another scope or Storefront is REQUEST_INVALID.',
       }),
       list: contentRead({
         errorCodes: contentCodes,
         ownerOperations: [PUBLISHED_CONTENT_SET],
         purpose:
-          'One page of the uses the Tenant determined, for a storefront that holds nothing yet or knows no Content id. Uses about a Product the storefront does not show are left out.',
+          'One page of the uses determined for the asked `contentScope` (the Tenant when it is absent), for a storefront that holds nothing yet or knows no Content id. Uses about a Product the storefront does not show are left out. A `CHANNEL` or `STOREFRONT` cursor and change position belong to that scope: a cursor of another scope is REQUEST_INVALID, and a Storefront the owner no longer confirms for the Channel is STOREFRONT_NOT_CURRENT.',
       }),
       'product-read': contentRead({
         errorCodes: subjectTextCodes,
         ownerOperations: subjectOperations,
         purpose:
-          'The published Content of one use about a Product the storefront shows, in exactly the asked language. A hidden and an absent Product are the same answer.',
+          'The published Content of one use about a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent). A hidden and an absent Product are the same answer.',
       }),
       read: contentRead({
         errorCodes: textCodes,
         ownerOperations: [PUBLISHED_CONTENT],
         purpose:
-          'The Tenant’s published Content of one shop-wide use (for example `about-us`) in exactly the asked language. Units about a Product the storefront does not show are left out.',
+          'The published Content of one shop-wide use (for example `about-us`) in exactly the asked language, for the asked `contentScope`: the Tenant’s when it is absent or `TENANT`, the Channel’s or this storefront’s own for `CHANNEL` and `STOREFRONT`. A scope reads its own target only and never falls back to another. Units about a Product the storefront does not show are left out.',
       }),
       'variant-read': contentRead({
         errorCodes: subjectTextCodes,
         ownerOperations: subjectOperations,
         purpose:
-          'The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language.',
+          'The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent).',
       }),
     }),
   );

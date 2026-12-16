@@ -34,7 +34,7 @@ const plan = planCiChecks({
   forceFull: bootstrapMode === 'full',
   packages: ciWorkspacePackages({
     manifests: directories.map(directory => ({directory, manifest: read(`${directory}/package.json`)})),
-    owners: read('topology/ownership.json').owners,
+    ownership: read('topology/ownership.json'),
     topology: read('topology/reference-topology.json'),
   }),
   templates: read('scripts/ci-matrices.json'),

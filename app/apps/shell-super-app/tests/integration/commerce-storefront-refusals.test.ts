@@ -149,6 +149,7 @@ const pathOf = (route: Route, targets: Targets) => {
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    [route.routeKey === 'host-bindings.resolve', 'language=cs&host=shop.example.cz&path=%2F'],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
@@ -400,8 +401,9 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
   // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, the Guest
-  // session, a visitor's enrollment start and read, and three Search questions.
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 19);
+  // session, a visitor's enrollment start and read, three Search questions, the Storefront's own host bindings
+  // and public address resolution.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 21);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {

@@ -410,6 +410,7 @@ const generateOutboxWorkerDeploymentEffect = (root, source) =>
       // request identity hands its worker the owner's worker identity instead. Referencing the owner's variable instead
       // (`${owner}_DATABASE_URL`) reaches the worker unresolved: Zerops does not expand the `${db18_*}`
       // references nested inside another service's variable, so the worker exited on a malformed URL.
+      const requestOnly = new Set(ownerRuntimeConfiguration(vertical.id)?.requestServiceCredentialVariables);
       const service = ownerSection
         .trimEnd()
         .replace(`setup: '${vertical.id}'`, `setup: '${delivery.id}'`)
@@ -417,7 +418,10 @@ const generateOutboxWorkerDeploymentEffect = (root, source) =>
         .split('\n')
         .filter(
           (line) =>
-            !line.includes(' run build') && !line.includes("- cp 'app/topology/") && !line.includes('VERTICAL_'),
+            !line.includes(' run build') &&
+            !line.includes("- cp 'app/topology/") &&
+            !line.includes('VERTICAL_') &&
+            !requestOnly.has(environmentKeyOf(line)),
         )
         .map((line) =>
           line.includes('run zerops:materialize')

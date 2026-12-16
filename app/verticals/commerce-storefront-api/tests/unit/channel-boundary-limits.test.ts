@@ -291,6 +291,7 @@ const makeWorld = Effect.fnUntraced(function* makeWorld(moduleState: 'active' | 
             principalId: client.principalId,
             tenantId: client.tenantId,
             trustedStorefrontId: client.storefrontAppId,
+            trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
           },
           targetBuildMarker: ultramodernApiMarker.buildMarker,
           tokenUse: STOREFRONT_ACCESS_TOKEN_USE,

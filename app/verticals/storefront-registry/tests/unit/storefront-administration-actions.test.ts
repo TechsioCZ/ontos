@@ -11,6 +11,8 @@ import {
   ReviseStorefrontApplicationPayloadSchema,
   reviseStorefrontApplicationAction,
 } from '../../src/actions/revise-storefront-application.action.ts';
+import { changeStorefrontLanguageAction } from '../../src/actions/change-storefront-language.action.ts';
+import { ChangeStorefrontLanguagePayloadSchema } from '../../shared/action-contracts.ts';
 import { StorefrontAdministrationPersistenceUnavailable } from '../../src/actions/storefront-action-support.ts';
 import { storefrontAdministrationPersistence } from '../../src/persistence/storefront-administration-persistence.ts';
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
@@ -48,14 +50,28 @@ const revisePayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema
   expectedRevision: 1,
   lifecycle: 'SUSPENDED',
   reason: 'Suspend while the B2C channel is reconfigured.',
+  routing: {
+    indexable: false,
+    languages: Array.from({ length: 200 }, (_, index) => ({
+      catalogLocale: 'cs-CZ',
+      enabled: false,
+      language: `cs-x-${index}`,
+      namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
+      preferredHost: 'shop.example.cz',
+      urlSegment: `lang-${index}`,
+    })),
+  },
   storefrontApplicationRef: applicationRef,
 });
 const unexpected = () => Effect.die('unexpected Storefront administration service call');
 const unavailableServices: StorefrontAdministrationService = {
   bindClient: unexpected,
+  claimHost: unexpected,
   register: unexpected,
+  releaseHost: unexpected,
   revise: unexpected,
   revokeClient: unexpected,
+  transferHost: unexpected,
 };
 
 const collectRegister = (changed: boolean) =>
@@ -153,6 +169,86 @@ describe('Storefront Registry administration Actions', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
+  it.effect('audits a single language operation and signals exactly once without granting application revision', () =>
+    Effect.gen(function* languageChanges() {
+      const { descriptor } = changeStorefrontLanguageAction;
+      expect(descriptor.accessDeclaration?.key).toBe('commerce.storefront-registry.storefront-language.change');
+      expect(descriptor.idempotency).toBe('required');
+      const payload = yield* Schema.decodeUnknownEffect(ChangeStorefrontLanguagePayloadSchema)({
+        expectedRevision: 1,
+        language: 'cs-x-0',
+        languages: revisePayload.routing?.languages,
+        operation: 'PREPARE',
+        reason: 'Prepare the language without changing visibility.',
+        storefrontApplicationRef: applicationRef,
+      });
+      expect(Schema.is(ChangeStorefrontLanguagePayloadSchema)({ ...payload, language: 'en' })).toBe(false);
+      for (const changed of [true, false]) {
+        const collector = createActionCollector(
+          descriptor.domainEvents,
+          'commerce.storefront-registry',
+          descriptor.accessEvidencePolicy,
+          descriptor.auditEvidenceSchema,
+        );
+        const handler = getActionHandler(changeStorefrontLanguageAction);
+        const context = {
+          actionInvocationId,
+          addDomainEvent: collector.addDomainEvent,
+          addOutboxMessage: collector.addOutboxMessage,
+          compositionRevision: 'test-composition-revision',
+          recordAuditEvidence: collector.recordAuditEvidence,
+          recordDataAccess: collector.recordDataAccess,
+          scope,
+          services: unavailableServices,
+        };
+        const denied = yield* handler(payload, { ...context, scope: { ...scope, tenantId: principalId } }).pipe(
+          Effect.flip,
+        );
+        expect(denied).toMatchObject({ code: 'storefront_language_conflict' });
+        expect(collector.snapshot().domainEvents).toHaveLength(0);
+        const revision = {
+          generation: 2,
+          previousRevision: 1,
+          revision: 2,
+          storefrontApplicationId: applicationRef.resourceId,
+        };
+        yield* handler(payload, {
+          ...context,
+          services: {
+            ...unavailableServices,
+            revise: (command) => {
+              expect(command).toMatchObject({ actionInvocationId, operation: 'PREPARE', principalId });
+              expect(command).not.toHaveProperty('lifecycle');
+              return Effect.succeed(
+                changed
+                  ? { ...revision, _tag: 'revised', changed: true }
+                  : { ...revision, _tag: 'reused', changed: false },
+              );
+            },
+          },
+        });
+        const evidence = collector.snapshot();
+        expect(evidence.auditEvidence).toMatchObject({
+          changed,
+          language: payload.language,
+          operation: payload.operation,
+          revision: 2,
+          storefrontApplicationRef: applicationRef,
+        });
+        expect(evidence.auditEvidence).not.toHaveProperty('languages');
+        expect(evidence.dataAccessEvents).toHaveLength(1);
+        expect(evidence.domainEvents).toHaveLength(changed ? 1 : 0);
+        expect(evidence.outboxMessages).toHaveLength(changed ? 1 : 0);
+        if (changed) {
+          expect(evidence.domainEvents[0]).toMatchObject({
+            eventType: 'commerce.storefront-registry.storefront-language-changed.v1',
+            payloadJson: { language: payload.language, operation: payload.operation, revision: 2 },
+          });
+        }
+      }
+    }).pipe(withUnrecordedStaffWrites),
+  );
+
   it.effect('requires the observed revision and publishes a lifecycle revision only after optimistic success', () =>
     Effect.gen(function* reviseWithOptimisticConcurrency() {
       const conflictCollector = createActionCollector(
@@ -206,7 +302,12 @@ describe('Storefront Registry administration Actions', () => {
         },
       });
       expect(revised).toMatchObject({ changed: true, previousRevision: 1, revision: 2 });
-      expect(successCollector.snapshot().auditEvidence).toMatchObject({ operation: 'REVISE', revision: 2 });
+      expect(successCollector.snapshot().auditEvidence).toMatchObject({
+        enabledLanguageCount: 0,
+        languageCount: 200,
+        operation: 'REVISE',
+        revision: 2,
+      });
       expect(successCollector.snapshot().domainEvents).toHaveLength(1);
       expect(successCollector.snapshot().outboxMessages).toHaveLength(1);
     }).pipe(withUnrecordedStaffWrites),

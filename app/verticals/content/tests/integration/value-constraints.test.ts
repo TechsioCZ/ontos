@@ -69,6 +69,7 @@ describe('published value schemas against the Content constraints', () => {
           yield* transaction.insert(useSelections).values({
             ...scopeColumns,
             choice: 'VARIANT',
+            storefrontApplicationId: yield* nextId,
             subjectKey: subjectKeyOf(subject),
             targetKind: storefront.kind,
             useKey,
