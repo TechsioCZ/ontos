@@ -92,6 +92,7 @@ import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclos
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
 import { catalogProductInventoryReadApiLive } from './catalog-product-inventory-read-server.ts';
 import { catalogSearchCurrentnessReadApiLive } from './catalog-search-currentness-read-server.ts';
+import { catalogRetailSearchPricingReadApiLive } from './catalog-retail-search-pricing-read-server.ts';
 import { catalogSearchPricingReadApiLive } from './catalog-search-pricing-read-server.ts';
 import { catalogSearchSelectionsReadApiLive } from './catalog-search-selections-read-server.ts';
 import { catalogSearchSourceReadApiLive } from './catalog-search-source-read-server.ts';
@@ -501,6 +502,7 @@ export const makeCatalogApiRuntime = (
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogProductInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchCurrentnessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogRetailSearchPricingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchPricingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchSelectionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

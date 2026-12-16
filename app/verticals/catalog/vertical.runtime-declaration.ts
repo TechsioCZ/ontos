@@ -55,7 +55,9 @@ import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/cat
 import { catalogProductInventoryRead } from './src/api/catalog-product-inventory.read.ts';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { catalogSearchCurrentnessRead } from './src/api/catalog-search-currentness.read.ts';
+import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { catalogRetailSearchPricingRead } from './src/api/catalog-retail-search-pricing.read.ts';
 import { catalogSearchPricingRead } from './src/api/catalog-search-pricing.read.ts';
 import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { catalogSearchSelectionsRead } from './src/api/catalog-search-selections.read.ts';
@@ -449,6 +451,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'catalog-document-disclosure': CatalogDocumentDisclosureApi,
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-product-inventory': CatalogProductInventoryApi,
+      'catalog-retail-search-pricing': CatalogRetailSearchPricingApi,
       'catalog-search-currentness': CatalogSearchCurrentnessApi,
       'catalog-search-pricing': CatalogSearchPricingApi,
       'catalog-search-selections': CatalogSearchSelectionsApi,
@@ -642,6 +645,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'catalog-search-currentness',
         operationKey: 'catalogSearchCurrentness.execute',
         registration: catalogSearchCurrentnessRead,
+      },
+      {
+        apiKey: 'catalog-retail-search-pricing',
+        operationKey: 'catalogRetailSearchPricing.execute',
+        registration: catalogRetailSearchPricingRead,
       },
       {
         apiKey: 'catalog-search-pricing',
@@ -1000,6 +1008,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     catalogDocumentDisclosureRead,
     catalogProductInventoryRead,
     catalogSearchCurrentnessRead,
+    catalogRetailSearchPricingRead,
     catalogSearchPricingRead,
     catalogSearchSelectionsRead,
     catalogSearchSourceRead,
