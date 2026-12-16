@@ -17,7 +17,7 @@ const releaseFailed = () => Effect.logWarning('Could not release a successful st
 
 // The Shell has no trusted client address. Use the same key for every spelling of the attempted
 // login, known or unknown, independent of forwarded headers and before any account lookup.
-export const staffSignInDigest = (email: string, secret: Redacted.Redacted<string>) =>
+export const staffSignInDigest = (email: string, secret: Redacted.Redacted) =>
   bytesToHex(
     hmac(sha256, utf8ToBytes(Redacted.value(secret)), utf8ToBytes(`staff-sign-in\0${email.trim().toLowerCase()}`)),
   );
@@ -30,7 +30,7 @@ export const staffSignInDigest = (email: string, secret: Redacted.Redacted<strin
 export const reserveStaffSignIn = Effect.fn('StaffSignIn.reserve')(function* reserveStaffSignInEffect(
   executor: Pick<AuthDatabaseExecutor, 'execute'>,
   email: string,
-  secret: Redacted.Redacted<string>,
+  secret: Redacted.Redacted,
 ) {
   const digest = staffSignInDigest(email, secret);
   const [reservation] = yield* executor
