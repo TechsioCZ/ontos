@@ -36,7 +36,7 @@ export const demoMarketEnvironment = Effect.fn('Demo.marketEnvironment')(functio
   modules: readonly string[],
   workerOwners: readonly string[],
 ) {
-  const environments = new Map<string, Record<string, Redacted.Redacted<string>>>();
+  const environments = new Map<string, Record<string, Redacted.Redacted>>();
   if (modules.includes(customer)) {
     const settings = { ONTOS_PURCHASING_CONTEXT_KEY: yield* required('ONTOS_PURCHASING_CONTEXT_KEY', key) };
     environments.set(customer, settings);
