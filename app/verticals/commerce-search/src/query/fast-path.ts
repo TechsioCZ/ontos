@@ -115,6 +115,7 @@ type Unavailable = InstanceType<typeof QueryUnavailable>;
 
 /** What one fast attempt carries in its run context. */
 export interface StorefrontFastHandle {
+  readonly cancelRestart: Effect.Effect<void>;
   readonly configuration: EffectiveSearchConfiguration;
   readonly discovery: DiscoveryContext;
   /** The page of the memoized lane was read at other Core revisions: the lane moved. */
@@ -480,14 +481,39 @@ const makeHandle = ({
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
     groupReads: DiscoveryReleaseContext['groupReads'],
     expectedPolicyEpoch: string,
+    expectedSourceEpoch?: string,
   ) {
+    const environment = yield* Effect.context<RR>();
+    const publicationStands = Effect.fnUntraced(function* publicationStands(
+      fence: StorefrontFenceObservation,
+      now: DateTime.Utc,
+    ) {
+      const served = servedLane(fence, evidence, now);
+      if (Result.isFailure(served)) {
+        return false;
+      }
+      const fresh = yield* Effect.exit(Effect.provideContext(recheck(served.success), environment));
+      return Exit.isSuccess(fresh) && sameIdentity(evidence.identity, fresh.value);
+    });
     // Read groups only after the final fence. A title withdrawn while the Product page awaits
     // a live Assortment decision must not be served from an earlier, request-local result.
     const observed = yield* Effect.exit(
       context.transaction(
         Effect.fnUntraced(function* readFenceAndGroups(services: FastServices) {
           const fence = yield* observeStorefrontFence(services, evidence);
-          if (groupReads !== undefined && Option.getOrUndefined(fence.policyEpoch) === expectedPolicyEpoch) {
+          const checkedAt = yield* DateTime.now;
+          const decision =
+            groupReads === undefined ? undefined : decideStorefrontFence(fence, admission, evidence, checkedAt);
+          if (
+            groupReads !== undefined &&
+            Option.getOrUndefined(fence.policyEpoch) === expectedPolicyEpoch &&
+            admissionStands(fence, admission, evidence, checkedAt) &&
+            decision?.kind === 'release' &&
+            (expectedSourceEpoch === undefined || decision.sourceEpoch === expectedSourceEpoch)
+          ) {
+            if (!(yield* publicationStands(fence, checkedAt))) {
+              return null;
+            }
             yield* groupReads.read(services);
             // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
             if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
@@ -516,12 +542,7 @@ const makeHandle = ({
     if (!admissionStands(observed.value, admission, evidence, now)) {
       return yield* moved('admission');
     }
-    const served = servedLane(observed.value, evidence, now);
-    if (Result.isFailure(served)) {
-      return yield* moved('lane');
-    }
-    const fresh = yield* Effect.exit(recheck(served.success));
-    if (Exit.isFailure(fresh) || !sameIdentity(evidence.identity, fresh.value)) {
+    if (!(yield* publicationStands(observed.value, now))) {
       return yield* moved('lane');
     }
     const decision = decideStorefrontFence(observed.value, admission, evidence, now);
@@ -554,7 +575,7 @@ const makeHandle = ({
     }
     // The live decision covers only the Products submitted under the original policy and Catalog snapshot.
     // Restart the whole read (including the groups) on a move; never mix the two snapshots' answers.
-    const latest = yield* checkFence(evidence, recheck, groupReads, decision.livePolicyEpoch);
+    const latest = yield* checkFence(evidence, recheck, groupReads, decision.livePolicyEpoch, decision.sourceEpoch);
     if (latest.livePolicyEpoch !== decision.livePolicyEpoch || latest.sourceEpoch !== decision.sourceEpoch) {
       return yield* moved('lane');
     }
@@ -567,6 +588,7 @@ const makeHandle = ({
     );
   });
   return {
+    cancelRestart: Ref.set(signal, 'none'),
     configuration: lane.configuration,
     discovery: lane.discovery,
     // Core rejected this publication before the owner fence could certify either memo.
@@ -616,7 +638,7 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
       attempt({ ...context, fast: makeHandle({ context, prepared: prepared.value, signal, slot }) }),
     );
     const outcome = yield* Ref.get(signal);
-    if (Exit.isSuccess(exit) || outcome === 'none') {
+    if (Exit.isSuccess(exit) || Exit.hasInterrupts(exit) || outcome === 'none') {
       return yield* exit;
     }
     if (outcome === 'undecided') {

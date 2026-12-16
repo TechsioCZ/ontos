@@ -58,7 +58,7 @@ import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import { invalidCoreQuery } from './order.ts';
 import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
-import { verifyDiscoveryRelease } from './release.ts';
+import { sameIdentity, verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
   DiscoveryReleaseEvidence,
@@ -426,10 +426,7 @@ const readsCategoryTitles = (
   { options }: EffectiveSearchConfiguration,
 ) =>
   ((kind === 'full_search' && options.fullSearch.categories) ||
-    (kind === 'suggestions' &&
-      options.autocompleteEnabled &&
-      options.autocompleteLimits.categories > 0 &&
-      options.autocompleteLimits.products > 0)) &&
+    (kind === 'suggestions' && options.autocompleteEnabled && options.autocompleteLimits.categories > 0)) &&
   options.fields.some(({ enabled, key }) => enabled && key.kind === 'CATEGORY_TITLE');
 
 const groupsForRelease = (
@@ -791,6 +788,9 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
           return yield* unavailable();
         }
         if (groups !== undefined) {
+          if (!sameIdentity(identity, freshIdentity)) {
+            return yield* unavailable();
+          }
           yield* groups.read(services);
           if (
             discovery.categoryStamp !== undefined &&
@@ -851,6 +851,40 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   return { discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
 });
 
+interface GroupAttempt<A, E> {
+  outcome?: Exit.Exit<A, E>;
+}
+
+/** Only the release transaction can dispatch the reads. Keep their outcome through the post-read stamp check. */
+export const withGroupReads = Effect.fnUntraced(function* withGroupReads<A, E, R, B, F, S>(
+  groups: Effect.Effect<A, E, R>,
+  release: (read: Effect.Effect<void>) => Effect.Effect<B, F, S>,
+  { fast, scope, servedPublication }: QueryContext,
+) {
+  const attempt: GroupAttempt<A, E> = {};
+  const environment = yield* Effect.context<R>();
+  const read = Effect.gen(function* captureGroups() {
+    attempt.outcome ??= yield* Effect.exit(Effect.provideContext(groups, environment));
+  });
+  const released = yield* Effect.exit(release(read));
+  const { outcome } = attempt;
+  if (outcome !== undefined && Exit.isFailure(outcome)) {
+    // A concurrent move still invalidates the memo, but must not replay a failed owner read.
+    if (fast !== undefined) {
+      yield* fast.cancelRestart;
+    }
+    if (servedPublication !== undefined) {
+      yield* Ref.set(servedPublication, Option.none());
+    }
+    return yield* Effect.failCause(outcome.cause);
+  }
+  const result = yield* released;
+  if (outcome === undefined) {
+    return yield* queryUnavailable(scope, stages);
+  }
+  return { result, value: outcome.value };
+});
+
 /** Verify the bound publication for enabled non-Product groups without reading a Product page. */
 export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBoundOptionalGroupRelease<A, E, R>(
   binding: DiscoveryQueryBinding & { readonly profileMetrics: readonly string[] },
@@ -864,11 +898,20 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
   const projection = yield* CoreSearchProjectionStore;
   const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
-  if (!generation.coverageVerified || !matchesPublication(generation, identity)) {
+  if (!matchesPublication(generation, identity)) {
+    return yield* context.fast?.laneMoved ?? unavailable();
+  }
+  if (!generation.coverageVerified) {
     return yield* unavailable();
   }
-  const { proof } = yield* verify([], []);
-  const value = yield* readGroups();
+  const {
+    result: { proof },
+    value,
+  } = yield* withGroupReads(
+    Effect.suspend(readGroups),
+    (read) => verify([], [], groupsForRelease('suggestions', configuration, read)),
+    context,
+  );
   return { proof, value };
 });
 
