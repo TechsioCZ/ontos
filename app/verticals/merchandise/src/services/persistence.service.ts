@@ -1263,7 +1263,8 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       const { catalogVariantId, stockObservations: observations } = source;
       const stored = balances.get(variantId);
       const previous = stored?.catalogVariantId === catalogVariantId ? stored : undefined;
-      if (previous?.onHand === onHand && Equal.equals(previous.observations, observations)) {
+      const sameBalance = previous?.onHand === onHand;
+      if (sameBalance && Equal.equals(previous.observations, observations)) {
         return [];
       }
       // A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity.
@@ -1281,7 +1282,8 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       }
       const balance = { catalogVariantId, onHand, ...stockVariantFields(variantId) };
       balances.set(variantId, observations === undefined ? balance : { ...balance, observations });
-      if (predatesLinkedOrder(state, product, target)) {
+      // A newer timestamp alone is not a receipt: ERP may not have imported the sale yet.
+      if (sameBalance || predatesLinkedOrder(state, product, target)) {
         return [];
       }
       const current =

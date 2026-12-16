@@ -462,7 +462,10 @@ it.effect('a sweep or product refresh cannot replenish an ordered native SKU fro
     // A delayed reading newer than the checkpoint but no newer than the order is still stale.
     const queued = yield* apply(
       sweep.state,
-      { ...command, variants: [{ ...stock, stockObservations: { main: DateTime.formatIso(changedTime) } }] },
+      {
+        ...command,
+        variants: [{ ...stock, stockObservations: { main: DateTime.formatIso(changedTime) }, stockOnHand: 580 }],
+      },
       'queued-sweep',
       newerTime,
     );
@@ -483,6 +486,15 @@ it.effect('a sweep or product refresh cannot replenish an ordered native SKU fro
     );
     expect(refresh.state.products[0]?.currentPriceMinor).toBe(12_000);
     expect(refresh.state.movements).toBe(ordered.state.movements);
+    // A freshly published ERP snapshot can still repeat its balance before the sale is exported.
+    const republished = yield* apply(
+      refresh.state,
+      { ...command, variants: [{ ...stock, stockObservations: { main: DateTime.formatIso(newerTime) } }] },
+      'republished',
+      newerTime,
+    );
+    expect(republished.state.movements).toBe(ordered.state.movements);
+    expect(republished.state.products[0]?.symmyStock?.[0]?.observations).toEqual({ main: newerTime });
     const updated = yield* apply(
       refresh.state,
       {

@@ -512,6 +512,65 @@ const checkout = (clientRequestId: string, quantity: number) =>
     shippingMethod: 'OSOBNI_ODBER',
   }) satisfies typeof MerchandiseCommandSchema.Encoded;
 
+const stockReport = (sku: string, erpCode: string) => ({
+  _tag: 'UpsertSourceProduct' as const,
+  catalogProductId: `catalog-${erpCode}`,
+  erpCode,
+  lifecycle: 'ACTIVE' as const,
+  name: erpCode,
+  sourceRecordId: `product:erpId:${erpCode}`,
+  variants: [
+    {
+      catalogVariantId: `stock-${sku}`,
+      sku,
+      stockObservations: { main: '2026-10-21T01:00:00Z' },
+      stockOnHand: 3,
+    },
+  ],
+});
+
+const mixedCart = (account: string, quantity: number) => ({
+  ...checkout(`request-${account}`, quantity),
+  billingCompany: { ico: account },
+  customerAccountId: account,
+  lines: [
+    { expectedUnitPriceMinor: 121, productId: 'p1', quantity, variantId: 'v1' },
+    { expectedUnitPriceMinor: 61, productId: 'p2', quantity: 3 - quantity },
+  ],
+});
+
+it.live('parallel multi-item buyers and repeated Inventory imports settle once per buyer and per SKU', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* mixedCheckout() {
+      const bolt = stockReport('P1-M8', 'P1');
+      const washer = stockReport('P2', 'P2');
+      yield* runCommand(fixture, bolt);
+      yield* runCommand(fixture, washer);
+      const first = mixedCart('00000001', 1);
+      const second = mixedCart('00000002', 2);
+      const results = yield* Effect.forEach(
+        [first, bolt, second, washer, second, first],
+        (command) => runCommand(fixture, command).pipe(Effect.map(({ change }) => change.storefrontOrder?.outcome)),
+        { concurrency: 6 },
+      );
+      expect(results.filter((outcome) => outcome === 'PLACED')).toHaveLength(2);
+      expect(results.filter((outcome) => outcome === 'REPLAYED')).toHaveLength(2);
+      yield* runCommand(fixture, bolt);
+      yield* runCommand(fixture, washer);
+      const rows = yield* rowsOf(fixture);
+      expect(productRow(rows, 'p1')?.stockOnHand).toBe(0);
+      expect(productRow(rows, 'p2')?.stockOnHand).toBe(0);
+      const snapshot = yield* requiredFixtureValue(yield* readSnapshot(fixture.db, fixture.scope));
+      for (const buyer of [first, second]) {
+        const matching = snapshot.state.orders.filter((order) => order.customerAccountId === buyer.customerAccountId);
+        expect(matching).toHaveLength(1);
+        expect(matching[0]?.billingCompany).toEqual(buyer.billingCompany);
+        expect(matching[0]?.lines.map((line) => line.quantity)).toEqual(buyer.lines.map((line) => line.quantity));
+      }
+    }),
+  ),
+);
+
 it.live('concurrent checkout replays one debit and competing carts cannot oversell the remaining units', () =>
   withMerchandise(catalogState, (fixture) =>
     Effect.gen(function* concurrentCheckout() {
