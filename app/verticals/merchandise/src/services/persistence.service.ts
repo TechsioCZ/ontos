@@ -2783,7 +2783,7 @@ const checkedStorefrontUnit = (
 };
 
 const checkoutPaymentMethods = () =>
-  (['CASH_ON_DELIVERY'] as const).map((id) => ({
+  (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY'] as const).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
     title: storefrontPaymentMethods[id].label,

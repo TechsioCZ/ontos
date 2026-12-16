@@ -511,7 +511,7 @@ export const en: Dictionary = {
       noOnlinePayment: "Order without online payment",
       paymentMethodLabel: "Payment method",
       paymentNote:
-        "Cash is paid when the parcel is handed over. No online card terminal is available.",
+        "The chosen payment method is saved with the order. No online card terminal is available; payment is recorded after it is actually received.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
       title: "Shipping",

@@ -508,7 +508,7 @@ export const cs = {
       noOnlinePayment: "Objednávka bez online platby",
       paymentMethodLabel: "Způsob platby",
       paymentNote:
-        "Platba proběhne při převzetí zásilky v hotovosti. Online platební terminál není dostupný.",
+        "Způsob platby se uloží k objednávce. Online platební terminál není dostupný; úhrada se eviduje po skutečném přijetí platby.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       title: "Doprava",

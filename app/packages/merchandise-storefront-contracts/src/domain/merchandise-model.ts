@@ -581,9 +581,10 @@ export const shippingMethods = {
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
 /** Cash payment offered by the storefront; terminal/card acquiring is not wired. */
-export const StorefrontPaymentMethodSchema = Schema.Literals(['CASH_ON_DELIVERY']);
+export const StorefrontPaymentMethodSchema = Schema.Literals(['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY']);
 export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
 export const storefrontPaymentMethods = {
+  BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
   CASH_ON_DELIVERY: { label: 'Platba v hotovosti', priceMinor: 0 },
 } satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
 

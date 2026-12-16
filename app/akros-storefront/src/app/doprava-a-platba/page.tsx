@@ -39,6 +39,19 @@ const ShippingPage = async () => {
           </section>
           <section aria-labelledby="payment-methods-title">
             <h2 id="payment-methods-title">{copy.paymentHeading}</h2>
+            <div className="sf-option-list">
+              {options.paymentMethods.map((method) => (
+                <article key={method.id}>
+                  <div className="sf-option-list__heading">
+                    <h3>{method.title}</h3>
+                    {method.priceMinor > 0 && (
+                      <strong>{formatPrice(method.priceMinor, money)}</strong>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+            {!options.paymentMethods.length && <p>{copy.noPayment}</p>}
             <p>{copy.paymentText}</p>
           </section>
         </div>

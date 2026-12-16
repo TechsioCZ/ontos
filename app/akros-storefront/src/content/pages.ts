@@ -206,6 +206,7 @@ export const shippingCopy: PerLocale<{
   methodNote: string;
   methodsHeading: string;
   noMethods: string;
+  noPayment: string;
   paymentHeading: string;
   paymentText: string;
   title: string;
@@ -215,9 +216,10 @@ export const shippingCopy: PerLocale<{
     methodNote: "Aktuální ceník OntOS. Termín doručení ani rezervace dopravce nejsou dostupné.",
     methodsHeading: "Způsoby dopravy",
     noMethods: "Žádný způsob dopravy není dostupný.",
+    noPayment: "Žádný způsob platby není dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Objednávku předáme obchodu k vyřízení. Její stav najdete ve svém účtu. E-shop nyní nenabízí online platbu; odesláním objednávky neprovádíte úhradu.",
+      "Způsob platby vyberete v košíku. Objednávku lze dokončit bez online platební brány; bankovní převod i platba v hotovosti při převzetí se evidují jako neuhrazené do potvrzení úhrady.",
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
@@ -226,9 +228,10 @@ export const shippingCopy: PerLocale<{
       "Current price list from OntOS. Delivery dates and carrier bookings are not available.",
     methodsHeading: "Delivery methods",
     noMethods: "No delivery method is available.",
+    noPayment: "No payment method is available.",
     paymentHeading: "Payment",
     paymentText:
-      "We pass your order to the shop for processing. You can see its status in your account. The online shop does not currently offer online payment; placing an order does not make a payment.",
+      "Choose the payment method in the checkout. You can complete the order without an online payment gateway; bank transfer and cash on delivery are recorded as unpaid until payment is confirmed.",
     title: "Delivery and payment information",
   },
   sk: {
@@ -237,9 +240,10 @@ export const shippingCopy: PerLocale<{
       "Aktuálny cenník z OntOS. Termín doručenia ani rezervácia dopravcu nie sú dostupné.",
     methodsHeading: "Spôsoby dopravy",
     noMethods: "Žiadny spôsob dopravy nie je dostupný.",
+    noPayment: "Žiadny spôsob platby nie je dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Objednávku odovzdáme obchodu na vybavenie. Jej stav nájdete vo svojom účte. E-shop momentálne neponúka online platbu; odoslaním objednávky neuskutočňujete úhradu.",
+      "Spôsob platby vyberiete v košíku. Objednávku možno dokončiť bez online platobnej brány; bankový prevod aj platba v hotovosti pri prevzatí sa evidujú ako neuhradené do potvrdenia úhrady.",
     title: "Informácie o doprave a možnostiach platby",
   },
 };

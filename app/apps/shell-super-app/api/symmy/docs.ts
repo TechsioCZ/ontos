@@ -129,9 +129,9 @@ Read the order's own snapshots when present: \`contact\` and \`billingAddress\` 
 AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. Older orders may have only an editable \`note\`; no company data is inferred from it.
-\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` for cash),
-\`label\` and \`priceMinor\` (the payment fee, zero for cash). Older orders may omit it; cash is collected on delivery
-and is not recorded as paid at order placement.
+\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` for cash,
+\`BANK_TRANSFER_ADVANCE\` for bank transfer), \`label\` and \`priceMinor\` (the payment fee, zero for these methods).
+Older orders may omit it; cash and bank transfer are not recorded as paid at order placement.
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 ## 7. Request limits

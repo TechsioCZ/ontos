@@ -27,7 +27,10 @@ beforeEach(async () => {
     const { pathname } = new URL(request.url);
     if (request.method === "GET" && pathname === "/api/ontos/checkout") {
       return Response.json({
-        paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+        paymentMethods: [
+          { id: "BANK_TRANSFER_ADVANCE", priceMinor: 0, title: "Bankovní převod" },
+          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+        ],
         shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "Owner shipping" }],
       });
     }
@@ -62,12 +65,16 @@ it("offers owner shipping and payment methods without fictitious pickup location
     </NextRouter>,
   );
   const radio = await screen.findByRole("radio", { name: /Owner shipping/u });
-  expect(screen.getAllByRole("radio")).toHaveLength(2);
+  expect(screen.getAllByRole("radio")).toHaveLength(3);
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /Platba v hotovosti/u }).checked).toBe(
     true,
   );
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /Bankovní převod/u }).checked).toBe(
+    false,
+  );
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText(/Online platební terminál není dostupný/u)).toBeTruthy();
+  await user.click(screen.getByRole("radio", { name: /Bankovní převod/u }));
   await user.click(radio);
   await act(async () => {
     await user.click(screen.getByRole("button", { name: "Dodací údaje" }));

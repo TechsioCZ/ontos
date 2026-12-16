@@ -510,7 +510,7 @@ export const sk: Dictionary = {
       noOnlinePayment: "Objednávka bez online platby",
       paymentMethodLabel: "Spôsob platby",
       paymentNote:
-        "Platba prebehne pri prevzatí zásielky v hotovosti. Online platobný terminál nie je dostupný.",
+        "Zvolený spôsob platby sa uloží k objednávke. Online platobný terminál nie je dostupný; úhrada sa eviduje po skutočnom prijatí platby.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       title: "Doprava",
