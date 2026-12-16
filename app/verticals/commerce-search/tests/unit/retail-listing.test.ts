@@ -215,12 +215,13 @@ interface Scenario {
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
   readonly duplicateHit?: boolean;
+  readonly evaluatedAt?: DateTime.Utc;
   readonly fence?: 'classification' | 'policy' | 'catch-up' | 'draft-only' | 'initial-draft';
   readonly filters?: { readonly categories?: readonly (typeof category.categoryRef)[] };
   readonly finalEntry?: 'missing' | 'lane' | 'seal' | 'digest' | 'configuration' | 'successor';
   readonly handoff?: 'current' | 'expires';
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
-  readonly identity?: 'other-subject' | 'new-evidence';
+  readonly identity?: 'new-binding' | 'other-principal' | 'other-profile' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
   readonly pageSize?: number;
   readonly pricing?: readonly ProductRef[];
@@ -230,17 +231,20 @@ interface Scenario {
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
   // Vary the subject and the opaque evidence independently: the cursor must bind both.
-  const other = identity === 'other-subject';
-  const retailProfileId = other ? id(20) : id(21);
+  const retailProfileId = identity === 'other-profile' ? id(20) : id(21);
   return Schema.decodeUnknownSync(SignedInStorefrontDiscoveryContextSchema)({
     ...slice,
     evaluatedAt: DateTime.formatIso(at),
     evidenceRef: `v1:${(identity === 'new-evidence' ? 'b' : 'c').repeat(64)}`,
     nextApplicabilityBoundary: DateTime.formatIso(DateTime.add(at, { seconds: 30 })),
-    principalId: other ? id(22) : id(23),
+    principalId: identity === 'other-principal' ? id(22) : id(23),
     retailProfileId,
     storefrontApplicationId: id(24),
-    subject: { bindingId: other ? id(25) : id(26), kind: 'RETAIL', profileId: retailProfileId },
+    subject: {
+      bindingId: identity === 'new-binding' ? id(25) : id(26),
+      kind: 'RETAIL',
+      profileId: retailProfileId,
+    },
     visibility: 'PUBLIC',
   });
 };
@@ -251,6 +255,27 @@ const duplicateFirstHit = (page: CoreSearchStructuredPage) => {
     throw new Error('Expected two exhaustive hits');
   }
   return { ...page, hits: [first, first] };
+};
+
+const pricedCatalog = (pricing: Scenario['pricing'], handoff: Scenario['handoff'], at: DateTime.Utc) => {
+  if (pricing === undefined || pricing.length === 0) {
+    return null;
+  }
+  const { bare } = makeCatalogSearchPricingWire({ amount: '1', assessedAt: at, tenantId, validUntil: deadline });
+  const selections = {
+    basis: catalogBasis,
+    kind: 'verified',
+    products: pricing.map((productRef) => ({
+      productRef,
+      productRevision: 1,
+      selections: handoff ? [bare.choice] : [],
+    })),
+  };
+  return Schema.decodeUnknownSync(CatalogRetailSearchPricingResponseSchema.members[0])({
+    kind: 'verified',
+    pricing: { ...selections, handoffs: handoff ? [bare.handoff] : [] },
+    selections,
+  });
 };
 
 const fixture = Effect.fnUntraced(function* fixture() {
@@ -336,6 +361,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     cursor,
     disclosure,
     duplicateHit,
+    evaluatedAt = now,
     fence,
     filters = listing.filters,
     finalEntry,
@@ -445,10 +471,10 @@ const fixture = Effect.fnUntraced(function* fixture() {
     const standIn = makeExecutionStandIn(calls, {
       // Any Guest admission, coverage verification, live decision or fallback is a defect.
       answers: {},
-      operationAt: now,
+      operationAt: evaluatedAt,
       services: () => transactionServices,
     });
-    const context = admission(now, identity);
+    const context = admission(evaluatedAt, identity);
     const disclose: RetailAdmission['disclose'] = Effect.fnUntraced(function* disclose(refs) {
       events.push('disclose');
       expect(standIn.steps.at(-1)?.kind).toBe('end');
@@ -504,23 +530,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return structuredStore.readFacetDictionary(...args);
         }),
     });
-    const selections = {
-      basis: catalogBasis,
-      kind: 'verified',
-      products: pricing?.map((productRef) => ({
-        productRef,
-        productRevision: 1,
-        selections: handoff ? [wire.bare.choice] : [],
-      })),
-    };
-    const catalog =
-      pricing !== undefined && pricing.length > 0
-        ? Schema.decodeUnknownSync(CatalogRetailSearchPricingResponseSchema.members[0])({
-            kind: 'verified',
-            pricing: { ...selections, handoffs: handoff ? [wire.bare.handoff] : [] },
-            selections,
-          })
-        : undefined;
+    const catalog = pricedCatalog(pricing, handoff, evaluatedAt);
     const price: NonNullable<RetailAdmission['pricing']> = (input) =>
       Effect.sync(() => {
         events.push('catalog');
@@ -609,7 +619,7 @@ it.effect(
       const narrowed = attempt({ approved: indexedResourceIds.slice(0, 2), cursor });
       expect(yield* narrowed.result).toEqual({ state: 'restart_required' });
       expect(narrowed.events).not.toContain('page');
-      for (const identity of ['other-subject', 'new-evidence'] as const) {
+      for (const identity of ['other-principal', 'other-profile', 'new-binding', 'new-evidence'] as const) {
         const foreign = attempt({ cursor, identity });
         expect(yield* foreign.result).toEqual({ state: 'restart_required' });
         expect(foreign.events).not.toContain('dictionary');
@@ -772,6 +782,50 @@ it.effect('prices only approved matches in inventory order before renewing the e
     ]);
     const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
     expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
+  }),
+);
+
+it.effect('keeps the Retail publication across fresh attempts but binds it to the customer and full approval', () =>
+  Effect.gen(function* checkPublication() {
+    const attempt = yield* fixture();
+    const read = Effect.fnUntraced(function* read(change: Scenario) {
+      const evaluatedAt = yield* DateTime.now;
+      const page = yield* attempt({
+        approved: indexedResourceIds.slice(1),
+        evaluatedAt,
+        handoff: 'current',
+        pageSize: 24,
+        pricing: products.slice(1, 2),
+        ...change,
+      }).result;
+      if (page.state !== 'results' || page.retailPricing === undefined) {
+        throw new Error('Expected a priced Retail page');
+      }
+      expect(page.retailPricing.publication).toMatch(/^[a-f0-9]{64}$/u);
+      return { products: page.products, ...page.retailPricing };
+    });
+    const first = yield* read({});
+    yield* TestClock.adjust(1000);
+    const fresh = yield* read({});
+    expect(fresh.context.evaluatedAt).not.toEqual(first.context.evaluatedAt);
+    expect(fresh.context.nextApplicabilityBoundary).not.toEqual(first.context.nextApplicabilityBoundary);
+    expect(fresh.catalog.pricing.handoffs[0]?.evidence.assessedAt).toBe(DateTime.formatIso(fresh.context.evaluatedAt));
+    expect(fresh.catalog.selections).toStrictEqual(first.catalog.selections);
+    expect(fresh.products).toStrictEqual(first.products);
+    expect(fresh.publication).toBe(first.publication);
+    for (const change of [
+      { identity: 'other-principal' },
+      { identity: 'other-profile' },
+      { identity: 'new-binding' },
+      { identity: 'new-evidence' },
+      // Drop only the nonmatching Lamp.
+      { approved: indexedResourceIds.slice(1, 2) },
+    ] as const) {
+      const changed = yield* read(change);
+      expect(changed.products).toStrictEqual(fresh.products);
+      expect(changed.catalog).toStrictEqual(fresh.catalog);
+      expect(changed.publication).not.toBe(fresh.publication);
+    }
   }),
 );
 
