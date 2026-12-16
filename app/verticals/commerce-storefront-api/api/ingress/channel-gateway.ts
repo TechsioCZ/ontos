@@ -132,6 +132,11 @@ const declaredRoute = <const Form extends ChannelRouteForm>(
 
 type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outcomeCode' | 'status'>;
 
+type SearchTimings = Pick<
+  ChannelRequestRecord,
+  'searchDelegationMillis' | 'searchOwnerMillis' | 'searchRegistryMillis' | 'searchPreRegistryMillis'
+>;
+
 /**
  * What one request leaves for the boundary to record: where a handler states what its successful answer states, and the
  * owners the request called and failed at.
@@ -145,8 +150,37 @@ export class ChannelRequestState extends Context.Service<
     readonly replayed?: Ref.Ref<boolean>;
     /** The delay an owner's typed problem stated, for the refusal to state in its turn. */
     readonly retryAfter?: Ref.Ref<number | null>;
+    /** Only the admitted Guest discovery operation can record its Search waits. */
+    readonly searchTimings?: Ref.Ref<SearchTimings>;
   }
 >()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
+
+const elapsedMillis = (start: bigint, end: bigint) => Number((end - start) / 1_000_000n);
+
+/** Each Guest phase runs at most once. Include refused, failed and interrupted waits, not just successes. */
+const timeSearchPhase = Effect.fnUntraced(function* timeSearchPhase<A, E, R>(
+  timings: Ref.Ref<SearchTimings>,
+  phase: keyof SearchTimings,
+  task: Effect.Effect<A, E, R>,
+  startedAt?: bigint,
+) {
+  const start = startedAt ?? (yield* Clock.monotonicTimeNanos);
+  return yield* task.pipe(
+    Effect.ensuring(
+      Clock.monotonicTimeNanos.pipe(
+        Effect.flatMap((end) => Ref.update(timings, (current) => ({ ...current, [phase]: elapsedMillis(start, end) }))),
+      ),
+    ),
+  );
+});
+
+export const timeGuestSearch = Effect.fnUntraced(function* timeGuestSearch<A, E, R>(
+  phase: 'searchDelegationMillis' | 'searchOwnerMillis',
+  task: Effect.Effect<A, E, R>,
+) {
+  const timings = Option.getOrUndefined(yield* Effect.serviceOption(ChannelRequestState))?.searchTimings;
+  return yield* timings === undefined ? task : timeSearchPhase(timings, phase, task);
+});
 
 const noteOwnerCalled = (owners: Ref.Ref<OwnerTrail>, owner: string) =>
   Ref.update(owners, (trail) =>
@@ -809,16 +843,19 @@ const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 const publicChangeOf = (idempotencyKey: string | undefined, sent: Ref.Ref<boolean>): CustomerContext =>
   idempotencyKey === undefined ? {} : { change: { forwarding: Ref.set(sent, true), idempotencyKey } };
 
-/**
- * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
- * and in-flight limit, module state, Channel, Current application, and the customer session of a customer route.
- */
+const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
+  routeKey !== undefined && channelRouteBody(routeKey) === 'question';
+
 /** The route of one request and the identity it was given before any of its spans started. */
 interface AdmittedRoute {
   readonly identity: typeof ChannelRequestIdentity.Service;
   readonly routeKey: ChannelRouteKey | undefined;
 }
 
+/**
+ * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
+ * and in-flight limit, module state, Channel, Current application, and the customer session of a customer route.
+ */
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
   entrypoint: ChannelEntrypoint,
   operation: Operation,
@@ -829,6 +866,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
+  const question = isQuestionRoute(routeKey)
+    ? { start: yield* Clock.monotonicTimeNanos, timings: yield* Ref.make<SearchTimings>({}) }
+    : undefined;
   const { correlationId } = identity;
   const propagation = yield* channelTracePropagation;
   yield* addResponseHeader('cache-control', 'no-store');
@@ -841,6 +881,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
+  const state = { answered, owners, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
       Effect.map((repeat) =>
@@ -867,11 +908,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     ]).pipe(Effect.catchTag('ConfigError', () => fail(configurationUnavailable)));
     const slots = yield* ChannelClientSlots;
 
-    /** What costs more than verifying the token, so it runs in a slot of the verified application. */
-    const serve = Effect.fnUntraced(function* serveClient(token: VerifiedToken) {
-      const discovery = yield* discoveryOf(routeKey, request, fail).pipe(Effect.provideContext(bodyLimit));
-      const searchRead = discovery === 'guest';
-      yield* requireModuleState(entrypoint, token.tenantId, fail, searchRead);
+    const prepareApplication = Effect.fnUntraced(function* prepareApplication(
+      token: VerifiedToken,
+      discovery: DelegationInput['discovery'],
+    ) {
+      yield* requireModuleState(entrypoint, token.tenantId, fail, discovery === 'guest');
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
@@ -891,7 +932,22 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       };
-      const registration = yield* requireCurrentApplication(application, searchRead);
+      return { admittedHeaders, application, channel, delegation };
+    });
+
+    /** What costs more than verifying the token, so it runs in a slot of the verified application. */
+    const serve = Effect.fnUntraced(function* serveClient(token: VerifiedToken) {
+      const discovery = yield* discoveryOf(routeKey, request, fail).pipe(Effect.provideContext(bodyLimit));
+      const searchRead = discovery === 'guest';
+      const search = searchRead ? question : undefined;
+      const prepare = prepareApplication(token, discovery);
+      const { admittedHeaders, application, channel, delegation } = yield* search === undefined
+        ? prepare
+        : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
+      const checkApplication = requireCurrentApplication(application, searchRead);
+      const registration = yield* search === undefined
+        ? checkApplication
+        : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = discovery !== 'retail' && (route.form === 'publicRead' || route.form === 'publicAction');
@@ -909,6 +965,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       yield* Ref.update(facts, (current) =>
         guest ? { ...current, actorKind: 'guest' as const } : { ...current, actorKind: customerActorKind[channel] },
       );
+      const admittedContext = Context.add(bodyLimit, AdmittedRouteDeadline, {
+        deadlineMillis: limits.deadlineMillis,
+        routeKey,
+      });
       return yield* operation.pipe(
         Effect.provideContext(
           Context.make(
@@ -926,7 +986,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
         ),
         Effect.provideContext(
-          Context.add(bodyLimit, AdmittedRouteDeadline, { deadlineMillis: limits.deadlineMillis, routeKey }),
+          search === undefined
+            ? admittedContext
+            : Context.add(admittedContext, ChannelRequestState, { ...state, searchTimings: search.timings }),
         ),
       );
     });
@@ -970,9 +1032,13 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   });
 
   const recorded = Effect.fnUntraced(function* record(outcome: Outcome) {
-    const latencyMillis = (yield* Clock.currentTimeMillis) - startedAt;
+    const latencyMillis =
+      question === undefined
+        ? (yield* Clock.currentTimeMillis) - startedAt
+        : elapsedMillis(question.start, yield* Clock.monotonicTimeNanos);
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
+      ...(question === undefined ? undefined : yield* Ref.get(question.timings)),
       ...outcome,
       ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),
       correlationId,
@@ -982,7 +1048,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   });
 
   return yield* admitted.pipe(
-    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners, replayed, retryAfter })),
+    Effect.provideContext(Context.make(ChannelRequestState, state)),
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     // The record states the status the response carries, which the definition chose for the answer: a create is `201`,
     // and `200` where it answers one that already existed.
@@ -997,9 +1063,6 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     ),
   );
 });
-
-const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
-  routeKey !== undefined && channelRouteBody(routeKey) === 'question';
 
 /**
  * Where the server span of a route starts. A question starts a new root trace, whatever the caller states: its trace

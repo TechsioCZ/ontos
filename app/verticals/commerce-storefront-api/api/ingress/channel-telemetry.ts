@@ -95,6 +95,8 @@ const noticeCode = Schema.Literals(Struct.keys(storefrontNoticeCatalogue));
 const omittedWhenUnusable = <S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
 
+const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ maximum: 60_000, minimum: 0 })));
+
 /**
  * The complete allowlist of one request's operational record. It has no field for a credential,
  * body, address or query value, and any other property is dropped. It is a diagnostic, never proof
@@ -116,6 +118,10 @@ const ChannelRequestRecordSchema = Schema.Struct({
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
+  searchDelegationMillis: searchMillis,
+  searchOwnerMillis: searchMillis,
+  searchPreRegistryMillis: searchMillis,
+  searchRegistryMillis: searchMillis,
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),

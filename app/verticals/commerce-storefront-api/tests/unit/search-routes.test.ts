@@ -31,8 +31,10 @@ import {
   Clock,
   ConfigProvider,
   Context,
+  Deferred,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Logger,
   Option,
@@ -177,6 +179,7 @@ const decodeExchange = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Str
 /** All upstreams behind one transport that records every outbound call. */
 const makeOwners = (compositionRevision: string, issuedMillis: number) => {
   const calls: Outbound[] = [];
+  const pauses: { reached: Deferred.Deferred<boolean>; resume: PromiseWithResolvers<boolean> }[] = [];
   const answers: OwnerAnswers = {
     proof: issued,
     registry: 'CURRENT',
@@ -188,6 +191,11 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     const body = await request.text();
     const sent = { body, headers: [...request.headers.entries()], url: request.url };
     const { pathname } = new URL(request.url);
+    const pause = pauses.shift();
+    if (pause !== undefined) {
+      Deferred.doneUnsafe(pause.reached, Exit.succeed(true));
+      await pause.resume.promise;
+    }
     if (pathname.endsWith('/api/portal-auth/get-session')) {
       calls.push({ ...sent, kind: 'session' });
       if (answers.session === 'network failure') {
@@ -255,7 +263,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       status: search.status,
     });
   };
-  return { answers, calls, compositionRevision, transport: Layer.succeed(FetchHttpClient.Fetch, fetch) };
+  return { answers, calls, compositionRevision, pauses, transport: Layer.succeed(FetchHttpClient.Fetch, fetch) };
 };
 
 const principalId = '40000000-0000-4000-8000-000000000001';
@@ -265,7 +273,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
   kind === 'server' && name !== 'StorefrontChannelBoundary.request';
 
 /** The edge's host. */
-const makeEdge = Effect.fnUntraced(function* makeEdge() {
+const makeEdge = Effect.fnUntraced(function* makeEdge(beforeModuleState: Effect.Effect<void> = Effect.void) {
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);
@@ -288,7 +296,8 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
       Layer.provide(
         Layer.succeed(TenantModuleStateService, {
           getTenantModuleStates: () =>
-            Effect.sync(() => {
+            Effect.gen(function* moduleState() {
+              yield* beforeModuleState;
               moduleChecks.push('checked');
               return [{ moduleKey: 'commerce.storefront-api', state: 'active' as const }];
             }),
@@ -610,7 +619,20 @@ describe('Commerce Search routes: the question', () => {
     (routeKey) =>
       Effect.gen(function* admittedQuestion() {
         const edge = yield* makeEdge();
-        const answered = yield* edge.send(routeKey, { body: questionOf(routeKey, canary) });
+        // Distinct delays for the Registry grant, registration, Search grant and Search response.
+        const waits = yield* Effect.forEach([3, 7, 13, 29], (millis) =>
+          Deferred.make<boolean>().pipe(
+            Effect.map((reached) => ({ millis, reached, resume: Promise.withResolvers<boolean>() })),
+          ),
+        );
+        edge.owners.pauses.push(...waits);
+        const request = yield* Effect.forkChild(edge.send(routeKey, { body: questionOf(routeKey, canary) }));
+        for (const { millis, reached, resume } of waits) {
+          yield* Deferred.await(reached);
+          yield* TestClock.adjust(millis);
+          resume.resolve(true);
+        }
+        const answered = yield* Fiber.join(request);
         expect([answered.status, answered.text]).toEqual([200, JSON.stringify({ state: 'empty_query' })]);
         expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry', searchAudience, 'search']);
         const holders = edge.owners.calls.filter(({ body }) => body.includes(canary));
@@ -618,6 +640,15 @@ describe('Commerce Search routes: the question', () => {
           ['search', `${issuer}/${searchAudience}-api/reads/${searchCapabilityOf(routeKey).split('.api.')[1] ?? ''}`],
         ]);
         expect(JSON.parse(holders[0]?.body ?? '{}')).toEqual(ownerQuestionOf(routeKey, canary));
+        expect(recordsOf(edge.logs)).toMatchObject([
+          {
+            latencyMillis: 52,
+            searchDelegationMillis: 13,
+            searchOwnerMillis: 29,
+            searchPreRegistryMillis: 0,
+            searchRegistryMillis: 10,
+          },
+        ]);
         for (const { headers, url } of edge.owners.calls) {
           expect(url).not.toContain(canary);
           expect(JSON.stringify(headers)).not.toContain(canary);
@@ -742,6 +773,27 @@ describe('Commerce Search routes: the question', () => {
       }),
   );
 
+  it.effect('counts a Guest timeout in module admission without claiming any Registry or Search call', () =>
+    Effect.gen(function* admissionTimeout() {
+      const reached = yield* Deferred.make<boolean>();
+      const edge = yield* makeEdge(Deferred.succeed(reached, true).pipe(Effect.andThen(Effect.never)));
+      const route = 'search.full';
+      const request = yield* Effect.forkChild(edge.send(route, { body: questionOf(route, canary) }));
+      yield* Deferred.await(reached);
+      yield* TestClock.adjust(deadlineFor(route));
+      const answer = yield* Fiber.join(request);
+      expect([answer.status, problemCode(answer.text)]).toEqual([504, 'OWNER_SERVICE_TIMEOUT']);
+      expect(edge.owners.calls).toEqual([]);
+      const records = recordsOf(edge.logs);
+      expect(records).toMatchObject([
+        { latencyMillis: deadlineFor(route), searchPreRegistryMillis: deadlineFor(route) },
+      ]);
+      expect(records[0]).not.toHaveProperty('searchRegistryMillis');
+      expect(records[0]).not.toHaveProperty('searchDelegationMillis');
+      expect(records[0]).not.toHaveProperty('searchOwnerMillis');
+    }),
+  );
+
   it.effect.each(searchRouteKeys)('refuses the B2B Channel before Search is delegated (%s)', (routeKey) =>
     Effect.gen(function* businessChannel() {
       const edge = yield* makeEdge();
@@ -750,6 +802,8 @@ describe('Commerce Search routes: the question', () => {
         headers: { 'ontos-channel': 'B2B' },
       });
       expect([answered.status, problemCode(answered.text)]).toEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
+      expect(recordsOf(edge.logs)).toMatchObject([{ searchPreRegistryMillis: 0 }]);
+      expect(recordsOf(edge.logs)[0]).not.toHaveProperty('searchRegistryMillis');
       expect(kindsOf(edge.owners.calls)).not.toContain(searchAudience);
       expect(kindsOf(edge.owners.calls)).not.toContain('search');
     }),
@@ -1150,7 +1204,13 @@ describe('Retail public Product listing', () => {
         expect(correlations.size).toBe(3);
         expect(requestIds.size).toBe(2);
         expect(edge.moduleChecks).toHaveLength(3);
-        expect(recordsOf(edge.logs).map(({ actorKind }) => actorKind)).toEqual(['guest', 'retail', 'retail']);
+        const records = recordsOf(edge.logs);
+        expect(records.map(({ actorKind }) => actorKind)).toEqual(['guest', 'retail', 'retail']);
+        expect(
+          records.map(
+            (record) => Object.keys(record).filter((key) => key.startsWith('search') && key.endsWith('Millis')).length,
+          ),
+        ).toEqual([4, 0, 0]);
         // The signed requests neither consume nor replace the Guest shares.
         calls.length = 0;
         yield* edge.send('search.list', { body: questionOf('search.list', canary) });

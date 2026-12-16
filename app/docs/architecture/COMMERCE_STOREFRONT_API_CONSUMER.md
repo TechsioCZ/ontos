@@ -531,6 +531,15 @@ Permission, a visibility decision or a price.
 | Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                                                |
 | Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator Principal, reason, database login, binding identifiers                                                                                                                                                                              |
 
+**Guest Search latency.** The private request record can also report four non-overlapping waits in whole
+milliseconds once the request is identified as Guest Search. `searchPreRegistryMillis` runs from the edge
+boundary to the start of the Current application check or earlier admission failure.
+`searchRegistryMillis` measures that check, including any Registry credential exchange. `searchDelegationMillis`
+measures obtaining the Search credential, and `searchOwnerMillis` covers the Search client call through response
+decoding. A shared answer measures only this request's wait. A phase that fails or times out still counts; a phase
+not reached or outside 0–60,000 ms is omitted. Total latency also includes work outside these phases. These times
+are not owner-internal measurements, metric labels or response fields.
+
 **Rates.** The request record is the only operational measure. Its outcome class (`success`,
 `partial`, `accepted`, `rejected`, `limit`, `owner_unavailable`, `commit_unconfirmed`, `defect`),
 route key and Composition revision allow refusals, limit failures, owner outages and partial answers

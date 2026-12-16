@@ -30,6 +30,29 @@ it.effect(
     }),
 );
 
+it.effect('admits only optional, unique and bounded whole-millisecond Guest Search waits', () =>
+  Effect.gen(function* searchWaits() {
+    const input = yield* binding;
+    yield* runReadAudit(input, (records) => records.join('').replaceAll(/ {2}search\w+Millis: \d+,\n/gu, ''));
+    yield* runReadAudit(input, (records) =>
+      records
+        .join('')
+        .replace('searchOwnerMillis: 0', 'searchOwnerMillis: 60000')
+        .replace('latencyMillis: 0', 'latencyMillis: 60000'),
+    );
+    for (const field of [
+      'searchOwnerMillis: -1',
+      'searchOwnerMillis: 0.1',
+      'searchOwnerMillis: 01',
+      'searchOwnerMillis: 60001',
+      'searchOwnerMillis: 0,\n  searchOwnerMillis: 1',
+      'searchUnknownMillis: 10',
+    ]) {
+      yield* Effect.flip(runReadAudit(input, (records) => records.join('').replace('searchOwnerMillis: 0', field)));
+    }
+  }),
+);
+
 it.effect('rejects duplicate, substituted, unrelated or leaking edge output without echoing any content', () =>
   Effect.gen(function* check() {
     const input = yield* binding;

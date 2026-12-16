@@ -53,11 +53,21 @@ const validRecord = (record: string, input: Binding, correlation: string) => {
     `storefrontAppId: '${storefrontAppId}'`,
     `tenantId: '${tenantId}'`,
   ]);
+  const phases = new Set([
+    'searchPreRegistryMillis',
+    'searchRegistryMillis',
+    'searchDelegationMillis',
+    'searchOwnerMillis',
+  ]);
   let latency = false;
   let owners = false;
   for (const line of record.split(',\n')) {
     const field = line.trim();
-    if (expected.delete(field)) {
+    const phase = /^(?<name>[a-zA-Z]+): (?<millis>0|[1-9]\d{0,4})$/u.exec(field)?.groups;
+    if (
+      expected.delete(field) ||
+      (phase?.['name'] !== undefined && Number(phase['millis']) <= 60_000 && phases.delete(phase['name']))
+    ) {
       continue;
     }
     if (!latency && /^latencyMillis: (?:0|[1-9]\d{0,14})$/u.test(field)) {
