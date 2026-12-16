@@ -44,7 +44,7 @@ const directCustomer = (scope: OperationalScope) =>
   scope.authBindingId !== undefined &&
   Schema.is(CommerceSessionReferenceSchema)(scope.authContextRef);
 
-const prepare = Effect.fnUntraced(function* prepare(
+const prepare = Effect.fn('CurrentPricingAlternativesRead.prepare')(function* prepare(
   { purchases }: CurrentPricingAlternativesRequest,
   { compositionRevision, scope }: ReadPrepareContext,
 ) {

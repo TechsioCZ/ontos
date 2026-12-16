@@ -69,7 +69,51 @@ export const pricingFoundationApi = HttpApi.make('PricingApiFoundation').add(
   ),
 );
 
-export const pricingApi = HttpApi.make('PricingApi')
+type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+type PricingApiGroups = GroupsOf<
+  | typeof pricingFoundationApi
+  | typeof OwnerActionApprovalApi
+  | typeof CatalogPagePricesApi
+  | typeof CommercialFeeDefinitionApi
+  | typeof CommercialFeeResultLookupApi
+  | typeof CommercialFeeScheduleApi
+  | typeof CommitmentConfirmationVerificationApi
+  | typeof ContractualDiscountResultLookupApi
+  | typeof CurrencySupportResultLookupApi
+  | typeof CurrentPricingAlternativesApi
+  | typeof CurrentPricingDecisionApi
+  | typeof CurrentSupportedCurrenciesApi
+  | typeof DefineCommercialFeeActionApi
+  | typeof DefinePriceActionApi
+  | typeof ExactPriceResolutionApi
+  | typeof ExternalPriceSourceScopesApi
+  | typeof GrantExternalPriceSourceAuthorityActionApi
+  | typeof ManageCommitmentConfirmationActionApi
+  | typeof ManageContractualDiscountActionApi
+  | typeof ManageExternalPriceSourcePolicyActionApi
+  | typeof ManageProductCommercialFeesBulkActionApi
+  | typeof ManageProductPricesBulkActionApi
+  | typeof ManageQuantityTierActionApi
+  | typeof ManageQuotationActionApi
+  | typeof ManageZeroFloorAuthorizationActionApi
+  | typeof PriceDefinitionApi
+  | typeof PriceGroupSourcePricesApi
+  | typeof PriceResultLookupApi
+  | typeof PriceScheduleApi
+  | typeof PriceSourceResultLookupApi
+  | typeof QuantityTierResultLookupApi
+  | typeof QuotationResultLookupApi
+  | typeof QuotationVerificationApi
+  | typeof ReviseCommercialFeeActionApi
+  | typeof RevisePriceActionApi
+  | typeof SetSupportedCurrenciesActionApi
+  | typeof ZeroFloorAuthorizationResultLookupApi
+>;
+
+type PricingApi = HttpApi.HttpApi<'PricingApi', PricingApiGroups>;
+
+export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(pricingFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
   .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
