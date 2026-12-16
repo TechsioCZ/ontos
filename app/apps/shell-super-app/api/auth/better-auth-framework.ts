@@ -48,6 +48,7 @@ import { BetterAuthRuntime } from './better-auth-runtime.ts';
 import { OAuthConnectionHooks } from './oauth-server/connection-hooks.ts';
 import { OAuthGuardSessionsLive } from './oauth-server/guard-sessions.ts';
 import { refusePlatformKeyOwnerSession } from './platform-key-owner.ts';
+import { staffPasswordLimits } from './staff-password-policy.ts';
 
 export const FORBIDDEN_IDENTITY_CODE = 'ONTOS_IDENTITY_FORBIDDEN';
 export const IDENTITY_UNAVAILABLE_CODE = 'ONTOS_IDENTITY_UNAVAILABLE';
@@ -215,6 +216,7 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
       },
     },
     emailAndPassword: {
+      ...staffPasswordLimits,
       autoSignIn: !allowFixtureSignUp,
       disableSignUp: !allowFixtureSignUp,
       enabled: true,

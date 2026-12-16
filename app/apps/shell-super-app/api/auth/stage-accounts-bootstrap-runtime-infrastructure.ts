@@ -26,6 +26,7 @@ import type { SecureRandom } from 'effect/crypto';
 import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { staffPasswordLimits } from './staff-password-policy.ts';
 import { AuthDatabase } from './db/client.ts';
 import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, session, user } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
@@ -34,6 +35,7 @@ import {
   StageAccountsBootstrapError,
   classifyExactStageAccountsRecord,
   parseStageAccountsBootstrapConfig,
+  requireStagePasswordForWrite,
   stageRunFailure,
 } from './stage-accounts-bootstrap-contract.ts';
 import type {
@@ -112,6 +114,7 @@ const planAuthUser = Effect.fn('StageAccountsBootstrap.planAuthUser')(function* 
   }
   const [existingUser] = existingUsers;
   if (existingUser === undefined) {
+    yield* requireStagePasswordForWrite(accountConfiguration.password);
     return Option.none();
   }
   yield* classifyExactStageAccountsRecord('Better Auth user', existingUser, {
@@ -144,6 +147,9 @@ const planAuthUser = Effect.fn('StageAccountsBootstrap.planAuthUser')(function* 
     // oxlint-disable-next-line typescript/promise-function-async -- Effect owns the Better Auth crypto boundary.
     try: () => verifyPassword({ hash, password: Redacted.value(accountConfiguration.password) }),
   }).pipe(Effect.option, Effect.map(Option.getOrElse(() => false)), bootstrapSdkTimeout);
+  if (!passwordValid) {
+    yield* requireStagePasswordForWrite(accountConfiguration.password);
+  }
   return Option.some({
     credentialId: credential.id,
     emailVerified: existingUser.emailVerified,
@@ -206,6 +212,7 @@ const applyAuthUser = Effect.fn('StageAccountsBootstrap.applyAuthUser')(function
     baseURL: configuration.authBaseUrl,
     database: adapter,
     emailAndPassword: {
+      ...staffPasswordLimits,
       autoSignIn: false,
       disableSignUp: true,
       enabled: true,

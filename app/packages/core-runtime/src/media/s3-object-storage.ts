@@ -1,8 +1,8 @@
-import { DateTime, Duration, Effect, Option, Stream } from 'effect';
+import { Context, DateTime, Duration, Effect, Option, Stream } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { sha256Bytes } from '../crypto/sha256.ts';
 import { Hex } from 'effect/encoding';
-import { HttpClient, HttpClientRequest } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientError, HttpClientResponse } from 'effect/http';
 
 import {
@@ -286,6 +286,10 @@ const send = Effect.fn('S3ObjectStorage.send')(function* send(wiring: Wiring, in
   const request = input.body === undefined ? base : HttpClientRequest.bodyUint8Array(base, body, contentType);
   return yield* client.execute(request).pipe(
     Effect.mapError((fault) => transportFailure(input.operation, fault)),
+    // A redirect must not replay file bytes at a different destination. Do not inherit caller headers.
+    Effect.updateContext((context: Context.Context<never>) =>
+      Context.add(context, FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
+    ),
     // The provider is a third party: its client span would carry the bucket and key, its headers a trace.
     Effect.updateService(HttpClient.TracerDisabledWhen, () => () => true),
     Effect.updateService(HttpClient.TracerPropagationEnabled, () => false),

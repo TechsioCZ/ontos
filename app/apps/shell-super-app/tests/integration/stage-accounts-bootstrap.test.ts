@@ -16,7 +16,7 @@ import { STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY } from '@app/core-runtime/install/s
 import { randomUUID } from 'node:crypto';
 
 import { memoryAdapter } from 'better-auth/adapters/memory';
-import { verifyPassword } from 'better-auth/crypto';
+import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import {
@@ -332,7 +332,7 @@ const lastUseOf = (app: { readonly lastUsedAt: Date | null } | undefined) => app
 
 describe('stage-accounts-bootstrap', () => {
   it.live(
-    'replaces an unreadable account password and revokes its sessions through the explicit operator identity',
+    'protects unchanged stage credentials and revokes sessions only on a valid password replacement through the operator identity',
     () =>
       Effect.scoped(
         Effect.gen(function* replacesPassword() {
@@ -365,11 +365,21 @@ describe('stage-accounts-bootstrap', () => {
           }).pipe(Effect.orDie);
           yield* cleanup;
           yield* Effect.addFinalizer(() => cleanup);
+          const shortPassword = 'a'.repeat(8);
+          const ensureWithPassword = (password: string) =>
+            ensureStageAccountAuthUser(configuration, {
+              ...configuration.accounts[0],
+              password: Redacted.make(password),
+            }).pipe(Effect.provideService(AuthDatabase, persistence));
+          expect((yield* Effect.flip(ensureWithPassword(shortPassword))).code).toBe(
+            'stage_accounts_configuration_invalid',
+          );
           const created = yield* ensureStageAccountAuthUser(configuration, configuration.accounts[0]).pipe(
             Effect.provideService(AuthDatabase, persistence),
           );
-          yield* database.update(user).set({ emailVerified: false }).where(eq(user.id, created.userId));
-          yield* database.update(account).set({ password: randomUUID() }).where(eq(account.userId, created.userId));
+          expect(created.status).toBe('created');
+          const legacyHash = yield* Effect.promise(() => hashPassword(shortPassword));
+          yield* database.update(account).set({ password: legacyHash }).where(eq(account.userId, created.userId));
           const sessionCreatedAt = yield* DateTime.nowAsDate;
           const sessionExpiresAt = DateTime.makeUnsafe(sessionCreatedAt).pipe(
             DateTime.add({ minutes: 1 }),
@@ -383,10 +393,17 @@ describe('stage-accounts-bootstrap', () => {
             updatedAt: sessionCreatedAt,
             userId: created.userId,
           });
-          const replaced = yield* ensureStageAccountAuthUser(configuration, {
-            ...configuration.accounts[0],
-            password: Redacted.make(replacementPassword),
-          }).pipe(Effect.provideService(AuthDatabase, persistence));
+          expect((yield* ensureWithPassword(shortPassword)).status).toBe('existing');
+          expect((yield* Effect.flip(ensureWithPassword('b'.repeat(11)))).code).toBe(
+            'stage_accounts_configuration_invalid',
+          );
+          expect((yield* ensureWithPassword(shortPassword)).status).toBe('existing');
+          expect(
+            yield* database.select({ id: session.id }).from(session).where(eq(session.userId, created.userId)),
+          ).toHaveLength(1);
+          yield* database.update(user).set({ emailVerified: false }).where(eq(user.id, created.userId));
+          yield* database.update(account).set({ password: randomUUID() }).where(eq(account.userId, created.userId));
+          const replaced = yield* ensureWithPassword(replacementPassword);
           expect(replaced).toEqual({
             status: 'password-reset',
             userId: created.userId,

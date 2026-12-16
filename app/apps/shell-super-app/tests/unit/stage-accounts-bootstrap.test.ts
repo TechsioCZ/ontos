@@ -8,6 +8,7 @@ import {
   StageAccountsBootstrapError,
   classifyExactStageAccountsRecord,
   parseStageAccountsBootstrapConfig,
+  requireStagePasswordForWrite,
   stageAccountsDatabases,
   stageAccountsDryRunLines,
   stageAccountsFailureLine,
@@ -103,6 +104,18 @@ it.effect('builds the stage configuration from the operator accounts file', () =
     expect(Redacted.value(account.password)).toBe('fixture-a-password');
     expect(Redacted.isRedacted(account.password)).toBe(true);
     return yield* Effect.void;
+  }),
+);
+
+it.effect('accepts 12–128 for new staff passwords and never includes the rejected value in the error', () =>
+  Effect.gen(function* stagePasswordBounds() {
+    yield* requireStagePasswordForWrite(Redacted.make('a'.repeat(12)));
+    yield* requireStagePasswordForWrite(Redacted.make('a'.repeat(128)));
+    for (const password of ['a'.repeat(11), 'a'.repeat(129)]) {
+      const error = yield* Effect.flip(requireStagePasswordForWrite(Redacted.make(password)));
+      expect(error.code).toBe('stage_accounts_configuration_invalid');
+      expect(error.reason).not.toContain(password);
+    }
   }),
 );
 

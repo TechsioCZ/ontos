@@ -19,6 +19,8 @@ import { parseDatabaseConnectionPair, targetsSameDatabase } from '@app/core-runt
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { Config, ConfigProvider, Effect, Redacted, Schema } from 'effect';
 
+import { staffPasswordLimits } from './staff-password-policy.ts';
+
 export { STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY } from '@app/core-runtime/install/stage-accounts-file';
 
 type Comparable = boolean | null | number | string;
@@ -84,6 +86,19 @@ const configurationFailure = (reason: string): StageAccountsBootstrapError =>
     code: 'stage_accounts_configuration_invalid',
     reason,
   });
+
+// The operator file can also describe an unchanged credential. Only the writer knows which case this is.
+export const requireStagePasswordForWrite = (
+  password: Redacted.Redacted,
+): Effect.Effect<void, StageAccountsBootstrapError> => {
+  const { maxPasswordLength, minPasswordLength } = staffPasswordLimits;
+  const { length } = Redacted.value(password);
+  return length >= minPasswordLength && length <= maxPasswordLength
+    ? Effect.void
+    : Effect.fail(
+        configurationFailure(`New stage passwords must be ${minPasswordLength}–${maxPasswordLength} characters`),
+      );
+};
 
 /**
  * Core's refusal or failure as the operator command reports it: the code Core decided it under, such as

@@ -115,7 +115,16 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
   suite.effect('caches no decision and reuses no earlier answer as a grant', () =>
     Effect.gen(function* noDecisionCache() {
       const sources = yield* mediaSources;
-      forbid(sources, 'a cache', /(?:^|[^a-zA-Z])cache|Cache|CACHE|memoiz/u);
+      // Fetch's no-store directive forbids HTTP caching. Keep checking the rest of the adapter for decision caches.
+      forbid(
+        sources.map(([file, code]) =>
+          file === 'src/media/s3-object-storage.ts'
+            ? ([file, code.replace("cache: 'no-store'", '')] as const)
+            : ([file, code] as const),
+        ),
+        'a cache',
+        /(?:^|[^a-zA-Z])cache|Cache|CACHE|memoiz/u,
+      );
       // A decision remembered anywhere would need mutable state: media code keeps none.
       forbid(
         sources,

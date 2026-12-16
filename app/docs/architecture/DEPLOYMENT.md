@@ -453,7 +453,7 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
           "principalId": "<uuid>",
           "authBindingId": "<uuid>",
           "email": "<email>",
-          "password": "<at least 8 characters>",
+          "password": "<12–128 characters>",
           "displayName": "<name>",
           "grants": {
             "owner": true,
@@ -489,6 +489,8 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 - The reconcile of a Tenant a person left is the single Core writer's, and it projects the Tenant whole: any access change of anybody else in that Tenant that a People command committed and never projected is published by the same run. Before the run, make sure no People change in that Tenant is waiting for its projection (a People command that reported a projection failure after its commit); the run would publish it together with the departure.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their bindings, archives their rows, and reconciles the intent that carried their authority, so the projection of it goes with it.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
+- Use 12–128 characters (Better Auth counts UTF-16 code units) for new or changed passwords. An existing matching 8–11 character password can still sign in and rerun bootstrap unchanged. Replace it in the operator file before recreating the account.
+- Both the dry run and `--commit` check passwords that would be written. A rejection stops the run before new retirements; earlier credential changes in a real run are not rolled back. For urgent retirements, keep the remaining accounts' matching passwords, rehearse, commit and verify the retirements before adding accounts or rotating passwords.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. The bootstrap is insert-only: it never revives a membership, an assignment or a role an administrator ended, and removing a grant from the file does not revoke it.
 
 The bootstrap's Core work connects with the runtime identity (`DATABASE_URL`), not the administrative one: every scope it installs is a session-setting scope its enrollment must name, and the identity rows and revocation events it writes are the shared runtime's own. Its Better Auth store connects with `DATABASE_ADMIN_URL`. The two URLs must be distinct logins (the runtime login is never `postgres`) of the same server, port and database, read exactly as the PostgreSQL driver connects with them: a URL with a query parameter that would override its user, server or database (`dbname`, `database`, `db`, `host`, `hostaddr`, `port`, `user`) is refused, and the host and database name are compared as the driver decodes them (`%64b18` is `db18`; `//ontos` names the database `/ontos`, not `ontos`). Anything else is refused with `stage_accounts_configuration_invalid` before either pool opens. Each client confirms on its first statement only that its session is the login its own URL names, so that check cannot notice the two URLs swapped between the clients. Three things keep them apart: the one composition in the script (`makeStageAccountsRuntime`), which builds Core from `DATABASE_URL` and Better Auth from `DATABASE_ADMIN_URL`, the engine transport and the access writers, and which no caller wires differently; the integration test, which builds its run through that function and asserts that Better Auth's `session_user` is the administrative login and Core's the runtime login; and Core's role check whenever it installs a scope (`scoped-transaction.ts`), which fails closed for any role but the session-setting one its enrollment names, so Core handed the administrative URL refuses before it reads or writes a tenant row.
@@ -799,6 +801,13 @@ Privacy observes all tenants through its deployment-only administrative verifier
 An existing base-schema authority first receives the additive opt-in Core completion and dead-delivery resolution migrations through the normal Drizzle journal. Only that compatible expansion runs before drain verification; the full owner migrator remains deferred until the old authority is verified and sealed. Repeated migration skips the already journaled expansion.
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
+
+## Portal Auth password reset upgrade
+
+Apply `20261216021127_retire-reset-email-fingerprint` before starting the new Portal Auth API.
+The new writer omits `identifier_digest`, so the column must be nullable. Keep the column while an
+older writer can still run, including during rollback. Check both an existing reset link and a newly
+issued one; see the [operator notes](../../../docs/runbooks/commerce-portal-auth-fresh-deploy.md#operator-notes).
 
 ## Portal Auth e-mail route
 
