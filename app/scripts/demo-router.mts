@@ -44,7 +44,7 @@ const endToEnd = (headers: IncomingHttpHeaders): IncomingHttpHeaders => {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !hopHeader.test(name) && !tokens.has(name)));
 };
 
-export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost) => {
+export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost, revision: () => string) => {
   const origin = new URL(publicOrigin);
   const owners = new Map(modules.map((owner) => [owner.appId, owner]));
 
@@ -84,6 +84,9 @@ export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost) =
     headers.host = origin.host;
     headers['x-forwarded-host'] = origin.host;
     headers['x-forwarded-proto'] = origin.protocol.slice(0, -1);
+    if (/^\/(?:cs|en)\//u.test(path)) {
+      headers['x-ontos-composition-revision'] ??= revision();
+    }
     if (target.port !== shellPort) {
       delete headers.cookie;
       if (target.path !== path) {

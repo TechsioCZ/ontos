@@ -16,6 +16,7 @@ const upstream = Effect.fn('upstream')(function* serve(name: string) {
       headers: {
         'set-cookie': 'session=example; HttpOnly',
         'x-origin': `${headers['x-forwarded-proto']}://${headers['host']}`,
+        'x-revision': headers['x-ontos-composition-revision'] ?? 'none',
         'x-session': headers['cookie'] ?? 'none',
       },
       status: 201,
@@ -33,10 +34,14 @@ it.live('serves readiness locally and exposes only Shell, browser assets and pub
       { appId: 'catalog', browser: true, port: yield* upstream('catalog') },
       { appId: 'commerce-storefront-api', browser: false, port: yield* upstream('storefront') },
     ];
-    const server = yield* NodeHttpServer.make(() => demoHttpServer({ modules, publicOrigin, shellPort }), {
-      host: '127.0.0.1',
-      port: 0,
-    });
+    let revision = 'a'.repeat(64);
+    const server = yield* NodeHttpServer.make(
+      () => demoHttpServer({ modules, publicOrigin, shellPort }, () => revision),
+      {
+        host: '127.0.0.1',
+        port: 0,
+      },
+    );
     const base = `http://127.0.0.1:${yield* tcpPort(server.address)}`;
     const ready = yield* HttpClient.get(`${base}/_host/ready`);
     expect(ready.status).toBe(200);
@@ -47,8 +52,18 @@ it.live('serves readiness locally and exposes only Shell, browser assets and pub
       const page = yield* HttpClient.get(base + path);
       expect(yield* page.text).toBe(`shell GET ${path} `);
     }
+    const contacts = yield* HttpClient.get(`${base}/cs/contacts`);
+    expect(contacts.headers['x-revision']).toBe(revision);
+    revision = 'b'.repeat(64);
+    const project = yield* HttpClient.get(`${base}/en/projects/create-project`);
+    expect(project.headers['x-revision']).toBe(revision);
+    const pinned = yield* HttpClient.get(`${base}/cs/contacts`, {
+      headers: { 'x-ontos-composition-revision': 'a'.repeat(64) },
+    });
+    expect(pinned.headers['x-revision']).toBe('a'.repeat(64));
     const api = '/shell-super-app-api/module-api/catalog/build-1/catalog-api/items?page=1';
     const response = yield* HttpClient.post(base + api, { body: HttpBody.text('payload'), headers });
+    expect(response.headers['x-revision']).toBe('none');
     expect(response.status).toBe(201);
     expect(response.headers['x-origin']).toBe(publicOrigin);
     expect(response.headers['x-session']).toBe(headers.cookie);

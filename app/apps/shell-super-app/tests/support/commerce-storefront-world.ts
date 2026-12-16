@@ -20,7 +20,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
   ActiveApplicationCompositionService,
-  makeActiveApplicationCompositionService,
+  ActiveApplicationCompositionServiceContract,
 } from '@app/core-runtime/modules/active-application-composition';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
@@ -1201,7 +1201,12 @@ export const makeWorld = Effect.fn(function* makeWorld(
     })
     .pipe(Layer.provide(scopeGrantRegistrarLayer(makeGatewayScopeGrantRegistrar(issuerClient))));
   const installed = yield* composed.makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
-  const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
+  const encodedSnapshot = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
+    snapshot,
+  );
+  // Serve and admit the same immutable release as the owners. Reuse its checked catalog, not
+  // authorization decisions: the production reader still verifies the lease on every read.
+  const composition = yield* ActiveApplicationCompositionServiceContract.admittingText(Effect.succeed(encodedSnapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
   const commerceIdentity = composed.makeCommerceExternalIdentityDeployment(
     externalIdentityDeployment({
@@ -1246,9 +1251,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
         }),
     }),
     (created) => Effect.promise(created.dispose.bind(created)),
-  );
-  const encodedSnapshot = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
-    snapshot,
   );
   // A delegated base URL of this release resolves only to the Shell's module transport, bound to this composition.
   const moduleTransport = yield* Effect.acquireRelease(

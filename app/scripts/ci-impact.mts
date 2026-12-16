@@ -327,7 +327,7 @@ export const taskDirectory = (task: string) =>
 /** Every task form run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>
   /^root:scripts\/integration\/(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+\.test\.mts$/u.test(task) ||
-  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|content-acceptance|preproposal-basis|preproposal-approval)$/u.test(
+  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|content-acceptance|storefront-acceptance|preproposal-basis|preproposal-approval)$/u.test(
     task,
   ) ||
   taskDirectory(task) !== undefined;
@@ -416,6 +416,9 @@ export const planCiChecks = (input: {
       }
       if (task === 'whole:party-worker') {
         return affectedDirectories.has('verticals/party-registry');
+      }
+      if (task === 'whole:storefront-acceptance') {
+        return affectedDirectories.has(SHELL_DIRECTORY) || affectedDirectories.has(STOREFRONT_REFERENCE_DIRECTORY);
       }
       if (task === 'whole:core-media') {
         return [SHELL_DIRECTORY, 'packages/core-runtime', 'verticals/catalog'].some((directory) =>
