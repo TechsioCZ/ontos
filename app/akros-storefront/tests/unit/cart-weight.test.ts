@@ -65,7 +65,7 @@ describe("cart weight from sales-unit data", () => {
   it("preserves verified weights through storage and accepts old carts without one", () => {
     expect(
       parseStoredCart(JSON.stringify({ lines: [line], version: 3 })).lines[0].unitWeightKg,
-    ).toBe(0.0034);
+    ).toBe(line.unitWeightKg);
     expect(
       parseStoredCart(JSON.stringify({ lines: [{ ...line, unitWeightKg: -1 }], version: 3 }))
         .lines[0].unitWeightKg,

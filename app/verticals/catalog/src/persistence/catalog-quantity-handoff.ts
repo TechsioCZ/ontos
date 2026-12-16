@@ -1,3 +1,4 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -7,7 +8,6 @@ import type { CatalogQuantityHandoffBasisFacts } from '../../shared/domain/catal
 import {
   assembleCatalogQuantityHandoff,
   isPlainPackageSelection,
-  pricingLeaseEnd,
 } from '../../shared/domain/catalog-quantity-handoff.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
 import { assessCatalogSelection } from '../../shared/domain/catalog-selection-assessment.ts';

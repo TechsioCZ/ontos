@@ -2,6 +2,17 @@ import {
   SignedInDiscoveryDisclosureRequestSchema,
   SignedInDiscoveryDisclosureResponseSchema,
 } from '@app/assortment-contracts/discovery-disclosure';
+import {
+  CatalogRetailSearchPricingRequestSchema,
+  CatalogRetailSearchPricingResponseSchema,
+  catalogRetailBasisCurrent,
+  catalogRetailSearchPricingCurrent,
+  catalogRetailSearchPricingMatchesRequest,
+} from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import type {
+  CatalogRetailSearchPricingRequest,
+  CatalogRetailSearchPricingResponse,
+} from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
@@ -30,6 +41,9 @@ export interface RetailDisclosure {
 export interface RetailAdmission {
   readonly context: SignedInStorefrontDiscoveryContext;
   readonly disclose: (productRefs: readonly ProductRef[]) => Effect.Effect<RetailDisclosure, RetailFailure>;
+  readonly pricing?: (
+    request: CatalogRetailSearchPricingRequest,
+  ) => Effect.Effect<Extract<CatalogRetailSearchPricingResponse, { kind: 'verified' }>, RetailFailure>;
 }
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
@@ -120,10 +134,59 @@ const disclosureFor = (
     return { approvedResourceIds, policyGeneration, validUntil };
   });
 
+const readPricingRequest = Schema.decodeUnknownEffect(
+  Schema.toType(CatalogRetailSearchPricingRequestSchema),
+  STOREFRONT_SEARCH_PARSE_OPTIONS,
+);
+const readPricingResponse = Schema.decodeUnknownEffect(
+  Schema.toType(CatalogRetailSearchPricingResponseSchema),
+  STOREFRONT_SEARCH_PARSE_OPTIONS,
+);
+
+const admissionCurrent = (context: SignedInStorefrontDiscoveryContext, now: DateTime.Utc) =>
+  DateTime.Order(now, context.evaluatedAt) >= 0 && DateTime.Order(now, context.nextApplicabilityBoundary) < 0;
+
+const pricingFor = (
+  context: SignedInStorefrontDiscoveryContext,
+  call: RetailRunContext['call'],
+): NonNullable<RetailAdmission['pricing']> =>
+  Effect.fnUntraced(function* pricing(input) {
+    const request = yield* readPricingRequest(input).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+    );
+    const { expectedBasis } = request;
+    const start = yield* DateTime.now;
+    if (
+      request.amount !== '1' ||
+      expectedBasis.tenantId !== context.tenantId ||
+      expectedBasis.locale !== context.languageTag ||
+      !admissionCurrent(context, start) ||
+      !catalogRetailBasisCurrent(start, expectedBasis.nextBoundary)
+    ) {
+      return yield* unavailable();
+    }
+    const answer = yield* call('catalogPricing', request).pipe(Effect.flatMap(ownerAnswer));
+    const verified = yield* readPricingResponse(answer).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+    );
+    if (verified.kind !== 'verified' || !catalogRetailSearchPricingMatchesRequest(request, verified)) {
+      return yield* unavailable();
+    }
+    const now = yield* DateTime.now;
+    if (
+      DateTime.Order(now, start) < 0 ||
+      !admissionCurrent(context, now) ||
+      !catalogRetailSearchPricingCurrent(verified, now)
+    ) {
+      return yield* unavailable();
+    }
+    return verified;
+  });
+
 /** The relay is a storefront client, not the customer. Only CCC can bind the proof to a current public Retail subject. */
 export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRetail')(function* admit(
   languageTag: string,
-  { discoveryProof, marketId }: RetailSelection,
+  { discoveryProof, marketId, pricing }: RetailSelection,
   { call, scope }: RetailRunContext,
 ): Effect.fn.Return<RetailAdmission, RetailFailure> {
   const relay = storefrontEdgeRelay(scope);
@@ -161,10 +224,10 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     context.storefrontAppId !== relay.storefrontAppId ||
     context.marketId !== marketId ||
     context.languageTag !== language ||
-    DateTime.Order(now, context.evaluatedAt) < 0 ||
-    DateTime.Order(now, context.nextApplicabilityBoundary) >= 0
+    !admissionCurrent(context, now)
   ) {
     return yield* unavailable();
   }
-  return { context, disclose: disclosureFor(context, discoveryProof, call) };
+  const admission = { context, disclose: disclosureFor(context, discoveryProof, call) };
+  return pricing === 'one_unit' ? { ...admission, pricing: pricingFor(context, call) } : admission;
 });

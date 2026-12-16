@@ -1,3 +1,4 @@
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { GuestCoverageSealSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
@@ -57,7 +58,7 @@ import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import { invalidCoreQuery } from './order.ts';
 import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
-import { verifyDiscoveryRelease } from './release.ts';
+import { sameIdentity, verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
   DiscoveryReleaseEvidence,
@@ -398,6 +399,7 @@ interface VerifiedPageObservation {
   readonly page: CoreSearchStructuredPage;
   readonly proof: VerifiedDiscoveryRelease;
   readonly rereadIdentity: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>>;
+  readonly retailPricing?: RetailListingPricing;
   readonly slots: readonly Extract<
     Effect.Success<ReturnType<typeof planLexical>>,
     { kind: 'lexical' }
@@ -424,10 +426,7 @@ const readsCategoryTitles = (
   { options }: EffectiveSearchConfiguration,
 ) =>
   ((kind === 'full_search' && options.fullSearch.categories) ||
-    (kind === 'suggestions' &&
-      options.autocompleteEnabled &&
-      options.autocompleteLimits.categories > 0 &&
-      options.autocompleteLimits.products > 0)) &&
+    (kind === 'suggestions' && options.autocompleteEnabled && options.autocompleteLimits.categories > 0)) &&
   options.fields.some(({ enabled, key }) => enabled && key.kind === 'CATEGORY_TITLE');
 
 const groupsForRelease = (
@@ -710,6 +709,19 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         const inventory = yield* transaction((services) =>
           readRetailInventory(services, discovery, identity, generation),
         ).pipe(Effect.catch(unavailable));
+        const { pin } = inventory.population;
+        if (
+          admission.pricing !== undefined &&
+          (!generation.coverageVerified ||
+            !matchesPublication(generation, identity) ||
+            pin.activeGenerationKey !== generation.activeGenerationKey ||
+            pin.rebuildVersion !== generation.rebuildVersion ||
+            pin.activeRevision !== generation.activeRevision ||
+            pin.invalidationRevision !== generation.invalidationRevision ||
+            requestedMarketId !== guest.marketId)
+        ) {
+          return yield* unavailable();
+        }
         return yield* authorizeRetailPublication(admission, copyObservation(inventory));
       });
   const configurationBasis = configuration.basis;
@@ -776,6 +788,9 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
           return yield* unavailable();
         }
         if (groups !== undefined) {
+          if (!sameIdentity(identity, freshIdentity)) {
+            return yield* unavailable();
+          }
           yield* groups.read(services);
           if (
             discovery.categoryStamp !== undefined &&
@@ -836,6 +851,40 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   return { discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
 });
 
+interface GroupAttempt<A, E> {
+  outcome?: Exit.Exit<A, E>;
+}
+
+/** Only the release transaction can dispatch the reads. Keep their outcome through the post-read stamp check. */
+export const withGroupReads = Effect.fnUntraced(function* withGroupReads<A, E, R, B, F, S>(
+  groups: Effect.Effect<A, E, R>,
+  release: (read: Effect.Effect<void>) => Effect.Effect<B, F, S>,
+  { fast, scope, servedPublication }: QueryContext,
+) {
+  const attempt: GroupAttempt<A, E> = {};
+  const environment = yield* Effect.context<R>();
+  const read = Effect.gen(function* captureGroups() {
+    attempt.outcome ??= yield* Effect.exit(Effect.provideContext(groups, environment));
+  });
+  const released = yield* Effect.exit(release(read));
+  const { outcome } = attempt;
+  if (outcome !== undefined && Exit.isFailure(outcome)) {
+    // A concurrent move still invalidates the memo, but must not replay a failed owner read.
+    if (fast !== undefined) {
+      yield* fast.cancelRestart;
+    }
+    if (servedPublication !== undefined) {
+      yield* Ref.set(servedPublication, Option.none());
+    }
+    return yield* Effect.failCause(outcome.cause);
+  }
+  const result = yield* released;
+  if (outcome === undefined) {
+    return yield* queryUnavailable(scope, stages);
+  }
+  return { result, value: outcome.value };
+});
+
 /** Verify the bound publication for enabled non-Product groups without reading a Product page. */
 export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBoundOptionalGroupRelease<A, E, R>(
   binding: DiscoveryQueryBinding & { readonly profileMetrics: readonly string[] },
@@ -849,11 +898,20 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
   const projection = yield* CoreSearchProjectionStore;
   const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
-  if (!generation.coverageVerified || !matchesPublication(generation, identity)) {
+  if (!matchesPublication(generation, identity)) {
+    return yield* context.fast?.laneMoved ?? unavailable();
+  }
+  if (!generation.coverageVerified) {
     return yield* unavailable();
   }
-  const { proof } = yield* verify([], []);
-  const value = yield* readGroups();
+  const {
+    result: { proof },
+    value,
+  } = yield* withGroupReads(
+    Effect.suspend(readGroups),
+    (read) => verify([], [], groupsForRelease('suggestions', configuration, read)),
+    context,
+  );
   return { proof, value };
 });
 
@@ -1019,6 +1077,31 @@ const bindContinuation = Effect.fnUntraced(function* bindContinuation(
   };
 });
 
+const matchesBoundTarget = (
+  { group, intent }: Pick<BuildCoreQueryInput, 'group' | 'intent'>,
+  bound: DiscoveryQueryBinding,
+  context: QueryContext,
+) =>
+  group === productGroup &&
+  (context.retail === undefined || intent.kind === 'listing') &&
+  bound.discovery.guest.languageTag === intent.languageTag;
+
+/** Only a complete, nonempty first listing page can ask Catalog about all matched Products. */
+const pricingForPage = (
+  { discovery, identity, readAt, retail }: Effect.Success<ReturnType<typeof prepareBoundPublication>>,
+  page: CoreSearchStructuredPage,
+  productRefs: DiscoveryReleaseEvidence['productRefs'],
+  firstPage: boolean,
+) =>
+  retail !== undefined &&
+  firstPage &&
+  page.next === undefined &&
+  page.total === productRefs.length &&
+  productRefs.length > 0 &&
+  productRefs.length <= 24
+    ? retail.price(productRefs, discovery, identity, readAt)
+    : Effect.void;
+
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
   bound: DiscoveryQueryBinding,
@@ -1028,13 +1111,10 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   const configuration = copyConfiguration(bound.configuration);
   const { scope } = context;
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
-  if (group !== productGroup || (context.retail !== undefined && intent.kind !== 'listing')) {
+  if (!matchesBoundTarget(input, bound, context)) {
     return yield* unavailable();
   }
   const emitContinuation = bound.emitContinuation && intent.kind !== 'suggestions';
-  if (bound.discovery.guest.languageTag !== intent.languageTag) {
-    return yield* unavailable();
-  }
   const publication = yield* prepareBoundPublication({ ...bound, configuration }, context);
   const { discovery, identity, readAt, rereadIdentity, retail, unit, verify } = publication;
   const initialTerms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
@@ -1111,6 +1191,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     ],
     { concurrency: 1 },
   );
+  const pricing = yield* pricingForPage(publication, page, productRefs, emitContinuation && !continuation);
   const { evidence, proof } = yield* verify(
     productRefs,
     facets,
@@ -1143,7 +1224,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   if (!proof.allowsReleaseAt(yield* DateTime.now)) {
     return yield* unavailable();
   }
-  const observation = {
+  const baseObservation = {
     continuation,
     evidence,
     hasAttributeFilters: hasAttributeFilters(intent),
@@ -1154,6 +1235,8 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     rereadIdentity,
     slots,
   };
+  const observation =
+    pricing === undefined ? baseObservation : { ...baseObservation, retailPricing: pricing(proof.validUntil) };
   const verifiedPage = new VerifiedPage(
     verifiedPageMint,
     Option.match(completeInput, {

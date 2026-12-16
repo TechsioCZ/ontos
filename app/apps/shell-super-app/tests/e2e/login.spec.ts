@@ -622,6 +622,7 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
       return yield* Config.Boolean('ONTOS_E2E_RETAINED_PARTY_R2').pipe(Config.withDefault(false));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+  // Publishing R2 replaces the shared composition, so only the isolated single-worker driver can run this test.
   test.skip(!promotionEnabled, 'Requires the exclusive isolated R2 browser driver');
   expect(testInfo.config.workers).toBe(1);
   test.setTimeout(90_000);

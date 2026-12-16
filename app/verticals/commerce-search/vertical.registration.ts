@@ -31,11 +31,13 @@ import { runSearchProjectionWorkWorker } from './src/workers/run-search-projecti
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
+import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.read.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
@@ -57,12 +59,14 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'guest-preview': () => import('./src/api/guest-preview-client.ts'),
       'search-configuration-activation-status': () =>
         import('./src/api/search-configuration-activation-status-client.ts'),
       'search-configuration-capabilities': () => import('./src/api/search-configuration-capabilities-client.ts'),
       'search-configuration-current': () => import('./src/api/search-configuration-current-client.ts'),
       'search-configuration-revisions': () => import('./src/api/search-configuration-revisions-client.ts'),
       'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
+      'staff-preview-authorize': () => import('./src/api/staff-preview-authorize-client.ts'),
       'storefront-product-search': () => import('@app/commerce-search-contracts/storefront-product-search/client'),
       'storefront-search': () => import('@app/commerce-search-contracts/storefront-search/client'),
       'storefront-search-suggestions': () =>
@@ -114,11 +118,13 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    guestPreviewRead,
     searchConfigurationActivationStatusRead,
     searchConfigurationCapabilitiesRead,
     searchConfigurationCurrentRead,
     searchConfigurationRevisionsRead,
     searchProjectionStatusRead,
+    staffPreviewAuthorizeRead,
     storefrontProductSearchRead,
     storefrontSearchRead,
     storefrontSearchSuggestionsRead,

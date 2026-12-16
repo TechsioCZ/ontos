@@ -2049,6 +2049,13 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       },
     );
 
-    return Object.freeze({ provision, queryPage, writer });
+    const queryReferencePage: CoreSearchStaffCorpusService['queryReferencePage'] = (...args) =>
+      queryPage(...args).pipe(
+        Effect.map(({ hits, ...page }) => ({
+          ...page,
+          references: hits.map(({ document: { ref, title } }) => ({ ref, title })),
+        })),
+      );
+    return Object.freeze({ provision, queryPage, queryReferencePage, writer });
   },
 );

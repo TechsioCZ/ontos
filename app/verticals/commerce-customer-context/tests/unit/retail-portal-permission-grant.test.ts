@@ -1,3 +1,4 @@
+import type { AccessPortalGrantInput, AccessPortalWrites } from '@app/core-runtime/access/portal';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -236,13 +237,54 @@ describe('Retail Portal Permission states read', () => {
   );
 });
 
+const unexpectedPortalWrite: AccessPortalWrites = {
+  grant: () => Effect.die('Unexpected grant'),
+  revoke: () => Effect.die('Unexpected revocation'),
+};
+
 describe('Retail Portal Permission Grant and revoke persistence', () => {
+  it.effect('ends only the outgoing profile-read source and gives the customer a new one on regrant', () =>
+    Effect.gen(function* profileReadTransitions() {
+      const writes: string[] = [];
+      const record = (operation: string) => (input: AccessPortalGrantInput) =>
+        Effect.sync(() => {
+          writes.push(`${operation}:${input.role.key}:${input.principalId}:${input.legalEntityId}:${input.source}`);
+          return { assignmentIncarnationId: input.source, changed: true };
+        });
+      const portal = { grant: record('grant'), revoke: record('revoke') };
+      const permissionCode = 'retail.profile.read';
+      for (const [operation, outcome, grantRevision] of [
+        ['revoke', 'PERMISSION_REVOKED', 2],
+        ['grant', 'PERMISSION_GRANTED', 3],
+      ] as const) {
+        const { transaction } = transactionWith({
+          mutate_retail_portal_permission: [
+            {
+              outcome,
+              payload: { ...mutationRow(outcome).payload, grantRevision, permissionCode },
+            },
+          ],
+        });
+        yield* retailPortalPermissionService(transaction, administratorScope, portal)[operation](
+          payloadOf({ expectedGrantRevision: grantRevision - 1, permissionCode }),
+          context,
+        );
+      }
+      const source = `commerce.customer-context.retail-portal-binding:${bindingId}:1:retail.profile.read`;
+      const access = `commerce.pricing.customer-alternatives:${customer}:${legalEntityId}:${source}`;
+      expect(writes).toEqual([`revoke:${access}:1`, `grant:${access}:3`]);
+    }),
+  );
+
   it.effect('records the exact code, expected state, catalog revision and acting administrator', () =>
     Effect.gen(function* grants() {
       const { calls, transaction } = transactionWith({
         mutate_retail_portal_permission: [mutationRow('PERMISSION_GRANTED')],
       });
-      const result = yield* retailPortalPermissionService(transaction, administratorScope).grant(payloadOf(), context);
+      const result = yield* retailPortalPermissionService(transaction, administratorScope, unexpectedPortalWrite).grant(
+        payloadOf(),
+        context,
+      );
       expect(result).toMatchObject({ outcome: 'PERMISSION_GRANTED', permissionCode: 'retail.history.read' });
       expect(calls).toStrictEqual([
         {
@@ -271,7 +313,10 @@ describe('Retail Portal Permission Grant and revoke persistence', () => {
       Effect.gen(function* refusesOptional() {
         const { calls, transaction } = transactionWith({});
         const failure = yield* Effect.flip(
-          retailPortalPermissionService(transaction, administratorScope).grant(payloadOf({ permissionCode }), context),
+          retailPortalPermissionService(transaction, administratorScope, unexpectedPortalWrite).grant(
+            payloadOf({ permissionCode }),
+            context,
+          ),
         );
         expect(failure).toMatchObject({ code: 'PERMISSION_NOT_ENABLED', retryable: false });
         expect(calls).toStrictEqual([]);
@@ -297,10 +342,14 @@ describe('Retail Portal Permission Grant and revoke persistence', () => {
     Effect.gen(function* refusesForeignTenant() {
       const { calls, transaction } = transactionWith({});
       const failure = yield* Effect.flip(
-        retailPortalPermissionService(transaction, {
-          ...administratorScope,
-          tenantId: '20000000-0000-4000-8000-000000000099',
-        }).revoke(payloadOf({ expectedGrantRevision: 1 }), context),
+        retailPortalPermissionService(
+          transaction,
+          {
+            ...administratorScope,
+            tenantId: '20000000-0000-4000-8000-000000000099',
+          },
+          unexpectedPortalWrite,
+        ).revoke(payloadOf({ expectedGrantRevision: 1 }), context),
       );
       expect(failure.code).toBe('BINDING_NOT_FOUND');
       expect(calls).toStrictEqual([]);
@@ -319,7 +368,7 @@ describe('Retail Portal Permission Grant and revoke persistence', () => {
           mutate_retail_portal_permission: [{ outcome, payload: null }],
         });
         const failure = yield* Effect.flip(
-          retailPortalPermissionService(transaction, administratorScope).revoke(
+          retailPortalPermissionService(transaction, administratorScope, unexpectedPortalWrite).revoke(
             payloadOf({ expectedGrantRevision: 1 }),
             context,
           ),

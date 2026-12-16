@@ -110,9 +110,9 @@ describe("password change frontend", () => {
     await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
     expect(await screen.findByText("Současné heslo nesouhlasí.")).toBeTruthy();
     await settleBrowser();
-    expect(localStorage.length).toBe(1);
+    expect(localStorage).toHaveLength(1);
     expect(localStorage.getItem("unrelated-setting")).toBe("keep-local");
-    expect(sessionStorage.length).toBe(1);
+    expect(sessionStorage).toHaveLength(1);
     expect(sessionStorage.getItem("unrelated-setting")).toBe("keep-session");
   });
   it("posts only the two passwords and turns a refusal into a typed error", async () => {

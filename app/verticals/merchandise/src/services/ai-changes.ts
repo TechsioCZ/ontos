@@ -26,7 +26,7 @@ import { Effect, Exit, Match, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import { merchandiseAiCommandSchemas, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseAiOperation } from '../../shared/actions/apply-command.ts';
-import type { MerchandiseState } from '../../shared/apis/records.ts';
+import type { MerchandiseState, StoredOrder } from '../../shared/apis/records.ts';
 import { formatMarketMoney } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   OrderSchema,
@@ -290,8 +290,12 @@ const adapterFor = (
                 ? []
                 : [{ actor, after: text(before), at: now, before: text(current), kind, reason }],
             );
-      const restored: Order = {
-        ...before,
+      const original: StoredOrder =
+        current?.checkoutFingerprint === undefined
+          ? before
+          : { ...before, checkoutFingerprint: current.checkoutFingerprint };
+      const restored: StoredOrder = {
+        ...original,
         history: [...(current?.history ?? before.history ?? []), ...entries],
         updatedAt: now,
       };

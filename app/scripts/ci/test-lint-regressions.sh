@@ -82,7 +82,7 @@ CONFIG
   grep -q 'NUL-terminated' partial.log
   # A formatter restoring exactly HEAD must not conceal that CI started from a different tree.
   printf 'dirty\n' >app/fixtures/excluded.ts
-  printf 'pre-commit:\n  jobs:\n    - name: restore\n      run: git restore app/fixtures/excluded.ts\n' >lefthook.yml
+  printf 'pre-commit:\n  jobs:\n    - name: restore\n      run: echo fixture >app/fixtures/excluded.ts\n' >lefthook.yml
   if bash "$runner" </dev/null >dirty.log 2>&1; then return 1; fi
   grep -q 'differ from HEAD before the hook' dirty.log
   git diff --exit-code HEAD

@@ -29,6 +29,7 @@ import type {
   ResolvedFilter,
   ResolvedOrder,
   ResolvedRankAdjustment,
+  StructuredScoreQueries,
   TsQueryNode,
 } from '../model.ts';
 import { tsQueryOperandTexts } from '../tsquery.ts';
@@ -130,7 +131,6 @@ const CODE_MEMBER_ORDINAL = sql`k.member_ordinal`;
 const CODE_RELATION_MEMBER_ORDINAL = sql`c.member_ordinal`;
 const PREFIX_CODE_MEMBER_ORDINAL = sql`pk.member_ordinal`;
 const OCCURRENCE_MEMBER = sql`o.member_from`;
-const MEMBER_ORDINAL = sql`m.ordinal`;
 const CODE_ORDER = sql`k.code_kind collate "C", k.code_value collate "C", k.state collate "C", k.target collate "C"`;
 /** Characters of the indexed title prefix; the expression must be the index expression exactly. */
 const TITLE_PREFIX_CHARACTERS = 128;
@@ -393,23 +393,37 @@ const classWeightsSql = (order: RelevanceOrder): SQL => {
   return sql`(select ${A}::integer as a, ${B}::integer as b, ${C}::integer as c, ${D}::integer as d) w`;
 };
 
-/** Sum over the query slots of the weight of the best class whose score query holds on the short vector. */
-const fieldScoreSql = (plan: StructuredSqlPlan, text: ScoreText): SQL => {
-  const { compiled } = plan;
-  const levels = compiled.tierFormulas.flatMap((_, level) => {
-    const slots = compiled.scoreQueries.flatMap((queries) => {
-      const slot = queries[level];
-      if (slot === undefined) {
-        return [sql`w.d`];
-      }
-      const [first, second, third] = slot;
-      return [
-        sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`,
-      ];
+const slotScore = (text: ScoreText, slot: StructuredScoreQueries | undefined): SQL => {
+  if (slot === undefined) {
+    return sql`w.d`;
+  }
+  const [first, second, third] = slot;
+  return sql`(case when ${scoreHoldsSql(text, first)} then w.a when ${scoreHoldsSql(text, second)} then w.b when ${scoreHoldsSql(text, third)} then w.c else w.d end)`;
+};
+
+/** The compiler interns equal triples. Share their SQL, not the tiers themselves: placement still uses each tier. */
+const fieldScoreSql = ({ compiled }: StructuredSqlPlan, text: ScoreText): SQL => {
+  const { scoreQueries, tierFormulas } = compiled;
+  if (scoreQueries.length === 0 || tierFormulas.length === 0) {
+    return SQL_ZERO;
+  }
+  const groups: { readonly first: number; readonly levels: SQL[] }[] = [];
+  for (const level of tierFormulas.keys()) {
+    const group = groups.find(({ first }) => scoreQueries.every((queries) => queries[level] === queries[first]));
+    if (group === undefined) {
+      groups.push({ first: level, levels: [structuredSqlInteger(level)] });
+    } else {
+      group.levels.push(structuredSqlInteger(level));
+    }
+  }
+  const clauses = groups.map(({ first, levels }) => {
+    const terms = [...Map.groupBy(scoreQueries, (queries) => queries[first])].map(([slot, occurrences]) => {
+      const score = slotScore(text, slot);
+      return occurrences.length === 1 ? score : sql`${structuredSqlInteger(occurrences.length)} * ${score}`;
     });
-    return slots.length === 0 ? [] : [sql`when ${structuredSqlInteger(level)} then ${sql.join(slots, SQL_PLUS)}`];
+    return sql`when r.text_tier in (${structuredSqlList(levels)}) then ${sql.join(terms, SQL_PLUS)}`;
   });
-  return levels.length === 0 ? SQL_ZERO : sql`(case r.text_tier ${sql.join(levels, SQL_SPACE)} else 0 end)`;
+  return sql`(case ${sql.join(clauses, SQL_SPACE)} else 0 end)`;
 };
 
 const selectorApplies = (
@@ -827,7 +841,7 @@ const detailOccurrencesSql = (plan: StructuredSqlPlan): SQL => {
   return sql`(select coalesce(jsonb_agg(${OCCURRENCE_OBJECT} order by o.occurrence_ordinal), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o ${codeJoin} where o.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'o')} and ${structuredSqlAny(kinds)})`;
 };
 
-/** The members whose text the evidence reads: the evidence path, and matched members with field occurrences. */
+/** Read matched text only for the selected evidence, occurrence decisions, or a competing exact-code witness. */
 const detailMembersSql = (
   plan: StructuredSqlPlan,
   caller: StructuredCallerColumns | undefined,
@@ -844,8 +858,13 @@ const detailMembersSql = (
     prefixLength: 0,
     segmented: sql`m.segmented`,
   });
-  const withOccurrences = sql`(exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = m.entry_id and o.target_kind = 'field' and o.field_level = 'member' and o.member_from = m.ordinal offset 0) and ${matchedOrdinalSql(MEMBER_ORDINAL)})`;
-  return sql`(select coalesce(jsonb_agg(jsonb_build_object('ordinal', m.ordinal, 'spans', to_jsonb(m.role_spans), 'vectors', ${vectors}) order by m.ordinal), ${SQL_EMPTY_JSON}) from ${searchStructuredMembers} m where m.entry_id = d.entry_id and (m.ordinal = ev.ordinal or ${withOccurrences}))`;
+  const withOccurrences = sql`exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = m.entry_id and o.target_kind = 'field' and o.field_level = 'member' and o.member_from = m.ordinal offset 0)`;
+  const competing =
+    plan.compiled.codes === undefined
+      ? SQL_FALSE
+      : sql`(p.text_tier is not null and exists (select 1 from code c where c.entry_id = d.entry_id and c.member_ordinal is not null and (c.cur or c.hist)))`;
+  const member = sql`jsonb_build_object('ordinal', p.ordinal, 'key', p.member_key, 'bits', case when ${competing} then to_jsonb(p.bits) else ${SQL_EMPTY_JSON} end, 'spans', to_jsonb(m.role_spans), 'vectors', ${vectors})`;
+  return sql`(select coalesce(jsonb_agg(${member} order by p.ordinal), ${SQL_EMPTY_JSON}) from paths p cross join lateral (select m.* from ${searchStructuredMembers} m where m.entry_id = p.entry_id and m.ordinal = p.ordinal offset 0) m where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and (p.ordinal = ev.ordinal or ${withOccurrences} or ${competing}))`;
 };
 
 const detailObjectSql = (plan: StructuredSqlPlan): SQL => {

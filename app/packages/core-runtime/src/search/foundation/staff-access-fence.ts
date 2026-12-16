@@ -41,6 +41,26 @@ export interface StaffAccessFence {
 const edgesOf = (table: string, from: string, until: string, tenantId: string, now: SQL): SQL =>
   sql`select ${sql.identifier(from)} as edge from core.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid and ${sql.identifier(from)} > ${now} union all select ${sql.identifier(until)} from core.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid and ${sql.identifier(until)} > ${now}`;
 
+/** The tenant's scope-fence digest and Ready state, aggregated in one scan of one statement snapshot. */
+const tenantScopeFences = (tenantId: string): SQL =>
+  sql`(select
+      coalesce(string_agg(f.scope_id::text || ':' || f.revision::text || ':' || f.state, ',' order by f.scope_id), '') as digest,
+      coalesce(bool_and(f.state = 'Ready'), true) as ready
+    from core.access_scope_fences f
+    where f.tenant_id = ${tenantId}::uuid) as fences`;
+
+/** The fence digest and Ready columns over the `fences` row of `tenantScopeFences`. */
+const fenceDigestAndReady = (tenantId: string, principalId: string): SQL =>
+  sql`md5(concat_ws('|',
+      coalesce((select g.generation::text from core.access_intent_generations g where g.tenant_id = ${tenantId}::uuid), '0'),
+      fences.digest,
+      coalesce((select string_agg(m.module_key || ':' || m.state, ',' order by m.module_key) from core.tenant_module_states m where m.tenant_id = ${tenantId}::uuid), ''),
+      coalesce((select string_agg(l.legal_entity_id::text || ':' || l.status, ',' order by l.legal_entity_id) from core.legal_entities l where l.tenant_id = ${tenantId}::uuid), ''),
+      coalesce((select p.status from core.principals p where p.tenant_id = ${tenantId}::uuid and p.principal_id = ${principalId}::uuid), '-'),
+      coalesce((select string_agg(b.principal_auth_binding_id::text || ':' || b.status || ':' || b.binding_revision::text, ',' order by b.principal_auth_binding_id) from core.principal_auth_bindings b where b.tenant_id = ${tenantId}::uuid and b.principal_id = ${principalId}::uuid), '')
+    )) as digest,
+    fences.ready as ready`;
+
 /** The one fence statement of a tenant and a principal. Columns: `digest`, `ready`, `next_edge`, `observed_at`. */
 export const staffAccessFenceStatement = (tenantId: string, principalId: string): SQL => {
   const now = sql`statement_timestamp()`;
@@ -50,22 +70,31 @@ export const staffAccessFenceStatement = (tenantId: string, principalId: string)
     edgesOf('access_delegations', 'valid_from', 'until', tenantId, now),
     edgesOf('access_agent_connections', 'valid_from', 'valid_until', tenantId, now),
   ];
-  return sql`select md5(concat_ws('|',
-      coalesce((select g.generation::text from core.access_intent_generations g where g.tenant_id = ${tenantId}::uuid), '0'),
-      coalesce((select string_agg(f.scope_id::text || ':' || f.revision::text || ':' || f.state, ',' order by f.scope_id) from core.access_scope_fences f where f.tenant_id = ${tenantId}::uuid), ''),
-      coalesce((select string_agg(m.module_key || ':' || m.state, ',' order by m.module_key) from core.tenant_module_states m where m.tenant_id = ${tenantId}::uuid), ''),
-      coalesce((select string_agg(l.legal_entity_id::text || ':' || l.status, ',' order by l.legal_entity_id) from core.legal_entities l where l.tenant_id = ${tenantId}::uuid), ''),
-      coalesce((select p.status from core.principals p where p.tenant_id = ${tenantId}::uuid and p.principal_id = ${principalId}::uuid), '-'),
-      coalesce((select string_agg(b.principal_auth_binding_id::text || ':' || b.status || ':' || b.binding_revision::text, ',' order by b.principal_auth_binding_id) from core.principal_auth_bindings b where b.tenant_id = ${tenantId}::uuid and b.principal_id = ${principalId}::uuid), '')
-    )) as digest,
-    coalesce((select bool_and(f.state = 'Ready') from core.access_scope_fences f where f.tenant_id = ${tenantId}::uuid), true) as ready,
+  return sql`select ${fenceDigestAndReady(tenantId, principalId)},
     (select min(e.edge) from (${sql.join(edges, sql` union all `)}) e) as next_edge,
-    ${now} as observed_at`;
+    ${now} as observed_at
+  from ${tenantScopeFences(tenantId)}`;
 };
+
+/**
+ * The fence observation of one warm evidence settlement. The settlement checks the digest, every scope fence Ready
+ * and the memo's own end (`endsAt`), so the tenant's next time-bounded edge (eight scans of four access tables) is
+ * not observed here. Columns: `digest`, `ready`, `observed_at`.
+ */
+const staffAccessSettlementStatement = (tenantId: string, principalId: string): SQL =>
+  sql`select ${fenceDigestAndReady(tenantId, principalId)},
+    statement_timestamp() as observed_at
+  from ${tenantScopeFences(tenantId)}`;
 
 const FenceRowSchema = Schema.Struct({
   digest: Schema.String,
   next_edge: Schema.OptionFromNullOr(Schema.Union([Schema.Date, Schema.String])),
+  observed_at: Schema.Union([Schema.Date, Schema.String]),
+  ready: Schema.Boolean,
+});
+
+const SettlementFenceRowSchema = Schema.Struct({
+  digest: Schema.String,
   observed_at: Schema.Union([Schema.Date, Schema.String]),
   ready: Schema.Boolean,
 });
@@ -107,6 +136,26 @@ export const observeStaffAccessFence = Effect.fn('StaffAccessFence.observe')(fun
   };
   return fence;
 });
+
+/** The settlement's fence observation in `transaction`, whose scope is the caller's tenant. */
+const observeStaffAccessSettlementFence = Effect.fn('StaffAccessFence.observeSettlement')(
+  function* observeStaffAccessSettlementFenceEffect(
+    transaction: Pick<CoreTransaction, 'execute'>,
+    scope: Pick<OperationalScope, 'principalId' | 'tenantId'>,
+  ) {
+    const rows = yield* transaction
+      .execute(staffAccessSettlementStatement(scope.tenantId, scope.principalId), 'objects')
+      .pipe(Effect.mapError(fenceUnavailable));
+    const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(SettlementFenceRowSchema))(rows).pipe(
+      Effect.mapError(fenceUnavailable),
+    );
+    const observedAt = row === undefined ? Option.none() : utcOf(row.observed_at);
+    if (row === undefined || Option.isNone(observedAt)) {
+      return yield* new StaffAccessFenceRefused({ reason: 'unavailable' });
+    }
+    return { digest: row.digest, observedAt: observedAt.value, ready: row.ready };
+  },
+);
 
 /**
  * The fence of the caller as one read-only transaction of its own, taken BEFORE an admission is decided: a write
@@ -163,7 +212,7 @@ const openAndObserve = (transaction: CoreTransaction, input: SettleArguments[1])
     expectedRevision: input.admittedRevision,
     kind: 'read',
   }).pipe(
-    Effect.zipWith(observeStaffAccessFence(transaction, input.row.scope), ({ operationAt }, fence) => ({
+    Effect.zipWith(observeStaffAccessSettlementFence(transaction, input.row.scope), ({ operationAt }, fence) => ({
       fence,
       operationAt,
     })),

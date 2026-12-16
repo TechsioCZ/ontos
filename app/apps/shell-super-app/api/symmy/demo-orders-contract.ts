@@ -1,4 +1,4 @@
-import { lineGrossMinor, orderLineVatMinor, vatInGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import { fullOrderTotals } from '@app/merchandise/domain/order-totals';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { Schema, Struct } from 'effect';
@@ -29,6 +29,7 @@ const line = orderFields.lines.value;
 export const SymmyDemoOrderSchema = Schema.Struct({
   ...Struct.pick(orderFields, [
     'billingAddress',
+    'billingCompany',
     'channel',
     'clientRequestId',
     'contact',
@@ -75,7 +76,7 @@ export const symmyDemoOrderNotFoundProblem = SymmyDemoOrderNotFoundProblemSchema
   type: 'https://ontos.dev/problems/symmy-order-not-found',
 });
 
-/** Defense at the owner response boundary, including an empty page beyond the end of a collection. */
+/** Merchandise counts and selects from one snapshot. Only the last page can be short. */
 export const symmyDemoOrdersResultMatches = (
   result: DemoOrderExportResponse,
   expected: {
@@ -88,10 +89,8 @@ export const symmyDemoOrdersResultMatches = (
 ): boolean =>
   result.tenantId === expected.tenantId &&
   result.legalEntityId === expected.legalEntityId &&
-  result.orders.length <= expected.limit &&
+  result.orders.length === Math.min(expected.limit, Math.max(0, result.count - expected.offset)) &&
   new Set(result.orders.map(({ id }) => id)).size === result.orders.length &&
-  result.count >= result.orders.length &&
-  (result.orders.length === 0 || result.count >= expected.offset + result.orders.length) &&
   (expected.orderId === undefined || (result.count <= 1 && result.orders.every(({ id }) => id === expected.orderId)));
 
 /** IDs and monetary snapshots come from the persisted order, never from the current product price or Tax. */
@@ -104,14 +103,8 @@ export const mapSymmyDemoOrder = (
     createdAt,
     currencyCode: order.market?.currency ?? 'CZK',
     customerId: order.partyId,
-    lines: lines.map((item) => {
-      const totalMinor = lineGrossMinor(item, pricesIncludeVat);
-      return {
-        ...item,
-        totalMinor,
-        totalVatMinor: pricesIncludeVat ? vatInGrossMinor(totalMinor, item.vatRate) : orderLineVatMinor(item),
-      };
-    }),
+    // Use the owner's material and cutting VAT rounding per line. Shipping belongs only to the order.
+    lines: lines.map((item) => ({ ...item, ...fullOrderTotals({ lines: [item], pricesIncludeVat }) })),
     pricesIncludeVat,
     totalNetMinor: order.totalMinor - order.totalVatMinor,
     updatedAt,

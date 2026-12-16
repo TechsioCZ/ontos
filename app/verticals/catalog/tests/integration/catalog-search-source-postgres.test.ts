@@ -1,3 +1,4 @@
+import { CatalogSearchPricingRequestSchema } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { PackageDefinitionRefSchema } from '@app/catalog-selection-contracts/resources/package-definition';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
@@ -46,6 +47,7 @@ import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts
 
 import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
 import { selectionSourcesCurrent } from '../../src/persistence/catalog-search-selections-rows.ts';
+import { readCatalogRetailSearchPricing } from '../../src/persistence/catalog-retail-search-pricing.ts';
 import { readCatalogSearchPricing } from '../../src/persistence/catalog-search-selections.ts';
 import { productTypeUntypedDecisionPersistenceForScope } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
 import { productUnitPersistenceForScope } from '../../src/persistence/product-unit-persistence.ts';
@@ -60,6 +62,7 @@ import {
 } from '../../src/persistence/catalog-search-currentness.ts';
 import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
+import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
@@ -1818,6 +1821,104 @@ const impactedSince = (executor: Executor, previousBasis: CatalogSearchBasis) =>
   );
 
 it.live(
+  'requires a WIP-only Product in full inventory coverage even though it adds no candidate',
+  () =>
+    Effect.gen(function* wipInventoryCoverage() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const { product } = yield* addCategorizedTenant(admin, tenant);
+      const scope = scopeFor(tenant, principalId);
+      const existing = refOf(tenant, product);
+      const before = yield* inTenant(runtime, scope, (transaction) =>
+        Effect.gen(function* initialCoverage() {
+          const page = pageOf(yield* rootPage(transaction));
+          expect(page.rows.map(rowOf)).toEqual(['candidate']);
+          expect(answerOf(yield* coverOne(transaction, page.basis, existing))).toBe('covered');
+          return page.basis;
+        }),
+      );
+      const random = yield* SecureRandom.SecureRandom;
+      const creation = {
+        actionInvocationId: yield* uuid,
+        description: 'Unpublished inventory',
+        name: 'Draft product',
+        principalId,
+        reason: 'Check complete inventory coverage',
+        tenantId: tenant,
+        variantId: yield* uuid,
+      };
+      const outcome = yield* inTenant(runtime, scope, (tx) =>
+        catalogPersistenceForScope(tx, scope).pipe(
+          Effect.flatMap((catalog) => catalog.create(creation)),
+          withUnrecordedStaffWrites,
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        ),
+      );
+      const created = yield* Match.value(outcome).pipe(
+        Match.tag('created', (result) => Effect.succeed(result)),
+        Match.tag('conflict', () => Effect.die('Unexpected draft product identity conflict')),
+        Match.exhaustive,
+      );
+      const draft = created.product.productRef.resourceId;
+      yield* inTenant(runtime, scope, (transaction) =>
+        Effect.gen(function* fullInventory() {
+          const page = pageOf(yield* rootPage(transaction));
+          const ids = [product, draft].toSorted();
+          const productRefs = ids.map((id) => refOf(tenant, id));
+          expect(page.rows.map((row) => row.productRef)).toEqual(productRefs);
+          expect(page.rows.map(rowOf)).toEqual(
+            ids.map((id) => (id === product ? 'candidate' : 'omitted PRODUCT_NOT_ACTIVE')),
+          );
+          expect(BigInt(page.basis.inventoryEpoch) - BigInt(before.inventoryEpoch)).toBe(1n);
+          expect(BigInt(page.basis.sourceEpoch) - BigInt(before.sourceEpoch)).toBe(3n);
+          expect(answerOf(yield* currentness(transaction, before))).toBe('stale');
+          expect(answerOf(yield* currentness(transaction, page.basis))).toBe('current');
+          expect(answerOf(yield* coverOne(transaction, page.basis, existing))).toBe('not covered');
+          const full = yield* classify(transaction, {
+            _tag: 'COVER',
+            basis: page.basis,
+            interval: rootInterval(ids),
+            productRefs,
+            terminal: true,
+          });
+          expect(answerOf(full)).toBe('covered');
+        }),
+      );
+      const guest = (presented?: readonly string[]) =>
+        inTenant(runtime, scope, (tx) => observeGuestClassificationFence(tx, before, presented));
+      expect((yield* guest([product])).searchBasis).toBe('CURRENT');
+      expect((yield* guest([])).searchBasis).toBe('CURRENT');
+      expect((yield* guest()).searchBasis).toBe('STALE');
+      expect((yield* guest([draft])).searchBasis).toBe('STALE');
+
+      // Revision history is not a source statement. Even with unchanged heads and counters,
+      // extra owner history makes an initial-creation-only attestation impossible.
+      yield* admin.unsafe(
+        `insert into catalog.product_revisions
+        (tenant_id, product_id, revision, change_kind, lifecycle_state, reason, evidence_refs, action_invocation_id, acting_principal_id)
+        values ($1, $2, 2, 'UPDATED', 'DRAFT', 'Later revision', array[]::text[], gen_random_uuid(), $3)`,
+        [tenant, draft, principalId],
+      );
+      expect((yield* guest([product])).searchBasis).toBe('STALE');
+
+      yield* renameProduct(admin, product, 'Renamed active product');
+      expect(yield* guest([product])).toMatchObject({ catchUp: { productIds: [product] }, searchBasis: 'STALE' });
+      expect(yield* guest([])).toMatchObject({ catchUp: { productIds: [] }, searchBasis: 'STALE' });
+
+      const afterRename = yield* inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
+      yield* admin.unsafe(
+        'update catalog.product_variants set current_revision = 2 where tenant_id = $1 and variant_id = $2',
+        [tenant, created.variantId],
+      );
+      const changed = yield* inTenant(runtime, scope, (tx) =>
+        observeGuestClassificationFence(tx, afterRename, [product]),
+      );
+      expect(changed.searchBasis).toBe('STALE');
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+it.live(
   'covers exactly the enumerated identities and names the distinct changed Products of a range',
   () =>
     Effect.gen(function* coverAndImpacted() {
@@ -2158,6 +2259,34 @@ it.live(
         status: 'READY',
         unitRef,
       });
+
+      const emptyProduct = yield* uuid;
+      yield* addTitledProduct(admin, tenant, emptyProduct, 'No variants');
+      const emptyRef = refOf(tenant, emptyProduct);
+      const paired = yield* inTenant(runtime, scope, (tx) =>
+        Effect.gen(function* retailPricing() {
+          const request = yield* Schema.decodeUnknownEffect(CatalogSearchPricingRequestSchema)({
+            amount: '2.00',
+            expectedBasis: yield* clockBasis(tx, tenant),
+            productRefs: [emptyRef, productRef],
+          });
+          return yield* readCatalogRetailSearchPricing(tx, scope, request);
+        }).pipe(Effect.provide(NodeCrypto.layer)),
+      );
+      if (paired.kind !== 'verified') {
+        expect.unreachable('Expected both owner reads to verify the mixed page');
+      }
+      expect(paired.selections.products).toEqual([
+        { productRef: emptyRef, productRevision: 1, selections: [] },
+        ...priced.products,
+      ]);
+      expect(paired.pricing.products).toEqual(paired.selections.products);
+      expect(
+        paired.pricing.handoffs.map(({ quantity, selection }) => [selection, quantity.requested, quantity.resulting]),
+      ).toEqual([
+        [plain, '2', '2'],
+        [option, '2', '2'],
+      ]);
 
       // Keep the owner ledger intact: vary only the prepared value, never its target or revision.
       yield* inTenant(runtime, scope, (tx) =>

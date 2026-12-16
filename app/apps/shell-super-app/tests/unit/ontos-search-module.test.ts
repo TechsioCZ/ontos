@@ -458,7 +458,7 @@ interface WorldOptions {
   readonly access?: Pick<AccessDecisionService, 'listMany'>;
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
-  readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
+  readonly queryReferencePage?: CoreSearchStaffCorpusService['queryReferencePage'];
 }
 
 /**
@@ -471,7 +471,11 @@ const recordingWorld = (
   answers: Readonly<Record<string, TestGateAnswer>>,
   options: WorldOptions = {},
 ) => {
-  const { catalog = installedCatalog, moduleStates = allActive, queryPage = store.queryPage } = options;
+  const {
+    catalog = installedCatalog,
+    moduleStates = allActive,
+    queryReferencePage = store.queryReferencePage,
+  } = options;
   const counts = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
   const gate = makeTestAccessDecision({ answers });
   const { listMany } = options.access ?? gate;
@@ -482,11 +486,11 @@ const recordingWorld = (
         return listMany(input);
       }),
   };
-  const corpus: CoreSearchStaffCorpusService = {
-    queryPage: (request, authorization, readScope) =>
+  const corpus: Pick<CoreSearchStaffCorpusService, 'queryReferencePage'> = {
+    queryReferencePage: (request, authorization, readScope) =>
       Effect.suspend(() => {
         counts.pageStatements += 1;
-        return queryPage(request, authorization, readScope);
+        return queryReferencePage(request, authorization, readScope);
       }),
   };
   const admission = makeOntosSearchAdmission({
@@ -765,7 +769,7 @@ for (const failure of ['defect', 'interruption'] as const) {
       const store = yield* staffCorpus;
       const marker = new Error('Core page invariant failed');
       const world = recordingWorld(store, allowedLists, {
-        queryPage: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
+        queryReferencePage: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
       });
       const exit = yield* discover(world, scope, QUERY).pipe(Effect.exit);
       expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(failure === 'defect');
@@ -780,7 +784,7 @@ it.effect('interrupting a discovery cancels its in-flight Core page', () =>
     const started = yield* Deferred.make<true>();
     const cancelled = yield* Deferred.make<true>();
     const world = recordingWorld(store, allowedLists, {
-      queryPage: () =>
+      queryReferencePage: () =>
         Deferred.succeed(started, true).pipe(
           Effect.andThen(Effect.never),
           Effect.onInterrupt(() => Deferred.succeed(cancelled, true)),
@@ -1591,6 +1595,16 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
       : { ...caller, purpose: input.purpose, query: input.query };
   };
   return {
+    searchWithPausedAdmission: (before: Effect.Effect<void>, after: Effect.Effect<void>) =>
+      fast.search(request({ query: QUERY }), (cold) =>
+        before.pipe(
+          Effect.andThen(
+            governed(cold, {
+              admitted: (decided, caller) => fast.sink.admitted(decided, caller).pipe(Effect.andThen(after)),
+            }),
+          ),
+        ),
+      ),
     searchWithSharedTrace: (principal: OperationalScope, beforeRead: Effect.Effect<void>) =>
       fast.search({ ...request({ query: QUERY }, principal), correlationId: 'missing' }, (cold) =>
         beforeRead.pipe(Effect.andThen(governed(cold, fast.sink, principal))),
@@ -1691,6 +1705,28 @@ it.effect('a connection never answers from the kept admission of its person or o
       'product-visible',
     ]);
     expect(world.state.decisions).toBe(3);
+  }),
+);
+
+it.effect('a waiting search settles its own evidence before the first admitted search runs its page', () =>
+  Effect.gen(function* releaseAfterAdmission() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const decide = yield* Deferred.make<boolean>();
+    const page = yield* Deferred.make<boolean>();
+    const first = yield* world
+      .searchWithPausedAdmission(Effect.asVoid(Deferred.await(decide)), Effect.asVoid(Deferred.await(page)))
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    const waiting = yield* world.search({ query: QUERY }).pipe(Effect.forkChild({ startImmediately: true }));
+    expect(world.state.decisions).toBe(0);
+    yield* Deferred.succeed(decide, true);
+    const visible = yield* Fiber.join(waiting);
+    expect(world.state.evidence).toHaveLength(1);
+    expect(hitIds(resultsOf(visible))).toEqual(['party-mine', 'product-visible']);
+    yield* Deferred.succeed(page, true);
+    expect(yield* Fiber.join(first)).toEqual(visible);
+    expect(world.state.decisions).toBe(1);
   }),
 );
 

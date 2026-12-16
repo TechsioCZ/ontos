@@ -1,20 +1,28 @@
 import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { CatalogQuantityBasis } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
-import type { CatalogRevisionNumber } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
-import {
-  CatalogSearchBasisSchema,
-  sameCatalogSearchBasis,
-} from '@app/catalog-selection-contracts/catalog-search-basis';
+import { sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchProductRef } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
   catalogSearchAllDistinct,
   catalogSearchRefKey,
 } from '@app/catalog-selection-contracts/catalog-search-member';
-import { CatalogSearchProductRefsSchema } from '@app/catalog-selection-contracts/catalog-search-source-contract';
+import {
+  CATALOG_SEARCH_PRICING_TARGET_LIMIT,
+  CatalogSearchPricingRequestSchema,
+  CatalogSearchPricingResponseSchema,
+} from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
-import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
+import type {
+  CatalogSearchPricingChoice,
+  CatalogSearchPricingResponse,
+} from '@app/catalog-selection-contracts/catalog-search-pricing';
+import {
+  CatalogSearchSelectionsRequestSchema,
+  CatalogSearchSelectionsResponseSchema,
+} from '@app/catalog-selection-contracts/catalog-search-selections';
+import type { CatalogSearchSelectionsResponse } from '@app/catalog-selection-contracts/catalog-search-selections';
 import type { CatalogSelectionBasis } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { CatalogSelectionValidEvidenceSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
@@ -44,28 +52,9 @@ const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
 const unavailableEvidence = Schema.is(Schema.Struct({ kind: Schema.Literal('UNAVAILABLE') }));
 const granted = Schema.is(DiscoveryFieldGrantedSchema);
 const validEvidence = Schema.is(CatalogSelectionValidEvidenceSchema);
-const requestSchema = Schema.Struct({
-  expectedBasis: CatalogSearchBasisSchema,
-  productRefs: CatalogSearchProductRefsSchema,
-});
-export type CatalogSearchSelectionsRequest = typeof requestSchema.Type;
+export type CatalogSearchSelectionsRequest = typeof CatalogSearchSelectionsRequestSchema.Type;
 
-interface Target {
-  readonly packageRoleRevision?: CatalogRevisionNumber;
-  readonly selection: CatalogSelection;
-  readonly variantRevision: CatalogRevisionNumber;
-}
-
-export type CatalogSearchSelections =
-  | typeof incomplete
-  | typeof unavailable
-  | {
-      readonly kind: 'verified';
-      readonly products: readonly {
-        readonly productRef: CatalogSearchProductRef;
-        readonly selections: readonly (Target & { readonly quantityBasis: CatalogQuantityBasis })[];
-      }[];
-    };
+type Target = Omit<CatalogSearchPricingChoice, 'quantityBasis'>;
 
 type Rows = Effect.Success<ReturnType<typeof readSelectionRows>>;
 type Member = Parameters<typeof resolveCatalogSearchMemberGrants>[1];
@@ -146,6 +135,7 @@ const population = (
   ) {
     return null;
   }
+  const products = [];
   const roster: { readonly member: Member; readonly productRef: CatalogSearchProductRef }[] = [];
   for (const [index, productRef] of refs.entries()) {
     const product = assembled.products[index];
@@ -164,11 +154,12 @@ const population = (
     if (head.packageCount !== definitions.length || definitions.some(({ variantId }) => !ids.has(variantId))) {
       return null;
     }
+    products.push({ productRef, productRevision: head.revision });
     for (const member of product.members) {
       roster.push({ member, productRef });
     }
   }
-  return roster.length === members.variants.length ? { byProduct, roster } : null;
+  return roster.length === members.variants.length ? { byProduct, products, roster } : null;
 };
 
 const singleSource = (entries: readonly CatalogSelectionBasis[] | undefined) =>
@@ -269,21 +260,63 @@ const verifyChoices = (
   };
 };
 
+const releaseSelections = Effect.fn('Catalog.releaseSearchSelections')(function* releaseSelections(
+  executor: CatalogSearchBasisExecutor,
+  pin: CatalogSearchSelectionsRequest['expectedBasis'],
+  products: NonNullable<ReturnType<typeof population>>['products'],
+  verified: NonNullable<ReturnType<typeof verifyChoices>>,
+  pricing: SearchPricingInput | undefined,
+) {
+  const { choices, untyped, window } = verified;
+  const prepared =
+    pricing === undefined ? undefined : yield* prepareSearchPricing(pricing, choices, verified.purchaseBasis, window);
+  if (prepared === null) {
+    return incomplete;
+  }
+  const current = yield* selectionSourcesCurrent(
+    executor,
+    pin,
+    products.map(({ productRef }) => productRef.resourceId),
+    prepared === undefined
+      ? choices.map(({ quantityBasis }) => quantityBasis)
+      : prepared.handoffs.map(({ divisible, quantityBasis }) => ({ ...quantityBasis, divisible })),
+    untyped,
+    prepared?.window ?? window,
+  );
+  if (!current) {
+    return incomplete;
+  }
+  const grouped = Map.groupBy(choices, ({ selection }) => selection.productRef.resourceId);
+  const result = {
+    basis: pin,
+    kind: 'verified',
+    products: products.map((product) => ({ ...product, selections: grouped.get(product.productRef.resourceId) ?? [] })),
+  } satisfies CatalogSearchSelectionsResponse;
+  if (prepared === undefined) {
+    return Schema.is(CatalogSearchSelectionsResponseSchema)(result) ? result : incomplete;
+  }
+  const response = { ...result, handoffs: prepared.handoffs } satisfies CatalogSearchPricingResponse;
+  return Schema.is(CatalogSearchPricingResponseSchema)(response) ? response : incomplete;
+});
+
 /** One owner assessment batch, including uncoded options. No missing or substituted row can shrink the answer. */
 export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSelections')(
   function* readWith(
     executor: CatalogSearchBasisExecutor,
     request: CatalogSearchSelectionsRequest,
     owner: Pick<ReturnType<typeof catalogSelectionEvidenceForScope>, 'assessMany'>,
-    pricing?: SearchPricingInput,
+    pricing?: SearchPricingInput | 'retail-roster',
   ) {
-    const parsed = Schema.decodeUnknownOption(requestSchema)(request, CATALOG_SEARCH_PARSE_OPTIONS);
+    const parsed = Schema.decodeUnknownOption(CatalogSearchSelectionsRequestSchema)(
+      request,
+      CATALOG_SEARCH_PARSE_OPTIONS,
+    );
     if (Option.isNone(parsed)) {
       return incomplete;
     }
     const { expectedBasis, productRefs } = parsed.value;
     const { tenantId } = executor.scope;
-    if (expectedBasis.tenantId !== tenantId || productRefs[0]?.tenantId !== tenantId) {
+    if (expectedBasis.tenantId !== tenantId) {
       return incomplete;
     }
     const productIds = productRefs.map(({ resourceId }) => resourceId);
@@ -308,7 +341,7 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
       return incomplete;
     }
     const targets = disclosed.flat();
-    if (pricing !== undefined && targets.length > 30) {
+    if (pricing !== undefined && targets.length > CATALOG_SEARCH_PRICING_TARGET_LIMIT) {
       return incomplete;
     }
     const decisions = yield* owner.assessMany(targets.map(({ selection }) => ({ purpose, selection })));
@@ -322,31 +355,13 @@ export const readCatalogSearchSelectionsWith = Effect.fn('Catalog.readSearchSele
     if (verified === null) {
       return incomplete;
     }
-    const { choices, untyped, window } = verified;
-    const prepared =
-      pricing === undefined ? undefined : yield* prepareSearchPricing(pricing, choices, verified.purchaseBasis, window);
-    if (prepared === null) {
-      return incomplete;
-    }
-    const current = yield* selectionSourcesCurrent(
+    return yield* releaseSelections(
       executor,
       pin,
-      productIds,
-      prepared === undefined
-        ? choices.map(({ quantityBasis }) => quantityBasis)
-        : prepared.handoffs.map(({ divisible, quantityBasis }) => ({ ...quantityBasis, divisible })),
-      untyped,
-      prepared?.window ?? window,
+      selected.products,
+      verified,
+      pricing === 'retail-roster' ? undefined : pricing,
     );
-    if (!current) {
-      return incomplete;
-    }
-    const grouped = Map.groupBy(choices, ({ selection }) => selection.productRef.resourceId);
-    const result = {
-      kind: 'verified',
-      products: productRefs.map((productRef) => ({ productRef, selections: grouped.get(productRef.resourceId) ?? [] })),
-    } as const;
-    return prepared === undefined ? result : { ...result, handoffs: prepared.handoffs };
   },
   Effect.catchTag(['DiscoveryAuthorityInvalid', 'SchemaError'], () => Effect.succeed(incomplete)),
   Effect.orElseSucceed(() => unavailable),
@@ -360,9 +375,10 @@ export const readCatalogSearchSelections = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   request: CatalogSearchSelectionsRequest,
-): Effect.Effect<CatalogSearchSelections, never, SecureRandom.SecureRandom> =>
+  mode?: 'retail-roster',
+): Effect.Effect<CatalogSearchSelectionsResponse, never, SecureRandom.SecureRandom> =>
   transaction.scope.tenantId === scope.tenantId && transaction.scope.legalEntityId === scope.legalEntityId
-    ? readCatalogSearchSelectionsWith(transaction, request, catalogSelectionEvidenceForScope(transaction, scope))
+    ? readCatalogSearchSelectionsWith(transaction, request, catalogSelectionEvidenceForScope(transaction, scope), mode)
     : Effect.succeed(incomplete);
 
 export const readCatalogSearchPricing = Effect.fn('Catalog.readSearchPricing')(function* readPricing(
@@ -370,18 +386,22 @@ export const readCatalogSearchPricing = Effect.fn('Catalog.readSearchPricing')(f
   scope: OperationalScope,
   request: CatalogSearchSelectionsRequest,
   amount: string,
-) {
+): Effect.fn.Return<CatalogSearchPricingResponse, never, SecureRandom.SecureRandom> {
   if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
+    return incomplete;
+  }
+  const parsed = Schema.decodeUnknownOption(CatalogSearchPricingRequestSchema)(
+    { ...request, amount },
+    CATALOG_SEARCH_PARSE_OPTIONS,
+  );
+  if (Option.isNone(parsed)) {
     return incomplete;
   }
   const result = yield* readCatalogSearchSelectionsWith(
     transaction,
     request,
     catalogSelectionEvidenceForScope(transaction, scope),
-    { amount, owner: catalogQuantityHandoffForScope(transaction, scope) },
+    { amount: parsed.value.amount, owner: catalogQuantityHandoffForScope(transaction, scope) },
   );
-  if (result.kind !== 'verified') {
-    return result;
-  }
-  return 'handoffs' in result ? result : incomplete;
+  return Schema.is(CatalogSearchPricingResponseSchema)(result) ? result : incomplete;
 });

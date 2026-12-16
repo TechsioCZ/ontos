@@ -20,8 +20,8 @@ import { FetchHttpClient } from 'effect/http';
 import { runToken } from '../search-local/seed-data.mts';
 import { loadConfig } from './config.mts';
 import type { DevProofConfig } from './config.mts';
-import type { ProofRunId } from './report.mts';
-import { shellPost } from './http.mts';
+import { devOrigin, devEdge, observeRelease, withShellPin, withPinnedRelease } from './readiness.mts';
+import type { ProofReport, ProofRunId } from './report.mts';
 import {
   ProofRecorder,
   ProofRecorderLive,
@@ -32,8 +32,8 @@ import {
   exitCodeOf,
   record,
 } from './report.mts';
+import type { StaffProofInput, StaffProofResult } from './staff.mts';
 import { runStaffProof, signInAll } from './staff.mts';
-import type { StaffBrowser } from './staff.mts';
 import { runStorefrontProof } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
@@ -68,23 +68,26 @@ const home = (relative: string) => Config.String('HOME').pipe(Effect.map((direct
 const orHome = (flag: Option.Option<string>, relative: string) =>
   Option.match(flag, { onNone: () => home(relative), onSome: Effect.succeed });
 
-/** Ends every session the run opened; a sign-out that fails changes no verdict. */
-const signOutAll = (signedIn: Readonly<Partial<Record<string, StaffBrowser>>>) =>
-  Effect.gen(function* signOut() {
-    for (const staff of Object.values(signedIn)) {
-      if (staff !== undefined) {
-        yield* shellPost(staff.browser, '/auth/sign-out', {});
-      }
-    }
-  });
+const timingOwner = (result: StaffProofResult) =>
+  result.timedRecord.pipe(
+    Option.map((target) => ({
+      browser: result.owner,
+      revision: result.ownerRevision,
+      target,
+    })),
+  );
 
-const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRunId, token: string) =>
-  Effect.gen(function* proof() {
-    const signedIn = yield* signInAll(config);
-    const staff = yield* runStaffProof({ config, existingQueries: options.existingQueries, runId, signedIn, token });
+const measuredProof = (
+  options: ProofOptions,
+  input: StaffProofInput,
+  pin: { readonly buildMarker: string; readonly compositionRevision: string },
+) =>
+  Effect.gen(function* measure() {
+    const { config, runId, token } = input;
+    const staff = yield* runStaffProof(input);
     const storefront = yield* runStorefrontProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config,
+      config: { ...config, pin },
       freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
       product: staff.pipe(Option.flatMap(({ product }) => product)),
       renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
@@ -92,13 +95,7 @@ const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRun
       sealAge: Duration.seconds(options.sealAgeSeconds),
       token,
     });
-    const owner = staff.pipe(
-      Option.flatMap((result) =>
-        result.timedRecord.pipe(
-          Option.map(({ marker }) => ({ browser: result.owner, query: marker, revision: result.ownerRevision })),
-        ),
-      ),
-    );
+    const owner = staff.pipe(Option.flatMap(timingOwner));
     if (Option.isNone(owner)) {
       yield* record(
         check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'a run record to search for' }),
@@ -111,9 +108,24 @@ const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRun
         }),
       );
     }
-    yield* runTimings({ config, owner, samples: options.samples, storefront });
-    yield* signOutAll(signedIn);
+    yield* runTimings({
+      config,
+      owner,
+      pin,
+      samples: options.samples,
+      storefront,
+    });
   });
+
+const runProof =
+  (options: ProofOptions, config: DevProofConfig, runId: ProofRunId, token: string) => (buildMarker: string) =>
+    Effect.gen(function* proof() {
+      const signedIn = yield* signInAll(config);
+      const input = { config, existingQueries: options.existingQueries, runId, signedIn, token };
+      return yield* withShellPin(signedIn, (compositionRevision) =>
+        measuredProof(options, input, { buildMarker, compositionRevision }),
+      );
+    }).pipe(Effect.scoped);
 
 const prove = (options: ProofOptions) =>
   Effect.gen(function* proveOnDev() {
@@ -129,18 +141,35 @@ const prove = (options: ProofOptions) =>
       outPath: options.out,
       storefrontApi: options.storefrontApi,
       storefrontClient: options.storefrontClient,
-    });
-    if (Option.isSome(config) && !options.dryRun) {
-      yield* runProof(options, config.value, runId, token);
+    }).pipe(
+      Effect.updateService(ProofRecorder, (recorder) => ({
+        ...recorder,
+        // Invalid input URLs may contain credentials. Never echo them into the table or report.
+        add: (item) =>
+          recorder.add('shell' in item.fields || 'storefrontApi' in item.fields ? { ...item, fields: {} } : item),
+      })),
+    );
+    const approved =
+      Option.isSome(config) && config.value.shellOrigin === devOrigin && config.value.storefrontApi === devEdge;
+    let release: Pick<ProofReport, 'edgeSha' | 'edgeBuildMarker' | 'compositionRevision' | 'releaseStatus'> = {
+      releaseStatus: options.dryRun ? 'not-run' : 'refused',
+    };
+    if (Option.isSome(config) && !approved) {
+      yield* record(check('release', 'target', 'FAIL', { expected: 'the approved DEV shell and storefront edge' }));
+    } else if (Option.isSome(config) && !options.dryRun) {
+      release = yield* withPinnedRelease(observeRelease, runProof(options, config.value, runId, token));
     }
     const recorder = yield* ProofRecorder;
     const checks = yield* recorder.checks;
     const timings = yield* recorder.timings;
     const mode = options.dryRun ? 'dry-run' : 'run';
     const verdicts = [...checks.map(({ verdict }) => verdict), ...timings.map(({ verdict }) => verdict)];
-    const exitCode = Option.isNone(config) ? 1 : exitCodeOf(mode, verdicts);
+    const exitCode =
+      Option.isNone(config) || (!options.dryRun && (release.releaseStatus !== 'stable' || timings.length === 0))
+        ? 1
+        : exitCodeOf(mode, verdicts);
     const counts = countVerdicts(verdicts);
-    const report = yield* encodeReport({
+    const base: ProofReport = {
       checks,
       counts,
       exitCode,
@@ -148,25 +177,28 @@ const prove = (options: ProofOptions) =>
       kind: 'ontos.search-dev-proof.report',
       mode,
       needsOnDev: yield* recorder.needsOnDev,
-      origins: {
-        shell: Option.match(config, { onNone: () => '', onSome: ({ shellOrigin }) => shellOrigin }),
-        storefrontApi: Option.match(config, { onNone: () => '', onSome: ({ storefrontApi }) => storefrontApi }),
-      },
+      ...release,
       runId,
       runToken: token,
-      schemaVersion: 1,
+      schemaVersion: 2,
       startedAt,
       timings,
-    });
+    };
+    const report = yield* encodeReport(
+      approved ? { ...base, origins: { shell: devOrigin, storefrontApi: devEdge } } : base,
+    );
     const fileSystem = yield* FileSystem.FileSystem;
     const written = yield* fileSystem.writeFileString(options.out, `${report}\n`).pipe(
       Effect.as(options.out),
-      Effect.orElseSucceed(() => `not written (${options.out})`),
+      Effect.mapError(() => new SearchDevProofFailed({ message: 'FAIL: could not write the DEV proof report.' })),
     );
     const summary = Object.entries(counts)
       .flatMap(([verdict, count]) => (count > 0 ? [`${verdict} ${String(count)}`] : []))
       .join(', ');
-    yield* Console.log(`${exitCode === 0 ? 'PASS' : 'FAIL'}    summary      ${summary} | report ${written}`);
+    const successLabel = options.dryRun ? 'INPUTS VALIDATED' : 'PASS';
+    yield* Console.log(
+      `${exitCode === 0 ? successLabel : 'FAIL'}    summary      release ${release.releaseStatus} | ${summary} | report ${written}`,
+    );
     if (exitCode !== 0) {
       return yield* new SearchDevProofFailed({ message: 'Some DEV search checks did not pass; see the table above.' });
     }
@@ -243,7 +275,7 @@ if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
   );
   // Set the exit code instead of exiting, so Node exits only after the table on stdout has drained.
   const exit = await ManagedRuntime.make(services).runPromiseExit(
-    Effect.scoped(Command.run(cli, { version: '1.0.0' })).pipe(
+    Effect.scoped(Command.run(cli, { version: '2.0.0' })).pipe(
       Effect.tapError((issue) => Console.error(String(issue))),
     ),
   );

@@ -128,7 +128,43 @@ const fixtureEffect = (facetDictionaryBinding?: string) =>
     ),
   );
 
+const colorMember = (key: string) =>
+  ({
+    facets: [{ facet: color, values: [{ kind: 'term', value: key }] }],
+    fields: [{ role: 'variant-label', text: key }],
+    key,
+    metrics: [],
+  }) as const;
+
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
+  suite.effect('checks sibling text beyond the returned member cap even when Product text wins the first slot', () =>
+    Effect.gen(function* siblingEvidence() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, memory, postgres, product, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('mixed', 'Blue shirt', {
+          codes: [{ kind: 'sku', member: red, state: 'current', target: red, value: 'BLUE' }],
+          members: [colorMember(red), colorMember(blue)],
+        }),
+      ]);
+      for (const compatibility of ['broad', 'strict'] as const) {
+        for (const filtered of [false, true]) {
+          const request = requestOf({
+            codes: { compatibility, prefix: false, probes: ['BLUE'] },
+            filters: filtered ? [filterTerm(color, red)] : [],
+            include: { matchedMembers: 1, total: true },
+            lexical: lexicalOf(blue),
+          });
+          const actual = yield* postgres.structuredStore.queryPage(request, scope);
+          const expected = yield* memory.structuredStore.queryPage(request, scope);
+          expect(comparable(actual)).toEqual(comparable(expected));
+          expect(actual.hits[0]?.matchedMembers).toEqual([red]);
+          expect(actual.hits[0]?.hasCompetingMemberText).toBe(filtered ? undefined : true);
+        }
+      }
+    }),
+  );
+
   suite.effect('fences the dictionary and filtered counts on the exact active public resource set', () =>
     Effect.gen(function* constrainedCorpus() {
       const binding = 'b'.repeat(64);

@@ -13,6 +13,7 @@ import { CommerceSearchSourceRevisionSchema } from '../../shared/domain/owner-ev
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
 import { storefrontSearchSuggestionsOperation } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { storefrontSearchOperation } from '@app/commerce-search-contracts/storefront-search';
+import { guestPreviewRead } from '../../src/api/guest-preview.read.ts';
 import { storefrontProductSearchRead } from '../../src/api/storefront-product-search.read.ts';
 import { storefrontSearchSuggestionsRead } from '../../src/api/storefront-search-suggestions.read.ts';
 import { storefrontSearchRead } from '../../src/api/storefront-search.read.ts';
@@ -429,6 +430,7 @@ describe('truthful public outcomes', () => {
 describe('storefront read calls', () => {
   it('declares Retail owner calls only for listings and no Category or Content call', () => {
     for (const [read, entrypointKey] of [
+      [guestPreviewRead, 'commerce.search.api.guest-preview'],
       [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
       [storefrontSearchRead, 'commerce.search.api.storefront-search'],
       [storefrontSearchSuggestionsRead, 'commerce.search.api.storefront-search-suggestions'],
@@ -437,7 +439,7 @@ describe('storefront read calls', () => {
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
       expect(Object.keys(calls)).toEqual(
         read === storefrontProductSearchRead
-          ? ['coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
+          ? ['catalogPricing', 'coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
           : ['coverage', 'decideNow', 'guest'],
       );
       expect(calls).toEqual(discoveryQueryCalls(entrypointKey));

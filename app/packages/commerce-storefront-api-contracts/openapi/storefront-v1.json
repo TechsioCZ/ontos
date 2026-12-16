@@ -28183,6 +28183,22 @@
                             ],
                             "additionalProperties": false
                           },
+                          "billingCompany": {
+                            "type": "object",
+                            "properties": {
+                              "dic": {
+                                "type": "string"
+                              },
+                              "ico": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
                           "channel": {
                             "type": "string",
                             "enum": [
@@ -28876,6 +28892,36 @@
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
+                          },
+                          "symmyStock": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogVariantId": {
+                                  "type": "string"
+                                },
+                                "observations": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "onHand": {
+                                  "type": "number"
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
+                                }
+                              },
+                              "required": [
+                                "catalogVariantId",
+                                "onHand"
+                              ],
+                              "additionalProperties": false
+                            }
                           },
                           "imageSrc": {
                             "type": "string"
@@ -31253,6 +31299,22 @@
                             ],
                             "additionalProperties": false
                           },
+                          "billingCompany": {
+                            "type": "object",
+                            "properties": {
+                              "dic": {
+                                "type": "string"
+                              },
+                              "ico": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 1
+                          },
                           "channel": {
                             "type": "string",
                             "enum": [
@@ -31946,6 +32008,36 @@
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
+                          },
+                          "symmyStock": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogVariantId": {
+                                  "type": "string"
+                                },
+                                "observations": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "onHand": {
+                                  "type": "number"
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
+                                }
+                              },
+                              "required": [
+                                "catalogVariantId",
+                                "onHand"
+                              ],
+                              "additionalProperties": false
+                            }
                           },
                           "imageSrc": {
                             "type": "string"
@@ -34068,6 +34160,22 @@
                           "street"
                         ],
                         "additionalProperties": false
+                      },
+                      "billingCompany": {
+                        "type": "object",
+                        "properties": {
+                          "dic": {
+                            "type": "string"
+                          },
+                          "ico": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "minProperties": 1
                       },
                       "clientRequestId": {
                         "type": "string"

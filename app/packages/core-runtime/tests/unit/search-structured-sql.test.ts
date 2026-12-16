@@ -712,6 +712,24 @@ describe('ordering and keyset', () => {
     );
   });
 
+  it('shares identical tier scores but counts each occurrence of a repeated token', () => {
+    const direct = scoreOf(TRIKO);
+    const expanded = scoreOf(CERVENY);
+    const compiled: CompiledStructuredQuery = {
+      ...textQuery,
+      scoreQueries: [
+        [direct, expanded, expanded],
+        [direct, direct, direct],
+      ],
+      tierFormulas: [...tierFormulas, { formula: leaf(2), mechanism: 'synonym' }],
+    };
+    const ranked = render(structuredRankedSql(planOf(compiled)));
+    expect(ranked.sql).toContain('when r.text_tier in (0) then 2 * (case when ');
+    expect(ranked.sql).toContain('when r.text_tier in (1, 2) then (case when ');
+    expect(ranked.sql.match(/ then w\.a /gu)).toHaveLength(3);
+    expect(ranked.sql).toContain('case r.text_tier when 0 then 2 when 1 then 3 when 2 then 4 end');
+  });
+
   it('ranks by tier base, field score and clamped adjustment; the protected tier ignores pins and adjustments', () => {
     const order: ResolvedOrder = {
       ...relevance,
@@ -736,7 +754,7 @@ describe('ordering and keyset', () => {
     // The field score reads the short vector, inline or on its segments, in one pass for every slot,
     // level and weight class; the class weights are bound once.
     expect(ranked.sql).toContain(
-      '(case r.text_tier when 0 then (case when (1 = any(ts.held)) then w.a when (2 = any(ts.held)) then w.b when (3 = any(ts.held)) then w.c else w.d end) + ',
+      '(case when r.text_tier in (0) then (case when (1 = any(ts.held)) then w.a when (2 = any(ts.held)) then w.b when (3 = any(ts.held)) then w.c else w.d end) + ',
     );
     expect(ranked.sql).toContain(
       'cross join (select $9::integer as a, $10::integer as b, $11::integer as c, $12::integer as d) w cross join lateral (select coalesce(array_agg(p.ordinal), \'{}\'::integer[]) as held from (select v.stored, v.stored as view, null::tsvector as positionless from (select v.stored || \'\'::tsvector as stored, v.segment from (select s.lexemes as stored, true as segment from "core"."search_structured_text_segments" s where e.segmented and s.entry_id = e.entry_id and s.vector_kind = 2 and s.member_ordinal = 0 union all select e.lex_short, false where not e.segmented) v offset 0) v offset 0) v',
@@ -1895,6 +1913,50 @@ describe('statement grammar', () => {
       ),
     ).toBe(true);
     expect(render(structuredStaffUnitsStatement(scope)).sql).toContain('u.registration_fingerprint');
+  });
+
+  const ownerUnits = staffVisibility.units.map((grant) => ({
+    ...grant,
+    hiddenTitle: false,
+    hiddenWeightClasses: [],
+    owner: { principalId: anchorRowId, sqlFunction: 'test.visible_records' },
+    unit: { ...grant.unit, resourceType: 'test.catalog.owner_product' },
+    unitKey: 'unit-2',
+  }));
+
+  it('checks owners only at admission and skips weight probes even with title-only restrictions', () => {
+    const visibility = { units: ownerUnits };
+    const plan = { ...planOf(textQuery), visibility };
+    const page = render(structuredPageStatement(plan)).sql;
+    expect(page).toContain('0 as hidden');
+    expect(page.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+    expect(page).not.toContain('d.hidden & 15');
+    const titleOnly = { units: ownerUnits.map((grant) => ({ ...grant, hiddenTitle: true })) };
+    const titlePage = render(structuredPageStatement({ ...plan, visibility: titleOnly })).sql;
+    expect(titlePage).toContain('then 16 else 0 end');
+    expect(titlePage).toContain('x.hidden & 16');
+    for (const text of [page, titlePage, render(structuredPageDetailsStatement(plan, [anchorRowId])).sql]) {
+      expect(text).not.toContain('array_remove(array[case when');
+    }
+    const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility: titleOnly }, ['triko'], [0])).sql;
+    expect(typo.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+    expect(typo).toContain('v.typo_term_ids @> array[r.term_id]');
+    expect(typo).not.toContain('ts_filter');
+    expect(typo).not.toContain('role_spans');
+  });
+
+  it('retains both admissions but only the nonzero mask and its weight probes in a mixed population', () => {
+    const visibility = { units: [...ownerUnits, ...staffVisibility.units] };
+    const page = render(structuredPageStatement({ ...planOf(textQuery), visibility })).sql;
+    const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility }, ['triko'], [0])).sql;
+    for (const text of [page, typo]) {
+      expect(text.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+      expect(text.match(/u\.registration_fingerprint = /gu)).toHaveLength(3);
+      expect(text).toContain('then 20 else 0 end');
+      expect(text).toContain('ts_filter');
+    }
+    expect(typo).toContain('v.hidden & 15 = 0');
+    expect(typo).toContain('m.role_spans');
   });
 
   it('discovers staff typo terms without reading an entry and counts only the named verified terms', () => {

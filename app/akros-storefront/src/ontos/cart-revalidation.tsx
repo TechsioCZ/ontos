@@ -116,6 +116,9 @@ const isQuote = Schema.is(
   }),
 );
 
+const quoteLifetime = 9750;
+const refreshInterval = 7000;
+
 interface VerifiedQuote {
   fingerprint: string;
   quote: Quote;
@@ -181,7 +184,6 @@ interface QuoteScope {
 
 interface QuoteSnapshot {
   error: string;
-  now: number;
   verified: VerifiedQuote | null;
 }
 
@@ -198,93 +200,125 @@ const subscribeCartQuote = ({
   quoteFailure,
   update,
 }: QuoteSubscription) => {
-  const controller = new AbortController();
-  let cancelled = false;
-  let busy = false;
+  let active: AbortController | null = null;
+  let timer: number | undefined;
   const load = async () => {
-    if (busy || document.visibilityState === "hidden") {
+    if (active || document.visibilityState === "hidden") {
       return;
     }
-    busy = true;
+    window.clearTimeout(timer);
+    const controller = new AbortController();
+    active = controller;
     const startedAt = Date.now();
+    const timeout = window.setTimeout(() => controller.abort(), quoteLifetime);
     try {
       const response = await fetch("/api/ontos/cart", {
         body: JSON.stringify({ cart, deliveryId }),
         cache: "no-store",
         headers: { "content-type": "application/json", ...marketRequestHeaders() },
         method: "POST",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        signal: controller.signal,
       });
       const body: unknown = await response.json();
-      if (cancelled) {
+      if (active === null) {
         return;
       }
-      if (response.ok && isQuote(body)) {
+      if (response.ok && isQuote(body) && Date.now() - startedAt < quoteLifetime) {
         // A rejected quote refreshes limits, never quantities or unaccepted prices.
         const nextCart = refreshSalesLimits(cart, body);
         update({
+          error: "",
           verified: {
             fingerprint: JSON.stringify({ cart: nextCart, deliveryId }),
             quote: body,
             startedAt,
           },
         });
-        update({ error: "" });
         if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
+          // The updated cart starts its own subscription; do not also poll the old cart.
           dispatch({ cart: nextCart, type: "revalidate" });
+          active = null;
         }
       } else {
         update({ error: quoteFailure });
       }
     } catch {
-      if (!cancelled) {
+      if (active !== null) {
         update({ error: quoteFailure });
       }
+    } finally {
+      window.clearTimeout(timeout);
+      if (active !== null) {
+        active = null;
+        // A slow request can outlast the refresh interval. Catch up once, never in parallel.
+        timer = window.setTimeout(
+          () => {
+            void load();
+          },
+          Math.max(0, startedAt + refreshInterval - Date.now()),
+        );
+      }
     }
-    busy = false;
-  };
-  const refresh = () => {
-    void load();
   };
   const visible = () => {
-    update({ now: Date.now() });
-    refresh();
+    update({});
+    void load();
   };
-  let timer: number | undefined;
-  let interval: number | undefined;
-  let clock: number | undefined;
   if (enabled) {
-    timer = window.setTimeout(refresh, 100);
-    // Refresh ahead of expiry without clearing the still-fresh quote (no blinking prices).
-    interval = window.setInterval(refresh, 7000);
-    clock = window.setInterval(() => {
-      update({ now: Date.now() });
-    }, 250);
+    timer = window.setTimeout(() => {
+      void load();
+    }, 100);
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
   }
   return () => {
-    cancelled = true;
-    controller.abort();
+    active?.abort();
+    active = null;
     window.clearTimeout(timer);
-    window.clearInterval(interval);
-    window.clearInterval(clock);
     window.removeEventListener("focus", visible);
     document.removeEventListener("visibilitychange", visible);
   };
 };
 
 const createQuoteStore = (initial?: QuoteSnapshot) => {
-  const initialSnapshot = initial ?? { error: "", now: Date.now(), verified: null };
+  const initialSnapshot = initial ?? { error: "", verified: null };
   let snapshot = initialSnapshot;
+  let unverified: QuoteSnapshot = { error: snapshot.error, verified: null };
   const listeners = new Set<() => void>();
-  const update = (patch: Partial<QuoteSnapshot>) => {
-    snapshot = { ...snapshot, ...patch };
+  const notify = () => {
     for (const listener of listeners) {
       listener();
     }
   };
-  const attach = (scope: QuoteScope) => subscribeCartQuote({ ...scope, update });
+  // Timers can be delayed in background tabs. Check the deadline on every snapshot read too.
+  const getSnapshot = () =>
+    snapshot.verified && Date.now() - snapshot.verified.startedAt >= quoteLifetime
+      ? unverified
+      : snapshot;
+  const attach = (scope: QuoteScope) => {
+    let expiry: number | undefined;
+    const update = (patch: Partial<QuoteSnapshot>) => {
+      snapshot = { ...getSnapshot(), ...patch };
+      unverified = { error: snapshot.error, verified: null };
+      window.clearTimeout(expiry);
+      if (snapshot.verified) {
+        expiry = window.setTimeout(
+          () => {
+            snapshot = unverified;
+            notify();
+          },
+          snapshot.verified.startedAt + quoteLifetime - Date.now(),
+        );
+      }
+      notify();
+    };
+    update({ error: "" });
+    const detach = subscribeCartQuote({ ...scope, update });
+    return () => {
+      window.clearTimeout(expiry);
+      detach();
+    };
+  };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => {
@@ -294,7 +328,7 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
   return {
     attach,
     getServerSnapshot: () => initialSnapshot,
-    getSnapshot: () => snapshot,
+    getSnapshot,
     subscribe,
   };
 };
@@ -310,7 +344,7 @@ const useCartQuoteValue = (): CartQuoteState => {
   const deliveryId = useCheckoutDeliveryId();
   const fingerprint = JSON.stringify({ cart, deliveryId });
   const [store, setStore] = useState(createQuoteStore);
-  const { error, now, verified } = useSyncExternalStore(
+  const { error, verified } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
     store.getServerSnapshot,
@@ -320,10 +354,7 @@ const useCartQuoteValue = (): CartQuoteState => {
       store.attach({ cart, deliveryId, dispatch, enabled: enabled && !pendingCut, quoteFailure }),
     [cart, deliveryId, dispatch, enabled, pendingCut, quoteFailure, store],
   );
-  const quote =
-    !pendingCut && verified?.fingerprint === fingerprint && now - verified.startedAt < 9750
-      ? verified.quote
-      : null;
+  const quote = !pendingCut && verified?.fingerprint === fingerprint ? verified.quote : null;
   const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;
   const status = getQuoteStatus(quote, currentError);
   const canContinue = !enabled || quote?.canCheckout === true;
@@ -408,6 +439,20 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
   );
 };
 
+const QuoteStatus = ({ checking }: { checking: boolean }) => {
+  const { checking: pending, verified } = useDictionary().cart.quote;
+  return (
+    <p className="grid wrap-anywhere">
+      <span className="col-start-1 row-start-1">{checking ? pending : verified}</span>
+      <span
+        aria-hidden="true"
+        className="invisible col-start-1 row-start-1 before:content-[attr(data-reserve)]"
+        data-reserve={checking ? verified : pending}
+      />
+    </p>
+  );
+};
+
 const QuoteDetails = ({
   error,
   quote,
@@ -418,7 +463,7 @@ const QuoteDetails = ({
   if (quote.priceChanged) {
     confirmation = <QuotePriceChanges quote={quote} />;
   } else if (quote.canCheckout) {
-    confirmation = <p>{cs.cart.quote.verified}</p>;
+    confirmation = <QuoteStatus checking={false} />;
   } else if (quote.issues.length === 0) {
     confirmation = (
       <div className="grid gap-3" role="alert">
@@ -467,7 +512,7 @@ export const CartRevalidation = () => {
       </div>
     );
   } else if (status === "checking") {
-    content = <p>{cs.cart.quote.checking}</p>;
+    content = <QuoteStatus checking />;
   } else if (quote) {
     content = <QuoteDetails error={error} quote={quote} retry={retry} />;
   }

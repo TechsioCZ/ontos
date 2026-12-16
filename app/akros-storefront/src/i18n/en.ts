@@ -526,9 +526,9 @@ export const en: Dictionary = {
         SHIPPED: shippedStatus,
       },
       loading: "Checking that the confirmation e-mail has been sent…",
+      noReceipt: "We don’t yet know whether the confirmation e-mail was sent.",
       pickupReady: "Ready for collection",
-      preparing: "The confirmation e-mail is being prepared for sending.",
-      recipient: (email: string) => `We send the confirmation and status updates to ${email}.`,
+      recipient: (email: string) => `Contact e-mail: ${email}`,
       statuses: {
         FAILED: "Sending failed",
         RETRY: "Waiting to be sent – the e-mail server is temporarily unavailable",
@@ -596,13 +596,13 @@ export const en: Dictionary = {
       backToShop: "Back to the shop",
       createAccount: "Create a customer account",
       guestText:
-        "We have passed the order to the shop for processing. You ordered without an account, so we send the confirmation and status updates by e-mail. No payment was made when the order was placed.",
+        "We have passed the order to the shop for processing. You can track its status in this tab. No payment was made when the order was placed.",
       loading: "Loading confirmation…",
       myOrders: "My orders",
       saved: (orderNumber: string) => `Order no. ${orderNumber} has been saved to OntOS`,
       title: "Order confirmation",
       unavailableText:
-        "The confirmation of an order placed without an account is only shown in the window it was sent from. We send the order status to the e-mail address given in the order.",
+        "You can only view a guest order confirmation in the tab where you placed the order.",
       unavailableTitle: "The order confirmation is not available here",
     },
     postcode: "Postcode",

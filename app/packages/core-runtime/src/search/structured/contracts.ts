@@ -175,70 +175,12 @@ export const compareCoreSearchText = (left: string, right: string): -1 | 0 | 1 =
 };
 
 const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));
-const UNICODE_ESCAPE = String.raw`\u`;
-const unicodeEscape = (unit: number): string => `${UNICODE_ESCAPE}${unit.toString(16).padStart(4, '0')}`;
-const controlEscape = (point: number): string => {
-  switch (point) {
-    case 0x08: {
-      return String.raw`\b`;
-    }
-    case 0x09: {
-      return String.raw`\t`;
-    }
-    case 0x0a: {
-      return String.raw`\n`;
-    }
-    case 0x0c: {
-      return String.raw`\f`;
-    }
-    case 0x0d: {
-      return String.raw`\r`;
-    }
-    default: {
-      return unicodeEscape(point);
-    }
-  }
-};
 
-/** Text without a quote, backslash or control character; `isWellFormed` rules out a lone surrogate. */
+/** Plain identifiers and lexemes can be quoted directly. Delegate escaping, including lone surrogates, to the JSON codec. */
 const plainJsonText = /^[ !#-[\]-\u{10FFFF}]*$/u;
+const jsonString = (text: string): string =>
+  plainJsonText.test(text) && text.isWellFormed() ? `"${text}"` : Result.getOrThrow(encodeJsonValue(text));
 
-/** JSON text of a string as `JSON.stringify` writes it: quotes, backslashes, controls and lone surrogates escaped. */
-const jsonString = (text: string): string => {
-  // Almost every key and leaf (identifiers, revisions, lexemes) needs no escape.
-  if (plainJsonText.test(text) && text.isWellFormed()) {
-    return `"${text}"`;
-  }
-  let json = '"';
-  let pending = 0;
-  let at = 0;
-  while (at < text.length) {
-    // A surrogate pair reads as one code point above U+FFFF; a lone surrogate reads as itself.
-    const point = text.codePointAt(at) ?? 0;
-    const width = point > 0xff_ff ? 2 : 1;
-    let escaped: string | undefined;
-    if (point === 0x22) {
-      escaped = String.raw`\"`;
-    } else if (point === 0x5c) {
-      escaped = String.raw`\\`;
-    } else if (point < 0x20) {
-      escaped = controlEscape(point);
-    } else if (point >= 0xd8_00 && point <= 0xdf_ff) {
-      escaped = unicodeEscape(point);
-    }
-    if (escaped !== undefined) {
-      json += `${text.slice(pending, at)}${escaped}`;
-      pending = at + width;
-    }
-    at += width;
-  }
-  return `${json}${text.slice(pending)}"`;
-};
-
-/**
- * The JSON text of one key or leaf, the text `Schema.fromJsonString` writes. Only a value JSON cannot state (a bigint,
- * `undefined`, a function, a symbol) goes through that schema, which refuses it.
- */
 const jsonLeaf = (value: UnparsedStableJsonInput): string => {
   if (Predicate.isString(value)) {
     return jsonString(value);
@@ -996,6 +938,8 @@ export interface CoreSearchStructuredHit {
    */
   readonly codePrefix?: true;
   readonly document: CoreSearchProjectionHit;
+  /** A different matched member contributes its own text to a complete lexical match, before member capping. */
+  readonly hasCompetingMemberText?: boolean;
   /**
    * Row handle of this hit. `coreSearchStructuredCursorAfter(page.basis, hit.key)` continues the
    * read after it, so a consumer that drops hits can resume from the last one it returned.

@@ -42,13 +42,12 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    to no company, and the owner decided that demo-sales and demo-finance find every Party of the tenant (their tenant
    role "Vyhledávání Party pro Obchod a Finance") while demo-warehouse and demo-norole do not. The run's Party is judged
    on that requirement, and the explanation of each account's Party search must agree with it.
-4. **Staff search** (`POST /shell/search`): for every record (the run's and the `--existing-query` ones) and every
-   account, the full word (search page) and the word's prefix (as-you-type suggestions; staff search has one discovery
-   read). A person with LIST access (for a Party: the required visibility) finds it; a person without it, demo-norole and the other tenant get no hit, no count
+4. **Staff search** (`POST /shell/search` and `POST /shell/search-suggestions`): for every record (the run's and the `--existing-query` ones) and every
+   account, the full word (search page) and the word's prefix (as-you-type suggestions with `purpose: 'suggestions'`). A person with LIST access (for a Party: the required visibility) finds it; a person without it, demo-norole and the other tenant get no hit, no count
    and no suggestion (or a 401/403 refusal). The Party is renamed (new word found, old word gone) and the Project
    archived (gone) through their owners; the very next search must show it, without polling. A run Market
    (`market.mts`, no storefront association) is created and its retirement scheduled for tomorrow: staff search must
-   still find it today.
+   still find it today. A separate Market scheduled for suspension tomorrow must also remain visible today in both reads.
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name

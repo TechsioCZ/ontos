@@ -132,7 +132,7 @@ describe("real customer forms", () => {
     await settleBrowser();
     expect(window.location.href).toBe(`${network.origin}/prihlaseni`);
     expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(0);
-    expect(localStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
   });
   it("checks admission after a created session instead of assuming enrollment completed", async () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
@@ -153,7 +153,7 @@ describe("real customer forms", () => {
     for (const request of destinationRequests) {
       expect(request.headers.get("rsc")).toBe("1");
     }
-    expect(localStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
   });
   it("rejects mismatched passwords without submitting credentials", async () => {
     render(<RegistrationForm />);
@@ -180,7 +180,7 @@ describe("real customer forms", () => {
       phone: "+420777123456",
       termsAccepted: true,
     });
-    expect(localStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Vytvořit účet" }).hasAttribute("disabled")).toBe(
       true,
     );
@@ -214,7 +214,7 @@ it("offers email-only resend only after the owner rejects an unverified login", 
   });
   expect(window.location.href).toBe(`${network.origin}/prihlaseni`);
   expect(network.requests.filter((entry) => entry.method === "GET")).toHaveLength(0);
-  expect(localStorage.length).toBe(0);
+  expect(localStorage).toHaveLength(0);
 });
 
 it("disables resend while awaiting the owner and shows a real rate-limit refusal", async () => {

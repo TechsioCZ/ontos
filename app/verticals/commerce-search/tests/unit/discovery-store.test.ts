@@ -71,6 +71,8 @@ const eligible = Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema
 type SliceBasis = typeof GuestDiscoverySliceBasisResponseSchema.Type;
 const discoveryOwners = (answer: Effect.Effect<SliceBasis, InstanceType<typeof CoreSearchProjectionUnavailable>>) => ({
   catalog: () => Effect.die('Unexpected Catalog read'),
+  catalogPricing: () => Effect.die('Guest projection requested pricing'),
+  catalogSelections: () => Effect.die('Guest projection requested purchasing selections'),
   coverage: () => Effect.die('Unexpected coverage call'),
   sliceBasis: () => answer,
 });

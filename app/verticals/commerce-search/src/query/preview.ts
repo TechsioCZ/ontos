@@ -1,8 +1,9 @@
-import { ReadPermissionDenied, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import type { Redacted } from 'effect';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { TransactionAborted } from '@app/core-runtime/sdk';
+import type { TransactionCapability } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { normalizeMerchandisingConditionText } from '../../shared/configuration/merchandising.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
@@ -11,48 +12,35 @@ import { validateLexiconRules } from '../configuration/lexicon/validate.ts';
 import { effectivePolicyProblems } from '../configuration/lifecycle/assessment.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
-import type { EffectiveSearchConfiguration } from './configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
 import { admitDiscoveryGuest, readDiscoveryContext } from './context.ts';
-import type { DiscoveryContext } from './context.ts';
+import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import { readVerifiedDiscoveryPage, runBoundDiscoveryQuery } from './discovery-pipeline.ts';
 import type { DiscoveryQueryBinding, DiscoveryQueryInput } from './discovery-pipeline.ts';
 import { assembleProducts } from './listing.ts';
 import { RELEVANCE } from './order.ts';
 import { QueryInvalid, QueryUnavailable } from './outcome.ts';
+import { verifyPreviewAuthorization } from './preview-authorization.ts';
 import { sameIdentity } from './release.ts';
-import type { FullSearchIntent } from './request.ts';
+import type { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
-import type { ServingLane } from './slice-directory.ts';
+import type { ServingLane, readPreviewProfile } from './slice-directory.ts';
 
-export interface PreviewRequest {
-  readonly intent: Omit<FullSearchIntent, 'cursor'>;
-  readonly revisionId: string;
-  readonly storefrontAppId: string;
+export type PreviewRequest = typeof StaffPreviewAuthorizeRequestSchema.Type;
+
+type BoundContext = Parameters<typeof runBoundDiscoveryQuery>[2];
+export interface PreviewReads extends DiscoveryContextServices {
+  readonly configuration: QueryConfigurationReads;
+  readonly readPreviewProfile: (discovery: DiscoveryContext) => ReturnType<typeof readPreviewProfile>;
 }
-
-type QueryContext = Parameters<typeof runBoundDiscoveryQuery>[2];
-type PreviewLane = Pick<
-  ServingLane,
-  | 'attributeRoleBindings'
-  | 'laneId'
-  | 'profileFingerprint'
-  | 'releaseDeadline'
-  | 'sliceId'
-  | 'state'
-  | 'tenantId'
-  | 'validFrom'
-  | 'validUntil'
->;
+type QueryContext = Omit<BoundContext, 'transaction'> & {
+  readonly transaction: TransactionCapability<PreviewReads>;
+};
+type PreviewLane = Effect.Success<ReturnType<typeof readPreviewProfile>>['candidates'][number];
 
 /** Internal composition ports. The independently authorized Guest owns both reads and all verifier calls. */
 export interface GuestPreviewServices<E, R> {
-  readonly authorizeGuestTest: (
-    tenantId: OperationalScope['tenantId'],
-    storefrontAppId: string,
-  ) => Effect.Effect<Option.Option<QueryContext>, E, R>;
-  readonly readSliceProfile: (
-    discovery: DiscoveryContext,
-  ) => Effect.Effect<{ readonly candidates: readonly PreviewLane[]; readonly metrics: readonly string[] }, E, R>;
+  readonly context: QueryContext;
   readonly resolveTerms: DiscoveryQueryInput<E, R>['resolveTerms'];
 }
 
@@ -128,10 +116,7 @@ const coversDraftSchedule = (
     return true;
   }
   const from = DateTime.toEpochMillis(now);
-  const until = Math.min(
-    DateTime.toEpochMillis(lane.validUntil),
-    lane.releaseDeadline === null ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(lane.releaseDeadline),
-  );
+  const until = DateTime.toEpochMillis(DateTime.min(lane.validUntil, lane.releaseDeadline ?? lane.validUntil));
   const normalizedQuery = normalizeMerchandisingConditionText(query);
   return !configuration.merchandising.rules.some(
     ({ condition, endsAt, startsAt }) =>
@@ -146,24 +131,19 @@ const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   result: Effect.Success<ReturnType<typeof runBoundDiscoveryQuery>>,
 ) {
   const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-  const { facets, total } = result.page;
+  const { total } = result.page;
   // CATCHING_UP proves at most the surviving page hits, never a comparable result set or its aggregates.
-  if (observation.proof.rejectedProductRefs !== undefined || total === undefined || facets.state !== 'ready') {
+  if (observation.proof.rejectedProductRefs !== undefined || total === undefined) {
     return yield* unavailable();
   }
   const hits = yield* assembleProducts(observation);
-  return { observation, page: { facets, productRefs: hits.map(({ identity }) => identity.productRef), total } };
+  // Full search requests no facet counts; an empty projection is not a measured result.
+  return { observation, page: { productRefs: hits.map(({ identity }) => identity.productRef), total } };
 });
-
-// Storefront API keys share the staff namespace; only a verified staff session can initiate a test.
-const verifiedStaffSession = (scope: OperationalScope) =>
-  isVerifiedGatewayPrincipalContext(scope) &&
-  scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID &&
-  scope.authMethod === 'session';
 
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
   request: PreviewRequest,
-  verifiedStaffScope: OperationalScope,
+  receipt: Redacted.Redacted,
   services: GuestPreviewServices<E, R>,
 ) {
   const registry = yield* CommerceSearchCapabilities;
@@ -171,38 +151,22 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   if (capabilities['preview.guest-test-scope'].kind === 'not_installed' || 'cursor' in request.intent) {
     return yield* unavailable();
   }
-  if (!verifiedStaffSession(verifiedStaffScope)) {
-    return yield* denied();
-  }
-  const { tenantId } = verifiedStaffScope;
-  const authorized = yield* services
-    .authorizeGuestTest(tenantId, request.storefrontAppId)
-    .pipe(Effect.mapError(ownerFailure));
-  if (Option.isNone(authorized)) {
-    return yield* unavailable();
-  }
-  const context = authorized.value;
+  const { context } = services;
   const { scope } = context;
-  if (
-    !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.authMethod !== 'api_key' ||
-    scope.principalId === verifiedStaffScope.principalId
-  ) {
-    return yield* denied();
-  }
-  if (scope.tenantId !== tenantId || scope.trustedStorefrontId !== request.storefrontAppId) {
-    return yield* unavailable();
-  }
+  const allowsReleaseAt = yield* verifyPreviewAuthorization(request, scope, receipt);
   const { intent, revisionId } = request;
   const guest = yield* admitDiscoveryGuest(intent.languageTag, context);
   if (intent.purpose === emptyQuery) {
+    if (!allowsReleaseAt(yield* DateTime.now)) {
+      return yield* denied();
+    }
     return { kind: emptyQuery } as const;
   }
   const proposedSelector = { kind: 'revision', revisionId } as const;
   const bindings = yield* context
     .transaction(
       Effect.fnUntraced(function* resolveBindings(
-        reads: Parameters<Parameters<QueryContext['transaction']>[0]>[0],
+        reads: PreviewReads,
         { operationAt }: Parameters<Parameters<QueryContext['transaction']>[0]>[1],
       ) {
         const discovery = yield* readDiscoveryContext(guest, reads.directory, scope, operationAt);
@@ -216,7 +180,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         if (proposed.revisionId !== revisionId) {
           return yield* unavailable();
         }
-        const { candidates, metrics } = yield* services.readSliceProfile(discovery).pipe(Effect.mapError(ownerFailure));
+        const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
         const [matchesLive, matchesProposed] = yield* Effect.all(
           [
             profileMatcher(configuration, metrics, scope, capabilities),
@@ -318,6 +282,9 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
     return yield* unavailable();
   }
   const releaseAt = yield* DateTime.now;
+  if (!allowsReleaseAt(releaseAt)) {
+    return yield* denied();
+  }
   if (
     DateTime.isLessThan(candidate.evidence.readAt, bindings.scheduleCheckedAt) ||
     !baseline.proof.allowsReleaseAt(releaseAt) ||

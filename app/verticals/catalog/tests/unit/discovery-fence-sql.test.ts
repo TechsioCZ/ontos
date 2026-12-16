@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { CatalogSearchIncarnationSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Schema } from 'effect';
@@ -11,6 +13,7 @@ import {
 import {
   CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
   CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceDraftInsertMigrationSql,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceStatements,
@@ -786,7 +789,29 @@ it('drains writers first and leaves the stamps read-only for the runtime role', 
   expect(statements.join('\n')).not.toMatch(/GRANT (?:INSERT|UPDATE|DELETE|ALL)/u);
 
   const migration = catalogDiscoveryFenceMigrationSql();
-  expect(migration.split('\n--> statement-breakpoint\n')).toEqual(statements);
+  const base = migration.split('\n--> statement-breakpoint\n');
+  const product = functionOf('products');
+  expect(base).not.toContain(product);
+  expect(base.map((sql, index) => (statements[index] === product ? product : sql))).toEqual(statements);
+});
+
+it('classifies each row of a mixed Product insert without filtering or changing other operations', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/20261215212500_draft-insert-provenance/migration.sql', import.meta.url),
+    'utf-8',
+  );
+  expect(migration).toBe(`${catalogDiscoveryFenceDraftInsertMigrationSql()}\n`);
+  expect(migration).toBe(`${functionOf('products').replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')}\n`);
+  const { deleted, inserted, updated } = branchesOf('products');
+  expect(inserted)
+    .toContain(`SELECT DISTINCT changed."tenant_id", CASE WHEN changed."lifecycle_state" = 'DRAFT' THEN 'DRAFT_PRODUCT_INSERT' ELSE 'PRODUCT' END,
+    CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
+    changed."product_id", v_statement_id
+  FROM (
+    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id", src."lifecycle_state"
+    FROM new_rows AS src
+  ) AS changed;`);
+  expect(catalogDiscoveryFenceMigrationSql()).toContain(`ELSIF TG_OP = 'DELETE' THEN${deleted}\n  ELSE\n${updated}`);
 });
 
 it('names the changed Category, Brand or Attribute Definition on its shared marker', () => {

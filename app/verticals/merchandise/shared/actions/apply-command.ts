@@ -46,6 +46,7 @@ import {
   StorefrontAppIdSchema,
   ProductUnitSchema,
   ShippingMethodSchema,
+  StockObservationsSchema,
   VariantIdSchema,
   WholeBarCountSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -470,6 +471,7 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      stockObservations: Schema.optionalKey(StockObservationsSchema),
       stockOnHand: Schema.optionalKey(
         Schema.toEncoded(
           Schema.OptionFromNullOr(

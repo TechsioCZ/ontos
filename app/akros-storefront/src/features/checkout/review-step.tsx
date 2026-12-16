@@ -52,14 +52,29 @@ export const ReviewStep = () => {
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods));
   const { totals } = server;
   const quote = useCartQuote();
-  const blocked = quote ? !quote.canContinue : false;
+  const verified = server.status === "ready";
+  const shippingPrice = () => {
+    if (!verified || totals.shipping === null) {
+      return "—";
+    }
+    return totals.shipping === 0 ? checkout.delivery.free : formatPrice(totals.shipping, money);
+  };
+  const netPrice = () => {
+    if (!verified) {
+      return "—";
+    }
+    return totals.net === null ? copy.netPending : formatPrice(totals.net, money);
+  };
+  const blockedReason = () => (quote?.canContinue === false ? quote.blockedReason : server.note);
+  const blocked = !verified || quote?.canContinue === false;
+  const disabled = sending || submitted || !cart.lines.length || blocked;
   return (
     <form
       data-sf-checkout-review
       onSubmit={(event) => {
         event.preventDefault();
         // A ref locks synchronously: a fast double/triple click never sends a second request.
-        if (sendingRef.current) {
+        if (disabled || sendingRef.current) {
           return;
         }
         sendingRef.current = true;
@@ -83,7 +98,10 @@ export const ReviewStep = () => {
           {checkout.steps.summary}
         </h1>
         <CartItemsTable showHeader />
-        <dl className="sf-checkout-compact-copy divide-y divide-(--color-border-primary) border-b border-(--color-border-primary)">
+        <dl
+          aria-busy={server.status === "checking"}
+          className="sf-checkout-compact-copy divide-y divide-(--color-border-primary) border-b border-(--color-border-primary)"
+        >
           <div className="sf-checkout-review-detail">
             <dt className="grid gap-2">
               <span>{copy.deliveryMethod(getDelivery(draft, methods)?.title ?? "")}</span>
@@ -92,11 +110,7 @@ export const ReviewStep = () => {
                 {copy.changeDelivery}
               </Link>
             </dt>
-            <dd className="whitespace-nowrap">
-              {totals.shipping === 0
-                ? checkout.delivery.free
-                : formatPrice(totals.shipping ?? 0, money)}
-            </dd>
+            <dd className="whitespace-nowrap">{shippingPrice()}</dd>
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
@@ -104,12 +118,15 @@ export const ReviewStep = () => {
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>
-            <dd>{totals.net === null ? copy.netPending : formatPrice(totals.net, money)}</dd>
+            <dd>{netPrice()}</dd>
           </div>
           <div className="sf-checkout-review-detail flex-wrap">
             <dt>{copy.totalWithVat}</dt>
-            <dd aria-live="polite" className="text-(length:--sf-checkout-body-size) font-extrabold">
-              {formatPrice(totals.total, money)}
+            <dd
+              aria-live="polite"
+              className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-body-size) font-extrabold"
+            >
+              {verified ? formatPrice(totals.total, money) : "—"}
             </dd>
           </div>
         </dl>
@@ -162,7 +179,7 @@ export const ReviewStep = () => {
           <Button
             aria-describedby={blocked ? "review-blocked" : undefined}
             data-sf-checkout-action
-            disabled={sending || submitted || !cart.lines.length || blocked}
+            disabled={disabled}
             severity="primary"
             size="sm"
             type="submit"
@@ -172,7 +189,7 @@ export const ReviewStep = () => {
           </Button>
           {blocked && (
             <StatusText id="review-blocked" size="sm" status="error">
-              {quote?.blockedReason}
+              {blockedReason()}
             </StatusText>
           )}
           <div className="sf-checkout-review-guidance">

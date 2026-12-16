@@ -357,6 +357,7 @@ const orderSignature = ({
       ["deliveryId", draft.deliveryId],
       ["billing", draft.billing],
       ["delivery", getDeliveryAddress(draft)],
+      // The display note is truncated on the server, but the billing identifiers are not.
       [
         "note",
         [
@@ -365,8 +366,7 @@ const orderSignature = ({
           draft.vatId && `DIČ: ${draft.vatId}`,
         ]
           .filter(Boolean)
-          .join("; ")
-          .slice(0, 1000),
+          .join("; "),
       ],
     ]),
   );

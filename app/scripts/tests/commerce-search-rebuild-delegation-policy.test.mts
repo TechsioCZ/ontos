@@ -94,6 +94,16 @@ const reviewedSearchTuples = {
     ),
     discoveryCall(
       catalogApp,
+      'commerce.catalog.catalog-search-pricing.read',
+      'commerce.catalog.api.catalog-search-pricing',
+    ),
+    discoveryCall(
+      catalogApp,
+      'commerce.catalog.catalog-search-selections.read',
+      'commerce.catalog.api.catalog-search-selections',
+    ),
+    discoveryCall(
+      catalogApp,
       'commerce.catalog.catalog-search-source.read',
       'commerce.catalog.api.catalog-search-source',
     ),

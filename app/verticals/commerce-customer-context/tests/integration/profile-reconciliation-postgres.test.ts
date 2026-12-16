@@ -9,7 +9,10 @@ import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writ
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
-import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import {
+  PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
+  PRICING_CUSTOMER_PORTAL_ROLE,
+} from '@app/pricing-contracts/portal-roles';
 import { PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE } from '@app/privacy-contracts/portal-roles';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
@@ -93,6 +96,7 @@ const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
 const ACTIVATION_ROLES = [
+  PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
   RETAIL_CUSTOMER_PORTAL_ROLE,
   PRICING_CUSTOMER_PORTAL_ROLE,
   PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE,
@@ -389,16 +393,21 @@ it.live(
         const existingAssignments = yield* activeAssignmentIds;
         const accessTenantId = TenantIdSchema.make(tenantId);
         const scopeId = legalEntityScopeId(accessTenantId, LegalEntityIdSchema.make(legalEntityId));
-        const bindingAssignments = (bindingId: string, principalId: string) =>
-          ACTIVATION_ROLES.map(({ key }) =>
+        const bindingAssignments = (bindingId: string, principalId: string) => {
+          const activation = retailPortalBindingActivationSource(bindingId, 1);
+          return ACTIVATION_ROLES.map(({ key }) =>
             accessPortalAssignmentId({
               principalId,
               roleId: accessPortalRoleId(accessTenantId, key),
               scopeId,
-              source: retailPortalBindingActivationSource(bindingId, 1),
+              source:
+                key === PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.key
+                  ? `${activation}:retail.profile.read:1`
+                  : activation,
               tenantId: accessTenantId,
             }),
           );
+        };
         // One person holds both profiles; another holds only the one that will lose.
         const survivorBinding = yield* bind(survivor, customer);
         const loserBinding = yield* bind(loser, customer);

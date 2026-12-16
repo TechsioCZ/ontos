@@ -83,6 +83,38 @@ it('generates every distinct delete string by code point', () => {
   expect(typoDeleteStrings('a\u{1F600}b', 1)).toEqual(['a\u{1F600}b', '\u{1F600}b', 'ab', 'a\u{1F600}']);
 });
 
+it('keeps repeated-run deletes distinct and bounded while preserving first-occurrence order', () => {
+  expect(typoDeleteStrings('aaaabab', 2)).toEqual([
+    'aaaabab',
+    'aaabab',
+    'aaaaab',
+    'aaaabb',
+    'aaaaba',
+    'aabab',
+    'aaaab',
+    'aaabb',
+    'aaaba',
+    'aaaaa',
+  ]);
+  expect(typoDeleteStrings('a\u{1F600}\u{1F600}b', 2)).toEqual([
+    'a\u{1F600}\u{1F600}b',
+    '\u{1F600}\u{1F600}b',
+    'a\u{1F600}b',
+    'a\u{1F600}\u{1F600}',
+    '\u{1F600}b',
+    '\u{1F600}\u{1F600}',
+    'ab',
+    'a\u{1F600}',
+  ]);
+  expect(typoDeleteStrings('abcdef\uD800x\uDC00', 2)).toContain('abcdef');
+  const repeated = 'a'.repeat(32);
+  expect(typoDeleteStrings(repeated, 2)).toEqual([repeated, 'a'.repeat(31), 'a'.repeat(30)]);
+  expect(typoIndexKeys(scopeId, repeated)).toEqual(
+    typoDeleteStrings(repeated, 2).map((text) => typoDeleteKey(scopeId, text)),
+  );
+  expect(typoQueryKeys(scopeId, 'a'.repeat(34), 2)).toEqual(typoQueryKeys(scopeId, repeated, 2));
+});
+
 it('indexes one deletion below 9 code points and two from 9, within the design bound', () => {
   expect(typoIndexDeletions('mleko')).toBe(1);
   expect(typoIndexDeletions('abcdefgh')).toBe(1);

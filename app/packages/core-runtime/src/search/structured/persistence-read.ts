@@ -11,7 +11,11 @@ import {
   decideCoreSearchOccurrences,
   joinCoreSearchVectorSegments,
 } from '../foundation/contracts.ts';
-import type { CoreSearchStaffAuthorization, CoreSearchStaffUnitInput } from '../foundation/contracts.ts';
+import type {
+  CoreSearchStaffAuthorization,
+  CoreSearchStaffReferencePage,
+  CoreSearchStaffUnitInput,
+} from '../foundation/contracts.ts';
 import { CoreSearchProjectionHitSchema } from '../projection.ts';
 import type {
   CoreSearchProjectionDocument,
@@ -46,6 +50,7 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
+import { structuredMemberContributesText } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -236,6 +241,8 @@ const DetailsRowSchema = Schema.Struct({
   matchedMembers: Schema.Array(Schema.String),
   members: Schema.Array(
     Schema.Struct({
+      bits: Schema.Array(Schema.Boolean),
+      key: Schema.OptionFromNullOr(Schema.String),
       ordinal: Schema.Number,
       spans: Schema.Array(Schema.Number),
       vectors: Schema.Array(VectorRowSchema),
@@ -633,6 +640,21 @@ const structuredHit = (
   const evidence = hitEvidenceOf(context, row.hidden, details);
   if (evidence === undefined) {
     return Effect.fail(structuredUnavailable());
+  }
+  if (
+    !details.codePrefix &&
+    details.members.some(({ bits, key, ordinal }) => {
+      const member = evidence.members.get(ordinal);
+      return (
+        member !== undefined &&
+        Option.isSome(key) &&
+        bits.length > 0 &&
+        hit.codeMatches.some((code) => code.member !== undefined && code.member !== key.value) &&
+        structuredMemberContributesText(compiled, bits, member.vector, member.spans)
+      );
+    })
+  ) {
+    hit.hasCompetingMemberText = true;
   }
   if (evidence.occurrences !== undefined && hit.codeMatches.length > 0) {
     hit.codeOccurrence = decideCoreSearchOccurrences(
@@ -1040,14 +1062,14 @@ const prefilterKeyIds = Effect.fn('CoreSearchStructuredPersistence.prefilterKeyI
 
 /**
  * One page of a structured scope inside the caller's REPEATABLE READ transaction: the typo lookup,
- * the dictionary lookups, the page statement and the details statement of the page rows all read
+ * the dictionary lookups, the page statement and, for full hits, the details statement all read
  * the same snapshot. A cursor of another basis is `CoreSearchProjectionInvalid` before the page
  * statement runs; a cursor whose anchor row is no longer a hit of this read (removed, no longer
  * visible or no longer matching) is `CoreSearchProjectionInvalid` after it: the client restarts,
  * nothing is skipped or repeated. A staff read must carry the effective authorization
  * (`coreSearchStaffEffectiveAuthorization`).
  */
-export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.readPage')(function* readStructuredPage(
+const readPageRows = Effect.fn('CoreSearchStructuredPersistence.readPageRows')(function* readPageRows(
   transaction: CoreTransaction,
   read: StructuredPageRead,
 ) {
@@ -1115,6 +1137,42 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
     return yield* structuredUnavailable();
   }
   const pageRows = row.hits.slice(0, request.pageSize);
+  const counts = yield* Effect.forEach(
+    compiled.counts,
+    (count, index) => countOf(count, columns[structuredCountColumn(index)]),
+    { concurrency: 1 },
+  );
+  const page: Omit<MutablePage, 'hits'> = { basis, counts };
+  const last = pageRows.at(-1);
+  if (last !== undefined && row.hits.length > request.pageSize) {
+    page.next = coreSearchStructuredCursorAfter(basis, { rowId: last.entryId });
+  }
+  if (request.include.total && total !== undefined) {
+    page.total = total;
+  }
+  return { page, pageRows, plan, unavailableUnits };
+});
+
+export const readStructuredReferencePage = Effect.fn('CoreSearchStructuredPersistence.readReferencePage')(
+  function* readStructuredReferencePage(transaction: CoreTransaction, read: StructuredPageRead) {
+    const { page, pageRows, unavailableUnits } = yield* readPageRows(transaction, read);
+    const references = yield* Effect.forEach(
+      pageRows,
+      (row) => hitDocumentOf(read, row).pipe(Effect.map(({ ref, title }) => ({ ref, title }))),
+      { concurrency: 1 },
+    );
+    const result: CoreSearchStaffReferencePage = { ...page, references, unavailableUnits };
+    return result;
+  },
+);
+
+export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.readPage')(function* readStructuredPage(
+  transaction: CoreTransaction,
+  read: StructuredPageRead,
+) {
+  const { page, pageRows, plan, unavailableUnits } = yield* readPageRows(transaction, read);
+  const { compiled } = plan;
+  const { profile } = read.binding;
   const details = yield* readDetails(transaction, plan, pageRows);
   const context: HitContext = {
     compiled,
@@ -1129,19 +1187,6 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
       ),
     { concurrency: 1 },
   );
-  const counts = yield* Effect.forEach(
-    compiled.counts,
-    (count, index) => countOf(count, columns[structuredCountColumn(index)]),
-    { concurrency: 1 },
-  );
-  const page: MutablePage = { basis, counts, hits };
-  const last = hits.at(-1);
-  if (last !== undefined && row.hits.length > request.pageSize) {
-    page.next = coreSearchStructuredCursorAfter(basis, last.key);
-  }
-  if (request.include.total && total !== undefined) {
-    page.total = total;
-  }
-  const result: StructuredPageResult = { page, unavailableUnits };
+  const result: StructuredPageResult = { page: { ...page, hits }, unavailableUnits };
   return result;
 });

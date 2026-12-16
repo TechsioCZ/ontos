@@ -11,7 +11,8 @@ import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { sameCatalogSelectionBasis } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelectionBasis } from '@app/catalog-selection-contracts/catalog-selection-evidence';
-import { DateTime, Effect, Schema } from 'effect';
+import { CatalogQuantityAmountSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
+import { BigDecimal, DateTime, Effect, Schema } from 'effect';
 
 import { prepareCatalogQuantityHandoff } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { selectSmallestCompleteCatalogSelectionBasis } from '../../shared/domain/catalog-selection-purpose.ts';
@@ -22,6 +23,7 @@ export interface SearchPricingInput {
   readonly owner: ReturnType<typeof catalogQuantityHandoffForScope>;
 }
 
+const validAmount = Schema.is(CatalogQuantityAmountSchema);
 const ready = Schema.is(CatalogQuantityHandoffReadySchema);
 const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
 const sameBasis = Schema.toEquivalence(CatalogQuantityBasisSchema);
@@ -102,6 +104,10 @@ export const prepareSearchPricing = Effect.fn('Catalog.prepareSearchPricing')(fu
   purchaseBasis: readonly (readonly CatalogSelectionBasis[])[],
   window: { readonly earliestExpiry: string | null; readonly latestObservation: string },
 ) {
+  if (!validAmount(amount)) {
+    return null;
+  }
+  const requested = BigDecimal.fromStringUnsafe(amount);
   return yield* Effect.reduce(
     choices,
     (): Prepared | null => ({ handoffs: [], window }),
@@ -114,12 +120,20 @@ export const prepareSearchPricing = Effect.fn('Catalog.prepareSearchPricing')(fu
         return null;
       }
       const purchase = purchaseBasis[index];
-      const handoff = yield* owner.prepare({ amount, purpose: 'PRICING', selection: choice.selection });
+      const canonical = state.handoffs[0]?.quantity.requested;
+      const handoff = yield* owner.prepare({
+        amount: canonical ?? amount,
+        purpose: 'PRICING',
+        selection: choice.selection,
+      });
       if (
         !ready(handoff) ||
         purchase === undefined ||
         handoff.evidence.validUntil === undefined ||
-        !matches(handoff, choice, purchase, amount)
+        (canonical === undefined &&
+          (!validAmount(handoff.quantity.requested) ||
+            !BigDecimal.equals(requested, BigDecimal.fromStringUnsafe(handoff.quantity.requested)))) ||
+        !matches(handoff, choice, purchase, canonical ?? handoff.quantity.requested)
       ) {
         return null;
       }

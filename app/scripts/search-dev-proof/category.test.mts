@@ -1,7 +1,7 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, ConfigProvider, Console, DateTime, Effect, FileSystem, Option, Result, Schema } from 'effect';
+import { ByteSize, Clock, ConfigProvider, Console, DateTime, Effect, FileSystem, Option, Result, Schema } from 'effect';
 import { Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -101,30 +101,31 @@ const ready = {
   status: 'ready',
   versionSkew: 'none',
 };
-const guest = `offline.${base64url.encode(
-  JSON.stringify({
-    aud: ready.marker.appId,
-    compositionRevision,
-    exp: 1300,
-    iat: 1000,
-    iss: build,
-    jti: runId,
-    principal: {
-      authBindingId: runId,
-      authContextRef: 'api-key:offline',
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'api_key',
-      legalEntityId,
-      principalId: clientId,
-      tenantId,
-      trustedStorefrontId: storefrontAppId,
-    },
-    sub: clientId,
-    targetBuildMarker: build,
-    tokenUse: 'storefront_client_access',
-    ver: 2,
-  }),
-)}.fixture`;
+const guestToken = (iat: number) =>
+  `offline.${base64url.encode(
+    JSON.stringify({
+      aud: ready.marker.appId,
+      compositionRevision,
+      exp: iat + 300,
+      iat,
+      iss: build,
+      jti: runId,
+      principal: {
+        authBindingId: runId,
+        authContextRef: 'api-key:offline',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
+        legalEntityId,
+        principalId: clientId,
+        tenantId,
+        trustedStorefrontId: storefrontAppId,
+      },
+      sub: clientId,
+      targetBuildMarker: build,
+      tokenUse: 'storefront_client_access',
+      ver: 2,
+    }),
+  )}.fixture`;
 const word = runToken(runId);
 const categoryRef = {
   moduleId: 'commerce.catalog',
@@ -163,7 +164,8 @@ const apply = ['--apply', '--sha', sha];
 const queryFlag = '--product-query';
 const idFlag = '--product-id';
 const flags = [...apply, queryFlag, product.query, idFlag, product.productId];
-const run = (step: string, reply: Response, args: readonly string[] = flags) => {
+const run = Effect.fnUntraced(function* run(step: string, reply: Response, args: readonly string[] = flags) {
+  const guest = guestToken(Math.floor((yield* Clock.currentTimeMillis) / 1000));
   const reads: string[] = [];
   const fs = FileSystem.makeNoop({
     exists: () => Effect.succeed(true),
@@ -240,33 +242,31 @@ const run = (step: string, reply: Response, args: readonly string[] = flags) => 
     };
     return Response.json(new Map(Object.entries(replies)).get(route));
   };
-  return Effect.gen(function* execute() {
-    const output = yield* TestConsole.make;
-    const result = yield* Command.runWith(
-      categoryCommand,
-      cliOptions,
-    )(args).pipe(
-      Effect.tapError(reportFailure),
-      Effect.result,
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provide(proofHttp),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-      Effect.provide(ProofRecorderLive),
-      Effect.provideService(Console.Console, output),
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ HOME: '/offline' }))),
-      Effect.provideService(
-        SecureRandom.SecureRandom,
-        SecureRandom.make((size) => new Uint8Array(size).fill(0xab)),
-      ),
-      Effect.provide(NodeServices.layer),
-    );
-    const printed = JSON.stringify([yield* output.logLines, yield* output.errorLines]);
-    for (const value of [product.query, word.slice(0, -1), guest, hidden, owner.email]) {
-      expect(printed).not.toContain(value);
-    }
-    return { actions, bodies, calls, keys, printed, reads, result };
-  });
-};
+  const output = yield* TestConsole.make;
+  const result = yield* Command.runWith(
+    categoryCommand,
+    cliOptions,
+  )(args).pipe(
+    Effect.tapError(reportFailure),
+    Effect.result,
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provide(proofHttp),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+    Effect.provide(ProofRecorderLive),
+    Effect.provideService(Console.Console, output),
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ HOME: '/offline' }))),
+    Effect.provideService(
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => new Uint8Array(size).fill(0xab)),
+    ),
+    Effect.provide(NodeServices.layer),
+  );
+  const printed = JSON.stringify([yield* output.logLines, yield* output.errorLines]);
+  for (const value of [product.query, word.slice(0, -1), guest, hidden, owner.email]) {
+    expect(printed).not.toContain(value);
+  }
+  return { actions, bodies, calls, keys, printed, reads, result };
+});
 
 it.live('requires opt-in, a full SHA, a valid product UUID and a real query before opening any inputs', () =>
   Effect.gen(function* optIn() {

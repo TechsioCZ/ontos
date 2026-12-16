@@ -9,11 +9,13 @@ import type { ShellProviderUnavailableError } from './provider-contracts.ts';
  * shared database, bound to the tenant's one OntOS Search corpus scope and the neutral profile. A
  * read runs the gate, the typo and dictionary lookups and the page in one top-level REPEATABLE READ
  * READ ONLY snapshot that Core owns, only after the governed admission transaction of the search
- * read ended, so a search never holds two connections. Only an owner-checked unit's candidates are asked of their
- * owner, after the Core page (`discovery.ts`).
+ * read ended, so a search never holds two connections. Core applies owner visibility inside the page statement
+ * before returning the ranked references and titles.
  */
 export interface OntosSearchCorpusService {
-  readonly forTenant: (tenantId: string) => Effect.Effect<CoreSearchStaffCorpusService, ShellProviderUnavailableError>;
+  readonly forTenant: (
+    tenantId: string,
+  ) => Effect.Effect<Pick<CoreSearchStaffCorpusService, 'queryReferencePage'>, ShellProviderUnavailableError>;
 }
 
 export class OntosSearchCorpus extends Context.Service<OntosSearchCorpus, OntosSearchCorpusService>()(
