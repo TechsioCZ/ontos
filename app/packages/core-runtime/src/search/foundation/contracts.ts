@@ -11,7 +11,7 @@ import type { OperationalScope } from '../../operations/context.ts';
 import { LEGAL_ENTITY_SCOPES } from '../../operations/legal-entity-scope.ts';
 import { tokenizeLexicalText } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
-import type { CoreSearchProjectionUnavailableError } from '../projection.ts';
+import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
 import { STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE } from '../structured/build.ts';
 import {
   compareCoreSearchText,
@@ -1639,6 +1639,11 @@ export interface CoreSearchStaffWriteResult {
  */
 export interface CoreSearchStaffPage extends CoreSearchStructuredPage {
   readonly unavailableUnits: readonly CoreSearchStaffUnitInput[];
+}
+
+/** Ranked staff references for discovery, without member, code or occurrence details. */
+export interface CoreSearchStaffReferencePage extends Omit<CoreSearchStaffPage, 'hits'> {
+  readonly references: readonly Pick<CoreSearchProjectionHit, 'ref' | 'title'>[];
 }
 
 /** What a staff write or epoch command can fail with. */

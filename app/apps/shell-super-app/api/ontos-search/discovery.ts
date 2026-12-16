@@ -10,7 +10,7 @@ import type {
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffAuthorizedUnit,
-  CoreSearchStaffPage,
+  CoreSearchStaffReferencePage,
   CoreSearchStaffUnitInput,
 } from '@app/core-runtime/search/foundation/contracts';
 import {
@@ -598,12 +598,12 @@ const readableModules = Effect.fn('OntosSearch.readableModules')(function* reada
 
 /** The hits of a page, each a hit of an authorized unit of the caller's tenant; anything else is a contract breach. */
 const releasedHits = (
-  page: CoreSearchStaffPage,
+  page: CoreSearchStaffReferencePage,
   authorized: readonly CoreSearchStaffAuthorizedUnit[],
   tenantId: string,
 ): Effect.Effect<OntosSearchResponseInput['results'], ShellProviderUnavailableError> => {
   const authorizedKeys = new Set(authorized.map(({ unit }) => `${unit.moduleId}\u0000${unit.resourceType}`));
-  const results = page.hits.map(({ document: { ref, title } }) => {
+  const results = page.references.map(({ ref, title }) => {
     const hitRef = {
       moduleId: ref.moduleId,
       resourceId: ref.resourceId,
@@ -649,7 +649,7 @@ const respond = (
 
 /** The authorized units Core reports as serving nothing yet: not ready, never an empty match. */
 const notReadyReports = (
-  unavailableUnits: CoreSearchStaffPage['unavailableUnits'],
+  unavailableUnits: CoreSearchStaffReferencePage['unavailableUnits'],
 ): readonly OntosSearchUnitReportInput[] =>
   [...new Map(unavailableUnits.map((unit) => [coreSearchStaffUnitKey(unit), unit])).values()].map((unit) => ({
     moduleId: unit.moduleId,
@@ -782,12 +782,12 @@ type CorePageArguments = readonly [
 
 const queryCorePage = Effect.fn('OntosSearch.queryCorePage')(function* queryCorePage(
   ...[corpusService, admission, request]: CorePageArguments
-): Effect.fn.Return<CoreSearchStaffPage, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+): Effect.fn.Return<CoreSearchStaffReferencePage, OntosSearchRequestRejected | ShellProviderUnavailableError> {
   const { authorization, scope } = admission;
   const corpus = yield* corpusService.forTenant(scope.tenantId);
   const invalid = () =>
     request.after === undefined ? Effect.fail(unavailable('projection-invalid')) : reject('cursor');
-  const corePage = yield* corpus.queryPage(request, authorization, scope).pipe(
+  const corePage = yield* corpus.queryReferencePage(request, authorization, scope).pipe(
     Effect.catchTags({
       CoreSearchProjectionInvalid: invalid,
       CoreSearchProjectionUnavailable: () => Effect.fail(unavailable('projection-unavailable')),

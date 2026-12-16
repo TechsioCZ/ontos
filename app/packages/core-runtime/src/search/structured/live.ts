@@ -63,11 +63,15 @@ import { STRUCTURED_MAX_RETIRE_ROWS, StructuredMorphologyLexicons } from './mode
 import type { MorphologyLexicon } from './model.ts';
 import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
-import { readStructuredPage, verifyStructuredPublicResources } from './persistence-read.ts';
+import {
+  readStructuredPage,
+  readStructuredReferencePage,
+  verifyStructuredPublicResources,
+} from './persistence-read.ts';
 import { decodeFacetRequest, snapshotStructuredReadConstraint } from './read-constraint.ts';
 import { readAuthorizedFacetManifest } from './authorized-manifest.ts';
 import { FacetManifestSchema, facetManifestEntries } from './facet-manifest.ts';
-import type { StructuredHitDocumentRow } from './persistence-read.ts';
+import type { StructuredHitDocumentRow, StructuredPageRead } from './persistence-read.ts';
 import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
 
 /*
@@ -420,14 +424,20 @@ interface AdmittedStaffRead extends AdmittedRead {
   readonly authorization: CoreSearchStaffAuthorization;
 }
 
+type StaffPageReader<Page> = (
+  transaction: CoreTransaction,
+  read: StructuredPageRead,
+) => Effect.Effect<Page, Effect.Error<ReturnType<typeof readStructuredPage>>>;
+
 /**
  * The staff read inside one snapshot: the scope row of the served corpus generation, whose profile
  * must be the one the corpus is bound to, then the page under the caller's authorization.
  */
-const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(function* staffPageTransaction(
+const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(function* staffPageTransaction<Page>(
   transaction: CoreTransaction,
   deployment: CoreSearchStaffCorpusDeployment,
   read: AdmittedStaffRead,
+  reader: StaffPageReader<Page>,
 ) {
   const { binding, request, scope } = read;
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
@@ -444,16 +454,15 @@ const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(
   if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
     return yield* unavailable();
   }
-  const { page, unavailableUnits } = yield* readStructuredPage(transaction, {
+  const pageRead: StructuredPageRead = {
     binding,
     corpus: { authorization: read.authorization, kind: 'staff' },
     lexicon: read.lexicon,
     request,
     scope,
     structuredScope: structuredScope.value,
-  });
-  const result: CoreSearchStaffPage = { ...page, unavailableUnits };
-  return result;
+  };
+  return yield* reader(transaction, pageRead);
 });
 
 /**
@@ -473,8 +482,12 @@ export const makePostgresCoreSearchStaffCorpus = (
   const { runOwnedTransaction } = coreSearchTransactionRunner(database);
   const lexicalTenant: string = binding.lexicalScope.tenantId;
 
-  const queryPage: CoreSearchStaffCorpusService['queryPage'] = Effect.fn('CoreSearchStaffCorpus.queryPagePostgres')(
-    function* queryStaffPage(input, authorization, scope) {
+  const query = <Page>(reader: StaffPageReader<Page>) =>
+    Effect.fn('CoreSearchStaffCorpus.queryPostgres')(function* queryStaffPage(
+      input: CoreSearchStructuredPageRequestInput,
+      authorization: CoreSearchStaffAuthorization,
+      scope: OperationalScope,
+    ) {
       if (binding.lexicalScope.consumer !== STAFF_CONSUMER || lexicalTenant !== corpus.tenantId) {
         return yield* invalid('Core Search staff corpus needs an ontos-search lexical scope of its own tenant');
       }
@@ -497,15 +510,22 @@ export const makePostgresCoreSearchStaffCorpus = (
         request,
         scope,
       };
-      return yield* runOwnedTransaction((transaction) => staffPageTransaction(transaction, deployment, read)).pipe(
+      return yield* runOwnedTransaction((transaction) =>
+        staffPageTransaction(transaction, deployment, read, reader),
+      ).pipe(
         Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
           Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
         ),
       );
-    },
-  );
+    });
 
-  return Object.freeze({ queryPage });
+  const queryPage = query<CoreSearchStaffPage>((transaction, read) =>
+    readStructuredPage(transaction, read).pipe(
+      Effect.map(({ page, unavailableUnits }) => ({ ...page, unavailableUnits })),
+    ),
+  );
+  const queryReferencePage = query(readStructuredReferencePage);
+  return Object.freeze({ queryPage, queryReferencePage });
 };
 
 /* Staff epoch retirement ----------------------------------------------------------------------- */
