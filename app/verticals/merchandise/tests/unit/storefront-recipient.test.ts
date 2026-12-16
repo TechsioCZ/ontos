@@ -1,6 +1,6 @@
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
+import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
@@ -65,13 +65,19 @@ it.effect('preserves a separate recipient through native command decoding, place
     const storedOrder = yield* decodeOrderDocument(row.document);
     expect(storedOrder).toMatchObject(expected);
 
-    const replayed = yield* evolveMerchandiseState(
+    const changed = yield* evolveMerchandiseState(
       placed.state,
       Schema.decodeUnknownSync(MerchandiseCommandSchema)({
         ...command,
         billingAddress: { ...command.billingAddress, street: 'Changed billing' },
         deliveryRecipient: { ...recipient, firstName: 'Changed' },
       }),
+      input,
+    ).pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(changed)).toBe(true);
+    const replayed = yield* evolveMerchandiseState(
+      placed.state,
+      Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
       input,
     );
     expect(replayed.storefrontOrder?.outcome).toBe('REPLAYED');

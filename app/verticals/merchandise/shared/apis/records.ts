@@ -209,12 +209,19 @@ export const RecordsViewSchema = Schema.Struct({
 });
 export type RecordsView = typeof RecordsViewSchema.Type;
 
+/** Placement identity belongs only to the stored order, never the public order or an approval snapshot. */
+export const StoredOrderSchema = Schema.Struct({
+  ...OrderSchema.fields,
+  checkoutFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
+});
+export type StoredOrder = typeof StoredOrderSchema.Type;
+
 export const MerchandiseStateSchema = Schema.Struct({
   aiChanges: Schema.optionalKey(MerchandiseAiSliceSchema),
   categories: Schema.optionalKey(Schema.Array(CatalogCategorySchema)),
   homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
   movements: Schema.Array(StockMovementSchema),
-  orders: Schema.Array(OrderSchema),
+  orders: Schema.Array(StoredOrderSchema),
   products: Schema.Array(ProductSchema),
   storefrontCatalogSettings: Schema.optionalKey(StorefrontCatalogSettingsSchema),
   /**

@@ -124,6 +124,14 @@ page can hold fewer than \`limit\` customers; \`count\` still counts it. Page wi
 \`GET /orders\` and \`GET /orders/{id}\` export existing orders of the credential's selected company.
 They do not create an invoice, push an order into ABRA, or confirm an ERP import.
 
+Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
+\`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
+AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
+\`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
+Keep leading zeroes. Older orders may have only an editable \`note\`; no company data is inferred from it.
+The order has no payment method field.
+\`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
+
 ## 7. Request limits
 
 Batch limits, source authority, company boundaries, idempotency and rate limits still apply.

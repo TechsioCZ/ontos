@@ -387,7 +387,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
       if (input.variants) {
         record = toProductRecord(product, stock, pricedRates, held);
       } else {
-        const { variants: _variants, ...rest } = product;
+        const { symmyStock: _stock, variants: _variants, ...rest } = product;
         record = {
           ...rest,
           lowStock: row.lowStock,

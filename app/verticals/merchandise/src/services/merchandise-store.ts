@@ -11,7 +11,8 @@ import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
 import { MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
-import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { StoredOrderSchema } from '../../shared/apis/records.ts';
+import type { MerchandiseState, StoredOrder } from '../../shared/apis/records.ts';
 import type { MerchandiseAiSlice } from '../../shared/domain/merchandise-ai.ts';
 import { MerchandiseAiSliceSchema } from '../../shared/domain/merchandise-ai.ts';
 import {
@@ -157,8 +158,8 @@ const attempt = <A>(reason: string, run: () => A) =>
 
 const encodeProduct = Schema.encodeEffect(ProductSchema);
 const decodeProduct = Schema.decodeUnknownEffect(ProductSchema);
-const encodeOrder = Schema.encodeEffect(OrderSchema);
-const decodeOrder = Schema.decodeUnknownEffect(OrderSchema);
+const encodeOrder = Schema.encodeEffect(StoredOrderSchema);
+const decodeOrder = Schema.decodeUnknownEffect(StoredOrderSchema);
 const decodeMovement = Schema.decodeUnknownEffect(StockMovementSchema);
 const encodeCategoryHistory = Schema.encodeEffect(Schema.Array(CatalogChangeSchema));
 const decodeCategory = Schema.decodeUnknownEffect(CatalogCategorySchema);
@@ -497,7 +498,7 @@ const orderSearchText = (order: Order) =>
 
 export const orderRowOf = Effect.fn('MerchandiseStore.orderRowOf')(function* encodeOrderRow(
   scope: StoreScope,
-  order: Order,
+  order: StoredOrder,
 ) {
   return {
     ...scope,
@@ -517,7 +518,7 @@ export const orderRowOf = Effect.fn('MerchandiseStore.orderRowOf')(function* enc
   } satisfies OrderRow;
 });
 
-export const decodeOrderDocument = decodeOrder;
+export const decodeOrderDocument = Schema.decodeUnknownEffect(OrderSchema);
 
 type CategoryRow = typeof categories.$inferInsert;
 
