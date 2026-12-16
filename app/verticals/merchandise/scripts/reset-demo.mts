@@ -103,6 +103,7 @@ const buildOrder = Effect.fn('Merchandise.buildOrder')(function* buildOrder(plan
           quantity: line.quantity,
           sku: product.sku,
           taxClassificationCode: product.taxClassificationCode,
+          unit: product.unit,
           unitPriceMinor: snapshotPriceMinor(product, planned.createdDaysAgo),
           vatRate: product.vatRate,
         };

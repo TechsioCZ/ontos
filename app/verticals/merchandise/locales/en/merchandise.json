@@ -188,6 +188,7 @@
           "customerGroupPrice": "Customer's price group price: {{price}} excl. VAT",
           "unitPriceNet": "Unit price excl. VAT",
           "goodsGross": "Goods incl. VAT",
+          "paymentGross": "Payment incl. VAT",
           "shippingGross": "Shipping incl. VAT",
           "cleanup": {
             "open": "Remove DEMO order",

@@ -726,6 +726,7 @@ const buildOrder = Effect.fn('Merchandise.buildEshopOrder')(function* buildOrder
           quantity: line.quantity,
           sku: variant?.sku ?? product.sku,
           taxClassificationCode: product.taxClassificationCode,
+          unit: variant?.unit ?? product.unit,
           unitPriceMinor: grossUnitPriceMinor(net, SEED_RATES[product.taxClassificationCode]),
           vatRate: SEED_RATES[product.taxClassificationCode],
         };

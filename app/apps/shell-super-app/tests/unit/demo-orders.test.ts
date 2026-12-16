@@ -111,6 +111,30 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.payment, payment);
 });
 
+it('preserves persisted line units and payment fees in the Symmy demo order export', () => {
+  const payment = {
+    label: 'Platba kartou (demo)',
+    method: 'ONLINE_GATEWAY',
+    priceMinor: 250,
+    provider: 'MOCK_HOSTED',
+    providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+    status: 'PAID',
+  } as const;
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      lines: [{ ...stored.lines[0], unit: 'm' }],
+      payment,
+      totalMinor: 25_660,
+    }),
+  );
+  const encoded = Schema.encodeSync(SymmyDemoOrderSchema)(order);
+  assert.equal(encoded.lines[0]?.unit, 'm');
+  assert.deepEqual(encoded.payment, payment);
+  assert.equal(encoded.totalMinor, 25_660);
+  assert.equal(encoded.totalNetMinor, 25_660 - 4410);
+});
+
 it('does not infer billing company data from a legacy note', () => {
   const note = 'Firma s.r.o.; IČ: 01234567; DIČ: CZ01234567';
   const order = mapSymmyDemoOrder(decodeOrder({ ...stored, note }));

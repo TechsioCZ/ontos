@@ -78,6 +78,7 @@ it.effect('single-variant imports snapshot the public SKU into new staff/storefr
     expect(exported.map(({ number }) => number)).toEqual(['OBJ-2026-0001', 'OBJ-2026-0002']);
     expect(exported.map(({ lines }) => lines[0]?.sku)).toEqual(['PUBLIC-SKU', 'PUBLIC-SKU']);
     expect(exported.map(({ lines }) => lines[0]?.quantity)).toEqual([1, 2]);
+    expect(exported.map(({ lines }) => lines[0]?.unit)).toEqual(['ks', 'ks']);
     expect(exported.map(({ lines }) => lines[0]?.unitPriceMinor)).toEqual([1000, 1210]);
     expect(exported.map(({ pricesIncludeVat }) => pricesIncludeVat)).toEqual([undefined, true]);
 

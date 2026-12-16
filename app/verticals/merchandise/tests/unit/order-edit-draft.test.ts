@@ -5,6 +5,7 @@ import { ProductIdSchema, VariantIdSchema } from '@app/merchandise-storefront-co
 import {
   parseAmount,
   parseQuantity,
+  previewOrderTotals,
   sameOrderDraft,
 } from '../../src/routes/[lang]/prodej/objednavky/order-edit-draft.ts';
 import type { Draft, DraftLine } from '../../src/routes/[lang]/prodej/objednavky/order-edit-draft.ts';
@@ -86,5 +87,24 @@ describe('order edit draft', () => {
     expect(parseAmount('258.040')).toBe(25_804);
     expect(parseAmount('')).toBeNull();
     expect(parseAmount('-1')).toBeNull();
+  });
+
+  it('keeps the persisted payment fee in the order edit preview totals', () => {
+    const order = {
+      payment: {
+        label: 'Platba kartou (demo)',
+        method: 'ONLINE_GATEWAY' as const,
+        priceMinor: 250,
+        status: 'PENDING' as const,
+      },
+      pricesIncludeVat: true,
+    };
+    const parsedLines = [{ line: { ...coffeeLine, vatRate: 21 }, price: 121, quantity: 1 }];
+    expect(previewOrderTotals(order, [], null, null)).toEqual({ totalMinor: 250, totalVatMinor: 0 });
+    expect(previewOrderTotals(order, [], 'PPL', 1210)).toEqual({ totalMinor: 1460, totalVatMinor: 210 });
+    expect(previewOrderTotals(order, parsedLines, 'PPL', 1210)).toEqual({
+      totalMinor: 1581,
+      totalVatMinor: 231,
+    });
   });
 });

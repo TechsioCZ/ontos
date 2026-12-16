@@ -22,6 +22,14 @@ import { formatPrice } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { useServerTotals } from "./server-totals";
 
+const ReviewPaymentFee = ({ priceMinor, verified }: { priceMinor: number; verified: boolean }) => {
+  const money = useMoney();
+  if (!verified || priceMinor <= 0) {
+    return null;
+  }
+  return <> · {formatPrice(priceMinor, money)}</>;
+};
+
 const submitReview = async (
   completeOrder: ReturnType<typeof useCheckout>["completeOrder"],
   onPlaced: (orderId: string, redirectUrl?: string) => void,
@@ -119,7 +127,10 @@ export const ReviewStep = () => {
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
-            <dd>{getPayment(draft, paymentMethods)?.title ?? checkout.delivery.noOnlinePayment}</dd>
+            <dd className="whitespace-nowrap">
+              {getPayment(draft, paymentMethods)?.title ?? checkout.delivery.noOnlinePayment}
+              <ReviewPaymentFee priceMinor={totals.payment} verified={verified} />
+            </dd>
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>

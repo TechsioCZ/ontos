@@ -826,6 +826,16 @@ export const OrderDetailContent = ({
                   ),
                 },
               ]),
+          ...(order.payment === undefined || order.payment.priceMinor === 0
+            ? []
+            : [
+                {
+                  label: t('merchandise.pages.orders.detail.paymentGross'),
+                  value: (
+                    <span className="tabular-nums">{formatMoney(order.payment.priceMinor, orderCurrency(order))}</span>
+                  ),
+                },
+              ]),
           {
             label: t('merchandise.pages.orders.detail.netTotal'),
             value: (

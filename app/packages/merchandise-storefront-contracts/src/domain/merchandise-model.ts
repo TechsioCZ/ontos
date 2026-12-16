@@ -555,6 +555,8 @@ export const OrderLineSchema = Schema.Struct({
   productName: TextSchema(200),
   quantity: Schema.Finite.check(Schema.isGreaterThan(0)),
   sku: TextSchema(64),
+  /** Sales unit snapshot at order time (e.g. ks, m); absent on lines older than unit snapshots. */
+  unit: Schema.optionalKey(TextSchema(40)),
   unitPriceMinor: MinorAmountSchema,
   variantId: Schema.optionalKey(VariantIdSchema),
   variantName: Schema.optionalKey(Schema.String),

@@ -32,6 +32,9 @@ const cart: CartState = {
 
 const methods = [{ id: "PPL", priceMinor: 12_900, title: "Doprava z owneru" }];
 const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const feePaymentMethods = [
+  { id: "ONLINE_GATEWAY", priceMinor: 250, title: "Platba kartou (demo)" },
+];
 const validDraft = () => ({
   ...createCheckoutDraft(),
   billing: {
@@ -86,6 +89,23 @@ describe("checkout state with owner-supplied methods", () => {
       shipping: 12_900,
       subtotal: 61,
       total: 12_961,
+      vat: null,
+    });
+  });
+  it("adds the selected owner payment fee to the checkout total", () => {
+    expect(
+      getCheckoutTotals(
+        cart,
+        { ...validDraft(), paymentMethodId: "ONLINE_GATEWAY" },
+        methods,
+        feePaymentMethods,
+      ),
+    ).toEqual({
+      net: null,
+      payment: 250,
+      shipping: 12_900,
+      subtotal: 61,
+      total: 13_211,
       vat: null,
     });
   });

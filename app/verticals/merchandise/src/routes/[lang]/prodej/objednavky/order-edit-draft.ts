@@ -2,6 +2,7 @@
 // one draft sends.
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import type { Order } from '../../../../../shared/apis/records.ts';
+import { fullOrderTotals } from '../../../../../shared/domain/order-totals.ts';
 import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { moneyInputText } from '../../../../form-number.ts';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
@@ -139,6 +140,37 @@ const contactOf = (draft: Draft) => [draft.name, draft.email, draft.phone].map((
 
 const sameTexts = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((text, index) => text === right[index]);
+
+export const previewOrderTotals = (
+  order: Pick<Order, 'payment' | 'pricesIncludeVat'>,
+  parsedLines: readonly { readonly line: DraftLine; readonly price: number | null; readonly quantity: number | null }[],
+  shippingMethod: ShippingMethod | null,
+  shippingPrice: number | null,
+) => {
+  const totalsInput = {
+    lines: parsedLines.flatMap(({ line, price, quantity }) =>
+      price === null || quantity === null
+        ? []
+        : [
+            {
+              productId: line.productId,
+              productName: '',
+              quantity,
+              sku: '',
+              unitPriceMinor: price,
+              vatRate: line.vatRate,
+            },
+          ],
+    ),
+    payment: order.payment,
+    pricesIncludeVat: order.pricesIncludeVat,
+  };
+  return fullOrderTotals(
+    shippingMethod !== null && shippingPrice !== null
+      ? { ...totalsInput, shipping: { label: '', method: shippingMethod, priceMinor: shippingPrice, vatRate: 21 } }
+      : totalsInput,
+  );
+};
 
 /** The delivery address was edited: it is then sent whole, and has to be complete. */
 const addressTouched = (draft: Draft, base: Draft): boolean => !sameTexts(addressOf(draft), addressOf(base));

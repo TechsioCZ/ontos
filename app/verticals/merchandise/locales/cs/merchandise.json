@@ -188,6 +188,7 @@
           "customerGroupPrice": "Cena cenové skupiny zákazníka: {{price}} bez DPH",
           "unitPriceNet": "Cena/j bez DPH",
           "goodsGross": "Zboží s DPH",
+          "paymentGross": "Platba s DPH",
           "shippingGross": "Doprava s DPH",
           "cleanup": {
             "open": "Odstranit DEMO objednávku",

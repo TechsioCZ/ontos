@@ -51,10 +51,17 @@ import {
   orderQuantityRules,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { recordGrossForQuantity } from '../../../../../shared/domain/unit-price.ts';
-import { fullOrderTotals, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import { lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { shippingOptions } from './order-eshop.ts';
-import { addressIncomplete, contactIncomplete, draftOf, parseAmount, parseQuantity } from './order-edit-draft.ts';
+import {
+  addressIncomplete,
+  contactIncomplete,
+  draftOf,
+  parseAmount,
+  parseQuantity,
+  previewOrderTotals,
+} from './order-edit-draft.ts';
 import type { Draft, DraftLine } from './order-edit-draft.ts';
 import { useOrderEditDraft } from './order-edit-save.ts';
 import { activeVariants, lineClassification } from './order-line-draft.ts';
@@ -227,42 +234,6 @@ const sellableUnit = (
     vatRate,
   };
   return variant.grossPriceMinor === undefined ? unit : { ...unit, grossMinor: variant.grossPriceMinor };
-};
-
-interface ParsedLine {
-  readonly line: DraftLine;
-  readonly price: number | null;
-  readonly quantity: number | null;
-}
-
-const previewTotals = (
-  order: Order,
-  parsedLines: readonly ParsedLine[],
-  shippingMethod: ShippingMethod | null,
-  shippingPrice: number | null,
-) => {
-  const totalsInput = {
-    lines: parsedLines.flatMap(({ line, price, quantity }) =>
-      price === null || quantity === null
-        ? []
-        : [
-            {
-              productId: line.productId,
-              productName: '',
-              quantity,
-              sku: '',
-              unitPriceMinor: price,
-              vatRate: line.vatRate,
-            },
-          ],
-    ),
-    pricesIncludeVat: order.pricesIncludeVat,
-  };
-  return fullOrderTotals(
-    shippingMethod !== null && shippingPrice !== null
-      ? { ...totalsInput, shipping: { label: '', method: shippingMethod, priceMinor: shippingPrice, vatRate: 21 } }
-      : totalsInput,
-  );
 };
 
 /** One line of the order as the form holds it: the quantity and price as typed, and the line's product as it is. */
@@ -700,7 +671,7 @@ const useOrderEditForm = ({
     record.confirmed,
   );
 
-  const preview = previewTotals(order, parsedLines, draft.shippingMethod, shippingPrice);
+  const preview = previewOrderTotals(order, parsedLines, draft.shippingMethod, shippingPrice);
 
   // Browser Back and links ask the same question as the form's own way out and the panel's close button.
   const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });

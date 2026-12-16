@@ -910,3 +910,28 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
     expect(isConflict(refused)).toBe(true);
   }),
 );
+
+it.effect('local acceptance: every storefront payment choice persists its state, totals and line unit', () =>
+  Effect.gen(function* localPaymentAcceptance() {
+    const state = yield* seeded;
+    const expected = [
+      ['CASH_ON_DELIVERY', 'UNPAID'],
+      ['BANK_TRANSFER_ADVANCE', 'UNPAID'],
+      ['ONLINE_GATEWAY', 'PENDING'],
+    ] as const;
+    for (const [index, [method, status]] of expected.entries()) {
+      const placed = yield* apply(
+        state,
+        guestOrder({ clientRequestId: `acceptance-${index}-${method}`, paymentMethod: method }),
+        `acceptance-${method}`,
+      );
+      expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+      expect(placed.storefrontOrder?.paymentStatus).toBe(status);
+      const order = EffectArray.getUnsafe(placed.state.orders, 0);
+      expect(order.payment).toMatchObject({ method, priceMinor: 0, status });
+      expect(order.lines[0]?.unit).toBe('ks');
+      expect(order.totalMinor).toBe(2 * 28_900 + 7900);
+      expect(placed.storefrontOrder?.totalMinor).toBe(order.totalMinor);
+    }
+  }),
+);
