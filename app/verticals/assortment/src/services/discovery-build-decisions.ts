@@ -19,7 +19,7 @@ import {
   isSellingLegalEntityOwner,
   materializeOrdinaryCandidate,
   ordinaryDecisionSet,
-  proofRefFor,
+  prepareProofRefFor,
   unavailable as decisionSetUnavailable,
 } from './decision-set-reader.ts';
 import type {
@@ -128,6 +128,7 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
       { concurrency: 1 },
     );
     const materialRows = materialized.map(({ materialRow }) => materialRow);
+    const proveQuery = yield* prepareProofRefFor(policyEpoch, materialRows);
     const firstBoundary = earliestPolicyBoundary(rows, operationAt);
     const validUntil = Number.isFinite(firstBoundary) ? DateTime.makeUnsafe(firstBoundary) : undefined;
     const proveProduct = Effect.fnUntraced(function* proveProduct(productRef: CatalogProductRef) {
@@ -135,7 +136,7 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
         onExcessProperty: 'error',
       })({ ...scope, target: { kind: 'PRODUCT', productRef } }).pipe(Effect.mapError(decisionSetUnavailable));
       yield* assertQueryScope(transaction, query);
-      const proofRef = yield* proofRefFor(policyEpoch, query, materialRows);
+      const proofRef = yield* proveQuery(query);
       return yield* ordinaryDecisionSet(query, proofRef, materialized);
     });
     return { policyEpoch, proveProduct, validUntil };

@@ -45,7 +45,11 @@ import {
   stableRules,
 } from '../database/schema.ts';
 import { assortmentMeaningFingerprint } from './policy-administration.service.ts';
-import { decisionSetProofResourceId, readDecisionSetFenceToken } from './decision-set-proof.ts';
+import {
+  decisionSetProofResourceId,
+  prepareDecisionSetProof,
+  readDecisionSetFenceToken,
+} from './decision-set-proof.ts';
 
 type Failure = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
 const assortmentOwnerModule = 'commerce.assortment' as const;
@@ -248,9 +252,8 @@ export const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQue
 });
 
 /** The proof identity of one set: what was asked, every row of the answer, and the Tenant fence generation. */
-export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisionSetProofRef')(
-  function* decisionSetProofRef(input: Parameters<typeof decisionSetProofResourceId>[0], tenantId: string) {
-    const resourceId = yield* decisionSetProofResourceId(input).pipe(Effect.mapError(unavailable));
+const decisionSetProofRefFromResourceId = Effect.fn('AssortmentDecisionSetReader.decisionSetProofRefFromResourceId')(
+  function* decisionSetProofRefFromResourceId(resourceId: string, tenantId: string) {
     return yield* decode(DecisionSetProofRefSchema, {
       moduleId: assortmentOwnerModule,
       resourceId,
@@ -260,15 +263,33 @@ export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisi
   },
 );
 
+export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisionSetProofRef')(
+  function* decisionSetProofRef(input: Parameters<typeof decisionSetProofResourceId>[0], tenantId: string) {
+    const resourceId = yield* decisionSetProofResourceId(input).pipe(Effect.mapError(unavailable));
+    return yield* decisionSetProofRefFromResourceId(resourceId, tenantId);
+  },
+);
+
+export const prepareProofRefFor = Effect.fn('AssortmentDecisionSetReader.prepareProofRefFor')(
+  function* prepareProofRefFor(fenceToken: string, materialRows: readonly Schema.Json[]) {
+    const prove = yield* prepareDecisionSetProof(fenceToken, materialRows).pipe(Effect.mapError(unavailable));
+    return Effect.fnUntraced(function* proveQuery(query: AssortmentDecisionSetQueryV1) {
+      const encodedQuery = yield* Schema.encodeUnknownEffect(Schema.toCodecJson(AssortmentDecisionSetQueryV1Schema))(
+        query,
+      ).pipe(Effect.mapError(unavailable));
+      const resourceId = yield* prove(encodedQuery).pipe(Effect.mapError(unavailable));
+      return yield* decisionSetProofRefFromResourceId(resourceId, query.tenantId);
+    });
+  },
+);
+
 export const proofRefFor = Effect.fn('AssortmentDecisionSetReader.proofRefFor')(function* proofRefFor(
   fenceToken: string,
   query: AssortmentDecisionSetQueryV1,
   materialRows: readonly Schema.Json[],
 ) {
-  const encodedQuery = yield* Schema.encodeUnknownEffect(Schema.toCodecJson(AssortmentDecisionSetQueryV1Schema))(
-    query,
-  ).pipe(Effect.mapError(unavailable));
-  return yield* decisionSetProofRef({ fenceToken, query: encodedQuery, rows: materialRows }, query.tenantId);
+  const prove = yield* prepareProofRefFor(fenceToken, materialRows);
+  return yield* prove(query);
 });
 
 const selectorForKind = (
