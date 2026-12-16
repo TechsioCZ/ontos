@@ -81,6 +81,8 @@ const CheckoutStepContent = ({
 }) => {
   const cs = useDictionary();
   const { hasUnconfirmedOrder, methodsError, ready } = useCheckout();
+  const quote = useCartQuote();
+  const checkingDelivery = step === 1 && quote?.status === "checking";
   if (hasUnconfirmedOrder && step === 3) {
     return null;
   }
@@ -93,7 +95,11 @@ const CheckoutStepContent = ({
   }
   return (
     <Steps.Content className="order-1 min-w-0" index={step}>
-      {pricesVisible ? children : <output>{cs.checkout.pricesNotVerified}</output>}
+      {pricesVisible || checkingDelivery ? (
+        children
+      ) : (
+        <output>{cs.checkout.pricesNotVerified}</output>
+      )}
     </Steps.Content>
   );
 };
@@ -302,6 +308,7 @@ export const CheckoutLayout = ({
                     disabled={
                       !ready ||
                       (!canCheckout && index > 0) ||
+                      (index > step && quote?.canContinue === false) ||
                       getReachableStep(index, cart, draft, navigable) !== index
                     }
                   >

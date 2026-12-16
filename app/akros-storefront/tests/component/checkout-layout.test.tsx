@@ -15,6 +15,7 @@ import { toClientBrand } from "@/brand";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import { CartContent } from "@/features/cart/cart-content";
 import { CartProvider } from "@/features/cart/cart-provider";
+import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 
@@ -24,9 +25,11 @@ let allowNavigation: () => void;
 let accountArrived: Promise<null>;
 let shippingArrived: Promise<null>;
 let navigationArrived: Promise<null>;
+let deliveryQuote: PromiseWithResolvers<null>;
 
 beforeEach(async () => {
   accountEmail = null;
+  deliveryQuote = Promise.withResolvers<null>();
   const account = Promise.withResolvers<null>();
   const shipping = Promise.withResolvers<null>();
   const destination = Promise.withResolvers<null>();
@@ -47,7 +50,14 @@ beforeEach(async () => {
     }
     if (pathname === "/api/ontos/checkout") {
       shipping.resolve(null);
-      return Response.json({ shippingMethods: [] });
+      return Response.json({ shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }] });
+    }
+    if (pathname === "/api/ontos/cart") {
+      const { cart, deliveryId }: { cart: unknown; deliveryId: string } = await request.json();
+      if (deliveryId === "PPL") {
+        await deliveryQuote.promise;
+      }
+      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
     }
     if (pathname === "/kosik/doprava-platba") {
       destination.resolve(null);
@@ -64,18 +74,15 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  deliveryQuote.resolve(null);
   allowNavigation();
   cleanup();
   await network.idle();
   await network.close();
 });
 
-const renderCart = async (verifyCart = false) => {
-  const layout = (
-    <CheckoutLayout recommendations={[]}>
-      <CartContent />
-    </CheckoutLayout>
-  );
+const renderCart = async (verifyCart = false, page = <CartContent />) => {
+  const layout = <CheckoutLayout recommendations={[]}>{page}</CheckoutLayout>;
   await act(async () => {
     render(
       <BrandProvider brand={toClientBrand(akros, "cs")}>
@@ -120,6 +127,9 @@ const seedCart = () => {
     }),
   );
 };
+
+const addressActions = () =>
+  screen.getAllByRole<HTMLButtonElement>("button", { name: "Dodací údaje" });
 
 describe("checkout cart composition", () => {
   it("keeps an unquoted cut removable without offering a total or forwarding it", async () => {
@@ -214,5 +224,24 @@ describe("checkout cart composition", () => {
     expect(
       network.requests.some((request) => new URL(request.url).pathname === "/kosik/doprava-platba"),
     ).toBe(true);
+  });
+
+  it("keeps the selected carrier mounted but blocks progress until the new quote arrives", async () => {
+    seedCart();
+    sessionStorage.setItem("sf-checkout-guest", "true");
+    browserAt(`${network.origin}/kosik/doprava-platba`);
+    await renderCart(true, <DeliveryPaymentStep />);
+    await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
+    const carrier = screen.getByRole<HTMLInputElement>("radio", { name: /PPL/u });
+    await userEvent.click(carrier);
+    expect(carrier.isConnected).toBe(true);
+    expect(carrier.checked).toBe(true);
+    expect(addressActions()).toHaveLength(2);
+    expect(addressActions().every((button) => button.disabled)).toBe(true);
+    expect(screen.queryByRole("complementary", { name: "Shrnutí" })).toBeNull();
+    deliveryQuote.resolve(null);
+    await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
+    expect(carrier.isConnected).toBe(true);
+    expect(screen.getByRole("complementary", { name: "Shrnutí" })).not.toBeNull();
   });
 });
