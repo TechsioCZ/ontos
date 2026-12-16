@@ -1,7 +1,7 @@
 import { webCryptoDigestFixture } from '@app/core-runtime/testing/webcrypto-digest';
 import { WebCrypto } from 'effect/crypto';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Fiber, Match, Option, Redacted, Schema, Stream } from 'effect';
+import { Effect, Fiber, Layer, Match, Option, Redacted, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
@@ -182,24 +182,7 @@ it.effect('keeps the bytes of every part in order', () =>
   }),
 );
 
-it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted provider', (suite) => {
-  suite.effect('states the largest object its parts can carry: 10,000 parts of 5 GiB, and no product limit', () =>
-    Effect.gen(function* largest() {
-      const { storage } = storageOn(configWith(), () => ok());
-      expect((yield* storage).maximumObjectBytes).toBe(10_000 * 5 * 1024 * MIB);
-    }),
-  );
-
-  suite.effect('treats a write the provider refused for its digest as a transfer fault: nothing was stored', () =>
-    Effect.gen(function* refusedDigest() {
-      const { storage } = storageOn(configWith(), () => xmlError('BadDigest', 400));
-      const failure = yield* failureOf(
-        (yield* storage).put({ body: Stream.make(new Uint8Array(3)), contentType: 'a/b', key }),
-      );
-      expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
-    }),
-  );
-
+it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer))('S3 transfers through Fetch', (suite) => {
   suite.effect('never follows a provider redirect or sends ambient headers with signed file requests', () => {
     const requests: RequestInit[] = [];
     const redirect: typeof globalThis.fetch = (_input, options) => {
@@ -221,7 +204,6 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
         expect(headers.has('authorization')).toBe(true);
       }
     }).pipe(
-      Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.Fetch, redirect),
       Effect.provideService(FetchHttpClient.RequestInit, {
         cache: 'force-cache',
@@ -230,6 +212,25 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       }),
     );
   });
+});
+
+it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted provider', (suite) => {
+  suite.effect('states the largest object its parts can carry: 10,000 parts of 5 GiB, and no product limit', () =>
+    Effect.gen(function* largest() {
+      const { storage } = storageOn(configWith(), () => ok());
+      expect((yield* storage).maximumObjectBytes).toBe(10_000 * 5 * 1024 * MIB);
+    }),
+  );
+
+  suite.effect('treats a write the provider refused for its digest as a transfer fault: nothing was stored', () =>
+    Effect.gen(function* refusedDigest() {
+      const { storage } = storageOn(configWith(), () => xmlError('BadDigest', 400));
+      const failure = yield* failureOf(
+        (yield* storage).put({ body: Stream.make(new Uint8Array(3)), contentType: 'a/b', key }),
+      );
+      expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
+    }),
+  );
 
   suite.effect('builds a signed, path-style request and sends no credential but the signature', () =>
     Effect.gen(function* pathStyle() {
