@@ -162,6 +162,11 @@ const visitTarget = Effect.fn('CommerceSearch.visitDiscoveryLaneTarget')(functio
   return outcome.success;
 });
 
+type BuildRequestedLanesInput = Pick<
+  Parameters<RunnerSteps<never>['buildRequestedLanes']>[0],
+  'completeRebuild' | 'deadlineMs' | 'requests'
+>;
+
 /**
  * Build every targeted slice to a sealed, serving lane, one slice at a time until the turn deadline. A target
  * that defers or finds its run held elsewhere keeps the turn pending (a short wake, its REBUILD unacknowledged).
@@ -171,7 +176,7 @@ const visitTarget = Effect.fn('CommerceSearch.visitDiscoveryLaneTarget')(functio
  */
 export const buildRequestedLanes = Effect.fn('CommerceSearch.buildRequestedLanes')(function* buildRequestedLanes<E>(
   ports: LaneBuildPorts<E>,
-  input: Pick<Parameters<RunnerSteps<never>['buildRequestedLanes']>[0], 'completeRebuild' | 'deadlineMs' | 'requests'>,
+  input: BuildRequestedLanesInput,
 ) {
   const work = yield* ports.readWork;
   const finished = new Set<string>();
