@@ -48,6 +48,7 @@ import {
 } from './content-withholding.ts';
 import type { ShownCatalog } from './content-withholding.ts';
 import { mapAssortmentReadFailure, productVisibilityRefusals } from './owner-outcome-mapping.ts';
+import { productDestinations } from './product-destinations.ts';
 import { productCursorKey } from './product-cursor.ts';
 import { assortmentCredential, ownerCall, ownerRequest, readVisibleProduct } from './visible-product.ts';
 
@@ -455,11 +456,39 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
   } satisfies StorefrontContentChangesPage;
 });
 
+export const withProductLinks = Effect.fn('Storefront.contentLinks')(function* contentLinks(
+  content: StorefrontContent,
+  channel: StorefrontChannelRequestContext,
+) {
+  const ids = [...namedCatalog(content.blocks).productIds].slice(0, 16);
+  if (ids.length === 0) {
+    return content;
+  }
+  const destinations = yield* productDestinations(channel, { language: content.language }, ids);
+  return { ...content, destinations };
+});
+
+const linked =
+  <Input, Failure, Services>(
+    read: (
+      input: Input,
+      channel: StorefrontChannelRequestContext,
+    ) => Effect.Effect<StorefrontContent, Failure, Services>,
+  ) =>
+  (input: Input, channel: StorefrontChannelRequestContext) =>
+    read(input, channel).pipe(Effect.flatMap((content) => withProductLinks(content, channel)));
+
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
-    .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, answerRead))
-    .handle('product-read', publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, answerProductRead))
-    .handle('variant-read', publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, answerVariantRead))
+    .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, linked(answerRead)))
+    .handle(
+      'product-read',
+      publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, linked(answerProductRead)),
+    )
+    .handle(
+      'variant-read',
+      publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, linked(answerVariantRead)),
+    )
     .handle('list', publicRead({ channels: ['B2C'], routeKey: 'contents.list' }, answerList))
     .handle('changes', publicRead({ channels: ['B2C'], routeKey: 'contents.changes' }, answerChanges)),
 ).pipe(

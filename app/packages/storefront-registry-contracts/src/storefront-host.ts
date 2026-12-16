@@ -208,3 +208,5 @@ export const StorefrontRoutingSchema = Schema.Struct({
   xDefaultLanguage: Schema.optionalKey(languageTag),
 }).check(Schema.makeFilter(languageProblem));
 export type StorefrontRouting = typeof StorefrontRoutingSchema.Type;
+
+export { isLanguageTag } from './language-tag.ts';

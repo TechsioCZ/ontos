@@ -370,8 +370,10 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
-The authenticated routing view uses `context.read` in `ONTOS_STOREFRONT_ROUTE_LIMITS`. Allow at least seven
-owner attempts and 47 for full alternate resolution. Remove separate host, address and Guest issuance entries.
+Set `pages.read` in `ONTOS_STOREFRONT_ROUTE_LIMITS` to 51 owner attempts for eight alternatives
+(minimum 11). Allow 2 for `context.read`, 50 for `products.list`, 6 for `contents.read` and 8 each
+for `contents.product-read` and `contents.variant-read`.
+Remove separate host, address and Guest issuance entries.
 The ordinary Market read and routing discovery each use at most two attempts.
 `ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
 and cursor a storefront holds, and storefronts restart their Content feeds from `0`.

@@ -199,6 +199,8 @@ describe('Content, invitation and payment term preference routes', () => {
       'commerce.assortment.api.storefront-product-visibility',
       'commerce.catalog.api.customer-product-detail',
       'commerce.content.api.published-content',
+      'commerce.storefront-registry.api.storefront-application-hosts',
+      'commerce.catalog.api.customer-product-page',
       'commerce.assortment.api.storefront-product-listing',
     ]);
     expect(routeOf('contents.changes')?.annotations.errorCodes).toContain('CONTENT_CHANGES_RESTART_REQUIRED');

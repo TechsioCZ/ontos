@@ -3,6 +3,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
 import {
+  STOREFRONT_APPLICATION_HOSTS,
   anonymousProductCodes,
   anonymousVisitor,
   apiContextTest,
@@ -81,7 +82,11 @@ const productFields = {
   notices: StorefrontNoticesSchema,
   productId: productSelector,
 };
-const product = Schema.Struct(productFields);
+export const ProductDestinationSchema = Schema.Struct({
+  productId: productSelector,
+  url: Schema.String.check(Schema.isMaxLength(2400), Schema.isPattern(/^https?:\/\//u)),
+});
+const product = Schema.Struct({ ...productFields, url: Schema.optionalKey(ProductDestinationSchema.fields.url) });
 export type StorefrontProduct = typeof product.Type;
 
 /**
@@ -249,7 +254,7 @@ export const ProductsChannelApi = HttpApi.make('ProductsChannelApi').add(
         list: publicRead({
           audience: anonymousVisitor,
           errorCodes: anonymousProductCodes,
-          ownerOperations: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
+          ownerOperations: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING, STOREFRONT_APPLICATION_HOSTS],
           positive: [apiContextTest('ID-05', 'RD-01', 'RD-02'), composed('identity', 'ID-02')],
           purpose:
             'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. A page is full or the last one; when the bounded candidate scan of a request ends before either is proven, the whole request is the declared retryable error PRODUCT_DATA_UNAVAILABLE, without Products or a cursor.',

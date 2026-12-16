@@ -4,30 +4,27 @@ import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-st
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import type {
   StorefrontHostBindingsResponse,
-  StorefrontAddressQuery,
+  StorefrontPageQuery,
   StorefrontAddressResponse,
 } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { StorefrontContentReadQuerySchema } from '@app/commerce-storefront-api-contracts/contents';
-import { answerRead, answerProductRead } from './contents-ingress.ts';
-import { finishByOf, readVisibleProduct } from './visible-product.ts';
-import { Clock, Predicate, Effect, Redacted, Result, Schema, Option } from 'effect';
+import { answerRead, answerProductRead, withProductLinks } from '../ingress/contents-ingress.ts';
+import { finishByOf, readVisibleProduct } from '../ingress/visible-product.ts';
+import { Clock, Context, Layer, Predicate, Effect, Redacted, Result, Schema, Option } from 'effect';
 import { Digest } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import {
   MAXIMUM_ADDRESS_ALTERNATES,
   StorefrontHostBindingsResponseSchema,
 } from '@app/commerce-storefront-api-contracts/host-bindings';
-import type { HttpServerRequest } from 'effect/http';
+import { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
+import { projectProductDetail } from '../ingress/product-projection.ts';
+import { loadContext } from '../ingress/market-context.ts';
 
-import { callStorefrontOwner } from './channel-gateway.ts';
+import { callStorefrontOwner } from '../ingress/channel-gateway.ts';
 
 const unavailable: StorefrontProblemCause = { code: 'AUTHORIZATION_UNAVAILABLE' };
 const notCurrent: StorefrontProblemCause = { code: 'STOREFRONT_NOT_CURRENT' };
-
-/** The route has no selector, so nothing of the request reaches the owner call; a query it carries is refused. */
-interface UnselectedRequest {
-  readonly request: HttpServerRequest.HttpServerRequest;
-}
 
 /** Hosts are ordered by code unit, never by locale: the order is the same on every host the edge runs on. */
 const hostOrder = (left: string, right: string): number => {
@@ -89,7 +86,7 @@ export const projectHostBindings = (
 
 // Hash only the public projection. Hidden and disabled routes cannot influence this value.
 const encodeBinding = Schema.encodeEffect(Schema.fromJsonString(StorefrontHostBindingsResponseSchema));
-const bindingSnapshotOf = Effect.fn('HostBindingsIngress.snapshot')(function* snapshot(
+const bindingSnapshotOf = Effect.fn('Storefront.snapshot')(function* snapshot(
   binding: StorefrontHostBindingsResponse,
   channel: StorefrontChannelRequestContext,
 ) {
@@ -99,19 +96,9 @@ const bindingSnapshotOf = Effect.fn('HostBindingsIngress.snapshot')(function* sn
   return Hex.encode(bytes);
 });
 
-/**
- * The Storefront Registry answers the hosts of the application the credential's own client binding names, on every
- * request and without a cache: a host released, or a binding revoked, stops being listed with the next read.
- */
-export const readHostBindings = Effect.fn('HostBindingsIngress.read')(function* readStorefrontHostBindings(
-  { request }: UnselectedRequest,
+const currentBinding = Effect.fn('Storefront.currentBinding')(function* currentBinding(
   channel: StorefrontChannelRequestContext,
 ) {
-  // The route has no selector, and a request that names one is refused as every Content route refuses it.
-  const [, query = ''] = request.url.split('?', 2);
-  if (new URLSearchParams(query).size !== 1) {
-    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
-  }
   const delegation = yield* channel.delegate('storefront-registry', 'tenant');
   const answer = yield* callStorefrontOwner(
     channel,
@@ -136,22 +123,14 @@ export const readHostBindings = Effect.fn('HostBindingsIngress.read')(function* 
 
 const unknownAddress = { _tag: 'UNKNOWN' } as const;
 
-const selectorOf = ({
-  host,
-  path,
-  target,
-}: {
-  readonly host: string | undefined;
-  readonly path: string | undefined;
-  readonly target: string | undefined;
-}) => {
-  if (target === undefined && host !== undefined && path !== undefined) {
-    return { _tag: 'ADDRESS', host, path } as const;
-  }
-  return target !== undefined && host === undefined && path === undefined
-    ? ({ _tag: 'TARGET', reference: target } as const)
-    : undefined;
-};
+interface StorefrontAddressQuery {
+  readonly hintVariantId?: string;
+  readonly language: string;
+  readonly marketId?: string;
+  readonly path?: string;
+  readonly resource?: string;
+  readonly variantId?: string;
+}
 
 type AddressRoute = NonNullable<StorefrontHostBindingsResponse['routing']>['languages'][number];
 const absentId = '00000000-0000-4000-8000-000000000000';
@@ -165,7 +144,7 @@ const hidden = (problem: StorefrontProblem) =>
  * Content page can itself have a Product subject. Only issue the reads still missing. A probe can
  * never disclose an address, even if an owner unexpectedly recognises the sentinel.
  */
-const maskPath = Effect.fn('HostBindingsIngress.maskPath')(function* maskPath(
+const maskPath = Effect.fn('Storefront.maskPath')(function* maskPath(
   channel: StorefrontChannelRequestContext,
   { language, marketId, path }: StorefrontAddressQuery,
   route: AddressRoute,
@@ -206,7 +185,7 @@ const maskPath = Effect.fn('HostBindingsIngress.maskPath')(function* maskPath(
   return unknownAddress;
 });
 
-const verifyContent = Effect.fn('HostBindingsIngress.verifyContent')(function* verifyContentPage(
+const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyContentPage(
   channel: StorefrontChannelRequestContext,
   resource: Extract<Found['target'], { kind: 'CONTENT' }>,
   query: Pick<StorefrontAddressQuery, 'marketId'>,
@@ -234,21 +213,21 @@ const verifyContent = Effect.fn('HostBindingsIngress.verifyContent')(function* v
   ) {
     return yield* channel.refuse(unavailable);
   }
-  return ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'].includes(content.kind);
+  return ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'].includes(content.kind) ? content : undefined;
 });
 
-const discloseAddress = Effect.fn('HostBindingsIngress.disclose')(function* disclose(
+const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
   channel: StorefrontChannelRequestContext,
   address: Omit<Extract<StorefrontAddressResponse, { _tag: 'FOUND' }>, 'language'>,
   query: StorefrontAddressQuery,
   route: AddressRoute,
 ) {
-  const { hintVariantId, language, marketId, variantId } = query;
+  const { language, marketId } = query;
   const market = marketId === undefined ? {} : { marketId };
   const resource = address.target;
   if (
     resource.kind === 'PRODUCT_CATEGORY' ||
-    (resource.kind !== 'PRODUCT' && (variantId !== undefined || hintVariantId !== undefined))
+    (resource.kind !== 'PRODUCT' && (query.variantId !== undefined || query.hintVariantId !== undefined))
   ) {
     return yield* maskPath(channel, query, route);
   }
@@ -264,21 +243,23 @@ const discloseAddress = Effect.fn('HostBindingsIngress.disclose')(function* disc
     if (product.translationStatus !== 'PRESENT' || product.name === undefined) {
       return yield* maskPath(channel, query, route, 'PRODUCT');
     }
-    const selected = variantId ?? hintVariantId;
-    if (selected !== undefined) {
-      const present = product.variants.some((variant) => variant.variantId === selected);
-      if (variantId !== undefined) {
-        return present ? { ...address, language, variantId } : yield* maskPath(channel, query, route, 'PRODUCT');
-      }
-      return {
-        ...address,
-        language,
-        navigationHint: present ? 'APPLIED' : 'NOT_APPLIED',
-      } satisfies StorefrontAddressResponse;
+    const result = { ...address, language, product: projectProductDetail(product) };
+    const selected = query.variantId ?? query.hintVariantId;
+    if (selected === undefined) {
+      return result;
     }
+    const present = product.variants.some((v) => v.variantId === selected);
+    if (query.variantId !== undefined) {
+      return present ? { ...result, variantId: selected } : yield* maskPath(channel, query, route, 'PRODUCT');
+    }
+    return { ...result, navigationHint: present ? 'APPLIED' : 'NOT_APPLIED' } satisfies StorefrontAddressResponse;
   }
-  if (resource.kind === 'CONTENT' && !(yield* verifyContent(channel, resource, market, language))) {
-    return yield* maskPath(channel, query, route, resource.productId === undefined ? 'CONTENT' : 'BOTH');
+  if (resource.kind === 'CONTENT') {
+    const content = yield* verifyContent(channel, resource, market, language);
+    if (content === undefined) {
+      return yield* maskPath(channel, query, route, resource.productId === undefined ? 'CONTENT' : 'BOTH');
+    }
+    return { ...address, content, language };
   }
   return { ...address, language } satisfies StorefrontAddressResponse;
 });
@@ -286,7 +267,10 @@ const discloseAddress = Effect.fn('HostBindingsIngress.disclose')(function* disc
 type Found = Extract<StorefrontAddressResponse, { _tag: 'FOUND' }>;
 type Alternatives = NonNullable<Found['alternates']>;
 
-const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(function* verify(
+const publicUrl = ({ host, path }: { readonly host: string; readonly path: string }) =>
+  (host === 'localhost' ? 'http://' : 'https://') + host + path;
+
+const checkAlternates = Effect.fn('Storefront.checkAlternates')(function* verify(
   channel: StorefrontChannelRequestContext,
   binding: StorefrontHostBindingsResponse,
   query: StorefrontAddressQuery,
@@ -304,7 +288,7 @@ const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(functio
   if (new Set([primary.language, ...candidates.map((entry) => entry.language)]).size !== candidates.length + 1) {
     return incomplete('UNAVAILABLE');
   }
-  const finishBy = yield* finishByOf('context.read', channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0));
+  const finishBy = yield* finishByOf('pages.read', channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0));
   const remaining = finishBy - (yield* Clock.currentTimeMillis);
   if (remaining <= 0) {
     return incomplete('UNAVAILABLE');
@@ -322,7 +306,7 @@ const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(functio
       const answer = yield* discloseAddress(channel, address, { ...selection, language }, route).pipe(
         Effect.catchIf(hidden, () => Effect.succeed(unknownAddress)),
       );
-      return Predicate.isTagged(answer, 'FOUND') ? Option.some(entry) : Option.none();
+      return Predicate.isTagged(answer, 'FOUND') ? Option.some({ ...entry, url: publicUrl(entry) }) : Option.none();
     }),
     { concurrency: 2 },
   ).pipe(
@@ -338,37 +322,21 @@ const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(functio
   );
 });
 
-export const resolveAddress = Effect.fn('HostBindingsIngress.resolve')(function* resolve(
-  { query, request }: { readonly query: StorefrontAddressQuery; readonly request: HttpServerRequest.HttpServerRequest },
+const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
+  query: StorefrontAddressQuery & { readonly bindingSnapshot: string; readonly host: string },
   channel: StorefrontChannelRequestContext,
 ) {
-  const { host, language, path, target } = query;
-  const params = new URLSearchParams(request.url.split('?')[1]);
-  const keys = new Set([
-    'view',
-    'host',
-    'path',
-    'target',
-    'language',
-    'marketId',
-    'variantId',
-    'hintVariantId',
-    'bindingSnapshot',
-    'alternates',
-  ]);
-  if ([...params.keys()].some((key) => !keys.has(key) || params.getAll(key).length !== 1)) {
-    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
-  }
-  const selector = selectorOf({ host, path, target });
-  if (selector === undefined || (query.variantId !== undefined && query.hintVariantId !== undefined)) {
-    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
-  }
+  const { host, language, path } = query;
+  const selector =
+    path === undefined
+      ? ({ _tag: 'TARGET', reference: query.resource ?? '' } as const)
+      : ({ _tag: 'ADDRESS', host, path } as const);
   const delegation = yield* channel.delegate('storefront-registry', 'tenant');
   const lookup = { channel: channel.channel, language, selector };
   const answer = yield* callStorefrontOwner(
     channel,
     executeStorefrontApplicationHostsWithAuthorization(
-      { lookup: query.alternates === 'true' ? { ...lookup, alternates: true } : lookup },
+      { lookup: { ...lookup, alternates: true } },
       Redacted.value(delegation.authorization),
       channel.correlationId,
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
@@ -408,8 +376,80 @@ export const resolveAddress = Effect.fn('HostBindingsIngress.resolve')(function*
       return maskPath(channel, query, route, checked);
     }),
   );
-  if (query.alternates !== 'true' || !Predicate.isTagged(primary, 'FOUND')) {
+  if (!Predicate.isTagged(primary, 'FOUND')) {
     return primary;
   }
-  return { ...primary, alternates: yield* checkAlternates(channel, binding.success, query, primary, alternates) };
+  return {
+    ...primary,
+    alternates: yield* checkAlternates(channel, binding.success, query, primary, alternates),
+    canonicalUrl: publicUrl(primary),
+  };
+});
+
+const routeForPath = (languages: readonly AddressRoute[], path: string) => {
+  const segment = path.split('/')[1] ?? '';
+  const prefixed = languages.find((route) => route.urlSegment === segment);
+  if (prefixed !== undefined) {
+    return { language: prefixed.language, path };
+  }
+  const fallback = languages.find((route) => route.urlSegment === undefined);
+  if (fallback === undefined) {
+    return null;
+  }
+  const known = new Set(languages.map(({ language }) => (language.split('-')[0] ?? language).toLowerCase()));
+  if (
+    !new Set(languages.flatMap(({ namespaces }) => Object.values(namespaces))).has(segment) &&
+    isLanguageTag(segment, known)
+  ) {
+    const remainder = path.slice(segment.length + 1) || '/';
+    if (segment !== fallback.language || languages.some((r) => r.urlSegment === remainder.split('/')[1])) {
+      return null;
+    }
+    return { language: fallback.language, path: remainder };
+  }
+  return { language: fallback.language, path };
+};
+
+const pageServices = { currentBinding, loadContext, resolveAddress, withProductLinks };
+export class PageServices extends Context.Service<PageServices, typeof pageServices>()(
+  '@app/commerce-storefront-api/api/application/read-page/PageServices',
+) {
+  static readonly live = Layer.succeed(PageServices, pageServices);
+}
+
+export const readPage = Effect.fn('Storefront.readPage')(function* readPage(
+  { query }: { readonly query: StorefrontPageQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  if (
+    (query.variantId !== undefined && query.hintVariantId !== undefined) ||
+    (query.path === undefined
+      ? query.resource === undefined || query.language === undefined
+      : query.resource !== undefined || query.language !== undefined)
+  ) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const services = yield* PageServices;
+  const binding = yield* services.currentBinding(channel);
+  const { host, path } = query;
+  if (!binding.hosts.some((entry) => entry.host === host)) {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_CURRENT' });
+  }
+  const { routing } = binding;
+  if (routing?.bindingSnapshot === undefined) {
+    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+  }
+  const context = yield* services.loadContext({ query }, channel);
+  const route = path === undefined ? { language: query.language ?? '' } : routeForPath(routing.languages, path);
+  if (route === null || context.market === undefined) {
+    return { binding, context, page: unknownAddress };
+  }
+  const page: StorefrontAddressResponse = yield* services.resolveAddress(
+    { ...query, ...route, bindingSnapshot: routing.bindingSnapshot, host, marketId: context.market.marketId },
+    channel,
+  );
+  if (Predicate.isTagged(page, 'FOUND') && page.content !== undefined) {
+    return { binding, context, page: { ...page, content: yield* services.withProductLinks(page.content, channel) } };
+  }
+  return { binding, context, page };
 });

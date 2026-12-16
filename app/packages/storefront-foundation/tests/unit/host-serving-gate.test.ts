@@ -34,21 +34,24 @@ const otherTenant = '0198c000-0000-7000-8000-0000000000ee';
 const otherApplication = '0198c000-0000-7000-8000-0000000000dd';
 
 const isToken = (seen: SeenRequest) => seen.url.pathname.endsWith('/auth/oauth2/token');
-const isBindings = (seen: SeenRequest) =>
-  seen.url.pathname.endsWith('/storefront/v1/context') && seen.url.searchParams.get('view') === 'routing';
+const isBindings = (seen: SeenRequest) => seen.url.pathname.endsWith('/storefront/v1/pages');
 const issued = (value: string) => json(200, { access_token: value, expires_in: 300, token_type: 'Bearer' });
 const token = [isToken, issued('token-1')] as const;
 
 const bindings = (overrides: Record<string, Schema.Json> = {}) =>
   json(200, {
-    hosts: [
-      { host: 'www.shop.example.test', revision: 4 },
-      { host: shopHost, revision: 3 },
-    ],
-    storefrontAppId: application.storefrontAppId,
-    storefrontApplicationId: application.storefrontApplicationId,
-    tenantId: application.tenantId,
-    ...overrides,
+    binding: {
+      hosts: [
+        { host: 'www.shop.example.test', revision: 4 },
+        { host: shopHost, revision: 3 },
+      ],
+      storefrontAppId: application.storefrontAppId,
+      storefrontApplicationId: application.storefrontApplicationId,
+      tenantId: application.tenantId,
+      ...overrides,
+    },
+    context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+    page: { _tag: 'UNKNOWN' },
   });
 
 const refusal = (cause: StorefrontProblemCause) =>
@@ -84,7 +87,8 @@ it.effect('admits a profile-approved host the verified client holds as Current, 
     expect(sent?.headers['authorization']).toBe('Bearer token-1');
     expect(sent?.headers['ontos-channel']).toBe('B2C');
     expect(Object.keys(sent?.headers ?? {})).not.toContain('ontos-customer-session');
-    expect(sent?.url.search).toBe('?view=routing');
+    expect(sent?.url.searchParams.get('host')).toBe(shopHost);
+    expect(sent?.url.searchParams.get('path')).toBe('/');
   }),
 );
 

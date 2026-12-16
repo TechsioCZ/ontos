@@ -50,12 +50,16 @@ const discovery = process.getBuiltinModule('node:http').createServer((request, r
   response.setHeader('content-type', 'application/json');
   if (path === '/token') {
     response.end(JSON.stringify({ access_token: 'fixture-only', expires_in: 300, token_type: 'Bearer' }));
-  } else if (path?.endsWith('/context') === true && request.url?.endsWith('?view=routing') === true) {
+  } else if (path?.endsWith('/pages') === true) {
     response.end(
       JSON.stringify({
-        ...application,
-        hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
-        routing: { defaultLanguage, indexable: false, languages },
+        binding: {
+          ...application,
+          hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
+          routing: { defaultLanguage, indexable: false, languages },
+        },
+        context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+        page: { _tag: 'UNKNOWN' },
       }),
     );
   } else {

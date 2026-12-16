@@ -28,6 +28,7 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'invitation-acceptance': () => import('./api/ingress/invitation-acceptance-ingress.ts'),
       markets: () => import('./api/ingress/markets-ingress.ts'),
       me: () => import('./api/ingress/me-ingress.ts'),
+      pages: () => import('./api/ingress/pages-ingress.ts'),
       products: () => import('./api/ingress/products-ingress.ts'),
       'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),
       'retail-consent-change': () => import('./api/ingress/retail-consent-change-ingress.ts'),
