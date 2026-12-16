@@ -214,6 +214,7 @@ const visiblePurchase = Effect.fnUntraced(function* visiblePurchase(
   const asked = askStorefrontPurchasingContext(channel, visible.marketId);
   return {
     finishBy,
+    marketId: visible.marketId,
     purchase: { productId, quantity: query.quantity, unitId: query.unitId, variantId },
     purchasingContext:
       channel.guestSessionRef === undefined
@@ -243,8 +244,12 @@ const answerAvailability = Effect.fn('ProductsIngress.availability')(function* r
   request: VariantPurchase,
   channel: StorefrontChannelRequestContext,
 ) {
-  const { finishBy, purchase, purchasingContext } = yield* visiblePurchase(request, channel, 'products.availability');
-  const answer = yield* readProductAvailability(channel, purchasingContext, purchase, finishBy);
+  const { finishBy, marketId, purchase, purchasingContext } = yield* visiblePurchase(
+    request,
+    channel,
+    'products.availability',
+  );
+  const answer = yield* readProductAvailability(channel, purchasingContext, { ...purchase, marketId }, finishBy);
   return projectProductAvailabilityAnswer(purchase.productId, projectProductAvailability(purchase, answer));
 });
 
