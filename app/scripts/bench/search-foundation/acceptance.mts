@@ -1,4 +1,4 @@
-import { capacityClasses, capacityCohorts } from './manifest.mts';
+import { capacityClasses, capacityCohorts, variantCodeProbes } from './manifest.mts';
 import type { CapacityFixtureManifest, CatalogEvidence } from './manifest.mts';
 import { judgeAll, withinBudget } from './measure.mts';
 import type { CapacityStop, MeasuredAttempt } from './measure.mts';
@@ -98,8 +98,15 @@ const missingPopulationEvidence = (
   ) {
     missing.push('Matching Catalog owner readback for the measured tenant (--catalog-proof)');
   }
-  if (population.maxVariantsPerProduct < 1000 || population.maxCodesPerProduct < 4000) {
-    missing.push('1,000 Variants and 4,000 codes per Product');
+  if (
+    population.maxVariantsPerProduct !== 1000 ||
+    population.maxCodesPerProduct !== 4000 ||
+    catalog?.searchableVariants !== 1000 ||
+    catalog.searchableCodes !== 4000
+  ) {
+    missing.push(
+      'Catalog Search Source evidence of 1,000 active Variants and 4,000 searchable codes on the same Product',
+    );
   }
   return missing;
 };
@@ -138,8 +145,15 @@ export const judgeCapacity = (
       question.class === 'operator' ? [[question.id, question.operation.kind] as const] : [],
     ),
   );
+  const codeProbes = new Set(variantCodeProbes(questions).map(({ id }) => id));
   for (const phase of capacityPhases) {
     const phaseRecords = records.filter((record) => record.phase === phase);
+    const probedWindows = new Set(
+      phaseRecords.flatMap(({ questionId, window }) => (codeProbes.has(questionId) ? [window] : [])),
+    );
+    if (probedWindows.size !== CAPACITY_WINDOWS) {
+      missing.push(`${phase}: exact-code lookup of the worst-case Product in every window`);
+    }
     const cohorts = new Set(phaseRecords.map(({ cohort }) => cohort));
     for (const cohort of capacityCohorts) {
       if (!cohorts.has(cohort)) {

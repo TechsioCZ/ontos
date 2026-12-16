@@ -33,6 +33,7 @@ const record = (kind: string, moduleId: string, resourceType: string, ordinal: n
 
 const party = record('party', 'party.registry', 'party.registry.party', 0);
 const project = record('project', 'projects', 'projects.project', 1);
+const STOREFRONT_FULL = 'storefront.full';
 const WRONG_ANSWER = 'wrong-answer';
 const CATALOG = 'commerce.catalog';
 const CATEGORY_TYPE = 'commerce.catalog.product-category';
@@ -201,6 +202,8 @@ describe('Search capacity fixture manifest', () => {
         digest: createHash('sha256').update(json).digest('hex'),
         maxVariantsPerProduct: 1,
         products: 3,
+        searchableCodes: 0,
+        searchableVariants: 0,
         variants: 3,
       });
       for (const invalid of [
@@ -244,7 +247,7 @@ describe('Search capacity fixture manifest', () => {
     Effect.gen(function* groups() {
       const { questions } = yield* decodedManifest;
       const full = questionOf(questions, `sf.full.ordinary.content-${String(content.ordinal)}`);
-      expect(full?.class === 'storefront.full' ? full.expect : undefined).toMatchObject({
+      expect(full?.class === STOREFRONT_FULL ? full.expect : undefined).toMatchObject({
         requiredContentIds: [content.resourceId],
         servedGroups: ['categories', 'content'],
       });
@@ -253,7 +256,7 @@ describe('Search capacity fixture manifest', () => {
         requiredCategoryIds: [category.resourceId],
       });
       const deep = questionOf(questions, 'sf.full.deep.leaf-category');
-      expect(deep?.class === 'storefront.full' ? deep.expect : undefined).toMatchObject({
+      expect(deep?.class === STOREFRONT_FULL ? deep.expect : undefined).toMatchObject({
         requiredCategoryIds: [leaf.resourceId],
       });
     }),
@@ -376,7 +379,14 @@ it.effect('requires a complete population, measured opens and sustained windows 
         })),
       );
     const records = samplesOf(schedule);
-    const catalog = { digest: 'offline', maxVariantsPerProduct: 1000, products: 100_000, variants: 500_000 };
+    const catalog = {
+      digest: 'offline',
+      maxVariantsPerProduct: 1000,
+      products: 100_000,
+      searchableCodes: 4000,
+      searchableVariants: 1000,
+      variants: 500_000,
+    };
     const evidence = { catalog, failedSignOuts: 0, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
@@ -414,7 +424,21 @@ it.effect('requires a complete population, measured opens and sustained windows 
       expect(result.outcome).toBe('BLOCKED');
       expect(result.missing).toContain('sustained: insufficient storefront.listing attempts in at least one window');
     }
-    for (const receipt of [null, { ...catalog, products: 99_999 }, { ...catalog, variants: 499_999 }]) {
+    const unanchored = complete.questions.filter(
+      (q) => q.class !== STOREFRONT_FULL || q.expect.state !== 'results' || q.expect.products.firstCode === undefined,
+    );
+    const withoutProbes = buildCapacitySchedule({ ...plan, questions: unanchored });
+    expect(
+      judgeCapacity({ ...complete, questions: unanchored }, withoutProbes, samplesOf(withoutProbes), null, evidence)
+        .outcome,
+    ).toBe('BLOCKED');
+    for (const receipt of [
+      null,
+      { ...catalog, products: 99_999 },
+      { ...catalog, variants: 499_999 },
+      { ...catalog, searchableCodes: 3999 },
+      { ...catalog, searchableVariants: 999 },
+    ]) {
       expect(judgeCapacity(complete, schedule, records, null, { ...evidence, catalog: receipt }).outcome).toBe(
         'BLOCKED',
       );

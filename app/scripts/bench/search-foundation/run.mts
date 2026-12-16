@@ -533,7 +533,7 @@ const cli = Command.make(
     catalogProof: Flag.String('catalog-proof').pipe(
       Flag.optional,
       Flag.withDescription(
-        'Private Catalog owner readback (BenchmarkOwnerSnapshot) for this tenant; required for PASS',
+        'Private Catalog identity/revision projection and assembled searchCandidate for the exact-code probes; required for PASS',
       ),
     ),
     cpuSnapshot: Flag.String('cpu-snapshot').pipe(

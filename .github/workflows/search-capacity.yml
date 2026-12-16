@@ -9,9 +9,11 @@ name: Search Capacity
 # generates a synthetic manifest, builds the schedule and records the pins without contacting DEV.
 #
 # Before an approved full run:
-#   1. Stage the seed manifest and the Catalog owner readback projection privately on DEV app, outside the deploy,
+#   1. Stage the seed manifest and the Catalog owner readback privately on DEV app, outside the deploy,
 #      as /var/lib/ontos-search-capacity/<sha256>.json (private directory, regular files). Supply the SHA-256 of
 #      each file's exact bytes at dispatch. Provisioning these inputs is separate; missing files block the run.
+#      The readback contains tenantId, products (typed refs and revisions including their variants) and the
+#      assembled Catalog Search Source searchCandidate for the Product measured by the exact-code probes.
 #   2. `pnpm storefront:client register` binds the dedicated capacity Storefront Client to the application seed.mts
 #      printed (its id and managed key are ONTOS_CAPACITY_STOREFRONT_CLIENT_ID / _API_KEY below);
 #   3. the edge gets the ONTOS_STOREFRONT_CLIENT_LIMITS entry seed.mts printed, which raises only that client's
