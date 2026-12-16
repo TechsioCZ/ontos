@@ -240,6 +240,7 @@ const VariantBuyLabel = ({
 
 /** A variant's quantity editor and purchase action, composed from UI-kit controls. */
 const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderControlProps) => {
+  const { adding } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const inputId = useId();
@@ -250,7 +251,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
   const [showError, setShowError] = useState(false);
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, selectedQuantity);
   const label = formatVariantLabel(variant);
-  const disabled = maximum <= 0 || !validQuantity || isPurchaseUnavailable(variant);
+  const disabled = adding || maximum <= 0 || !validQuantity || isPurchaseUnavailable(variant);
   let error: string | undefined;
   if (showError && !validQuantity) {
     error = countsPackages
@@ -265,7 +266,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           money.locale,
         );
   }
-  const hasError = error !== undefined && error !== "";
+  const hasError = Boolean(error);
   let describedBy: string | undefined;
   if (hasError) {
     describedBy = `${inputId}-error`;
