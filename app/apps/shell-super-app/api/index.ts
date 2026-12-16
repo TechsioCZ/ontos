@@ -280,6 +280,7 @@ import type {
   ShellPolicyConflictProblem,
   ShellPolicyUnprocessableProblem,
   ShellPreconditionRequiredProblem,
+  ShellRateLimitedProblem,
   ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellReloadRequiredProblem,
@@ -332,6 +333,7 @@ import {
   CommerceExternalIdentityDeploymentLive,
 } from './auth/commerce-external-identity-deployment.ts';
 import type { AuthenticationRuntimeError, SwitchTenantRuntimeError } from './auth/errors.ts';
+import type { StaffSignInThrottled } from './auth/staff-sign-in-throttle.ts';
 import {
   GatewayIssuer,
   GatewayIssuerLive,
@@ -767,6 +769,20 @@ const problem = (error: AuthenticationRuntimeError): AuthenticationProblem =>
     Match.exhaustive,
   );
 
+const signInProblem = (
+  error: AuthenticationRuntimeError | StaffSignInThrottled,
+): AuthenticationProblem | ShellRateLimitedProblem =>
+  error._tag === 'StaffSignInThrottled'
+    ? extendedProblemDetails(
+        'ShellRateLimitedProblem',
+        'Too many sign-in attempts. Please try again later.',
+        429,
+        'Sign-in rate limited',
+        'https://ontos.dev/problems/sign-in-rate-limited',
+        { retryAfterSeconds: error.retryAfterSeconds },
+      )
+    : problem(error);
+
 const currentAccessBlockedResponse = (session: Extract<ShellContextResult, { readonly state: 'access_blocked' }>) => ({
   identity: session.identity,
   state: 'access_blocked' as const,
@@ -1184,8 +1200,17 @@ const authenticationGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'au
         Effect.gen(function* signInHandler() {
           const authentication = yield* AuthenticationService;
           const result = yield* authentication
-            .signIn(payload.email, Redacted.value(payload.password), requestHeaders(request.headers))
-            .pipe(Effect.mapError(problem));
+            .signIn(payload.email, payload.password, requestHeaders(request.headers))
+            .pipe(
+              Effect.mapError(signInProblem),
+              Effect.tapErrorTag('ShellRateLimitedProblem', ({ retryAfterSeconds }) =>
+                HttpEffect.appendPreResponseHandler((_request, response) =>
+                  Effect.succeed(
+                    HttpServerResponse.setHeader(noStoreResponse(response), 'retry-after', String(retryAfterSeconds)),
+                  ),
+                ),
+              ),
+            );
           yield* forwardSetCookieHeaders(result.setCookieHeaders);
           return yield* decodeResponse(
             SignInResponseSchema,

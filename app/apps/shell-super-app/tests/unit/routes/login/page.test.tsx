@@ -7,7 +7,7 @@ import { afterEach, expect, it, rstest } from 'effect-rstest';
 
 import { renderToString } from 'react-dom/server';
 
-import { SignInResponseSchema } from '../../../../shared/browser-api.ts';
+import { ShellRateLimitedProblemSchema, SignInResponseSchema } from '../../../../shared/browser-api.ts';
 import LoginPage from '../../../../src/routes/[lang]/login/page';
 import { browserRuntime } from '../../../../src/runtime/browser-effect-runtime.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
@@ -301,6 +301,26 @@ it.effect('submits valid values through the Shell authentication client and navi
     expect(router.state.location.pathname).toBe('/en');
     expect(screen.queryByText('shell.login.error.internal')).toBeNull();
     expect(screen.queryByText('Login details are incomplete')).toBeNull();
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.effect('explains a throttled sign-in without navigating or automatically retrying', () => {
+  const refusal = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)({
+    _tag: 'ShellRateLimitedProblem',
+    detail: 'Too many sign-in attempts.',
+    retryAfterSeconds: 60,
+    status: 429,
+    title: 'Sign-in rate limited',
+    type: 'https://ontos.dev/problems/sign-in-rate-limited',
+  });
+  const bff = makeShellBff({ signIn: () => Effect.fail(refusal) });
+  return Effect.gen(function* throttledSignIn() {
+    const router = loginRouter();
+    yield* submitLogin('staff@example.test', 'short', router);
+    yield* Effect.promise(() => screen.findByText('shell.login.error.throttled'));
+    expect(router.state.location.pathname).toBe('/en/login');
+    expect(bff.requests).toHaveLength(1);
+    expect(getSubmit().hasAttribute('disabled')).toBe(false);
   }).pipe(Effect.provide(bff.browser));
 });
 
