@@ -110,7 +110,6 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'counterparty-profile.read': declared('counterparty-profile.read'),
       'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
       'customer-enrollments.start': declared('customer-enrollments.start'),
-      'guest-sessions.issue': declared('guest-sessions.issue'),
       'host-bindings.read': declared('host-bindings.read'),
       'host-bindings.resolve': declared('host-bindings.resolve'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),

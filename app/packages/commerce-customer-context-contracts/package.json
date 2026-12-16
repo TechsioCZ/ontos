@@ -12,8 +12,6 @@
     "./counterparty-refs": "./src/counterparty-refs.ts",
     "./customer-change-commits": "./src/customer-change-commits.ts",
     "./customer-payment-terms": "./src/customer-payment-terms.ts",
-    "./guest-session": "./src/guest-session.ts",
-    "./guest-session/client": "./src/guest-session-client.ts",
     "./guest-discovery-slice-basis": "./src/apis/guest-discovery-slice-basis.ts",
     "./guest-discovery-slice-basis/client": "./src/api/guest-discovery-slice-basis-client.ts",
     "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",

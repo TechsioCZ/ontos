@@ -83,8 +83,7 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('search.') ||
-        routeKey.startsWith('customer-enrollment') ||
-        routeKey.startsWith('guest-sessions.')
+        routeKey.startsWith('customer-enrollment')
       ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
