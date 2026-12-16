@@ -19,6 +19,10 @@ import {
 import { GatewayContextResponseSchema } from '../../../packages/shared-contracts/src/gateway-context.ts';
 import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+import {
+  commerceStorefrontApiApiContract as edge,
+  commerceStorefrontApiReadinessSchema,
+} from '../../../verticals/commerce-storefront-api/shared/api.ts';
 import type { OperatorOperation, StaffAccount, StaffRef } from './manifest.mts';
 import type { AttemptOutcome, AttemptRecord, CapacityStop, MeasuredAttempt } from './measure.mts';
 import { judgeAnswer } from './oracles.mts';
@@ -256,22 +260,6 @@ export const issueStorefrontToken = Effect.fn('SearchCapacity.issueStorefrontTok
   return Redacted.make(issued.access_token);
 });
 
-const MarkerSchema = Schema.Struct({
-  marker: Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String }),
-});
-
-/** The source revision and build a deployed unit reports on its readiness endpoint. */
-export const readDeployedMarker = Effect.fn('SearchCapacity.readDeployedMarker')(function* readMarker(
-  target: CapacityTarget,
-  readinessPath: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const answer = yield* client
-    .execute(HttpClientRequest.get(urlOf(target, readinessPath)))
-    .pipe(Effect.mapError(setupFailure(readinessPath)), Effect.flatMap(setupAnswer(readinessPath, MarkerSchema)));
-  return { buildMarker: answer.marker.buildMarker, path: readinessPath, sourceRevision: answer.marker.sourceRevision };
-});
-
 /** Elapsed milliseconds of an effect on the monotonic clock, with its result. */
 const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* measureElapsed() {
@@ -280,29 +268,6 @@ const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const ended = yield* Clock.monotonicTimeNanos;
     return { elapsedMs: Number(ended - started) / 1_000_000, result };
   });
-
-/** The network floor between the runner and the origin: sequential readiness round trips, reported, never subtracted. */
-export const measureNetworkFloor = Effect.fn('SearchCapacity.networkFloor')(function* networkFloor(
-  target: CapacityTarget,
-  readinessPath: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const roundTrip = timed(
-    client.execute(HttpClientRequest.get(urlOf(target, readinessPath))).pipe(Effect.flatMap(({ text }) => text)),
-  );
-  const samples = yield* Effect.forEach(
-    Array.from({ length: 20 }, (_, index) => index),
-    () => roundTrip,
-  );
-  const sorted = samples
-    .flatMap(({ elapsedMs, result }) => (Result.isSuccess(result) ? [elapsedMs] : []))
-    .toSorted((left, right) => left - right);
-  return {
-    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
-    minMs: sorted[0] ?? null,
-    samples: sorted.length,
-  };
-});
 
 /** One raw HTTP exchange of an attempt: what the timed part of an attempt hands to the oracle. */
 interface Exchange {
@@ -329,6 +294,59 @@ const exchange = (
         ),
       ),
     );
+
+const decodeReadiness = Schema.decodeUnknownResult(Schema.fromJsonString(commerceStorefrontApiReadinessSchema));
+
+export interface EdgePin {
+  readonly buildMarker: string;
+  readonly sourceRevision: string;
+}
+
+// A reusable edge can identify its own build, not the installed revision of other units. Until there is
+// independent install evidence, do not accept even a legitimate reuse whose source differs from --sha.
+export const observeEdge = Effect.fn('SearchCapacity.observeEdge')(function* observeEdge(
+  target: CapacityTarget,
+  expected: { readonly buildMarker?: string; readonly sourceRevision: string },
+) {
+  const client = yield* HttpClient.HttpClient;
+  const request = HttpClientRequest.get(urlOf(target, edge.readinessPath));
+  const { elapsedMs, result } = yield* timed(exchange(client, request).pipe(Effect.timeout(target.timeout)));
+  if (Result.isFailure(result) || result.success.status !== 200 || result.success.cacheHeader !== null) {
+    return yield* new CapacityTargetError({ reason: 'storefront readiness was unavailable or cached' });
+  }
+  const decoded = decodeReadiness(result.success.body);
+  if (Result.isFailure(decoded)) {
+    return yield* new CapacityTargetError({ reason: 'storefront did not confirm readiness' });
+  }
+  const { appId, buildMarker, sourceRevision, surface } = decoded.success.marker;
+  if (
+    appId !== edge.ownerId ||
+    surface !== 'api' ||
+    !/^[a-f0-9]{40}$/u.test(sourceRevision) ||
+    !/^[\w.-]{1,128}$/u.test(buildMarker) ||
+    sourceRevision !== expected.sourceRevision ||
+    (expected.buildMarker !== undefined && buildMarker !== expected.buildMarker)
+  ) {
+    return yield* new CapacityTargetError({
+      reason: 'storefront edge identity, revision or build does not match the pin',
+    });
+  }
+  return { elapsedMs, marker: { buildMarker, path: edge.readinessPath, sourceRevision } };
+});
+
+/** Network floor: use only fresh observations of the pinned edge. Never subtract it from a timed attempt. */
+export const measureNetworkFloor = Effect.fn('SearchCapacity.networkFloor')(function* networkFloor(
+  target: CapacityTarget,
+  pin: EdgePin,
+) {
+  const samples = yield* Effect.forEach(Array.from({ length: 20 }), () => observeEdge(target, pin));
+  const sorted = samples.map(({ elapsedMs }) => elapsedMs).toSorted((left, right) => left - right);
+  return {
+    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
+    minMs: sorted[0] ?? null,
+    samples: sorted.length,
+  };
+});
 
 const decodeProblemCode = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Struct({ code: Schema.String })));
 

@@ -8,7 +8,7 @@ import { judgeCapacity } from '../bench/search-foundation/acceptance.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
 import { runWindows } from '../bench/search-foundation/run.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
-import { capacityDispatcher, runAttempt } from '../bench/search-foundation/targets.mts';
+import { capacityDispatcher, observeEdge, runAttempt } from '../bench/search-foundation/targets.mts';
 
 const question: CapacityQuestion = {
   account: 'staff',
@@ -21,6 +21,27 @@ const question: CapacityQuestion = {
 const responseDelay = '100 millis';
 const halfSecond = '500 millis';
 const target = { origin: new URL('https://offline.invalid'), timeout: Duration.seconds(1) };
+const pin = { buildMarker: 'build-1', sourceRevision: 'a'.repeat(40) };
+const ready = (patch: Readonly<Record<string, string>> = {}) => ({
+  checks: { api: 'ready', moduleFederation: 'ready', ssr: 'ready', translations: 'ready' },
+  marker: {
+    ...pin,
+    appId: 'commerce-storefront-api',
+    build: pin.buildMarker,
+    deployProfile: 'test',
+    packageName: 'test',
+    surface: 'api',
+    unitId: 'test',
+    version: 'test',
+    ...patch,
+  },
+  status: 'ready',
+  versionSkew: 'none',
+});
+const noSnapshots = Effect.provideService(
+  ChildProcessSpawner.ChildProcessSpawner,
+  ChildProcessSpawner.make(() => Effect.die('unexpected CPU snapshot')),
+);
 const schedule = buildCapacitySchedule({
   attemptsPerClass: {
     operator: 0,
@@ -44,6 +65,71 @@ const clientsFor = (http: HttpClient.HttpClient) =>
       storefrontToken: yield* Ref.make(Redacted.make('unused')),
     };
   });
+
+it.effect('pins only a fresh ready storefront API build from the expected revision', () =>
+  Effect.gen(function* pinReadiness() {
+    const observe = (body: ReturnType<typeof ready> | { readonly marker: typeof pin }, headers: HeadersInit = {}) =>
+      observeEdge(target, { sourceRevision: pin.sourceRevision }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            expect(request.headers['cache-control']).toBe('no-store');
+            return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { headers })));
+          }),
+        ),
+      );
+    expect((yield* observe(ready())).marker).toMatchObject(pin);
+    for (const body of [
+      { marker: pin },
+      { ...ready(), versionSkew: 'mixed' },
+      ready({ appId: 'shell-super-app' }),
+      ready({ surface: 'web' }),
+      ready({ buildMarker: ' ' }),
+      ready({ sourceRevision: 'b'.repeat(40) }),
+    ]) {
+      expect(yield* Effect.isFailure(observe(body))).toBe(true);
+    }
+    expect(yield* Effect.isFailure(observe(ready(), { age: '5' }))).toBe(true);
+  }),
+);
+
+it.effect('refuses same-SHA rebuilds at each window boundary, including the first probe after a gap', () =>
+  Effect.gen(function* checkBoundaries() {
+    const small = buildCapacitySchedule({
+      attemptsPerClass: { ...schedule.attemptsPerClass, 'staff.suggestions': 1 },
+      interleaveSeed: 1599,
+      questions: [question],
+      sustainedAttemptsPerClass: 0,
+    });
+    for (const changedAt of [1, 2, 3, 6, null]) {
+      let sends = 0;
+      let probes = 0;
+      const http = HttpClient.make((request) => {
+        sends += 1;
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ suggestions: [] })));
+      });
+      const readiness = HttpClient.make((request) => {
+        probes += 1;
+        const body = probes === changedAt ? ready({ buildMarker: 'rebuilt' }) : ready();
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
+      });
+      const fiber = yield* runWindows(
+        target,
+        yield* clientsFor(http),
+        small,
+        {
+          cpuSnapshot: Option.none(),
+          windowGapSeconds: 1,
+        },
+        pin,
+      ).pipe(Effect.provideService(HttpClient.HttpClient, readiness), noSnapshots, Effect.isFailure, Effect.forkChild);
+      yield* TestClock.adjust('3 seconds');
+      expect(yield* Fiber.join(fiber)).toBe(changedAt !== null);
+      expect(probes).toBe(changedAt ?? 6);
+      expect(sends).toBe(Math.floor((changedAt ?? 6) / 2));
+    }
+  }),
+);
 
 it.effect('does not count a partial 206 as a complete answer even with a matching body', () =>
   Effect.gen(function* partial() {
@@ -144,19 +230,25 @@ it.effect(
           : Effect.never;
       });
       const clients = yield* clientsFor(http);
-      const fiber = yield* runWindows(target, clients, schedule, {
-        cpuSnapshot: Option.none(),
-        expectedSha: 'offline',
-        windowGapSeconds: 0,
-      }).pipe(
+      let probes = 0;
+      const fiber = yield* runWindows(
+        target,
+        clients,
+        schedule,
+        {
+          cpuSnapshot: Option.none(),
+          windowGapSeconds: 0,
+        },
+        pin,
+      ).pipe(
         Effect.provideService(
           HttpClient.HttpClient,
-          HttpClient.make(() => Effect.die('unexpected readiness request')),
+          HttpClient.make((request) => {
+            probes += 1;
+            return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(ready())));
+          }),
         ),
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() => Effect.die('unexpected CPU snapshot')),
-        ),
+        noSnapshots,
         Effect.forkChild,
       );
       yield* TestClock.adjust(halfSecond);
@@ -166,6 +258,7 @@ it.effect(
       yield* TestClock.adjust('2 seconds');
       const { records, stop, throughput } = yield* Fiber.join(fiber);
       expect(sent).toBe(sentAtStop);
+      expect(probes).toBe(1);
       expect(throughput).toHaveLength(1);
       expect(throughput[0]?.answeredPerSecond).toBe(0);
       expect(throughput[0]?.attemptsPerSecond).toBeGreaterThan(0);

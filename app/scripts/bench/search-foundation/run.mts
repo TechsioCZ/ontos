@@ -35,13 +35,14 @@ import {
   issueStorefrontToken,
   capacityDispatcher,
   measureNetworkFloor,
-  readDeployedMarker,
+  observeEdge,
   signInStaff,
   withStaffSessions,
 } from './targets.mts';
 import type {
   CapacityClients,
   CapacityTarget,
+  EdgePin,
   RegisterSignOut,
   StaffSession,
   StorefrontClientCredentials,
@@ -68,7 +69,6 @@ import type {
  * question text enters the report: attempts are reported by question identifier.
  */
 
-const STOREFRONT_READINESS = '/commerce-storefront-api-api/commerce-storefront-api/readiness';
 /** The storefront access token lives 300 s; it is renewed well inside that, beside the schedule. */
 const TOKEN_RENEWAL = Duration.seconds(120);
 
@@ -205,23 +205,6 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
   };
 });
 
-/**
- * DEV must run exactly the SHA the job was dispatched for; anything else measures other code. Every unit of the app
- * container is one release, and the storefront edge is the unit that publishes its marker without a session.
- */
-const requireDeployedSha = Effect.fn('SearchCapacity.requireDeployedSha')(function* requireDeployedSha(
-  target: CapacityTarget,
-  expectedSha: string,
-) {
-  const marker = yield* readDeployedMarker(target, STOREFRONT_READINESS);
-  if (marker.sourceRevision !== expectedSha) {
-    return yield* new CapacityTargetError({
-      reason: `${marker.path} reports source revision ${marker.sourceRevision}, not ${expectedSha}`,
-    });
-  }
-  return marker;
-});
-
 const signInAll = (
   register: RegisterSignOut,
   target: CapacityTarget,
@@ -255,13 +238,14 @@ const renewTokens = (
 
 /**
  * Runs the windows, each segment after the previous one drained, with the app's CPU snapshotted around each segment.
- * A redeploy during the run would mix two releases into one report, so the deployed SHA is checked after every window.
+ * Check the original edge before and after each window. A gap or a rebuild of the same SHA can change what runs.
  */
 export const runWindows = (
   target: CapacityTarget,
   clients: CapacityClients,
   schedule: CapacitySchedule,
-  options: Pick<RunOptions, 'cpuSnapshot' | 'expectedSha' | 'windowGapSeconds'>,
+  options: Pick<RunOptions, 'cpuSnapshot' | 'windowGapSeconds'>,
+  edge: EdgePin,
 ) =>
   Effect.gen(function* windows() {
     const dispatch = capacityDispatcher(target, clients);
@@ -278,6 +262,7 @@ export const runWindows = (
       if (window > 0) {
         yield* Effect.sleep(Duration.seconds(options.windowGapSeconds));
       }
+      yield* observeEdge(target, edge);
       for (const segment of segments) {
         yield* Console.log(
           `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} planned, target ${String(CAPACITY_IN_FLIGHT)} in flight`,
@@ -296,7 +281,7 @@ export const runWindows = (
         });
         records.push(...answered);
         if (stop !== null) {
-          // Do not contact the target again or publish CPU for an incomplete segment.
+          // No further probes or CPU snapshots after the stop. Session cleanup still runs.
           return { cpu, records, stop, throughput };
         }
         const after = yield* takeSnapshot(options.cpuSnapshot);
@@ -310,7 +295,7 @@ export const runWindows = (
           );
         }
       }
-      yield* requireDeployedSha(target, options.expectedSha);
+      yield* observeEdge(target, edge);
     }
     return { cpu, records, stop: null, throughput };
   });
@@ -331,7 +316,7 @@ interface CapacityPlan {
 
 interface CapacityReport {
   readonly cpu: readonly SegmentCpu[];
-  readonly deployed: Effect.Success<ReturnType<typeof requireDeployedSha>>;
+  readonly deployed: Effect.Success<ReturnType<typeof observeEdge>>['marker'];
   readonly endedAtEpochMs: number;
   readonly failedTokenRenewals: number;
   readonly kind: 'ontos.search-capacity.report';
@@ -372,13 +357,13 @@ const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(func
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
 ) {
-  const deployed = yield* requireDeployedSha(target, options.expectedSha);
+  const { marker: deployed } = yield* observeEdge(target, { sourceRevision: options.expectedSha });
   const credentials = yield* storefrontCredentials(manifest);
   const passwords = yield* readPasswords(options.accountsPath);
   const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(register, target, manifest, passwords);
   const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const failedRenewals = yield* Ref.make(0);
-  const networkFloor = yield* measureNetworkFloor(target, STOREFRONT_READINESS);
+  const networkFloor = yield* measureNetworkFloor(target, deployed);
   const clients: CapacityClients = { http: yield* HttpClient.HttpClient, staff, storefrontToken };
   const layout = Option.match(yield* takeSnapshot(options.cpuSnapshot), {
     onNone: () => null,
@@ -387,7 +372,7 @@ const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(func
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
   const { cpu, records, stop, throughput } = yield* Effect.scoped(
     Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals)).pipe(
-      Effect.andThen(runWindows(target, clients, schedule, options)),
+      Effect.andThen(runWindows(target, clients, schedule, options, deployed)),
     ),
   );
   const failedTokenRenewals = yield* Ref.get(failedRenewals);
@@ -412,7 +397,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
-    `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}.`,
+    `DEV storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}.`,
     'D24 p95: use the sustained storefront rows (suggestions ≤300 ms, full and filtered listing with facets ≤800 ms). The uncached p99 gate is stricter.',
     ...windows.map(({ complete, completed, omitted, segments, window }) => {
       const peaks = segments.map(({ label, peakInFlight }) => `${label} ${String(peakInFlight ?? 'unknown')}`);
@@ -534,7 +519,9 @@ const cli = Command.make(
       Flag.withDefault(false),
       Flag.withDescription('Decode the manifest, build the schedule and record the pins; send nothing'),
     ),
-    expectedSha: Flag.String('sha').pipe(Flag.withDescription('The commit DEV must be running')),
+    expectedSha: Flag.String('sha').pipe(
+      Flag.withDescription('The expected commit; a different storefront edge SHA is not proof of installation'),
+    ),
     interleaveSeed: integerFlag('interleave-seed', 1599),
     load: Flag.Boolean('load').pipe(
       Flag.withDefault(false),
