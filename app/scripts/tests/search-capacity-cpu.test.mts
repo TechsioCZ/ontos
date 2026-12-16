@@ -3,7 +3,7 @@ import path from 'node:path';
 import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { cpuMarkdown, layoutOf, parseCpuSnapshot, segmentCpu } from '../bench/search-foundation/cpu.mts';
 
@@ -75,7 +75,9 @@ cpu 1 2 3 4 5 6 7 private
     hostTicks: [],
     processes: [{ pid: '15', role: 'shell', start: 3, ticks: 3 }],
   });
-  const report = segmentCpu(segment, parseCpuSnapshot(''), snapshot);
+  expect(segmentCpu(segment, parseCpuSnapshot(''), snapshot)).toBeNull();
+  const report = segmentCpu(segment, parseCpuSnapshot('15 0 0 3 shell'), snapshot);
+  assert(report !== null);
   expect(cpuMarkdown([report])).toContain('shell (15) 7.5');
   expect(cpuMarkdown([report])).not.toContain('private');
 });

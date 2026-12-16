@@ -284,7 +284,7 @@ it.effect(
         schedule,
         records,
         stop,
-        { catalog: null, failedTokenRenewals: 0 },
+        { catalog: null, failedSignOuts: 0, failedTokenRenewals: 0 },
       );
       expect(result.outcome).toBe('FAIL');
       expect(result.windows[0]).toMatchObject({ complete: false, completed: sent, omitted: 170 - sent, planned: 170 });

@@ -88,7 +88,10 @@ export const segmentCpu = (
   segment: { readonly label: string; readonly phase: string; readonly requests: number; readonly window: number },
   before: CpuSnapshot,
   after: CpuSnapshot,
-): SegmentCpu => {
+): SegmentCpu | null => {
+  if (before.processes.length === 0 || after.processes.length === 0) {
+    return null;
+  }
   // PID + kernel start tick identifies a process even when multiple replicas share a role or a PID is reused.
   const earlier = new Map(before.processes.map((process) => [process.pid, process]));
   const spent = after.processes.flatMap((process) => {
@@ -135,7 +138,8 @@ export const takeSnapshot = (command: Option.Option<string>) =>
       Effect.gen(function* snapshot() {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const text = yield* spawner.string(ChildProcess.make('sh', ['-c', shell]));
-        return Option.some(parseCpuSnapshot(text));
+        const parsed = parseCpuSnapshot(text);
+        return parsed.processes.length > 0 ? Option.some(parsed) : Option.none<CpuSnapshot>();
       }).pipe(Effect.orElseSucceed(() => Option.none<CpuSnapshot>())),
   });
 

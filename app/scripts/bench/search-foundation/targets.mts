@@ -142,23 +142,23 @@ const availableRevision = (account: StaffAccount, composition: typeof ShellCompo
 
 export type RegisterSignOut = (signOut: Effect.Effect<unknown, unknown>) => Effect.Effect<void>;
 
+const closeSession = (failed: Ref.Ref<number>, signOut: Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* close() {
+    const result = yield* Effect.exit(signOut.pipe(Effect.timeout('10 seconds')));
+    if (Exit.isFailure(result)) {
+      yield* Ref.update(failed, (count) => count + 1);
+      yield* Console.error('Search capacity: staff sign-out was not confirmed');
+    }
+  });
+
 /** Close even partially authenticated sessions before publishing a successful manifest or verdict. */
 export const withStaffSessions = <A, E, R>(use: (register: RegisterSignOut) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* staffSessions() {
-    const failed = yield* Ref.make(false);
-    const close = (signOut: Effect.Effect<unknown, unknown>) =>
-      Effect.gen(function* closeSession() {
-        const result = yield* Effect.exit(signOut.pipe(Effect.timeout('10 seconds')));
-        if (Exit.isFailure(result)) {
-          yield* Ref.set(failed, true);
-          yield* Console.error('Search capacity: staff sign-out was not confirmed');
-        }
-      });
-    const value = yield* Effect.scopedWith((scope) => use((signOut) => Scope.addFinalizer(scope, close(signOut))));
-    if (yield* Ref.get(failed)) {
-      return yield* new CapacityTargetError({ reason: 'staff sign-out was not confirmed' });
-    }
-    return value;
+    const failed = yield* Ref.make(0);
+    const value = yield* Effect.scopedWith((scope) =>
+      use((signOut) => Scope.addFinalizer(scope, closeSession(failed, signOut))),
+    );
+    return { failedSignOuts: yield* Ref.get(failed), value };
   });
 
 /**

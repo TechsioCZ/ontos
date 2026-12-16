@@ -377,9 +377,10 @@ it.effect('requires a complete population, measured opens and sustained windows 
       );
     const records = samplesOf(schedule);
     const catalog = { digest: 'offline', maxVariantsPerProduct: 1000, products: 100_000, variants: 500_000 };
-    const evidence = { catalog, failedTokenRenewals: 0 };
+    const evidence = { catalog, failedSignOuts: 0, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
+    expect(judgeCapacity(complete, schedule, records, null, { ...evidence, failedSignOuts: 1 }).outcome).toBe('FAIL');
     for (const omitted of ['identity', 'total', 'both'] as const) {
       const questions = fixture.questions.map((question): CapacityQuestion => {
         if (question.class !== 'storefront.listing' || question.expect.state !== 'results') {
@@ -404,7 +405,9 @@ it.effect('requires a complete population, measured opens and sustained windows 
         'BLOCKED',
       );
     }
-    expect(judgeCapacity(complete, schedule, records, null, { catalog, failedTokenRenewals: 1 }).outcome).toBe('FAIL');
+    expect(judgeCapacity(complete, schedule, records, null, { ...evidence, failedTokenRenewals: 1 }).outcome).toBe(
+      'FAIL',
+    );
     expect(judge([...records.slice(1, 2), ...records.slice(1)]).outcome).toBe('BLOCKED');
     expect(judge(records.map((sample) => ({ ...sample, inFlightAtStart: 1 }))).outcome).toBe('BLOCKED');
     for (const phase of ['mixed', 'sustained'] as const) {

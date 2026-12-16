@@ -86,7 +86,7 @@ it.effect('keeps the session open during use and signs out once with its cookie 
         }),
       ),
     ).pipe(server.provide);
-    expect(revision).toBe(compositionRevision);
+    expect(revision).toEqual({ failedSignOuts: 0, value: compositionRevision });
     expect(server.signedOut).toEqual([cookie]);
   }),
 );
@@ -94,8 +94,10 @@ it.effect('keeps the session open during use and signs out once with its cookie 
 it.effect('reports a failed sign-out after successful use', () =>
   Effect.gen(function* failedCleanup() {
     const server = shell({ signOut: Effect.succeed(new Response(null, { status: 503 })) });
-    const failure = yield* withStaffSessions(signIn).pipe(server.provide, Effect.flip);
-    expect(failure).toBeInstanceOf(CapacityTargetError);
+    const result = yield* withStaffSessions((register) => signIn(register).pipe(Effect.as('measurement'))).pipe(
+      server.provide,
+    );
+    expect(result).toEqual({ failedSignOuts: 1, value: 'measurement' });
     expect(server.signedOut).toEqual([cookie]);
   }),
 );
@@ -158,12 +160,12 @@ it.effect('bounds a stalled sign-out at ten seconds independently of the attempt
   Effect.gen(function* boundedCleanup() {
     const closing = yield* Deferred.make<boolean>();
     const server = shell({ signOut: Deferred.succeed(closing, true).pipe(Effect.andThen(Effect.never)) });
-    const fiber = yield* withStaffSessions(signIn).pipe(server.provide, Effect.flip, Effect.timed, Effect.forkChild);
+    const fiber = yield* withStaffSessions(signIn).pipe(server.provide, Effect.timed, Effect.forkChild);
     yield* Deferred.await(closing);
     yield* TestClock.adjust('10 seconds');
-    const [elapsed, failure] = yield* Fiber.join(fiber);
+    const [elapsed, result] = yield* Fiber.join(fiber);
     expect(Duration.toMillis(elapsed)).toBe(10_000);
-    expect(failure).toBeInstanceOf(CapacityTargetError);
+    expect(result.failedSignOuts).toBe(1);
     expect(server.signedOut).toEqual([cookie]);
   }),
 );

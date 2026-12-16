@@ -447,8 +447,11 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const seedCapacity = Effect.fn('SearchCapacity.seed')(function* seedCapacity(options: SeedOptions) {
-  const facts = options.dryRun
-    ? syntheticFacts(options)
+  // Reserve the private destination before a governed write can create records or grant access.
+  const fs = yield* FileSystem.FileSystem;
+  const output = yield* fs.open(options.manifestPath, { flag: 'wx', mode: 0o600 });
+  const { failedSignOuts, value: facts } = options.dryRun
+    ? { failedSignOuts: 0, value: syntheticFacts(options) }
     : yield* withStaffSessions(
         seedOnTarget(
           options,
@@ -468,9 +471,11 @@ const seedCapacity = Effect.fn('SearchCapacity.seed')(function* seedCapacity(opt
   yield* decodeCapacityFixtureManifest(text).pipe(
     Effect.mapError(() => new CapacityTargetError({ reason: 'the built manifest is invalid' })),
   );
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(options.manifestPath, text, { flag: 'wx', mode: 0o600 });
-  yield* Console.log(
+  yield* output.writeAll(new TextEncoder().encode(text));
+  if (failedSignOuts > 0) {
+    return yield* new CapacityTargetError({ reason: 'seed manifest saved but staff sign-out was not confirmed' });
+  }
+  return yield* Console.log(
     [
       `${options.dryRun ? 'dry run: ' : ''}manifest ${manifest.fixtureId} with ${String(manifest.questions.length)} questions written to ${options.manifestPath}`,
       `storefront application ${facts.storefrontAppId} of tenant ${facts.tenantId}`,
@@ -516,7 +521,10 @@ const cli = Command.make(
       ...flags,
       categoryDepth: Math.max(1, flags.categoryDepth),
       worstCaseMembers: Math.min(WORST_CASE_MEMBERS, Math.max(1, flags.worstCaseMembers)),
-    }).pipe(Effect.tapError((failure) => Console.error(`Search capacity seeding: ${failure.message}`))),
+    }).pipe(
+      Effect.scoped,
+      Effect.tapError((failure) => Console.error(`Search capacity seeding: ${failure.message}`)),
+    ),
 );
 
 if (import.meta.main) {

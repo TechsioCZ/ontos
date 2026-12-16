@@ -108,7 +108,15 @@ export const judgeCapacity = (
   schedule: CapacitySchedule,
   records: readonly MeasuredAttempt[],
   stop: CapacityStop | null,
-  { catalog, failedTokenRenewals }: { readonly catalog: CatalogEvidence | null; readonly failedTokenRenewals: number },
+  {
+    catalog,
+    failedSignOuts,
+    failedTokenRenewals,
+  }: {
+    readonly catalog: CatalogEvidence | null;
+    readonly failedSignOuts: number;
+    readonly failedTokenRenewals: number;
+  },
 ) => {
   const windows = windowEvidence(schedule, records, stop);
   const verdicts = judgeAll(records).map((verdict) => {
@@ -119,7 +127,7 @@ export const judgeCapacity = (
     return { ...verdict, pass: verdict.pass && samples.every(({ pass }) => pass), windows: samples };
   });
   const missing = [
-    ...unmeasured.map(({ gate, reason }) => `${gate}: ${reason}`),
+    ...unmeasured.map((_, index) => `Unmeasured gate ${String(index + 1)} in the private fixture`),
     ...missingWindowEvidence(windows, stop),
     ...missingPopulationEvidence(population, catalog),
   ];
@@ -176,7 +184,7 @@ export const judgeCapacity = (
       ...routes.map(({ summary }) => summary),
     ].some((summary) => summary.attempts > 0 && !withinBudget(capacityClass, summary)),
   );
-  if (failed || stop !== null || failedTokenRenewals > 0) {
+  if (failed || stop !== null || failedTokenRenewals > 0 || failedSignOuts > 0) {
     return { missing, outcome: 'FAIL', stop, verdicts, windows } as const;
   }
   const outcome = missing.length > 0 ? 'BLOCKED' : 'PASS';

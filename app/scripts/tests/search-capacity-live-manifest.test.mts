@@ -31,6 +31,7 @@ describe('live fixture receipts', () => {
         yield* decodeCapacityQuestion(question);
       }
       expect(questions).toHaveLength(6);
+      expect(questions.map(({ id }) => id).join(',')).not.toContain(caller.key);
       expect(questions[4]).toMatchObject({
         account: 'sales',
         class: 'staff.suggestions',

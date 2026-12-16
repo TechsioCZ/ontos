@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
+
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
   Clock,
@@ -23,7 +25,7 @@ import { judgeCapacity } from './acceptance.mts';
 import { readPasswords } from './accounts.mts';
 import { cpuMarkdown, layoutOf, segmentCpu, takeSnapshot } from './cpu.mts';
 import type { SegmentCpu } from './cpu.mts';
-import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fixture.mts';
+import { CAPACITY_CLIENT_LIMITS } from './fixture.mts';
 import { capacityClasses, catalogEvidence, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
@@ -154,6 +156,7 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
+  manifestDigest: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const catalog = Option.isNone(options.catalogProof)
@@ -173,17 +176,16 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
     catalog,
     edgeClientLimits: {
       ...CAPACITY_CLIENT_LIMITS,
-      configuration: yield* capacityClientLimitsConfiguration(manifest.storefront),
       reason:
         'The dedicated capacity Storefront Client keeps up to 50 requests in flight: its ONTOS_STOREFRONT_CLIENT_LIMITS entry on the edge must admit that, or its 429 refusals count as failures. Every other client keeps the deployment defaults.',
     },
     expectedSha: options.expectedSha,
     fixture: {
-      fixtureId: manifest.fixtureId,
+      digest: manifestDigest,
       population: manifest.population,
       questions: manifest.questions.length,
-      seed: manifest.seed,
-      unmeasured: manifest.unmeasured,
+      seed: { digest: manifest.seed.digest, seed: manifest.seed.seed },
+      unmeasured: manifest.unmeasured.length,
     },
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
@@ -286,13 +288,14 @@ export const runWindows = (
         }
         const after = yield* takeSnapshot(options.cpuSnapshot);
         if (Option.isSome(before) && Option.isSome(after)) {
-          cpu.push(
-            segmentCpu(
-              { label: segment.label, phase: segment.phase, requests: answered.length, window },
-              before.value,
-              after.value,
-            ),
+          const sample = segmentCpu(
+            { label: segment.label, phase: segment.phase, requests: answered.length, window },
+            before.value,
+            after.value,
           );
+          if (sample !== null) {
+            cpu.push(sample);
+          }
         }
       }
       yield* observeEdge(target, edge);
@@ -318,6 +321,7 @@ interface CapacityReport {
   readonly cpu: readonly SegmentCpu[];
   readonly deployed: Effect.Success<ReturnType<typeof observeEdge>>['marker'];
   readonly endedAtEpochMs: number;
+  readonly failedSignOuts: number;
   readonly failedTokenRenewals: number;
   readonly kind: 'ontos.search-capacity.report';
   readonly layout: ReturnType<typeof layoutOf> | null;
@@ -387,17 +391,21 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   pins: CapacityPins,
 ) {
   const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
+  const { failedSignOuts, value } = yield* withStaffSessions((register) =>
+    collectMeasurements(register, target, options, manifest, schedule),
+  );
   const { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput } =
-    yield* withStaffSessions((register) => collectMeasurements(register, target, options, manifest, schedule));
+    value;
   const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop, {
     catalog: pins.catalog,
+    failedSignOuts,
     failedTokenRenewals,
   });
   const failed = verdicts.reduce((total, verdict) => total + failuresOf(verdict.overall), 0);
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
-    `DEV storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}.`,
+    `DEV storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${pins.fixture.digest.slice(0, 12)}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}. Unconfirmed staff sign-outs: ${String(failedSignOuts)}.`,
     'D24 p95: use the sustained storefront rows (suggestions ≤300 ms, full and filtered listing with facets ≤800 ms). The uncached p99 gate is stricter.',
     ...windows.map(({ complete, completed, omitted, segments, window }) => {
       const peaks = segments.map(({ label, peakInFlight }) => `${label} ${String(peakInFlight ?? 'unknown')}`);
@@ -421,6 +429,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
       cpu,
       deployed,
       endedAtEpochMs: yield* Clock.currentTimeMillis,
+      failedSignOuts,
       failedTokenRenewals,
       kind: 'ontos.search-capacity.report',
       layout,
@@ -452,16 +461,29 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
   const manifestText = yield* fs
     .readFileString(options.manifestPath)
     .pipe(Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest cannot be read' })));
-  const manifest = yield* decodeCapacityFixtureManifest(manifestText).pipe(
+  const privateFixture = yield* decodeCapacityFixtureManifest(manifestText).pipe(
     Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest is invalid' })),
   );
+  // Even a previously prepared fixture can name its actors inside question IDs. Report only file ordinals.
+  const manifest = {
+    ...privateFixture,
+    questions: privateFixture.questions.map((question, index) => ({
+      ...question,
+      id: `q-${String(index)}`,
+    })),
+  };
   const schedule = buildCapacitySchedule({
     attemptsPerClass: attemptsPerClass(options),
     interleaveSeed: options.interleaveSeed,
     questions: manifest.questions,
     sustainedAttemptsPerClass: options.sustainedAttempts,
   });
-  const pins = yield* recordedPins(options, manifest, schedule);
+  const pins = yield* recordedPins(
+    options,
+    manifest,
+    schedule,
+    createHash('sha256').update(manifestText).digest('hex'),
+  );
   if (options.dryRun) {
     const plan: CapacityPlan = {
       attemptsPerWindow: (schedule.windows[0] ?? []).reduce((total, { attempts }) => total + attempts.length, 0),

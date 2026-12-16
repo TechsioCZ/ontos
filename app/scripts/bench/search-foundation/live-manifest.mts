@@ -129,11 +129,6 @@ const bareRef = ({ moduleId, resourceId, resourceType }: StaffRef): StaffRef => 
   resourceId,
   resourceType,
 });
-const accountKeyOf = (email: string) =>
-  (email.split('@')[0] ?? email)
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9-]/gu, '-')
-    .slice(0, 40);
 /** A readable, unique question identifier: its parts (cut to fit) and a digest of all of them. */
 const questionIdOf = (...parts: readonly string[]) => {
   const full = parts.join('.').toLowerCase();
@@ -265,8 +260,7 @@ export const readStaffProof = (text: string, owner: string, restricted: readonly
     }).pipe(Effect.mapError(() => failure('invalid staff fixture receipts')));
     if (
       !restricted.length ||
-      new Set(['owner', ...restricted.map(accountKeyOf)]).size !== restricted.length + 1 ||
-      restricted.includes(owner)
+      new Set([owner, ...restricted].map((email) => email.toLowerCase())).size !== restricted.length + 1
     ) {
       return yield* failure('missing or ambiguous staff actors');
     }
@@ -302,14 +296,14 @@ export const receiptQuestions = (
   restricted: readonly StaffAccount[],
 ) => {
   const questions: CapacityQuestionJson[] = [];
-  for (const actor of [owner, ...restricted]) {
+  for (const [actorIndex, actor] of [owner, ...restricted].entries()) {
     const forbiddenRefs = proof.records.flatMap((record) =>
       record.visibility[actor.email] === 'deny' ? [record.ref] : [],
     );
     for (const [index, { ref, terms, visibility }] of records.entries()) {
       const requiredRefs = visibility[actor.email] === 'allow' ? [ref] : [];
       for (const [ordinal, { query, typed }] of terms.entries()) {
-        const parts = [actor.key, String(index), String(ordinal)];
+        const parts = [String(actorIndex), String(index), String(ordinal)];
         questions.push({
           account: actor.key,
           class: STAFF_FULL,
@@ -597,12 +591,12 @@ const collectLiveManifest = Effect.fn('SearchCapacity.collectLiveManifest')(func
     legalEntityId: proof.legalEntityId,
     purpose: 'fixture owner',
   });
-  const restricted = yield* Effect.forEach((email: string) =>
+  const restricted = yield* Effect.forEach((email: string, index: number) =>
     signIn({
       email,
-      key: accountKeyOf(email),
+      key: `restricted-${String(index)}`,
       legalEntityId: proof.legalEntityId,
-      purpose: `restricted: ${accountKeyOf(email)}`,
+      purpose: 'restricted staff',
     }),
   )(emails);
   const staff = yield* staffQuestions(options, target, client.storefrontAppId, owner, restricted, proof);
@@ -639,9 +633,11 @@ const collectLiveManifest = Effect.fn('SearchCapacity.collectLiveManifest')(func
 
 const buildLiveManifest = Effect.fn('SearchCapacity.liveManifest')(function* buildLiveManifest(options: LiveOptions) {
   const fs = yield* FileSystem.FileSystem;
-  const { accounts, candidateCount, droppedCounts, kept, staff, storefront, storefrontPins } = yield* withStaffSessions(
-    (register) => collectLiveManifest(register, options),
-  );
+  const { failedSignOuts, value } = yield* withStaffSessions((register) => collectLiveManifest(register, options));
+  if (failedSignOuts > 0) {
+    return yield* failure('staff sign-out was not confirmed');
+  }
+  const { accounts, candidateCount, droppedCounts, kept, staff, storefront, storefrontPins } = value;
   const population = {
     categoryDepth: 0,
     locales: [options.locale],
