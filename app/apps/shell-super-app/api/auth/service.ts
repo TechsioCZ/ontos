@@ -21,6 +21,7 @@ import { Context, DateTime, Effect, Function as Fn, Layer, Option, Predicate, Re
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { AuthConfig } from './config.ts';
+import { staffPasswordLimits } from './staff-password-policy.ts';
 import { observeAuthenticationPhase, withAuthenticationTimeout } from './observability.ts';
 import type { AuthenticationPhase } from './observability.ts';
 import type { AuthConfigValue } from './config.ts';
@@ -504,6 +505,7 @@ const assembleAuthenticationService = (
       },
     },
     emailAndPassword: {
+      ...staffPasswordLimits,
       autoSignIn: options.allowFixtureSignUp !== true,
       disableSignUp: options.allowFixtureSignUp !== true,
       enabled: true,

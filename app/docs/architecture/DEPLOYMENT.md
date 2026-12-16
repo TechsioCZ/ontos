@@ -404,6 +404,11 @@ if validation fails. It never generates replacements.
   [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md).
   Configuring the keys does not grant access or change release membership.
 
+The isolated MAIN demo runs [stage accounts bootstrap](#stage-accounts-bootstrap) before opening its public
+listener. Set `DEMO_OWNER_PASSWORD` to 12–128 UTF-16 code units before creating, recreating or changing the
+owner credential. If bootstrap rejects it, correct the secret on `app` and restart. A matching 8–11 character
+password still works on restart with the existing credential.
+
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
 Each binding is `{compositionRevision, providerKeyId, sourceAppId, sourceBuildMarker}`: the module key's Better Auth ID, the module's topology app ID, and the composition revision and build that module runs. The Shell refuses module and API-key issuance (as unavailable) while the value is absent or malformed, so a deployment with no module enrolled sets `[]`.
@@ -619,7 +624,7 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
           "principalId": "<uuid>",
           "authBindingId": "<uuid>",
           "email": "<email>",
-          "password": "<at least 8 characters>",
+          "password": "<12–128 characters>",
           "displayName": "<name>",
           "grants": {
             "owner": true,
@@ -640,7 +645,13 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 - The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
+- Use 12–128 characters (Better Auth counts UTF-16 code units) for new or changed passwords. An existing matching 8–11 character password can still sign in and rerun bootstrap unchanged. Replace it in the operator file before recreating the account.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
+
+For urgent retirements, keep the remaining accounts' matching passwords and complete the retirement run
+before adding accounts or rotating passwords. A rejected password stops the run **before any retirements**;
+earlier credential changes and session revocations are not rolled back. Correct the file, rerun and verify
+that the retired accounts and tenants no longer have access.
 
 #### Stage workload bindings and enrollment
 
