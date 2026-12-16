@@ -253,7 +253,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
       return yield* unavailableCoreQuery();
     }
     for (const { evidence } of catalog.pricing.handoffs) {
-      if (evidence.validUntil === undefined) {
+      if (evidence.validUntil === undefined || DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), start)) {
         return yield* unavailableCoreQuery();
       }
       end = DateTime.min(end, DateTime.makeUnsafe(evidence.validUntil));

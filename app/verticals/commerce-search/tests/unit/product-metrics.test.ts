@@ -616,6 +616,81 @@ describe('one coherent non-price cohort, two independent policy choices', () => 
       }),
   );
 
+  it.effect('keeps an availability witness without inferring a minimum from incomplete membership', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      const offered = { ...blueAvailability, outcome: 'AVAILABLE' } as const;
+      const excluded = { ...redAvailability, outcome: 'UNAVAILABLE' } as const;
+      const witness = { ...blueTarget, evidenceRef: offered.evidenceRef, kind: 'available' };
+      for (const other of [
+        [],
+        [{ ...redAvailability, outcome: 'INDETERMINATE' } as const],
+        [{ ...excluded, nextApplicabilityBoundary: at, observedAt: '2026-12-01T09:00:00.000Z' }],
+        [excluded, excluded],
+      ]) {
+        const request = {
+          ...input,
+          evidence: { ...evidence, availability: [offered, ...other] },
+          requireAvailable: true,
+        };
+        const result = yield* resolveProductMetrics(request);
+        expect(result.availability).toEqual(witness);
+        expect(result.matches).toBe(true);
+        expect(result.price).toEqual(unknown);
+        const ranged = { ...request, priceRange: { max: '500', min: '100' } };
+        expect(yield* resolveProductMetrics(ranged)).toMatchObject({
+          availability: witness,
+          matches: false,
+          price: unknown,
+        });
+        expect(yield* resolveProductMetrics({ ...ranged, options: productLevel })).toMatchObject({
+          matches: true,
+          price: { value: '100' },
+        });
+        expect(
+          yield* resolveProductMetrics({
+            ...ranged,
+            matchingVariantKeys: [catalogSearchRefKey(blue)],
+          }),
+        ).toMatchObject({ matches: true, price: { value: '500' } });
+      }
+      expect(
+        yield* resolveProductMetrics({
+          ...input,
+          evidence: { ...evidence, availability: [offered, excluded], prices: [bluePrice] },
+          requireAvailable: true,
+        }),
+      ).toMatchObject({ matches: true, price: { value: '500' } });
+    }),
+  );
+
+  it.effect('sorts an available Product with uncertain matching membership last in either direction', () =>
+    Effect.gen(function* verify() {
+      yield* atAdmission;
+      for (const priceSort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
+        const known = product('2', ['200', '300'], priceSort);
+        const availability = known.evidence.selections.map((target) => ({
+          ...redAvailability,
+          ...target,
+        }));
+        const ordered = yield* orderProductPrices([
+          {
+            ...input,
+            evidence: {
+              ...evidence,
+              availability: [{ ...blueAvailability, outcome: 'AVAILABLE' }],
+            },
+            priceSort,
+            requireAvailable: true,
+          },
+          { ...known, evidence: { ...known.evidence, availability }, requireAvailable: true },
+        ]);
+        expect(ordered.map((entry) => entry.productRef)).toEqual([known.candidate.productRef, productRef]);
+        expect(ordered[1]?.price).toEqual(unknown);
+      }
+    }),
+  );
+
   it.effect('checks the exact selectable Option and both revisions; a packaging level cannot supply a price', () =>
     Effect.gen(function* verify() {
       yield* atAdmission;

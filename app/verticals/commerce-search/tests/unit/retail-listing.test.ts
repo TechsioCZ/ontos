@@ -212,6 +212,7 @@ const activate = Effect.fnUntraced(function* activate() {
 
 interface Scenario {
   readonly approved?: readonly string[];
+  readonly catalogAssessedAt?: DateTime.Utc;
   readonly cursor?: string;
   readonly disclosure?: 'refused' | 'wrong-generation' | 'revoked' | 'moved' | 'expires';
   readonly duplicateHit?: boolean;
@@ -358,10 +359,11 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const initialMemo = yield* Ref.get(memo);
   return ({
     approved = indexedResourceIds,
+    evaluatedAt = now,
+    catalogAssessedAt = evaluatedAt,
     cursor,
     disclosure,
     duplicateHit,
-    evaluatedAt = now,
     fence,
     filters = listing.filters,
     finalEntry,
@@ -530,7 +532,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return structuredStore.readFacetDictionary(...args);
         }),
     });
-    const catalog = pricedCatalog(pricing, handoff, evaluatedAt);
+    const catalog = pricedCatalog(pricing, handoff, catalogAssessedAt);
     const price: NonNullable<RetailAdmission['pricing']> = (input) =>
       Effect.sync(() => {
         events.push('catalog');
@@ -885,6 +887,27 @@ it.effect('rejects duplicate exhaustive hits before dispatching Catalog pricing'
     yield* expectUnavailable(read);
     expect(read.events).toContain('page');
     expect(read.events).not.toContain('catalog');
+  }),
+);
+
+it.effect('requires a one-unit assessment within the Catalog call even while its lease remains valid', () =>
+  Effect.gen(function* assessmentWindow() {
+    const attempt = yield* fixture();
+    yield* TestClock.adjust(1);
+    const dispatch = yield* DateTime.now;
+    const query = {
+      approved: indexedResourceIds.slice(1),
+      handoff: 'current',
+      pageSize: 24,
+      pricing: products.slice(1, 2),
+    } as const;
+    const current = attempt({ ...query, catalogAssessedAt: dispatch });
+    expect(yield* current.result).toMatchObject({ retailPricing: { catalog: current.catalog, validUntil: deadline } });
+    for (const milliseconds of [-1, 1]) {
+      const outside = attempt({ ...query, catalogAssessedAt: DateTime.add(dispatch, { milliseconds }) });
+      yield* expectUnavailable(outside);
+      expect(outside.events).toContain('catalog');
+    }
   }),
 );
 

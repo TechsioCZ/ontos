@@ -115,10 +115,24 @@ const availabilityOf = (decisions: readonly (Availability | undefined)[]) => {
 };
 
 const isCoreDecimal = Schema.is(CoreSearchDecimalSchema);
-const minimumPrice = (selections: readonly SelectionTarget[], prices: ReadonlyMap<string, Price | undefined>) => {
+const minimumPrice = (
+  selections: readonly SelectionTarget[],
+  prices: ReadonlyMap<string, Price | undefined>,
+  requiredAvailability: ReadonlyMap<string, Availability | undefined> | undefined,
+) => {
   let best: { readonly decision: Price; readonly value: string } | undefined;
   for (const target of selections) {
-    const decision = prices.get(selectionKey(target));
+    const key = selectionKey(target);
+    if (requiredAvailability !== undefined) {
+      const outcome = requiredAvailability.get(key)?.outcome;
+      if (outcome === 'UNAVAILABLE') {
+        continue;
+      }
+      if (outcome !== 'AVAILABLE') {
+        return unknown;
+      }
+    }
+    const decision = prices.get(key);
     if (decision === undefined) {
       return unknown;
     }
@@ -199,11 +213,11 @@ const resolveAt = Effect.fnUntraced(function* resolveAt(request: MetricRequest, 
   const outcomes = selections.map((target) => available.get(selectionKey(target)));
   const availability = availabilityOf(outcomes);
   // Product-level availability is existential: it does not narrow the Product-level minimum.
-  const priced =
-    requireAvailable && cohort.matching
-      ? selections.filter((_, index) => outcomes[index]?.outcome === 'AVAILABLE')
-      : selections;
-  const price = minimumPrice(priced, decisionsBySelection(context, evidence.prices, now));
+  const price = minimumPrice(
+    selections,
+    decisionsBySelection(context, evidence.prices, now),
+    requireAvailable && cohort.matching ? available : undefined,
+  );
   return {
     availability,
     matches: inRange(price) && (!requireAvailable || availability.kind === 'available'),
