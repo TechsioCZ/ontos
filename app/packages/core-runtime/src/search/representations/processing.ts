@@ -7,7 +7,12 @@ import { representationUseBarrier, snapshotRepresentationIdentity } from './sour
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 import type { RepresentationProcessingStore } from './store-live.ts';
 import type { CoreSearchRepresentationStore, RepresentationStoreFailure } from './store.ts';
-import { extractDeterministicText, RepresentationExtractionLimitsSchema } from './text-extraction.ts';
+import {
+  extractDeterministicText,
+  RepresentationExtractionLimitsSchema,
+  RepresentationHtmlTokenizer,
+  textExtractionCapability,
+} from './text-extraction.ts';
 import type { GovernedRepresentationByteReader, RepresentationExtractionLimits } from './text-extraction.ts';
 
 export interface ProcessRepresentationInput<Requirements = never> {
@@ -144,9 +149,17 @@ export const processRepresentation = Effect.fn('Representations.processRepresent
     return { kind: 'unready', reason: barrier } as const;
   }
   yield* store.ensureRepresentation(identity, attemptLimit);
-  if (reader === null) {
+  const capability = textExtractionCapability(identity);
+  // A missing host dependency is not a processing attempt. Current and terminal store barriers still win.
+  if (
+    reader === null ||
+    (capability.kind === 'deterministic' &&
+      capability.adapter === 'html' &&
+      Option.isNone(yield* Effect.serviceOption(RepresentationHtmlTokenizer)))
+  ) {
+    const reason = reader === null ? 'governed_byte_read_unavailable' : 'adapter_missing';
     const blocked = yield* store.beginBarrier(identity, observation, admitted.fence);
-    return Option.getOrElse(blocked, () => ({ kind: 'unready', reason: 'governed_byte_read_unavailable' }) as const);
+    return Option.getOrElse(blocked, () => ({ kind: 'unready', reason }) as const);
   }
   return yield* beginAttempt({
     admitted,

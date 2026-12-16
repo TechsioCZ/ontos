@@ -259,6 +259,20 @@ const extractCsv = Effect.fn('Representations.extractCsv')(function* extractCsv(
   return fragments;
 });
 
+export const textExtractionCapability = (identity: RepresentationIdentity) => {
+  const capability = representationCapability(identity.format, identity.kind);
+  if (capability.kind === 'unavailable') {
+    return { kind: 'unready', reason: capability.reason } as const;
+  }
+  if (
+    identity.generation.extractorId !== capability.extractorId ||
+    identity.generation.extractorVersion !== capability.extractorVersion
+  ) {
+    return { kind: 'unready', reason: 'incompatible_extractor' } as const;
+  }
+  return capability;
+};
+
 const resolveAdapter = (adapter: RepresentationTextAdapter) =>
   Match.value(adapter).pipe(
     Match.when('txt', () => Effect.succeed(extractTxt)),
@@ -295,15 +309,9 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
     if (representationUseBarrier(input.source, identity.scope, identity.source, input.observation) !== undefined) {
       return { kind: 'unready', reason: 'authority_unready' } as const;
     }
-    const capability = representationCapability(identity.format, identity.kind);
-    if (capability.kind === 'unavailable') {
-      return { kind: 'unready', reason: capability.reason } as const;
-    }
-    if (
-      identity.generation.extractorId !== capability.extractorId ||
-      identity.generation.extractorVersion !== capability.extractorVersion
-    ) {
-      return { kind: 'unready', reason: 'incompatible_extractor' } as const;
+    const capability = textExtractionCapability(identity);
+    if (capability.kind === 'unready') {
+      return capability;
     }
     const extract = yield* resolveAdapter(capability.adapter);
     if (extract === null) {
