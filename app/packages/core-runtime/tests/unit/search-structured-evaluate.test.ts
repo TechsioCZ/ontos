@@ -1326,6 +1326,41 @@ describe('rank adjustments', () => {
     expect(adjusted.counts).toEqual([{ facet: 'brand', kind: 'terms', values: [{ count: 1, value: 'acme' }] }]);
   });
 
+  it('lets ascending matching price reverse exact-code relevance without counting a sold-out bargain', () => {
+    const stock = { availability: ['in-stock'] };
+    const catalog = (basicPrice: string) =>
+      snapshotOf(
+        {
+          codes: [{ kind: 'sku', state: 'current', value: 'stojan' }],
+          id: 'exact',
+          members: [
+            { key: 'excluded', price: '10', terms: { availability: ['sold-out'] } },
+            { key: 'premium', price: '500', terms: stock },
+          ],
+          title: 'Lampa',
+        },
+        { id: 'direct', members: [{ key: 'basic', price: basicPrice, terms: stock }], title: 'Stojan na kolo' },
+      );
+    const search = (order: ResolvedOrder, basicPrice = '100') =>
+      run(catalog(basicPrice), standQuery(order, { filters: [termsFilter('availability', 'in-stock')] }));
+
+    const ranked = search(relevance());
+    expect(ranked.total).toBe(2);
+    expect(ids(ranked)).toEqual(['exact', 'direct']);
+    expect(ranked.hits[0]?.protected).toBe(true);
+    expect(ranked.hits[1]?.tier).toBe('direct');
+
+    const cheapest = search(priceOrder('asc', 'matching'));
+    expect(cheapest.total).toBe(2);
+    expect(ids(cheapest)).toEqual(['direct', 'exact']);
+    expect(cheapest.hits.map(({ matchedMembers, metric }) => ({ matchedMembers, metric }))).toEqual([
+      { matchedMembers: ['basic'], metric: { key: 'price', value: '100' } },
+      { matchedMembers: ['premium'], metric: { key: 'price', value: '500' } },
+    ]);
+    // Changing only the matching member price must move the hit back, independent of title or id order.
+    expect(ids(search(priceOrder('asc', 'matching'), '600'))).toEqual(['exact', 'direct']);
+  });
+
   it('is bypassed under a non-relevance order, where nothing is protected', () => {
     const page = run(stands, standQuery(nameOrder));
     expect(ids(page)).toEqual(['r3', 'r6', 'r5', 'r1', 'r2', 'r4']);

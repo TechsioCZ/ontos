@@ -28,6 +28,7 @@ import { acceptanceInventoryJ } from '../search-evidence/inventory-j.mts';
 import { decodeSearchEvidenceLine, searchEvidenceRowKey } from '../search-evidence/schema.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
+const processingFile = 'search-representation-processing.test.ts';
 const appRoot = fileURLToPath(new URL('../..', import.meta.url));
 const script = fileURLToPath(new URL('../search-acceptance.mts', import.meta.url));
 const dryRun = '--dry-run';
@@ -591,7 +592,8 @@ describe('Search acceptance evidence runner', () => {
         expect(native?.proof).toEqual({ files: [] });
         const coreCases = [
           ['J2-07', 'search-coverage.test.ts'],
-          ['J5-03', 'search-representation-processing.test.ts'],
+          ['J3-03', 'search-structured-evaluate.test.ts'],
+          ['J5-03', processingFile],
           ['J5-05', 'search-representations.test.ts'],
         ] as const;
         const coreKeys = yield* Effect.forEach(([id, file]: (typeof coreCases)[number]) =>
@@ -604,6 +606,11 @@ describe('Search acceptance evidence runner', () => {
         yield* Effect.forEach(([key, file, outcomeCode]: (typeof coreKeys)[number]) =>
           checkProducer(core, key, file, outcomeCode),
         )(coreKeys);
+        // Replay already placed the same file on disk. A project exclusion must still block automatic extraction.
+        const derivative = yield* Effect.fromNullishOr(
+          entries.find((entry) => entry.consumer === 'core' && entry.scenarioId === 'J4-02'),
+        );
+        yield* checkProducer(core, searchEvidenceRowKey(derivative), processingFile, undefined, true);
         const html = yield* Effect.fromNullishOr(
           entries.find(
             (entry) =>
@@ -612,7 +619,7 @@ describe('Search acceptance evidence runner', () => {
         );
         const htmlKey = searchEvidenceRowKey(html);
         yield* checkProducer(core, htmlKey, 'search-representations.test.ts', undefined, true);
-        yield* checkProducer(core, htmlKey, 'search-representation-processing.test.ts', undefined, true);
+        yield* checkProducer(core, htmlKey, processingFile, undefined, true);
       }),
     ),
   );

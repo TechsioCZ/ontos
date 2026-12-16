@@ -185,6 +185,34 @@ it.effect('publishes the text and exact loci from TXT, CSV and HTML', () =>
   Effect.forEach(textFixtures, checkTextFixture, { discard: true }),
 );
 
+it.effect('uses automatic TXT extraction without individual review only under current owner authority', () =>
+  Effect.gen(function* automaticExtraction() {
+    const bytes = encode('invoice 42');
+    const identity = identityFor(bytes);
+    const store = processingStore();
+    const input = inputFor(identity, store, readerFor(identity, Stream.make(bytes)));
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'published' });
+
+    const ready = yield* read(store, identity);
+    expect(ready.kind).toBe('ready');
+    if (ready.kind === 'ready') {
+      expect(ready.identity).toEqual(identity);
+      expect(ready.identity.provenance).toBe('machine_extraction');
+      expect(ready.content.fragments.map(({ text }) => text)).toEqual(['invoice 42']);
+    }
+
+    const changed = { ...eligible(identity), ownerEvidenceRef: 'owner-replaced' };
+    expect(yield* store.read(identity, changed, identity.generation)).toEqual({
+      kind: 'unready',
+      reason: 'authority_changed',
+    });
+    expect(yield* store.read(identity, { kind: 'denied' }, identity.generation)).toEqual({
+      kind: 'unready',
+      reason: 'authority_denied',
+    });
+  }),
+);
+
 it.effect('skips a ready TXT replay but processes a new projection generation', () =>
   Effect.gen(function* readyReplay() {
     const bytes = encode('document');

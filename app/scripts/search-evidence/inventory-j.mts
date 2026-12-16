@@ -81,6 +81,8 @@ type IssueCases = readonly [issue: number, cases: readonly Case[]];
 const clarificationScenario = 'J1-04';
 const unsupportedScenario = 'J1-05';
 const annCompletenessScenario = 'J2-07';
+const matchingPriceScenario = 'J3-03';
+const automaticDerivativeScenario = 'J4-02';
 const immutableAssetScenario = 'J4-04';
 const rebuildScenario = 'J5-06';
 const replayScenario = 'J5-03';
@@ -168,7 +170,7 @@ const gold: readonly IssueCases[] = [
         semantic,
       ],
       ['J3-02', exactOperation, 'A supplied competing score cannot override the protected Current exact SKU tier.'],
-      ['J3-03', lexicalOperation, 'Explicit Price ASC orders the eligible set by the verified metric.'],
+      [matchingPriceScenario, lexicalOperation, 'Explicit Price ASC orders the eligible set by the verified metric.'],
       [
         'J3-04',
         'pdf-cell',
@@ -194,7 +196,7 @@ const gold: readonly IssueCases[] = [
         model,
       ],
       [
-        'J4-02',
+        automaticDerivativeScenario,
         lifecycleOperation,
         'An eligible verified derivative is usable with current owner authority without individual review.',
       ],
@@ -445,6 +447,14 @@ const formatCasesByConsumer = {
 
 const coreReferenceAssertions = new Map([
   [
+    matchingPriceScenario,
+    'Core structured evaluator on known fixture prices: ascending price of matching members supersedes exact-code relevance and excludes a sold-out member. This does not verify a live Pricing decision.',
+  ],
+  [
+    automaticDerivativeScenario,
+    'Automatic TXT extraction with fixture owner authority releases machine-derived text without individual review, but withholds it on changed or denied authority.',
+  ],
+  [
     immutableAssetScenario,
     'Core Media PostgreSQL with in-memory object storage: a sealed asset rejects changed bytes. A new upload retains both payloads and the original business link.',
   ],
@@ -551,8 +561,14 @@ const caseBlocker = (consumer: string, scenarioId: string, blocker: AcceptanceBl
   if (consumer !== coreConsumer && scenarioId === ownerSetScenario) {
     return ownerRead;
   }
-  if (scenarioId === 'J3-03' && consumer === commerceConsumer) {
+  if (scenarioId === matchingPriceScenario && consumer === commerceConsumer) {
     return listingMetric;
+  }
+  if (consumer !== coreConsumer && scenarioId === automaticDerivativeScenario) {
+    return nativeDocumentSource(
+      consumer,
+      'Verify an automatically published derivative through the native owner connector, then withhold the same derivative after authority changes.',
+    );
   }
   if (consumer !== coreConsumer && scenarioId === rebuildScenario) {
     return nativeDocumentSource(
@@ -594,6 +610,8 @@ const coreProof = new Map<string, readonly string[]>([
   // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
   ['J1-02', [planningFile, retrievalFile]],
   ...['J2-MODE-POLICY', 'J3-02', 'J3-05', settlementScenario].map((id) => [id, [retrievalFile]] as const),
+  [matchingPriceScenario, ['search-structured-evaluate.test.ts']],
+  [automaticDerivativeScenario, [processingProofFile]],
   [replayScenario, [processingProofFile]],
   [lateExtractionScenario, [representationsProofFile]],
   ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J7-07', 'J9-04'].map(

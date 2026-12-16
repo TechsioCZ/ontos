@@ -18,6 +18,7 @@ import {
 
 type Entry = (typeof acceptanceInventoryJ)[number];
 
+const processingFile = 'search-representation-processing.test.ts';
 const coreIntegration = 'core-search-integration';
 const ownerSetScenario = 'J9-OWNER-SET';
 const recoveryScenario = 'J9-RECOVERY';
@@ -256,7 +257,7 @@ const verifyDeterministicFormat = (
       expect(row.entry.expectedRef).toMatch(/host.*tokenizer/iu);
     }
     expect(row.proof).toEqual({
-      files: ['search-representations.test.ts', 'search-representation-processing.test.ts'],
+      files: ['search-representations.test.ts', processingFile],
       suiteId: 'core-search-unit',
     });
   } else {
@@ -366,7 +367,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v8');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v9');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -424,6 +425,26 @@ describe('Branch J acceptance inventory', () => {
         }
       } else {
         expect(entry.scopedFixtureRefs).toEqual(cohort?.scopedFixtureRefs);
+      }
+    }
+  });
+
+  it('does not turn matching-price or automatic extraction fixtures into native owner evidence', () => {
+    for (const { blocker, entry } of acceptanceScenariosJ) {
+      if (entry.scenarioId === 'J3-03' && entry.consumer === 'core') {
+        expect(entry.expectedRef).toContain('known fixture prices');
+      }
+      if (entry.scenarioId !== 'J4-02') {
+        continue;
+      }
+      if (entry.consumer === 'core') {
+        expect(entry.expectedRef).toContain('fixture owner authority');
+        expect(entry.boundary).toBe('UNIT_REFERENCE');
+        expect(blocker).toBeUndefined();
+      } else {
+        expect(entry.boundary).toBe('NATIVE_COMPOSITION');
+        expect(blocker?.dependencyIssue).toBe(1818);
+        expect(blocker?.unblocksWhen).toContain('native owner connector');
       }
     }
   });
@@ -497,8 +518,10 @@ describe('Branch J acceptance inventory', () => {
     ['J2-07', [coverageFile]],
     [modePolicyScenario, [retrievalFile]],
     ['J3-02', [retrievalFile]],
+    ['J3-03', ['search-structured-evaluate.test.ts']],
     ['J3-05', [retrievalFile]],
-    ['J5-03', ['search-representation-processing.test.ts']],
+    ['J4-02', [processingFile]],
+    ['J5-03', [processingFile]],
     ['J5-05', ['search-representations.test.ts']],
     ['J6-04', [retrievalFile]],
     ['J7-04', [coverageFile]],
