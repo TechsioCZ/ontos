@@ -33,9 +33,12 @@ try {
   const baseUrl = process.env.AKROS_TEST_BASE_URL ?? "http://localhost:3070";
   await page.goto(new URL("/", baseUrl).href, {
     timeout: 120_000,
-    waitUntil: "networkidle",
+    waitUntil: "domcontentloaded",
   });
   const carousel = page.locator("[data-sf-home-carousel]");
+  await carousel.locator('[data-part=item][data-index="0"][data-inview]').waitFor({
+    timeout: 120_000,
+  });
   const images = carousel.locator("img");
   const lastIndex = (await carousel.locator("[data-part=indicator]").count()) - 1;
   assert.ok(lastIndex >= 2, "The manual fixture needs at least three banners");

@@ -33,13 +33,14 @@ try {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   page.setDefaultTimeout(30_000);
   page.setDefaultNavigationTimeout(120_000);
-  await page.goto(new URL("/cs", base).href, { waitUntil: "networkidle" });
+  await page.goto(new URL("/cs", base).href, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-catalog-product-card__image-link").first().click();
   // At least one in-stock, priced item is required on the first featured product.
   const available = page.getByRole("button", { disabled: false, name: /^Koupit/u });
+  await page.getByRole("link", { exact: true, name: "Košík, 0 položek" }).waitFor();
   await available.first().click();
   await page.getByText("Přidáno do košíku", { exact: true }).waitFor();
-  await page.goto(new URL("/cs/kosik", base).href, { waitUntil: "networkidle" });
+  await page.goto(new URL("/cs/kosik", base).href, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { exact: true, name: "Objednat bez registrace" }).click();
   const shipping = page.locator('[data-scope="radio-group"][data-part="item"]').first();
   await shipping.waitFor();
