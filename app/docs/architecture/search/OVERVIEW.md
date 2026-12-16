@@ -464,6 +464,13 @@ PR gates are deterministic and use no timing:
   fixture.
 - **Differential equality**: the SQL path against the reference evaluator.
 
+For a verified Guest relay, the private `Commerce Search guest timing` log joins to the edge request by its
+canonical v4 correlation ID. It measures the query inside the handler, not HTTP admission, encoding or transport.
+`pageCalls` counts started Core pages; `pageMillis` and `releaseMillis` sum page and initial release work (including
+group reads) across attempts. `linksMillis` covers address confirmation and `recheckMillis` the subsequent release
+check, not the local guard. Only reached phases are recorded, including interrupted waits. These diagnostics do not
+change the wire response or metric labels. They are not a capacity result; do not subtract times across hosts.
+
 The p99 itself is proven only by the capacity job (G-CAPACITY) on DEV, against the exact integrated SHA:
 
 - a fixed number of scheduled attempts per class and cohort;

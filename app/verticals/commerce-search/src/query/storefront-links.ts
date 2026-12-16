@@ -22,6 +22,7 @@ import {
 } from '../integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { canonicalLanguage } from './context.ts';
+import { timeGuestPhase } from './guest-timing.ts';
 import type { DiscoveryResponse, QueryUnavailable } from './outcome.ts';
 import { unavailableCoreQuery } from './order.ts';
 import { StorefrontReleaseGuard } from './release.ts';
@@ -188,8 +189,8 @@ const confirmPage = <E>(
       yield* guards.local;
       return linkedResponse(page.tenantId, new Map(), response);
     }
-    const links = yield* service.value.confirm(request);
-    yield* guards.afterLookup;
+    const links = yield* service.value.confirm(request).pipe(timeGuestPhase('links'));
+    yield* guards.afterLookup.pipe(timeGuestPhase('recheck'));
     return linkedResponse(page.tenantId, links, response);
   });
 

@@ -20,6 +20,7 @@ import {
 import { runFullSearch } from '../query/full-search.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-search';
@@ -62,7 +63,9 @@ export const runStorefrontSearch = Effect.fn('CommerceSearch.storefrontSearch')(
       context,
       input.languageTag,
       LINK_DEADLINES.fullSearch,
-    )((linked) => runFullSearch(input, storefrontFullSearchQueryOptions, linked, storefrontGroupReaders(linked))),
+    )((linked) => runFullSearch(input, storefrontFullSearchQueryOptions, linked, storefrontGroupReaders(linked))).pipe(
+      withGuestTiming(context.scope, 'full'),
+    ),
     StorefrontSearchResponseSchema,
   );
 });

@@ -20,6 +20,7 @@ import {
 import { runSuggestions } from '../query/suggestions.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-search-suggestions';
@@ -62,7 +63,9 @@ export const runStorefrontSearchSuggestions = Effect.fn('CommerceSearch.storefro
       context,
       input.languageTag,
       LINK_DEADLINES.suggestions,
-    )((linked) => runSuggestions(input, storefrontSuggestionsQueryOptions, linked, storefrontGroupReaders(linked))),
+    )((linked) =>
+      runSuggestions(input, storefrontSuggestionsQueryOptions, linked, storefrontGroupReaders(linked)),
+    ).pipe(withGuestTiming(context.scope, 'suggestions')),
     StorefrontSearchSuggestionsResponseSchema,
   );
 });

@@ -24,6 +24,7 @@ import { runProductListing } from '../query/listing.ts';
 import { retailQueryCalls } from '../requirements/query-calls.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
 
+import { withGuestTiming } from '../query/guest-timing.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
 
 const entrypointKey = 'commerce.search.api.storefront-product-search';
@@ -71,7 +72,9 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
           context,
           intent.languageTag,
           LINK_DEADLINES.listing,
-        )((linked) => runProductListing(intent, storefrontListingQueryOptions(intent), linked))
+        )((linked) => runProductListing(intent, storefrontListingQueryOptions(intent), linked)).pipe(
+          withGuestTiming(context.scope, 'listing'),
+        )
       : admitStorefrontRetail(intent.languageTag, retail, context).pipe(
           Effect.flatMap((admission) => {
             const listing = { ...intent, languageTag: admission.context.languageTag };

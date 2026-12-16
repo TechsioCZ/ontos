@@ -58,6 +58,7 @@ import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
+import { timeGuestPhase } from './guest-timing.ts';
 import { invalidCoreQuery } from './order.ts';
 import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
 import { releaseCurrent, sameIdentity, StorefrontReleaseGuard, verifyDiscoveryRelease } from './release.ts';
@@ -910,7 +911,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         fenceRecheckIdentity,
         retail?.renew,
       );
-    const proof = yield* check(groupReads);
+    const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
     const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
       const capture = yield* StorefrontReleaseGuard;
       const local = DateTime.now.pipe(
@@ -1244,6 +1245,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     retail === undefined ? yield* bindCompleteInput(plan, request, scope) : Option.none<CompleteInput>();
   const slots = request.lexical?.request.slots ?? [];
   const page = yield* store.queryPage(pageRequest, scope, constraint).pipe(
+    timeGuestPhase('page'),
     Effect.catchTags({
       CoreSearchProjectionInvalid: () =>
         continuation ? Effect.fail(new RestartRequired()) : Effect.fail(invalidCoreQuery()),

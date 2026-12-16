@@ -1521,6 +1521,16 @@ const groupedReleaseReads = [
 ];
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
+const captureGuestTiming = () => {
+  const entries: unknown[] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, message } = Logger.formatStructured.log(options);
+    if (message === 'Commerce Search guest timing') {
+      entries.push(annotations);
+    }
+  });
+  return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
+};
 
 describe('storefront reads on the discovery pipeline', () => {
   it('registers the run functions exercised below', () => {
@@ -1542,6 +1552,7 @@ describe('storefront reads on the discovery pipeline', () => {
 
   it.effect('admits a Retail listing even before an empty result and never retries a refused proof as Guest', () =>
     Effect.gen(function* signedInListing() {
+      const timing = captureGuestTiming();
       const pipeline = yield* storefrontPipeline(listingKey);
       const now = yield* DateTime.now;
       const marketId = pipelineId('1');
@@ -1566,7 +1577,9 @@ describe('storefront reads on the discovery pipeline', () => {
           operationAt: now,
           services: () => ({}),
         });
-        const read = pipeline.provide(runStorefrontProductSearch(request, { ...pipeline.context, call }));
+        const read = pipeline
+          .provide(runStorefrontProductSearch(request, { ...pipeline.context, call }))
+          .pipe(timing.record);
         if (value.outcome === 'ADMITTED') {
           expect(yield* read).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
         } else {
@@ -1586,6 +1599,7 @@ describe('storefront reads on the discovery pipeline', () => {
           },
         ]);
       }
+      expect(timing.entries).toEqual([]);
       expect(pipeline.calls()).toEqual([]);
     }),
   );
@@ -2126,6 +2140,7 @@ const linkedReads = [
     deadline: Duration.millis(250),
     entrypointKey: fullSearchKey,
     name: 'Full Search',
+    operation: 'full',
     run: (pipeline: ReadPipeline) =>
       pipeline
         .provide(runStorefrontSearch(tableQuery, pipeline.context))
@@ -2135,6 +2150,7 @@ const linkedReads = [
     deadline: Duration.millis(250),
     entrypointKey: listingKey,
     name: 'listing',
+    operation: 'listing',
     run: (pipeline: ReadPipeline) =>
       pipeline
         .provide(runStorefrontProductSearch(tableQuery, pipeline.context))
@@ -2144,6 +2160,7 @@ const linkedReads = [
     deadline: Duration.millis(120),
     entrypointKey: suggestionsKey,
     name: 'suggestions',
+    operation: 'suggestions',
     run: (pipeline: ReadPipeline) =>
       pipeline
         .provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context))
@@ -2158,11 +2175,25 @@ const linkedReads = [
 describe('storefront reads and the confirmed address of their hits', () => {
   it.effect.each(linkedReads)(
     'answers the $name hits with their confirmed address, asked in the page language, Market and deadline',
-    ({ deadline, entrypointKey, run }) =>
+    ({ deadline, entrypointKey, operation: route, run }) =>
       Effect.gen(function* confirmed() {
         const application = scriptedApplication();
         const pipeline = yield* storefrontPipeline(entrypointKey);
-        const result = yield* run(pipeline).pipe(Effect.provide(application.layer));
+        const timing = captureGuestTiming();
+        const result = yield* run(pipeline).pipe(Effect.provide(application.layer), timing.record);
+        expect(timing.entries).toEqual([
+          {
+            correlationId: pipelineSubject.correlationId,
+            linksMillis: expect.any(Number),
+            operation: route,
+            pageCalls: 1,
+            pageMillis: expect.any(Number),
+            recheckMillis: expect.any(Number),
+            releaseMillis: expect.any(Number),
+            totalMillis: expect.any(Number),
+          },
+        ]);
+        expect(result).not.toMatch(/pageCalls|(?:links|page|recheck|release|total)Millis/u);
         expect(application.asked).toHaveLength(1);
         expect(application.asked[0]?.correlation).toStrictEqual(Option.some(pipelineId('f')));
         expect(application.asked[0]?.request).toMatchObject({
@@ -2182,10 +2213,21 @@ describe('storefront reads and the confirmed address of their hits', () => {
 
   it.effect.each(linkedReads)(
     'answers the $name hits as unavailable when no application is installed, and still answers',
-    ({ entrypointKey, run }) =>
+    ({ entrypointKey, operation: route, run }) =>
       Effect.gen(function* notInstalled() {
+        const timing = captureGuestTiming();
         const pipeline = yield* storefrontPipeline(entrypointKey);
-        const result = yield* run(pipeline);
+        const result = yield* run(pipeline).pipe(timing.record);
+        expect(timing.entries).toEqual([
+          {
+            correlationId: pipelineSubject.correlationId,
+            operation: route,
+            pageCalls: 1,
+            pageMillis: expect.any(Number),
+            releaseMillis: expect.any(Number),
+            totalMillis: expect.any(Number),
+          },
+        ]);
         expect(result).toContain('"link":{"reason":"TEMPORARILY_UNAVAILABLE","state":"unavailable"}');
         expect(result).not.toContain('"state":"available"');
       }),
