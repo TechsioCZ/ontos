@@ -18,6 +18,7 @@ import {
 
 type Entry = (typeof acceptanceInventoryJ)[number];
 
+const recoveryScenario = 'J9-RECOVERY';
 const artifactRef = 'j9-fixture-artifact';
 const basis = {
   buildSha: 'a'.repeat(40),
@@ -25,18 +26,25 @@ const basis = {
   projectionRevision: 'fixture-projection',
   runId: 'j9-inventory-test',
 };
-const observe = (entry: Entry, reported: Entry = entry, outcomeCode?: string) =>
+type TestObservations =
+  | { readonly total: number }
+  | { readonly outcomeCode: string }
+  | { readonly recovery: Readonly<Record<string, number | string>> };
+const decodePass = (reported: Entry, observedSafeFields: TestObservations) => {
+  const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...scenario } = reported;
+  return decodeSearchEvidenceRow({
+    ...scenario,
+    ...basis,
+    artifactRef,
+    caseCount: 1,
+    observedSafeFields,
+    ownerContractVersions: { fixture: 'v1' },
+    status: 'PASS',
+  });
+};
+const observe = (entry: Entry, reported: Entry = entry, observedSafeFields?: TestObservations) =>
   Effect.gen(function* executeFixtureEvidence() {
-    const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...scenario } = reported;
-    const row = yield* decodeSearchEvidenceRow({
-      ...scenario,
-      ...basis,
-      artifactRef,
-      caseCount: 1,
-      observedSafeFields: outcomeCode === undefined ? { total: 1 } : { outcomeCode },
-      ownerContractVersions: { fixture: 'v1' },
-      status: 'PASS',
-    }).pipe(Effect.orDie);
+    const row = yield* decodePass(reported, observedSafeFields ?? { total: 1 }).pipe(Effect.orDie);
     const selected = yield* decodeSearchEvidenceInventoryEntry(entry).pipe(Effect.orDie);
     const fixture = yield* decodeSearchEvidenceFixtureManifest({
       fixtureId: entry.fixtureId,
@@ -113,11 +121,14 @@ const verifyOutcome = (consumer: string, scenarioId: string, codes: readonly str
     expect((yield* observe(entry).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
     yield* Effect.forEach(
       codes,
-      (code) => observe(entry, entry, code).pipe(Effect.map((result) => expect(result.passed).toBe(1))),
+      (code) =>
+        observe(entry, entry, { outcomeCode: code }).pipe(Effect.map((result) => expect(result.passed).toBe(1))),
       { discard: true },
     );
     const undeclared = consumer === 'commerce' && ['J7-04', 'J8-08'].includes(scenarioId) ? 'INCOMPLETE' : 'UNDECLARED';
-    expect((yield* observe(entry, entry, undeclared).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
+    expect((yield* observe(entry, entry, { outcomeCode: undeclared }).pipe(Effect.flip)).reason).toBe(
+      'UNSAFE_OBSERVATION',
+    );
   });
 
 const verifyConsumerEvidence = (consumer: string) =>
@@ -321,7 +332,7 @@ describe('Branch J acceptance inventory', () => {
   );
 
   it('uses only fixed synthetic cohort fixtures with independent calibration and held-out judgments', () => {
-    expect(acceptanceInventoryJRevision).toBe('d26-j-v2');
+    expect(acceptanceInventoryJRevision).toBe('d26-j-v3');
     const cohorts = new Map(evaluationCohorts.map((cohort) => [cohort.fixtureId, cohort]));
     expect(cohorts.size).toBe(consumers.length * Object.keys(approvedProfiles).length);
     expect(cohorts.size).toBe(evaluationCohorts.length);
@@ -367,7 +378,14 @@ describe('Branch J acceptance inventory', () => {
         fixtureRevision: entry.fixtureRevision,
         operationProfile: entry.routeOrOperation,
       });
-      expect(entry.scopedFixtureRefs).toEqual(cohort?.scopedFixtureRefs);
+      if (entry.consumer === 'core' && entry.scenarioId === recoveryScenario) {
+        expect(entry.scopedFixtureRefs).toEqual({
+          subjectClass: 'authorized-fixture-reader',
+          tenant: cohort?.scopedFixtureRefs.tenant,
+        });
+      } else {
+        expect(entry.scopedFixtureRefs).toEqual(cohort?.scopedFixtureRefs);
+      }
     }
   });
 
@@ -446,6 +464,71 @@ describe('Branch J acceptance inventory', () => {
     expect(scenarios.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
     for (const { entry, proof } of scenarios) {
       expect(proof).toEqual(entry.consumer === 'core' ? { files: [file], suiteId: 'core-search-unit' } : { files: [] });
+    }
+  });
+
+  it.effect('requires measured recovery only for the Core PostgreSQL recovery pass', () =>
+    Effect.gen(function* verifyMeasuredRecovery() {
+      const entry = yield* scenarioFor('core', recoveryScenario);
+      const other = yield* scenarioFor('core', 'H5-R04');
+      const recovery = { firstReadNanos: 5, recoveryNanos: 15, repeatedReadNanos: 8 };
+      expect((yield* observe(entry).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
+      expect((yield* observe(entry, entry, { recovery })).passed).toBe(1);
+      expect((yield* observe(other, other, { recovery }).pipe(Effect.flip)).reason).toBe('UNSAFE_OBSERVATION');
+      for (const invalid of [
+        { firstReadNanos: 5, recoveryNanos: 5 },
+        { ...recovery, recoveryNanos: 4 },
+        { ...recovery, recoveryNanos: 5 },
+        { ...recovery, firstReadNanos: 0 },
+        { ...recovery, repeatedReadNanos: 0 },
+        { firstReadNanos: 0, recoveryNanos: 0, repeatedReadNanos: 0 },
+        { ...recovery, firstReadNanos: -1 },
+        { ...recovery, repeatedReadNanos: 0.5 },
+        { ...recovery, recoveryNanos: Number.MAX_SAFE_INTEGER + 1 },
+        { ...recovery, repeatedReadNanos: '8' },
+        { ...recovery, trace: 'extra' },
+      ]) {
+        yield* decodePass(entry, { recovery: invalid }).pipe(Effect.flip);
+      }
+    }),
+  );
+
+  it('binds only Core recovery measurements and withdrawal checks to PostgreSQL', () => {
+    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === recoveryScenario);
+    expect(rows.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
+    for (const { entry, proof } of rows) {
+      if (entry.consumer === 'core') {
+        expect(entry.boundary).toBe('POSTGRESQL');
+        expect(proof).toEqual({
+          files: ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts'],
+          suiteId: 'core-search-integration',
+        });
+        expect(entry.expectedRef).toBe(
+          'Measure time from invalidation to the first verified read. Record latency for first and repeated reads. Verify recovery never restores forbidden sources.',
+        );
+      } else {
+        expect(entry.boundary).toBe('NATIVE_COMPOSITION');
+        expect(proof).toEqual({ files: [] });
+      }
+    }
+  });
+
+  it('requires native owner reads and never treats projection results as owner certification', () => {
+    const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === 'J9-OWNER-SET');
+    expect(rows.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
+    for (const { blocker, entry, proof } of rows) {
+      expect(proof).toEqual({ files: [] });
+      if (entry.consumer === 'core') {
+        expect(blocker).toBeUndefined();
+      } else {
+        expect(entry.boundary).toBe('NATIVE_COMPOSITION');
+        expect(blocker).toMatchObject({ dependencyIssue: 1820, dependencyOwner: 'Complete-read domain owner' });
+        expect(blocker).toEqual(
+          acceptanceScenariosJ.find(
+            ({ entry: other }) => other.consumer === entry.consumer && other.scenarioId === 'J9-07',
+          )?.blocker,
+        );
+      }
     }
   });
 

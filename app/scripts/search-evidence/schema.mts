@@ -60,8 +60,21 @@ export const SearchEvidenceScopedFixtureRefsSchema = Schema.Struct({
   tenant: Identifier,
 }).annotate(strict);
 
+const ElapsedNanos = Schema.Int.check(Schema.isGreaterThan(0));
+const Recovery = Schema.Struct({
+  firstReadNanos: ElapsedNanos,
+  recoveryNanos: ElapsedNanos,
+  repeatedReadNanos: ElapsedNanos,
+})
+  .annotate(strict)
+  .check(
+    Schema.makeFilter(({ firstReadNanos, recoveryNanos }) =>
+      recoveryNanos > firstReadNanos ? undefined : 'Recovery must include activation before the first verified read',
+    ),
+  );
+
 /**
- * The only observations a row may carry (R9, #1822): counts, closed codes and references to
+ * The only observations a row may carry (R9, #1822): counts, recovery timings, closed codes and references to
  * synthetic fixture records. There is no field for a query text, a payload or a provider trace.
  * The shape alone does not make a value safe: the roll-up admits a record reference only when the
  * approved fixture manifest lists it and an outcome code only when the inventory entry declares it.
@@ -73,6 +86,7 @@ export const SearchEvidenceObservedSafeFieldsSchema = Schema.Struct({
   outcomeCode: Schema.optionalKey(Code),
   p95Millis: Schema.optionalKey(Count),
   pageCount: Schema.optionalKey(Count),
+  recovery: Schema.optionalKey(Recovery),
   sampleCount: Schema.optionalKey(Count),
   total: Schema.optionalKey(Count),
 }).annotate(strict);

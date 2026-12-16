@@ -149,7 +149,15 @@ const observationsAreSafe = (
   if (row.status !== passStatus && row.status !== failStatus) {
     return true;
   }
-  const { fixtureRecordRefs = [], outcomeCode } = row.observedSafeFields;
+  const { fixtureRecordRefs = [], outcomeCode, recovery } = row.observedSafeFields;
+  const measuresRecovery =
+    entry.issue === 1822 &&
+    entry.consumer === 'core' &&
+    entry.scenarioId === 'J9-RECOVERY' &&
+    entry.boundary === 'POSTGRESQL';
+  if (recovery === undefined ? measuresRecovery && row.status === passStatus : !measuresRecovery) {
+    return false;
+  }
   const approved = recordRefs.get(fixtureKey(entry));
   return (
     fixtureRecordRefs.every((recordRef) => approved?.has(recordRef) === true) &&
