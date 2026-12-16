@@ -118,7 +118,10 @@ export const readSelectionRows = Effect.fn('Catalog.readSearchSelectionRows')(fu
 
 type ReleaseQuantity = CatalogQuantityBasis & { readonly divisible?: boolean };
 
-/** Unit rule and divisibility heads are not part of the discovery epoch. Compare both for every exact target. */
+/**
+ * Unit rule and divisibility heads are not part of the discovery epoch. Compare both for every exact target.
+ * Keep the optional value's presence separate: the PostgreSQL codec cannot infer an all-null array's type.
+ */
 const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantity[]) => sql<boolean>`not exists (
   select 1 from unnest(
     ${sql.param(quantities.map(({ targetRef }) => targetRef.resourceId))}::uuid[],
@@ -126,8 +129,9 @@ const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantit
     ${sql.param(quantities.map(({ targetDivisibilityRevision }) => targetDivisibilityRevision))}::integer[],
     ${sql.param(quantities.map(({ unitRef }) => unitRef.resourceId))}::uuid[],
     ${sql.param(quantities.map(({ unitRuleRevision }) => unitRuleRevision))}::integer[],
-    ${sql.param(quantities.map(({ divisible }) => divisible ?? null))}::boolean[]
-  ) q(target_id, is_package, target_revision, unit_id, rule_revision, divisible)
+    ${sql.param(quantities.map(({ divisible }) => divisible !== undefined))}::boolean[],
+    ${sql.param(quantities.map(({ divisible }) => divisible ?? false))}::boolean[]
+  ) q(target_id, is_package, target_revision, unit_id, rule_revision, check_divisibility, divisible)
   left join ${productUnits} u on (u.tenant_id, u.unit_id, u.current_rule_revision) =
     (${tenantId}::uuid, q.unit_id, q.rule_revision) and u.lifecycle_state = ${active}
   left join ${variantUnitDivisibility} v on not q.is_package and (v.tenant_id, v.variant_id, v.unit_id, v.current_revision) =
@@ -140,7 +144,7 @@ const quantitiesCurrent = (tenantId: string, quantities: readonly ReleaseQuantit
     (d.tenant_id, d.package_definition_id, d.unit_id, d.current_revision)
   where (vr.variant_id is null and dr.package_definition_id is null)
     or v.divisible is distinct from vr.divisible or d.divisible is distinct from dr.divisible
-    or (q.divisible is not null and q.divisible is distinct from coalesce(v.divisible, d.divisible))
+    or (q.check_divisibility and q.divisible is distinct from coalesce(v.divisible, d.divisible))
 )`;
 
 /**

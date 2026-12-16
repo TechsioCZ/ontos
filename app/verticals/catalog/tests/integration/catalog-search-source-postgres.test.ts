@@ -2293,17 +2293,26 @@ it.live(
         Effect.gen(function* checkRelease() {
           const pin = yield* clockBasis(tx, tenant);
           const quantities = priced.handoffs.map(({ divisible, quantityBasis }) => ({ ...quantityBasis, divisible }));
-          const release = (prepared: typeof quantities) =>
+          const release = (prepared: Parameters<typeof selectionSourcesCurrent>[3]) =>
             selectionSourcesCurrent(tx, pin, [product], prepared, new Map([[product, 1]]), {
               earliestExpiry: successor,
               latestObservation: pastInstant,
             });
           expect(yield* release(quantities)).toBe(true);
+          expect(yield* release(priced.handoffs.map(({ quantityBasis }) => quantityBasis))).toBe(true);
           for (const target of [variant, definition]) {
             const mismatched = quantities.map((quantity) =>
               quantity.targetRef.resourceId === target ? { ...quantity, divisible: !quantity.divisible } : quantity,
             );
             expect(yield* release(mismatched)).toBe(false);
+            for (const mismatch of [false, true]) {
+              const optionalValues = priced.handoffs.map(({ divisible, quantityBasis }) =>
+                quantityBasis.targetRef.resourceId === target
+                  ? { ...quantityBasis, divisible: mismatch ? !divisible : divisible }
+                  : quantityBasis,
+              );
+              expect(yield* release(optionalValues)).toBe(!mismatch);
+            }
           }
           expect(yield* release(quantities)).toBe(true);
         }),
