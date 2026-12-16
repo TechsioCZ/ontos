@@ -16,6 +16,7 @@ import {
   discoveryEnglish,
   discoveryLimitCorpus,
   discoveryExpectedFacts,
+  discoveryUnavailableLink,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
 import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -322,6 +323,7 @@ const subjectListing = Effect.fnUntraced(function* subjectListing(
   const next = result?.nextCursor;
   const order = selection === undefined ? [0, 2, 5, 1, 3, 4] : [0, 2, 5, 3, 4];
   const items = order.map((index) => ({
+    link: discoveryUnavailableLink,
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
     name: discoveryLimitCorpus.products[index],
     productId: limitProductIds[index],

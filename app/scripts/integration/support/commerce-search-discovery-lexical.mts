@@ -9,6 +9,7 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof, isDiscoveryMembershipProof } from './commerce-search-discovery-groups.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
@@ -104,7 +105,7 @@ const expected = (
     locale === intent.languageTag
       ? { name: discoveryLimitCorpus.products[3], productId: limitProductIds[3] }
       : englishTarget;
-  const items = matches.length === 0 ? [] : [{ ...target, matches }];
+  const items = matches.length === 0 ? [] : [{ ...target, link: discoveryUnavailableLink, matches }];
   const products = { items, total: items.length };
   const section = active ? { state: 'disabled' } : { items: [], state: 'ready' };
   const groups = [{ group: 'PRODUCTS', items }];

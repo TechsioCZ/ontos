@@ -20,6 +20,7 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
@@ -228,6 +229,17 @@ const probeLabels = new Map<string, string>([
   [limitQuery, 'limits'],
 ]);
 
+const validGroupHeaders = (headers: Readonly<Record<string, string>>, correlation: string) => {
+  const received = headers['x-correlation-id'];
+  return (
+    headers['content-type']?.split(';')[0] === 'application/json' &&
+    headers['cache-control'] === 'no-store' &&
+    headers['set-cookie'] === undefined &&
+    isCorrelation(received) &&
+    received !== correlation
+  );
+};
+
 const ask = Effect.fnUntraced(function* ask(
   input: GroupsInput,
   query: string,
@@ -248,15 +260,7 @@ const ask = Effect.fnUntraced(function* ask(
   );
   const body = yield* response.text.pipe(Effect.mapError(transportFailure));
   const { headers, status } = response;
-  const received = headers['x-correlation-id'];
-  if (
-    status !== 200 ||
-    headers['content-type']?.split(';')[0] !== 'application/json' ||
-    headers['cache-control'] !== 'no-store' ||
-    headers['set-cookie'] !== undefined ||
-    !isCorrelation(received) ||
-    received === correlation
-  ) {
+  if (status !== 200 || !validGroupHeaders(headers, correlation)) {
     return yield* Effect.fail(new Error(`D24 ${route}: invalid group response`));
   }
   const answer = route === 'searches' ? Option.getOrUndefined(full(body)) : Option.getOrUndefined(suggestions(body));
@@ -306,6 +310,13 @@ const ask = Effect.fnUntraced(function* ask(
   const context = `D24 ${route} ${onlyProducts ? 'products-only' : 'enabled'} ${probe}`;
   if (groups === null) {
     return yield* Effect.fail(new Error(`${context}: unexpected group state or pagination`));
+  }
+  if (
+    [...groups.products, ...groups.categories, ...groups.content].some(
+      (hit) => !isDeepStrictEqual(hit.link, discoveryUnavailableLink),
+    )
+  ) {
+    return yield* Effect.fail(new Error(`${context}: unexpected search link`));
   }
   if (
     answer.state === 'results' &&

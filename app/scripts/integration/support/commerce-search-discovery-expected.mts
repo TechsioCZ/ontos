@@ -15,6 +15,11 @@ export interface DiscoveryAxis {
   readonly smallId: string;
   readonly unitId: string;
 }
+/** This native host has no Registry credential. Every public hit must report that, not a missing route or a URL. */
+export const discoveryUnavailableLink = Object.freeze({
+  reason: 'TEMPORARILY_UNAVAILABLE',
+  state: 'unavailable',
+} as const);
 export const discoveryAxisSku = 'GLAZE-RED-671';
 export const discoveryVariantGtin = '5901234123457';
 export const discoveryDualSku = 'MODRÁ';

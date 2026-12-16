@@ -11,6 +11,7 @@ import {
   discoveryExpectedFacts,
   discoveryPrivateFacts,
   discoveryPublication,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupPage, isDiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
@@ -174,7 +175,9 @@ export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(fun
       [a, page, true],
       [b, secondPage, secondVisible],
     ] as const) {
-      const items = visible ? [{ contentId: own.contentId, language, name: title, useKey }] : [];
+      const items = visible
+        ? [{ contentId: own.contentId, language, link: discoveryUnavailableLink, name: title, useKey }]
+        : [];
       const full = yield* exchange(token, 'searches', visible);
       if (
         !isDeepStrictEqual(full, {

@@ -53,7 +53,9 @@ export const limitProductIds = [
 ] as const;
 export const cookie = 'commerce-portal.session_token=opaque%2Bvalue%3D';
 export const revokedTitle = 'revoked:title';
+export const offlineLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 export const title = {
+  link: offlineLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
   name: facts.intent.permittedTitle,
   productId: catalog.permitted,

@@ -26,11 +26,12 @@ const token = 'offline-category-bearer';
 const projectionRevision = `${randomUUID()}:2:4:0`;
 const input = { ...groupFixture, projectionRevision };
 const { article, page: guide } = input.content;
-const current = { categoryId: input.permittedCategory, name: 'Porcelánové hrnky' };
-const hidden = { categoryId: input.hiddenCategory, name: 'Porcelánové šálky' };
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const current = { categoryId: input.permittedCategory, link, name: 'Porcelánové hrnky' };
+const hidden = { categoryId: input.hiddenCategory, link, name: 'Porcelánové šálky' };
 const hits = [
-  { contentId: article.contentId, language: 'cs-CZ', name: 'Horní hrnek novinky', useKey: article.useKey },
-  { contentId: guide.contentId, language: 'cs-CZ', name: 'Horní hrnek průvodce', useKey: guide.useKey },
+  { contentId: article.contentId, language: 'cs-CZ', link, name: 'Horní hrnek novinky', useKey: article.useKey },
+  { contentId: guide.contentId, language: 'cs-CZ', link, name: 'Horní hrnek průvodce', useKey: guide.useKey },
 ] as const;
 const full = (items: readonly Schema.JsonObject[], content: readonly Schema.JsonObject[] = []) => ({
   categories: { items, state: 'ready' },
@@ -264,7 +265,7 @@ describe('D24 Guest Current Category and selected Content', () => {
         expect(error.message).not.toContain(value);
       }
       for (const name of [hidden.name, hidden.categoryId, token, ...privateValues]) {
-        const products = { items: [{ matches: [], name, productId: randomUUID() }] };
+        const products = { items: [{ link, matches: [], name, productId: randomUUID() }] };
         const error = yield* Effect.flip(journey({ ...full([current]), products }).run);
         expect(error.message).not.toContain(name);
       }

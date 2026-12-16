@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
-import { discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import { discoveryLimitCorpus, discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 
 const canonical = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
@@ -94,7 +94,10 @@ export const axisQuestions = (axis: DiscoveryAxis) => {
     attributes,
     expected: {
       facets: { items: groups(axis, colorBuckets, sizeBuckets, amounts, bounds), state: 'ready' },
-      items: total === 0 ? [] : [{ matches: [], name: discoveryLimitCorpus.products[5], productId }],
+      items:
+        total === 0
+          ? []
+          : [{ link: discoveryUnavailableLink, matches: [], name: discoveryLimitCorpus.products[5], productId }],
       sort: 'RELEVANCE',
       state: 'results',
       total,

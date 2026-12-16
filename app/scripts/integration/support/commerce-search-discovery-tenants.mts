@@ -9,6 +9,7 @@ import {
   discoveryDeniedProduct,
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryUnavailableLink,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
   discoverySecondCorpus,
@@ -116,12 +117,14 @@ const conflict = (correlationId: string) => ({
   type: 'https://ontos.dev/problems/commerce-storefront/search-restart-required',
 });
 const title = (name: string, productId: string | undefined, mechanism = 'DIRECT') => ({
+  link: discoveryUnavailableLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism }],
   name,
   productId,
 });
 const sku = (name: string, productId: string | undefined, variantId: string | undefined) => ({
   exactTarget: { kind: exactSku.exactTarget.kind, variantId },
+  link: discoveryUnavailableLink,
   matches: exactSku.codeMatches,
   name,
   productId,

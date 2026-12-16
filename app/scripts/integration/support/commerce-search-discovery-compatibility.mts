@@ -19,6 +19,7 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
@@ -72,6 +73,7 @@ const PolicySchema = Schema.Literals(['strict', 'broad']);
 type Policy = typeof PolicySchema.Type;
 const expected = (axis: DiscoveryAxis, policy: Policy, question: Question) => {
   const product = {
+    link: discoveryUnavailableLink,
     matches: question === browse ? [] : exactSku.codeMatches,
     name: discoveryLimitCorpus.products[5],
     productId: axis.productId,

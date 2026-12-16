@@ -6,12 +6,14 @@ import { expect } from 'effect-rstest';
 
 import { discoveryOwnerActionLayer } from '../../integration/support/commerce-search-discovery-owner-facts.mts';
 import { verifyDiscoveryRanking } from '../../integration/support/commerce-search-discovery-ranking.mts';
+import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { groupFixture, rankingProductIds } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
 import { secondRelevance } from './commerce-search-discovery-tenants.spec.mts';
 
 const hit = (productId: string, name: string, ...mechanisms: string[]) => ({
+  link: offlineLink,
   matches: mechanisms.map((mechanism) => ({ field: 'PRODUCT_TITLE', kind: 'text', mechanism })),
   name,
   productId,

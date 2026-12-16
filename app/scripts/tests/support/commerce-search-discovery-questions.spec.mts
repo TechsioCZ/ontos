@@ -12,7 +12,7 @@ import {
 } from '../../integration/support/commerce-search-discovery-questions.mts';
 import { axis, red } from './commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
-import { attributionReader, catalog, exactSku, title } from './commerce-search-discovery-retail.spec.mts';
+import { attributionReader, catalog, exactSku, title, offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
 export const sku = '  NaTiVe-MuG-Cs-001  ';
@@ -45,12 +45,14 @@ export const dualHit = {
 };
 export const gtinVariantId = randomUUID();
 export const competitor = {
+  link: offlineLink,
   matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
   name: 'Kameninová sada zelená - držák',
   productId: groupFixture.limitProductIds[3],
 };
 const yellow = {
   exactTarget: { kind: 'variant', variantId: gtinVariantId },
+  link: offlineLink,
   matches: [{ code: 'GTIN', historical: false, kind: 'code' }],
   name: 'Kameninová sada žlutá',
   productId: groupFixture.limitProductIds[4],

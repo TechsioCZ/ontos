@@ -14,6 +14,7 @@ const paused = { ...inventory, phase: 'paused' } as const;
 const recovered = { ...inventory, phase: 'recovered' } as const;
 const hit = (productId: string, variantId: string, name: string) => ({
   exactTarget: { kind: 'variant', variantId },
+  link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
   matches: [{ code: 'SKU', historical: false, kind: 'code' }],
   name,
   productId,
@@ -98,6 +99,9 @@ describe('D24 inventory wire', () => {
       expect(seen.size).toBe(6);
       expect(correlations.size).toBe(6);
     }),
+  );
+  it.effect('does not mistake an unconfigured address consumer for a confirmed missing route', () =>
+    reject(recovered, [results(), results({ ...newItem, link: { reason: 'NO_ROUTE', state: 'unavailable' } })], 1),
   );
   it.effect('rejects stale inventory, historical matches and wrong targets', () =>
     Effect.gen(function* stale() {

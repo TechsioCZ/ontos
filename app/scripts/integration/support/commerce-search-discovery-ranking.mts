@@ -15,6 +15,7 @@ import {
   discoveryExpectedFacts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryMembershipProof } from './commerce-search-discovery-groups.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
@@ -63,6 +64,7 @@ const { products, query } = discoveryRankingCorpus;
 const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const RankingIds = Schema.Tuple([selector, selector, selector, selector, selector, selector]);
 const hit = (ids: typeof RankingIds.Type, index: 0 | 1 | 2 | 3 | 4 | 5, ...mechanisms: string[]) => ({
+  link: discoveryUnavailableLink,
   matches: mechanisms.map((mechanism) => ({ field: 'PRODUCT_TITLE', kind: 'text', mechanism })),
   name: products[index],
   productId: ids[index],

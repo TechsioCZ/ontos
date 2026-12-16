@@ -5,7 +5,7 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
-import { catalog } from './commerce-search-discovery-retail.spec.mts';
+import { catalog, offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
 export const lossInput = {
@@ -19,6 +19,7 @@ const products = {
   items: [
     {
       exactTarget: { kind: 'variant', variantId: catalog.permittedVariant },
+      link: offlineLink,
       matches: [{ code: 'SKU', historical: false, kind: 'code' }],
       name: 'Horní hrnek - viditelný',
       productId: catalog.permitted,

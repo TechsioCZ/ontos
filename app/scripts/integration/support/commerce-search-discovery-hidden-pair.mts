@@ -9,7 +9,11 @@ import {
   StorefrontSearchSuggestionsSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { allAxisGroups, matchesAxisListing, validAxisIds } from './commerce-search-discovery-axis.mts';
-import { discoveryExpectedFacts, discoveryLimitCorpus } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+  discoveryUnavailableLink,
+} from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import type { runDiscoveryGroups } from './commerce-search-discovery-groups.mts';
 
@@ -146,6 +150,7 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
     return answer;
   });
   const product = (index: number) => ({
+    link: discoveryUnavailableLink,
     matches,
     name: discoveryLimitCorpus.products[index],
     productId: limitProductIds[index],
@@ -154,11 +159,13 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
   const ranked = [0, 1, 3, 2, 5, 4].map(product);
   const categoryHits = discoveryLimitCorpus.categories.map((name, index) => ({
     categoryId: input.limitCategoryIds[index],
+    link: discoveryUnavailableLink,
     name,
   }));
   const contentHits = discoveryLimitCorpus.content.map(({ title: name, useKey }, index) => ({
     contentId: content.limits[index]?.contentId,
     language: locale,
+    link: discoveryUnavailableLink,
     name,
     useKey,
   }));
@@ -190,12 +197,14 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
     {
       contentId: content.article.contentId,
       language: locale,
+      link: discoveryUnavailableLink,
       name: 'Horní hrnek novinky',
       useKey: content.article.useKey,
     },
     {
       contentId: content.page.contentId,
       language: locale,
+      link: discoveryUnavailableLink,
       name: 'Horní hrnek průvodce',
       useKey: content.page.useKey,
     },
@@ -209,12 +218,16 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
     for (const { categories, products, query, valid } of [
       {
         categories: [],
-        products: [{ matches, name: facts.intent.permittedTitle, productId: catalog.permitted }],
+        products: [
+          { link: discoveryUnavailableLink, matches, name: facts.intent.permittedTitle, productId: catalog.permitted },
+        ],
         query: facts.title.query,
         valid: [publications],
       },
       {
-        categories: [{ categoryId: input.permittedCategory, name: 'Porcelánové hrnky' }],
+        categories: [
+          { categoryId: input.permittedCategory, link: discoveryUnavailableLink, name: 'Porcelánové hrnky' },
+        ],
         products: [],
         query: 'Porcelánové',
         valid: [[]],

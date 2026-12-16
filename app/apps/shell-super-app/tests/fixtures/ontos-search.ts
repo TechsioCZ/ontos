@@ -57,6 +57,7 @@ export const orders = decodeRegistration({
     accessDeclaration: {
       key: ORDER_READ,
       kind: 'read',
+      meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'orders', level: 'basic' },
       risk: 'sensitive',

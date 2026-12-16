@@ -15,6 +15,7 @@ import {
   discoveryMaximumCorpus,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { attributeFilter, validAxisIds } from './commerce-search-discovery-axis.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
@@ -44,12 +45,14 @@ const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchResponse
 const issued = new WeakMap<Input, Set<string>>();
 const listingRoute = 'product-searches';
 const description = (name: string, productId: string) => ({
+  link: discoveryUnavailableLink,
   matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
   name,
   productId,
 });
 const questions = (input: Input, mode: Mode) => {
   const product = (index: 0 | 1 | 2 | 3 | 4 | 5) => ({
+    link: discoveryUnavailableLink,
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
     name: products[index],
     productId: input.limitProductIds[index],
@@ -57,10 +60,15 @@ const questions = (input: Input, mode: Mode) => {
   // Explicit name order folds accents; tied direct relevance scores use the original title in C order.
   const ascending = [product(0), product(2), product(5), product(1), product(3), product(4)];
   const items = [product(0), product(1), product(3), product(2), product(5), product(4)];
-  const categoryHits = categories.map((name, index) => ({ categoryId: input.limitCategoryIds[index], name }));
+  const categoryHits = categories.map((name, index) => ({
+    categoryId: input.limitCategoryIds[index],
+    link: discoveryUnavailableLink,
+    name,
+  }));
   const contentHits = content.map(({ title: name, useKey }, index) => ({
     contentId: input.content.limits[index]?.contentId,
     language: locale,
+    link: discoveryUnavailableLink,
     name,
     useKey,
   }));
@@ -73,6 +81,7 @@ const questions = (input: Input, mode: Mode) => {
   });
   const maximumBody = { locale, query: discoveryMaximumCorpus.query };
   const titles = discoveryMaximumCorpus.products.map((name, index) => ({
+    link: discoveryUnavailableLink,
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
     name,
     productId: input.maximumProductIds[index],
@@ -88,6 +97,7 @@ const questions = (input: Input, mode: Mode) => {
       ? []
       : [
           {
+            link: discoveryUnavailableLink,
             matches: exactSku.codeMatches,
             name: products[5],
             productId: input.axis.productId,

@@ -6,6 +6,7 @@ import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { verifyDiscoveryPublication } from '../../integration/support/commerce-search-discovery-publication.mts';
+import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
 type Binding = Pick<
@@ -24,7 +25,7 @@ const seed = {
   useKey: 'discovery-glaze-notes',
   variantId: randomUUID(),
 };
-export const hit = { contentId: seed.contentId, language, name: title, useKey: seed.useKey };
+export const hit = { contentId: seed.contentId, language, link: offlineLink, name: title, useKey: seed.useKey };
 export const detail = {
   ...seed,
   blocks: [{ blockId: 'body', spans: [{ text: title, type: 'text' }], subjects: [], type: 'paragraph' }],

@@ -4,6 +4,7 @@ import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { axis, broad } from './commerce-search-discovery-compatibility.spec.mts';
 import { rankingProductIds, groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
 
@@ -11,6 +12,7 @@ const listingRoute = 'product-searches';
 const maximumQuery = { locale: 'cs-CZ', query: 'Zinkovník' };
 export const maximumProductIds = Array.from({ length: 14 }, () => randomUUID());
 const titles = maximumProductIds.map((productId, index) => ({
+  link: offlineLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
   name: `Zinkovník ${101 + index}`,
   productId,
@@ -24,6 +26,7 @@ const ranked = products.toSorted((left, right) => {
   return left.name < right.name ? -1 : 1;
 });
 const description = (name: string, productId: string) => ({
+  link: offlineLink,
   matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
   name,
   productId,

@@ -14,6 +14,7 @@ type Input = Omit<
 >;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 const language = 'cs-CZ';
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 const name = 'Horní hrnek průvodce';
 const {
   bearer,
@@ -118,7 +119,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
         );
         expect(decode(raw)).toStrictEqual({ locale: language, query: 'průvodce' });
       }
-      const items = second && index >= 5 ? [] : [{ contentId, language, name, useKey }];
+      const items = second && index >= 5 ? [] : [{ contentId, language, link, name, useKey }];
       const publication = {
         ...secondPage,
         blocks: [{ blockId: 'body', spans: [{ text: name, type: 'text' }], subjects: [], type: 'paragraph' }],

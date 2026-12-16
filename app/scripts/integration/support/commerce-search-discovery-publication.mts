@@ -12,6 +12,7 @@ import {
   discoveryExpectedFacts,
   discoveryPrivateFacts,
   discoveryPublication,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
@@ -124,7 +125,7 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
     const visible = stage === 'selected';
     const locale = stage === 'english' ? discoveryEnglish.languageTag : language;
     const query = stage === 'draft' ? draftTitle : title;
-    const items = visible ? [{ contentId, language, name: title, useKey }] : [];
+    const items = visible ? [{ contentId, language, link: discoveryUnavailableLink, name: title, useKey }] : [];
     const full = yield* exchange(visible, { locale, query, route: 'searches' }).pipe(
       Effect.mapError(() => new Error(`D24: invalid ${stage} Full Content exchange`)),
     );

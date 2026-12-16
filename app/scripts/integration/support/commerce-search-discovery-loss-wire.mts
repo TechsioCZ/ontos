@@ -7,6 +7,7 @@ import { HttpBody, HttpClient } from 'effect/http';
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryUnavailableLink,
   discoveryInventory,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
@@ -31,6 +32,7 @@ const ready = (catalog: LossInput['catalog']) => {
   const items = [
     {
       exactTarget: { kind: 'variant', variantId: catalog.permittedVariant },
+      link: discoveryUnavailableLink,
       matches: facts.exactSku.codeMatches,
       name: facts.intent.permittedTitle,
       productId: catalog.permitted,
@@ -157,7 +159,15 @@ type InventoryInput = LossInput & {
   );
 
 const currentSku = (productId: string, variantId: string, name: string) => ({
-  items: [{ exactTarget: { kind: 'variant', variantId }, matches: facts.exactSku.codeMatches, name, productId }],
+  items: [
+    {
+      exactTarget: { kind: 'variant', variantId },
+      link: discoveryUnavailableLink,
+      matches: facts.exactSku.codeMatches,
+      name,
+      productId,
+    },
+  ],
   sort: 'RELEVANCE',
   state: 'results',
   total: 1,

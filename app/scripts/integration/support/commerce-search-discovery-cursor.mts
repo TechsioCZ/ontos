@@ -15,6 +15,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
@@ -307,6 +308,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     return body;
   });
   const hits = [0, 2, 5, 1, 3, 4].map((index) => ({
+    link: discoveryUnavailableLink,
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
     name: products[index],
     productId: limitProductIds[index],
@@ -378,9 +380,10 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       answer.nextCursor === undefined ||
       !opaqueCursor.test(answer.nextCursor) ||
       !answer.items.every(
-        ({ exactTarget, matches, name, productId }) =>
+        ({ exactTarget, link, matches, name, productId }) =>
           names.get(productId) === name &&
           exactTarget === undefined &&
+          isDeepStrictEqual(link, discoveryUnavailableLink) &&
           matches.length > 0 &&
           matches.every((match) => match.kind === 'text' && match.field === 'PRODUCT_TITLE'),
       )
@@ -427,6 +430,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       const localized = yield* ask(sku, 200, undefined, {}, locale);
       const item = {
         exactTarget: { kind: exactTarget.kind, variantId: catalog[exactTarget.variantId] },
+        link: discoveryUnavailableLink,
         matches: codeMatches,
         name: discoveryEnglish.permittedTitle,
         productId: catalog.permitted,

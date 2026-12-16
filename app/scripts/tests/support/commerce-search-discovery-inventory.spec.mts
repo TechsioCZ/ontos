@@ -11,7 +11,7 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import { startDiscoveryInventory } from '../../integration/support/commerce-search-discovery-inventory.mts';
 import { rankingProductIds, groupFixture } from './commerce-search-discovery-groups.spec.mts';
 
-import { catalog } from './commerce-search-discovery-retail.spec.mts';
+import { catalog, offlineLink } from './commerce-search-discovery-retail.spec.mts';
 
 export const inventoryFaults = [
   'same source epoch',
@@ -42,6 +42,7 @@ const hit = (productId: string, variantId: string, name: string) => ({
   items: [
     {
       exactTarget: { kind: 'variant', variantId },
+      link: offlineLink,
       matches: [{ code: 'SKU', historical: false, kind: 'code' }],
       name,
       productId,

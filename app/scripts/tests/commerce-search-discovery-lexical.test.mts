@@ -73,7 +73,12 @@ describe('D24 lexical discovery across policy activation', () => {
       const input = yield* fixture;
       const direct = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' };
       const description = { ...direct, field: 'PRODUCT_DESCRIPTION' };
-      const hit = { matches: [direct], name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] };
+      const hit = {
+        link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+        matches: [direct],
+        name: 'Kameninová sada zelená - držák',
+        productId: limitProductIds[3],
+      };
       const english = { ...hit, name: 'Stoneware set yellow - phone', productId: limitProductIds[4] };
       const morphology = { ...description, mechanism: 'MORPHOLOGY' };
       for (const [question, items] of [

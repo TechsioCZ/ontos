@@ -8,6 +8,7 @@ import {
   observeRecoveredLexical,
   startDiscoveryLexical,
 } from '../../integration/support/commerce-search-discovery-lexical.mts';
+import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
@@ -18,7 +19,9 @@ const description = text('PRODUCT_DESCRIPTION');
 const morphology = text(description.field, 'MORPHOLOGY');
 const typo = text(title.field, 'TYPO');
 const cs = (query: string, ...matches: (typeof title)[]) => ({
-  items: matches.length ? [{ matches, name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] }] : [],
+  items: matches.length
+    ? [{ link: offlineLink, matches, name: 'Kameninová sada zelená - držák', productId: limitProductIds[3] }]
+    : [],
   locale: 'cs-CZ',
   query,
 });
@@ -26,6 +29,7 @@ const en = (query: string, ...matches: (typeof title)[]) => ({
   items: matches.length
     ? [
         {
+          link: offlineLink,
           matches,
           name: query === 'mug' ? 'Highland mug - visible' : 'Stoneware set yellow - phone',
           productId: query === 'mug' ? catalog.permitted : limitProductIds[4],

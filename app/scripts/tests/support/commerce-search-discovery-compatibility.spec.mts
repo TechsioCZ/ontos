@@ -8,6 +8,7 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import { startDiscoveryCompatibility } from '../../integration/support/commerce-search-discovery-compatibility.mts';
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import type { DiscoveryAxis } from '../../integration/support/commerce-search-discovery-expected.mts';
+import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
 
@@ -31,7 +32,7 @@ const question = (valueId: string) => ({
 });
 const query = 'GLAZE-RED-671';
 const questions = [question(axis.blueId), { ...question(axis.redId), query }, { ...question(axis.blueId), query }];
-export const browse = { matches: [], name: 'Kameninová sada červená', productId: axis.productId };
+export const browse = { link: offlineLink, matches: [], name: 'Kameninová sada červená', productId: axis.productId };
 export const broad = { ...browse, matches: [{ code: 'SKU', historical: false, kind: 'code' }] };
 export const red = { ...broad, exactTarget: { kind: 'variant', variantId: axis.redVariantId } };
 const controlled = (valueId: string) => ({ kind: 'controlled', valueId });

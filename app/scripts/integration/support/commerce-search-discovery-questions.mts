@@ -13,6 +13,7 @@ import {
   discoveryExpectedFacts,
   discoveryFormerSku,
   discoveryLimitCorpus,
+  discoveryUnavailableLink,
   discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryMaximumActivation } from './commerce-search-discovery-configuration.mts';
@@ -213,17 +214,19 @@ const expected = (
   if (answer === 'blank') {
     return { state: 'empty_query' };
   }
-  const product = { name: facts.intent.permittedTitle, productId: catalog.permitted };
-  const dual = { name: discoveryLimitCorpus.products[1], productId: dualProductId };
+  const product = { link: discoveryUnavailableLink, name: facts.intent.permittedTitle, productId: catalog.permitted };
+  const dual = { link: discoveryUnavailableLink, name: discoveryLimitCorpus.products[1], productId: dualProductId };
   const title = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' };
   const ranked = (code: 'SKU' | 'GTIN', index: 4 | 5, variantId: string) => [
     {
       exactTarget: { kind: 'variant', variantId },
+      link: discoveryUnavailableLink,
       matches: [{ code, historical: false, kind: 'code' }],
       name: discoveryLimitCorpus.products[index],
       productId: limitProductIds[index],
     },
     {
+      link: discoveryUnavailableLink,
       matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
       name: discoveryLimitCorpus.products[3],
       productId: limitProductIds[3],
