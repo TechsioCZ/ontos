@@ -1273,6 +1273,13 @@ An existing base-schema authority first receives the additive opt-in Core comple
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
 
+## Portal Auth password reset upgrade
+
+Apply `20261216021127_retire-reset-email-fingerprint` before starting the new Portal Auth API.
+The new writer omits `identifier_digest`, so the column must be nullable. Keep the column while an
+older writer can still run, including during rollback. Check both an existing reset link and a newly
+issued one; see the [operator notes](../../../docs/runbooks/commerce-portal-auth-fresh-deploy.md#operator-notes).
+
 ## Portal Auth e-mail route
 
 `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` declares where the three Portal Auth e-mails (verification,
