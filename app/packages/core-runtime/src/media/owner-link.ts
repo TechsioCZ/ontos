@@ -77,15 +77,15 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       .groupBy(mediaLinks.targetModuleKey)
       .pipe(Effect.mapError(persistenceUnavailable));
     if (owners.length === 0) {
-      return;
+      return yield* Effect.void;
     }
     const [owner] = owners;
     // Refuse ambiguous ownership rather than choosing a less restrictive owner.
     if (owners.length !== 1 || owner?.moduleKey !== CATALOG_DOCUMENT_OWNER_MODULE_ID || !owner.active) {
-      yield* mediaAssetNotFound();
+      return yield* mediaAssetNotFound();
     }
     const requireReader = yield* CatalogDocumentReader;
-    yield* requireReader;
+    return yield* requireReader;
   });
 
   /** One active link per asset and document: linking an already linked pair changes nothing. */

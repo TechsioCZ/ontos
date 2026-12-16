@@ -42,7 +42,7 @@ const requireCatalogReader = Effect.fn('ReadRuntime.requireCatalogReader')(funct
     .limit(1)
     .pipe(Effect.mapError((cause) => mediaUnavailable('The document owner state is unavailable', cause)));
   if (installed.length === 0) {
-    yield* mediaAssetNotFound();
+    return yield* mediaAssetNotFound();
   }
   const answer = yield* gate.decide(
     { carrier, legalEntityScope, now: DateTime.toDateUtc(operationAt), scope },
@@ -50,11 +50,12 @@ const requireCatalogReader = Effect.fn('ReadRuntime.requireCatalogReader')(funct
     operationAt,
   );
   if (answer.outcome === 'UNAVAILABLE') {
-    yield* mediaUnavailable('The document owner decision is unavailable');
+    return yield* mediaUnavailable('The document owner decision is unavailable');
   }
   if (answer.outcome !== 'ALLOWED') {
-    yield* mediaAssetNotFound();
+    return yield* mediaAssetNotFound();
   }
+  return yield* Effect.void;
 });
 
 /** Only these two genuine registrations can ask, only after the hold and scoped lookup, and only for a linked asset. */
