@@ -267,7 +267,7 @@ it.effect('replaces the slot of a cell whose amount ceiling changed, and the slo
     expect(plan.addedCells).toEqual([budgetCell(2000)]);
     expect(plan.removedCells).toEqual([budgetCell(1000)]);
     const edit = Option.getOrThrow(plan.edit);
-    expect(edit.cells.length).toBe(2);
+    expect(edit.cells).toHaveLength(2);
     expect(
       edit.cells.some(
         (candidate) => candidate.capabilityKey === BUDGET && candidate.amountCeiling?.limitMinor === 2000,
@@ -309,7 +309,7 @@ it.effect('replaces the slot of a cell whose amount ceiling changed, and the slo
       targetRevisionId,
     });
     expect(move.retire).toEqual([oldBudgetId]);
-    expect(move.write.length).toBe(1);
+    expect(move.write).toHaveLength(1);
     const written = move.write.find((row) => row.capabilityKey === BUDGET);
     expect(written?.cell).toEqual(budgetCell(2000));
     expect(written?.grantIncarnationId).not.toBe(oldBudgetId);

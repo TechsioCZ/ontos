@@ -2409,7 +2409,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
           const retried = yield* run(rebuilt, ['--application-live']);
           expect([retried.status, printedBy(retried)]).toEqual([0, expect.stringContaining(': unchanged ')]);
-          expect((yield* store.loadReleaseHistory()).length).toBe(2);
+          expect(yield* store.loadReleaseHistory()).toHaveLength(2);
 
           // Leaving the ledger out of the approved composition is the only way its declarations go.
           const without = rebuilt.filter(({ moduleId }) => moduleId !== ledger);
@@ -2446,7 +2446,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           const repaired = yield* publish(stage, next);
           expect([repaired.outcome, repaired.incompleteTenants]).toEqual(['unchanged', []]);
           const history = yield* (yield* storeOf(stage)).loadReleaseHistory();
-          expect(history.length).toBe(2);
+          expect(history).toHaveLength(2);
           const role = yield* fullAccessRole(stage, racing);
           const pinned = history.find(({ id }) => id === role.revision.catalogSnapshotId);
           const holdsNote = role.revision.cells.some(({ capabilityKey }) => capabilityKey === NOTE_ADD);

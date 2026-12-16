@@ -1245,7 +1245,7 @@ it('permits owner-local registration imports but rejects cross-deployment owner 
       'verticals/billing/src/worker-host/entry.ts',
       '../../vertical.runtime-declaration.ts',
     ),
-  ).toBe(undefined);
+  ).toBeUndefined();
   expect(
     privateOwnerImportViolation(
       root,
@@ -1262,7 +1262,7 @@ it('permits owner-local registration imports but rejects cross-deployment owner 
   ).toMatch(/may not import/u);
   expect(
     privateOwnerImportViolation(root, 'verticals/billing/src/worker-host/main.ts', '../../vertical.registration.ts'),
-  ).toBe(undefined);
+  ).toBeUndefined();
   expect(
     privateOwnerImportViolation(
       root,
