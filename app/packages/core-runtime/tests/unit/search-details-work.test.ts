@@ -69,6 +69,14 @@ const valueDecision =
   /case when d\.exact_hit_code then k\.code_value = any\(\$\d+::text\[\]\) else k\.code_ordinal = d\.least_prefix_code end/gu;
 
 describe('search details work', () => {
+  it('restricts unrestricted public code probes to the actual detail page', () => {
+    for (const codes of [exactOnly, strictPrefix, broadPrefix]) {
+      const details = render(structuredPageDetailsStatement(planOf(withCodes(codes)), [entryId]));
+      expect(details.sql).toContain('k.entry_id = any(');
+      expect(details.params.filter((value) => value === `{"${entryId}"}`)).toHaveLength(2);
+    }
+  });
+
   it('computes exact-hit and least-prefix code decisions once per page entry', () => {
     const strict = render(structuredPageDetailsStatement(planOf(withCodes(strictPrefix)), [entryId]));
     expect(strict.sql).toContain('page_entry as materialized (select d.*, code_hit.exact_hit_code as exact_hit_code,');
@@ -119,6 +127,8 @@ describe('search details work', () => {
     const details = render(
       structuredPageDetailsStatement(planOf({ ...lexical, codes: strictPrefix }, { visibility }), [entryId]),
     );
+    expect(details.sql).toContain('k.entry_id = any(');
+    expect(details.params.filter((value) => value === `{"${entryId}"}`)).toHaveLength(2);
     expect(details.sql).toContain('page_entry as materialized (select d.*,');
     expect(details.sql).toContain('then 20 else 0 end');
     expect(details.sql).toContain('d.hidden & 15 = 0 then e.lex_full else ts_filter(e.lex_full, array_remove(');

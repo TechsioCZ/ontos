@@ -765,7 +765,7 @@ export const structuredCodeProbesSql = (
 ): SQL => {
   const exact = structuredCodeExactSql('k', codes.probes);
   const scoped = structuredScopePredicate(scope, 'k');
-  const ids = scope.approvedEntryIds === undefined ? undefined : populationIds(scope, requested);
+  const ids = populationIds(scope, requested);
   const where = ids === undefined ? scoped : sql`${scoped} and k.entry_id = any(${structuredUuidArray(ids)})`;
   if (codes.prefixes.length === 0) {
     return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist, false as pre from ${searchStructuredCodes} k where ${where} and ${exact} group by k.entry_id, k.member_ordinal`;
@@ -953,7 +953,7 @@ export const structuredStaffVisibleKeysStatement = (
   const tenant = structuredTenantParam(scope);
   const scopeId = structuredScopeParam(scope);
   const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
-  const carrying = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query::tsquery) c union select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query::tsquery) c`;
+  const carrying = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query::tsquery) c union all select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query::tsquery) c`;
   return sql`select r.key_id from ${markers} where exists (select 1 from (${carrying}) c where exists (select 1 from ${population.from} where ${population.where}))`;
 };
 

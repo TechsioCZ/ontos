@@ -1825,6 +1825,16 @@ describe('statement grammar', () => {
     expect(structuredIsNameBrowse(empty)).toBe(false);
     expect(render(structuredPageStatement(empty)).params).toContain('{}');
   });
+  it('looks for a visible marker without deduplicating the candidate streams', () => {
+    const visible = render(
+      structuredStaffVisibleKeysStatement({ scope, visibility: staffVisibility }, [4], () => lexeme('f:4')),
+    );
+    expect(visible.sql).toContain(
+      'where exists (select 1 from (select c.entry_id from core.search_structured_candidates(',
+    );
+    expect(visible.sql).toContain('union all select c.entry_id from core.search_structured_segment_candidates(');
+    expect(visible.sql).toContain('where exists (select 1 from "core"."search_structured_entries" e');
+  });
   it('checks approved inline and segmented markers and computes local typo frequencies', () => {
     const marker = render(markers);
     expect(marker.sql).not.toContain('_candidates(');
