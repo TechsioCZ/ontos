@@ -70,6 +70,7 @@ import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 
 /*
@@ -368,6 +369,9 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
   yield* admin.unsafe(yield* fileSystem.readFileString(reconsideration.pathname));
   const receipts = new URL('../../drizzle/20261215125531_access-decision-receipts/migration.sql', import.meta.url);
   yield* admin.unsafe(yield* fileSystem.readFileString(receipts.pathname));
+  for (const statement of yield* readAccessFieldPathStatements) {
+    yield* admin.unsafe(statement);
+  }
   // The runtime role's Core privileges, exactly what `db:bootstrap-runtime-role` grants after a migrate.
   for (const statement of [
     'grant usage on schema "core" to ontos_runtime',

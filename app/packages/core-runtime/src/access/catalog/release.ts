@@ -105,14 +105,25 @@ export const catalogReleaseDigest = (
 export const catalogReleaseId = (digest: CatalogDigest): CatalogSnapshotId =>
   CatalogSnapshotIdSchema.make(stableUuid(`ontos.access.catalog-release:${digest}`));
 
+/**
+ * A release as the store reads it. `entries` are as reviewed; `publishedEntries` are the stored rows where
+ * they differ, which is where an operator recorded the field paths of a release published without them.
+ */
+export type StoredRelease = CatalogSnapshot & { readonly publishedEntries?: readonly CatalogSnapshotEntry[] };
+
+/** The entries the release's identity was computed over. */
+export const publishedEntriesOf = (release: StoredRelease): readonly CatalogSnapshotEntry[] =>
+  release.publishedEntries ?? release.entries;
+
 // Compare the persisted identity with the actual rows, including both immutable historical
 // encodings. Never drop a modern path or meaning marker to make a legacy digest fit.
-export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnapshot): boolean => {
+export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapshot): boolean => {
   if (release.id !== catalogReleaseId(release.digest)) {
     return false;
   }
+  const entries = publishedEntriesOf(release);
   const matches = (encoding: Encoding) => {
-    const lines = encodedLines(release.entries, encoding);
+    const lines = encodedLines(entries, encoding);
     return (
       digestOfLines(lines) === release.digest ||
       (previous !== undefined &&
@@ -122,13 +133,13 @@ export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnap
   };
   return (
     matches('canonical') ||
-    (release.entries.every(
+    (entries.every(
       (entry) =>
         entry.meaningVersion === undefined &&
         entry.searchAliasesRecorded === undefined &&
         entry.admitsAdminSurface === undefined,
     ) &&
-      (matches('ordered') || (release.entries.every((entry) => entry.fields === undefined) && matches('beforeFields'))))
+      (matches('ordered') || (entries.every((entry) => entry.fields === undefined) && matches('beforeFields'))))
   );
 };
 
@@ -136,11 +147,12 @@ export const verifiedRelease = (release: CatalogSnapshot, previous?: CatalogSnap
  * Whether these declarations produced a release published before releases recorded `fields`. Its digest
  * covers everything about an entry except those paths, so the declarations have to reproduce all of it.
  */
-export const publishedBeforeFields = (release: CatalogSnapshot, declared: readonly CatalogSnapshotEntry[]): boolean => {
-  if (release.entries.some((entry) => entry.fields !== undefined)) {
+export const publishedBeforeFields = (release: StoredRelease, declared: readonly CatalogSnapshotEntry[]): boolean => {
+  const entries = publishedEntriesOf(release);
+  if (entries.some((entry) => entry.fields !== undefined)) {
     return false;
   }
-  const moduleKeys = new Set<string>(release.entries.map(({ moduleKey }) => moduleKey));
+  const moduleKeys = new Set<string>(entries.map(({ moduleKey }) => moduleKey));
   // The build that published it could not know the facts a current compile adds.
   const asPublished = declared.flatMap(({ admitsAdminSurface: _page, searchAliasesRecorded: _alias, ...entry }) =>
     moduleKeys.has(entry.moduleKey) ? [entry] : [],

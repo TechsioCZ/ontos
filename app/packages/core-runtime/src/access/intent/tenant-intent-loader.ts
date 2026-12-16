@@ -24,6 +24,7 @@ import {
 import type { CoreTransaction } from '../../db/types.ts';
 import { tenantStatesAllowingAccess } from '../../modules/module-state-access.ts';
 import { catalogReleaseLines } from '../catalog/release.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { configureBasesOf } from '../changes/authority.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -793,7 +794,7 @@ const readDecisionCatalog = Effect.fn('TenantIntentLoader.readDecisionCatalog')(
   const rows = yield* transaction
     .select({
       catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
-      entry: accessCatalogEntries.entryJson,
+      entry: reviewedEntryJson,
     })
     .from(accessCatalogSnapshots)
     .leftJoin(
@@ -828,7 +829,7 @@ const readDecisionCatalog = Effect.fn('TenantIntentLoader.readDecisionCatalog')(
     const previous = yield* transaction
       .select({
         catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-        entry: accessCatalogEntries.entryJson,
+        entry: reviewedEntryJson,
       })
       .from(accessCatalogEntries)
       .where(inArray(accessCatalogEntries.capabilityKey, [...parents]));
@@ -945,7 +946,7 @@ const makeIntentLoaderOver = (
           .select({
             capabilityKey: accessCatalogEntries.capabilityKey,
             catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-            entryJson: accessCatalogEntries.entryJson,
+            entryJson: reviewedEntryJson,
           })
           .from(accessCatalogEntries)
           .where(inArray(accessCatalogEntries.catalogSnapshotId, [...ids])),

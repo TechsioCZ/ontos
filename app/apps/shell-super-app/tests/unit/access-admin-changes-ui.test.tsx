@@ -1331,6 +1331,13 @@ it('says that a path removed from a field group stays hidden', () => {
     </ShellCopy>,
   );
   expect(screen.getByText(key('declaration.fieldsRemoved'), { exact: false })).toBeTruthy();
+  // A removed group takes its paths with it, and they stay hidden too.
+  view.rerender(
+    <ShellCopy>
+      <ChangeDeclaration declaration={{ before }} />
+    </ShellCopy>,
+  );
+  expect(screen.getByText(key('declaration.fieldsRemoved'), { exact: false })).toBeTruthy();
   // Nothing was taken away, so nothing is said.
   view.rerender(
     <ShellCopy>

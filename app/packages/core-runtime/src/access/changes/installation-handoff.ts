@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 
 import type { CoreTransaction } from '../../db/types.ts';
-import { readReleaseHistory, writeChangeItem } from './persistence/drizzle-store.ts';
+import { lockReleases, readReleaseHistory, writeChangeItem } from './persistence/drizzle-store.ts';
 import { readReleaseTenant } from './persistence/publication-store.ts';
 import { owedItemsOf } from './release-publication.ts';
 
@@ -20,6 +20,8 @@ const leaveIncomplete = (tenantId: string) => (error: { readonly reason: string 
 export const recordInstallationHandoff = Effect.fn('AccessChanges.recordInstallationHandoff')(
   function* recordInstallationHandoffEffect(transaction: Pick<CoreTransaction, 'insert' | 'select'>, tenantId: string) {
     yield* Effect.gen(function* handOffInstalledModules() {
+      // A publication that does not yet see this installation then waits for it to commit.
+      yield* lockReleases(transaction, 'shared');
       const releases = yield* readReleaseHistory(transaction);
       if (releases.length === 0) {
         return;

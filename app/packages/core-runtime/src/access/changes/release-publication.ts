@@ -9,8 +9,10 @@ import {
   catalogReleaseDigest,
   catalogReleaseId,
   publishedBeforeFields,
+  publishedEntriesOf,
   verifiedRelease,
 } from '../catalog/release.ts';
+import type { StoredRelease } from '../catalog/release.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
 import { withOptional } from '../decision/optional.ts';
 import { owedReleases, requireCompleteHandoff } from './handoff.ts';
@@ -22,7 +24,7 @@ import { blueprintChangeItems, changeItemIdentityKey, planChangeItems } from './
 import type { AccessChangesStoreError } from './persistence/errors/index.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { AccessReleasePublicationStore } from './persistence/publication-store.ts';
-import type { AccessReleaseTenant } from './persistence/publication-store.ts';
+import type { AccessReleaseTenant, RecordedFieldPath } from './persistence/publication-store.ts';
 import { AccessChangesStore } from './persistence/store.ts';
 import { projectionIssueOf } from './prospective-projection.ts';
 
@@ -514,31 +516,44 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
 
 export interface HistoricalFieldPathReport {
   readonly matchedReleases: readonly string[];
-  readonly recordedPaths: number;
+  /** The paths this run recorded, or would record when it only checks. */
+  readonly paths: readonly RecordedFieldPath[];
   /** Releases with field groups and no recorded paths: reads of their parents stay unavailable. */
   readonly unrecordedReleases: readonly string[];
 }
 
-const fieldEntries = (release: CatalogSnapshot) =>
-  release.entries.filter(({ kind }) => kind === 'field_read' || kind === 'field_write');
+const isFieldEntry = ({ kind }: CatalogSnapshotEntry) => kind === 'field_read' || kind === 'field_write';
+
+const fieldEntriesWithoutPaths = (release: StoredRelease) =>
+  release.entries.filter((entry) => isFieldEntry(entry) && entry.fields === undefined);
+
+const publishedWithoutPaths = (release: StoredRelease): boolean => {
+  const groups = publishedEntriesOf(release).filter(isFieldEntry);
+  return groups.length > 0 && groups.every(({ fields }) => fields === undefined);
+};
 
 /**
  * Releases published before releases carried `fields` name their field groups without saying which paths
  * each governed, and they are immutable. The operator supplies the declarations of a build that published
- * them; a release takes its paths only when those declarations reproduce its stored digest. Recording is
- * additive and grants nothing: a Role pinned on such a release still needs its own Adoption.
+ * them; a release takes its paths only when those declarations reproduce its stored digest. The digest of
+ * such a release covers everything but the paths, so the operator vouches for those: `check` lists them
+ * first. They are read as the release's own, so a Role pinned on it keeps the effect it was reviewed with.
+ * A group's paths are recorded once; a later file never extends them.
  */
 export const recordHistoricalFieldPaths = Effect.fn('AccessReleasePublication.recordHistoricalFieldPaths')(
-  function* recordHistoricalFieldPathsEffect(modules: readonly AccessCatalogModule[]) {
+  function* recordHistoricalFieldPathsEffect(input: {
+    readonly check: boolean;
+    readonly modules: readonly AccessCatalogModule[];
+  }) {
     const store = yield* AccessChangesStore;
     const publication = yield* AccessReleasePublicationStore;
     const releases = yield* store.loadReleaseHistory().pipe(Effect.mapError(storeRefusal));
-    const lacking = releases.filter((release) => {
-      const groups = fieldEntries(release);
-      return groups.length > 0 && groups.every(({ fields }) => fields === undefined);
-    });
+    const lacking = releases.filter(publishedWithoutPaths);
     // The digest does not cover the publication instant, so any instant compiles the same entries.
-    const built = buildAccessCatalogRelease({ modules, publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)) });
+    const built = buildAccessCatalogRelease({
+      modules: input.modules,
+      publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+    });
     if (Result.isFailure(built)) {
       return yield* built.failure;
     }
@@ -550,25 +565,26 @@ export const recordHistoricalFieldPaths = Effect.fn('AccessReleasePublication.re
         'These declarations did not produce any release that lacks field paths; nothing was recorded',
       );
     }
-    const paths = new Map(declared.map(({ fields, key }) => [key, fields ?? []]));
-    const recordedPaths = yield* publication
-      .recordFieldPaths(
-        matched.flatMap((release) =>
-          fieldEntries(release).flatMap(({ key }) =>
-            (paths.get(key) ?? []).map((fieldPath) => ({
-              capabilityKey: key,
-              catalogSnapshotId: release.id,
-              fieldPath,
-            })),
-          ),
-        ),
-      )
-      .pipe(Effect.mapError(storeRefusal));
+    const declaredPaths = new Map(declared.map(({ fields, key }) => [key, fields ?? []]));
+    const paths = matched.flatMap((release) =>
+      fieldEntriesWithoutPaths(release).flatMap(({ key }) =>
+        (declaredPaths.get(key) ?? []).map((fieldPath) => ({
+          capabilityKey: key,
+          catalogSnapshotId: release.id,
+          fieldPath,
+        })),
+      ),
+    );
+    if (!input.check) {
+      yield* publication.recordFieldPaths(paths).pipe(Effect.mapError(storeRefusal));
+    }
     const matchedReleases = new Set(matched.map(({ id }) => id));
     return {
       matchedReleases: [...matchedReleases],
-      recordedPaths,
-      unrecordedReleases: lacking.flatMap(({ id }) => (matchedReleases.has(id) ? [] : [id])),
+      paths,
+      unrecordedReleases: lacking.flatMap((release) =>
+        matchedReleases.has(release.id) || fieldEntriesWithoutPaths(release).length === 0 ? [] : [release.id],
+      ),
     } satisfies HistoricalFieldPathReport;
   },
 );

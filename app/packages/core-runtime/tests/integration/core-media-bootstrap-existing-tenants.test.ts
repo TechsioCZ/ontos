@@ -1,4 +1,9 @@
-import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
+import {
+  buildAccessCatalogRelease,
+  catalogReleaseDigest,
+  catalogReleaseId,
+  verifiedRelease,
+} from '../../src/access/catalog/release.ts';
 import { v1 } from '@authzed/authzed-node';
 import { fileURLToPath } from 'node:url';
 
@@ -19,8 +24,10 @@ import {
   makePublishedApplicationCompositionSnapshotFixture,
 } from '../../src/testing/module-contract.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
-import { isPendingFieldGroup, makeReleasedFieldPaths } from '../../src/access/enforcement/released-field-paths.ts';
-import type { ReleasedFieldPathsService } from '../../src/access/enforcement/released-field-paths.ts';
+import { isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
+import { capabilityPolicyOf } from '../../src/access/enforcement/capability.ts';
+import { makeReleasedSearchPaths } from '../../src/access/enforcement/released-search-paths.ts';
+import type { ReleasedSearchPathsService } from '../../src/access/enforcement/released-search-paths.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import {
@@ -83,7 +90,7 @@ import type {
   AccessDeclarationInput,
   AccessFieldGroupInput,
 } from '../../src/authorization/access-declaration.ts';
-import type { AccessDecision } from '../../src/access/decision/contract.ts';
+import type { AccessDecision, ParentReadRequirement } from '../../src/access/decision/contract.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { actionInvocations, coreRelations } from '../../src/db/schema.ts';
@@ -283,6 +290,8 @@ interface Stage {
   /** One protected capability of the release, asked the way an entrypoint asks it. */
   readonly decide: (input: {
     readonly carrier: { readonly accessDeclaration: ReturnType<typeof decodeAccessDeclarationOrThrow> };
+    /** The read a field group rides on, as the field readers name it. */
+    readonly parentRead?: ParentReadRequirement;
     readonly principalId: string;
     readonly target?: { readonly moduleKey: ModuleKey; readonly recordKey: RecordKey };
     readonly tenantId: string;
@@ -301,7 +310,7 @@ interface Stage {
     release: readonly AccessCatalogModule[],
   ) => Effect.Effect<readonly { readonly owner: boolean; readonly principalId: string }[], StageFailure>;
   /** What the gate's field redaction reads of the published release (T1-2). */
-  readonly releasedFieldPaths: ReleasedFieldPathsService;
+  readonly releasedFieldPaths: ReleasedSearchPathsService;
   /** Runs an effect over this installation's services: commands, stores and publication. */
   readonly run: <Value, Failure>(effect: Effect.Effect<Value, Failure, StageServices>) => Effect.Effect<Value, Failure>;
   readonly runtimeUrl: string;
@@ -398,10 +407,14 @@ const withStage = <Value, Failure>(
     return yield* run({
       admin,
       adminUrl: replacedDatabase(connections.admin.connectionString, database),
-      decide: ({ carrier, principalId, target, tenantId }) =>
+      decide: ({ carrier, parentRead, principalId, target, tenantId }) =>
         Effect.flatMap(scopeFor(tenantId, principalId), (scope) =>
           gate.decide(
-            withOptional({ carrier, legalEntityScope: 'optional', now: decisionAt, scope }, 'target', target),
+            withOptional(
+              withOptional({ carrier, legalEntityScope: 'optional', now: decisionAt, scope }, 'target', target),
+              'parentRead',
+              parentRead,
+            ),
           ),
         ).pipe(Effect.provide(context)),
       offlineCommands,
@@ -413,7 +426,7 @@ const withStage = <Value, Failure>(
           composition: { contracts: [] },
           modules: release,
         }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
-      releasedFieldPaths: makeReleasedFieldPaths({ executor }),
+      releasedFieldPaths: makeReleasedSearchPaths({ executor }),
       run: (effect) => Effect.provide(effect, context),
       runtimeUrl: replacedDatabase(connections.runtime.connectionString, database),
       tenantId: yield* crypto.uuidV4(),
@@ -960,6 +973,7 @@ type ArtifactModules = readonly { readonly descriptors: readonly object[]; reado
 const recordFieldPathsAsOperator = Effect.fnUntraced(function* recordFieldPathsAsOperatorEffect(
   stage: Stage,
   declarations: ArtifactModules,
+  flags: readonly string[] = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -967,7 +981,7 @@ const recordFieldPathsAsOperator = Effect.fnUntraced(function* recordFieldPathsA
   const file = path.join(yield* fileSystem.makeTempDirectoryScoped(), 'authorization-catalog.json');
   yield* fileSystem.writeFileString(file, jsonOf({ modules: declarations, schemaVersion: 1 }));
   const handle = yield* spawner.spawn(
-    ChildProcess.make(process.execPath, [PUBLISH_COMMAND, '--historical-declarations', file], {
+    ChildProcess.make(process.execPath, [PUBLISH_COMMAND, '--historical-declarations', file, ...flags], {
       env: { DATABASE_ADMIN_URL: stage.adminUrl },
       stdin: 'ignore',
     }),
@@ -2225,6 +2239,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect(printedBy(refused)).toContain('nothing was recorded');
           expect((yield* Effect.flip(governed)).unknownFieldMapping).toBe(true);
 
+          // A check lists what the file would record and writes nothing.
+          const checked = yield* recordFieldPathsAsOperator(stage, PRE_FIELDS_DECLARATIONS, ['--check']);
+          expect(checked.status).toBe(0);
+          expect(printedBy(checked)).toContain('governs legalName');
+          expect(printedBy(checked)).toContain('Would record 1 field path(s)');
+          expect((yield* Effect.flip(governed)).unknownFieldMapping).toBe(true);
+
           const recorded = yield* recordFieldPathsAsOperator(stage, PRE_FIELDS_DECLARATIONS);
           expect(recorded.status).toBe(0);
           expect(printedBy(recorded)).toContain(`Recorded 1 field path(s) for release(s) ${PRE_FIELDS_RELEASE.id}`);
@@ -2234,10 +2255,68 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect((yield* governed).every(isPendingFieldGroup)).toBe(true);
           const again = yield* recordFieldPathsAsOperator(stage, PRE_FIELDS_DECLARATIONS);
           expect(printedBy(again)).toContain('Recorded 0 field path(s)');
+          // Another file finds the release already recorded, not still lacking.
+          expect(printedBy(again)).toContain('Releases still without paths: none');
 
           // A recorded path is part of the release history and is never taken back.
           const removed = yield* Effect.exit(stage.admin`delete from core.access_catalog_field_paths`);
           expect(Exit.isFailure(removed)).toBe(true);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'reads recorded field paths as the reviewed meaning of a grant saved without them',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* recordedMeaning() {
+          const listKey = 'party.registry.party.list';
+          const partyList = declared(listKey, { kind: 'read' });
+          const build = withSalaryGroup(composition([shellRead, partyRead, partyList, partyChange, tagChange]), [
+            'salary',
+          ]);
+          const current = yield* Effect.fromResult(
+            buildAccessCatalogRelease({ modules: build, publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)) }),
+          ).pipe(Effect.orDie);
+          // The same declarations as a release without field paths held them.
+          const entries = current.entries.map(
+            ({ admitsAdminSurface: _admits, fields: _fields, searchAliasesRecorded: _aliases, ...stored }) => stored,
+          );
+          const digest = catalogReleaseDigest(entries);
+          const pathless = { ...current, digest, entries, id: catalogReleaseId(digest) };
+          const store = yield* storeOf(stage);
+          yield* store.publishCatalog({ snapshot: pathless });
+          const tenant = yield* bootstrapTenant(stage, build, { offset: 0, tenantId: stage.tenantId });
+          const salary = { accessDeclaration: decodeSalaryGroup(salaryGroupInput(['salary'])) };
+          const parentRead = { capability: capabilityPolicyOf(releaseCarriers[PARTY_READ].accessDeclaration) };
+          const salaryOutcome = stage
+            .decide({ carrier: salary, parentRead, principalId: tenant.owner, tenantId: tenant.tenantId })
+            .pipe(Effect.map(({ outcome }) => outcome));
+          const searchGates = stage.releasedFieldPaths.otherReadGates({
+            moduleId: MODULE,
+            parentKey: listKey,
+            resourceType: 'party',
+          });
+          expect(yield* salaryOutcome).toBe('DENIED');
+          expect((yield* searchGates).everyField).toBe(true);
+
+          yield* stage.admin`insert into core.access_catalog_field_paths (capability_key,catalog_snapshot_id,field_path)
+            values (${SALARY_GROUP},${pathless.id},'salary')`;
+
+          expect(yield* salaryOutcome).toBe('ALLOWED');
+          expect(yield* searchGates).toEqual({ everyField: false, paths: ['salary'] });
+          const [stored] = yield* store.loadReleaseHistory();
+          expect(stored?.entries.find(({ key }) => key === SALARY_GROUP)?.fields).toEqual(['salary']);
+          // The identity is still checked against the rows as published.
+          expect(stored !== undefined && verifiedRelease(stored)).toBe(true);
+
+          // The grant pinned on the older release keeps the field once a release with paths follows.
+          const upgraded = build.map((module) => ({ ...module, searchAliasesRecorded: true as const }));
+          expect((yield* publish(stage, upgraded, 'keep')).outcome).toBe('published');
+          expect((yield* fullAccessRole(stage, tenant)).revision.catalogSnapshotId).toBe(pathless.id);
+          expect(yield* salaryOutcome).toBe('ALLOWED');
           return yield* Effect.void;
         }),
       ),

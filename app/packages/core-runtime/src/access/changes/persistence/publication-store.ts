@@ -31,8 +31,8 @@ export type RecordedFieldPath = typeof accessCatalogFieldPaths.$inferInsert;
 export interface AccessReleasePublicationStoreService {
   readonly loadTenant: (tenantId: string) => Effect.Effect<AccessReleaseTenant, AccessChangesStoreError>;
   readonly loadTenantIds: () => Effect.Effect<readonly string[], AccessChangesStoreError>;
-  /** Adds paths beside releases that carry none; a path already recorded stays. Returns how many are new. */
-  readonly recordFieldPaths: (paths: readonly RecordedFieldPath[]) => Effect.Effect<number, AccessChangesStoreError>;
+  /** Adds paths beside releases that carry none; a path already recorded stays. */
+  readonly recordFieldPaths: (paths: readonly RecordedFieldPath[]) => Effect.Effect<void, AccessChangesStoreError>;
   /** Records pending items; one already recorded stays as it was, decided or not. Returns how many are new. */
   readonly recordItems: (
     tenantId: string,
@@ -126,17 +126,14 @@ export const makeAccessReleasePublicationStore = (
   const recordFieldPaths: AccessReleasePublicationStoreService['recordFieldPaths'] = Effect.fn(
     'AccessReleasePublicationStore.recordFieldPaths',
   )(function* recordFieldPathsEffect(paths: readonly RecordedFieldPath[]) {
-    if (paths.length === 0) {
-      return 0;
+    if (paths.length > 0) {
+      yield* durable(
+        database.executor
+          .insert(accessCatalogFieldPaths)
+          .values([...paths])
+          .onConflictDoNothing(),
+      );
     }
-    const inserted = yield* durable(
-      database.executor
-        .insert(accessCatalogFieldPaths)
-        .values([...paths])
-        .onConflictDoNothing()
-        .returning({ fieldPath: accessCatalogFieldPaths.fieldPath }),
-    );
-    return inserted.length;
   });
 
   return Object.freeze({ loadTenant, loadTenantIds, recordFieldPaths, recordItems });

@@ -7,6 +7,7 @@ import type { OperationalScope } from '../../../operations/context.ts';
 import type { CoreTransaction } from '../../../db/types.ts';
 import type { AssignmentIncarnationId, CatalogSnapshotId } from '../../ids.ts';
 import type { GrantorCover } from '../authority.ts';
+import type { StoredRelease } from '../../catalog/release.ts';
 import type { AccessChangeDecision, AccessChangeItem, CatalogSnapshot, Cell, Role, RoleRevision } from '../../model.ts';
 import { DecisionSelectionSchema } from '../adoption.ts';
 import type { AdoptionPlan, DeclinePlan } from '../adoption.ts';
@@ -144,7 +145,7 @@ export interface AccessChangesStoreService {
    */
   readonly loadPublishedCatalog: (
     transaction?: CoreTransaction,
-  ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessChangesStoreError>;
+  ) => Effect.Effect<Option.Option<StoredRelease>, AccessChangesStoreError>;
   /**
    * Releases in publication order, oldest first. With ids, only those releases and each one's
    * predecessor: what a change of declarations is read from.
@@ -152,7 +153,7 @@ export interface AccessChangesStoreService {
   readonly loadReleaseHistory: (
     snapshotIds?: readonly string[],
     approvedCompositionRevision?: string,
-  ) => Effect.Effect<readonly CatalogSnapshot[], AccessChangesStoreError>;
+  ) => Effect.Effect<readonly StoredRelease[], AccessChangesStoreError>;
   /** One tenant's intent, visible only under that tenant's installed scope. */
   readonly loadTenantChanges: (scope: OperationalScope) => Effect.Effect<AccessChangesState, AccessChangesStoreError>;
   /** Publishes one release; a retry of the same digest is a no-op, a different one is refused. */

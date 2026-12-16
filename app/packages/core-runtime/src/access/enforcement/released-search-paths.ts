@@ -3,6 +3,7 @@ import { Context, Effect } from 'effect';
 
 import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
 import type { CoreDbExecutor } from '../../db/types.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { lineageParents } from '../changes/catalog-diff.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import { governByRelease, lacksAliasRecord, readUnavailable } from './released-field-paths.ts';
@@ -155,7 +156,7 @@ const readOtherReadGates = Effect.fn('ReleasedFieldPaths.otherReadGates')(functi
 ) {
   // The left join keeps a release that holds nothing of the resource: it too lacks the list read.
   const rows = yield* executor
-    .select({ entry: accessCatalogEntries.entryJson, snapshot: accessCatalogSnapshots.catalogSnapshotId })
+    .select({ entry: reviewedEntryJson, snapshot: accessCatalogSnapshots.catalogSnapshotId })
     .from(accessCatalogSnapshots)
     .leftJoin(
       accessCatalogEntries,

@@ -1,4 +1,6 @@
 import type { StoredRoleCell } from '../../catalog/compatibility.ts';
+import type { StoredRelease } from '../../catalog/release.ts';
+import { recordedFieldPaths } from '../../catalog/reviewed-entry.ts';
 import type { AdoptionPlan } from '../adoption.ts';
 import type { AccessConfigureBasis } from '../authority.ts';
 import { configuredCell, releaseForCell } from '../../catalog/compatibility.ts';
@@ -261,6 +263,11 @@ interface DecisionRow {
 interface EntryRow {
   readonly capabilityKey: string;
   readonly entryJson: unknown;
+}
+
+/** One entry of a release, with what an operator recorded beside it. */
+interface ReleaseEntryRow extends EntryRow {
+  readonly recordedPaths: CatalogSnapshotEntry['fields'] | null;
 }
 
 /** The model omits an absent column value while the column stores null; both mean "not declared". */
@@ -806,18 +813,25 @@ const batchIssue = (
   return mismatchedUndo === undefined ? null : `decision ${mismatchedUndo.id} names the wrong undone decision`;
 };
 
-/** Writers share this fence. The publisher takes it exclusively before checking live intent. */
+/**
+ * The release fence. Whoever reads the history to write what follows from it takes it shared; the
+ * publisher takes it exclusively before checking live intent.
+ */
+export const lockReleases = (transaction: Pick<CoreTransaction, 'select'>, mode: 'exclusive' | 'shared') => {
+  const held =
+    mode === 'shared'
+      ? sql<string>`pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`
+      : sql<string>`pg_advisory_xact_lock(hashtextextended('core.access_catalog_snapshots', 0))`;
+  // A select, so an installing transaction that may not execute raw statements takes the fence too.
+  return transaction.select({ held }).from(sql`(select 1) as release_fence`);
+};
+
 const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentRelease')(function* requireCurrentEffect(
   transaction: CoreTransaction,
   expected: CatalogSnapshotId | undefined,
   successor?: CatalogSnapshotId,
 ) {
-  yield* transaction.execute(
-    successor === undefined
-      ? sql`select pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`
-      : sql`select pg_advisory_xact_lock(hashtextextended('core.access_catalog_snapshots', 0))`,
-    'objects',
-  );
+  yield* lockReleases(transaction, successor === undefined ? 'shared' : 'exclusive');
   const [current] = yield* transaction
     .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
     .from(accessCatalogSnapshots)
@@ -1121,10 +1135,15 @@ interface SnapshotHeaderRow {
 /** One release as the model holds it, from its header and the entry rows pinned to it. */
 const snapshotOf = Effect.fnUntraced(function* snapshotOfRows(
   header: SnapshotHeaderRow,
-  entryRows: readonly EntryRow[],
+  entryRows: readonly ReleaseEntryRow[],
 ) {
-  const entries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
-  return yield* decodeStored(
+  const publishedEntries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
+  // The paths recorded beside an entry published without them are read as its own.
+  const entries = publishedEntries.map((entry, index) => {
+    const recorded = entryRows[index]?.recordedPaths ?? undefined;
+    return entry.fields === undefined && recorded !== undefined ? { ...entry, fields: recorded } : entry;
+  });
+  const release = yield* decodeStored(
     decodeSnapshot({
       digest: header.digest,
       entries,
@@ -1133,7 +1152,17 @@ const snapshotOf = Effect.fnUntraced(function* snapshotOfRows(
     }),
     `catalog snapshot ${header.catalogSnapshotId}`,
   );
+  const stored: StoredRelease = entries.some((entry, index) => entry !== publishedEntries[index])
+    ? { ...release, publishedEntries }
+    : release;
+  return stored;
 });
+
+const releaseEntryColumns = {
+  capabilityKey: accessCatalogEntries.capabilityKey,
+  entryJson: accessCatalogEntries.entryJson,
+  recordedPaths: recordedFieldPaths,
+} as const;
 
 const snapshotHeaderColumns = {
   catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
@@ -1156,10 +1185,10 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
     .limit(1);
   const snapshot = snapshotRows.at(0);
   if (snapshot === undefined) {
-    return Option.none<CatalogSnapshot>();
+    return Option.none<StoredRelease>();
   }
   const entryRows = yield* executor
-    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: accessCatalogEntries.entryJson })
+    .select(releaseEntryColumns)
     .from(accessCatalogEntries)
     .where(eq(accessCatalogEntries.catalogSnapshotId, snapshot.catalogSnapshotId))
     .orderBy(asc(accessCatalogEntries.capabilityKey));
@@ -1187,11 +1216,7 @@ export const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHisto
     return [];
   }
   const entryRows = yield* executor
-    .select({
-      capabilityKey: accessCatalogEntries.capabilityKey,
-      catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-      entryJson: accessCatalogEntries.entryJson,
-    })
+    .select({ ...releaseEntryColumns, catalogSnapshotId: accessCatalogEntries.catalogSnapshotId })
     .from(accessCatalogEntries)
     .where(
       inArray(
