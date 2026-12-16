@@ -6,14 +6,14 @@ import { expect, it } from 'effect-rstest';
 
 import { ShellAuthenticationApi } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
-import { withOwnerApiKey } from './storefront.mts';
+import { publishAssortment, withOwnerApiKey } from './storefront.mts';
 
 const runId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
 const authBindingId = '2324e814-2274-41bc-92bf-10803cb30c8a';
 const shellOrigin = 'https://shell.invalid';
 const issue = '/auth/identity/api-keys/self';
 const revoke = `${issue}/status`;
-const defect = 'publication failed';
+const defect = new Error(`publication failed: offline-only ${runId} ${authBindingId}`);
 
 const expectWiped = (keys: readonly Redacted.Redacted[]) => {
   expect(keys).toHaveLength(1);
@@ -26,9 +26,13 @@ const lostReply = 'lost reply';
 const issueTimeout = 'issue timeout';
 const publishTimeout = 'publish timeout';
 const revokeTimeout = 'revoke timeout';
+const ruleThrow = 'rule throw';
+const typedFailure = 'typed failure';
 const Scenario = Schema.Literals([
   'defect',
   'construction',
+  ruleThrow,
+  typedFailure,
   'interrupt',
   'pending',
   lostReply,
@@ -101,10 +105,24 @@ const exercise = (scenario: typeof Scenario.Type) =>
         if (scenario === 'construction') {
           return Effect.succeed(Schema.decodeUnknownSync(Schema.String)(null));
         }
-        if (scenario === 'interrupt' || scenario === publishTimeout) {
-          return Effect.never;
-        }
-        return scenario === 'defect' ? Effect.die(defect) : Effect.succeed('published');
+        return publishAssortment(
+          () => {
+            if (scenario === ruleThrow) {
+              throw defect;
+            }
+            return Effect.succeed('revision');
+          },
+          (rule) => {
+            expect(rule).toBe('revision');
+            if (scenario === 'interrupt' || scenario === publishTimeout) {
+              return Effect.never;
+            }
+            if (scenario === typedFailure) {
+              return Effect.fail(defect);
+            }
+            return scenario === 'defect' ? Effect.die(defect) : Effect.succeed('published');
+          },
+        );
       }),
     );
     if (scenario === 'interrupt') {
@@ -121,10 +139,44 @@ const exercise = (scenario: typeof Scenario.Type) =>
 
 it.effect('revokes the issued binding and wipes the key on a publication defect', () =>
   Effect.gen(function* revokeAfterDefect() {
-    const { bodies, calls, exit, keys } = yield* exercise('defect');
-    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    for (const [scenario, step] of [
+      [ruleThrow, 'assortment create rule'],
+      ['defect', 'assortment create binding'],
+    ] as const) {
+      const { bodies, calls, checks, exit, keys } = yield* exercise(scenario);
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
+      expect(checks).toEqual([{ fields: {}, phase: 'storefront', step, verdict: 'BLOCKED' }]);
+      expect(calls).toEqual([issue, revoke]);
+      expect(bodies[1]).toMatchObject({ authBindingId, expectedStatus: 'active', newStatus: 'revoked' });
+      expectWiped(keys);
+    }
+  }),
+);
+
+it.effect('retains the complete publication cause even if recording the defect fails', () =>
+  Effect.gen(function* recorderFailure() {
+    const original = Cause.combine(Cause.die(defect), Cause.die(new Error('second defect')));
+    const exit = yield* publishAssortment(
+      () => Effect.succeed('revision'),
+      () => Effect.failCause(original),
+    ).pipe(
+      Effect.updateService(ProofRecorder, (recorder) => ({
+        ...recorder,
+        add: () => Effect.die(new Error('recording failed')),
+      })),
+      Effect.exit,
+    );
+    expect(exit).toEqual(Exit.failCause(original));
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('preserves typed publication failures without recording a defect', () =>
+  Effect.gen(function* typedPublicationFailure() {
+    const { calls, checks, exit, keys } = yield* exercise(typedFailure);
+    expect(exit).toEqual(Exit.fail(defect));
+    expect(checks).toEqual([]);
     expect(calls).toEqual([issue, revoke]);
-    expect(bodies[1]).toMatchObject({ authBindingId, expectedStatus: 'active', newStatus: 'revoked' });
     expectWiped(keys);
   }),
 );
