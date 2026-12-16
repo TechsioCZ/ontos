@@ -257,28 +257,31 @@ export const productWorld = ({
   });
   const network = fakeNetwork([
     [isToken, referenceTokenIssued('token-1')],
-    [(seen) => seen.url.pathname.endsWith('/context'), json(200, documented('context.read', 200))],
     [
-      (seen) => seen.url.pathname.endsWith('/host-bindings'),
-      json(
-        200,
-        documented('host-bindings.read', 200, undefined, {
-          hosts: [host, alternateHost].map((domain) => ({ host: domain, revision: 1 })),
-          routing: {
-            bindingSnapshot: 'a'.repeat(64),
-            defaultLanguage: 'cs',
-            indexable: true,
-            languages: profile.languages,
-            ...designation,
-          },
-          storefrontAppId: identity.storefrontAppId,
-          storefrontApplicationId: identity.storefrontApplicationId,
-          tenantId,
-        }),
-      ),
+      (seen) => seen.url.pathname.endsWith('/context') && !seen.url.searchParams.has('view'),
+      json(200, documented('context.read', 200)),
     ],
     [
-      (seen) => seen.url.pathname.endsWith('/addresses'),
+      (seen) => seen.url.pathname.endsWith('/context') && seen.url.search === '?view=routing',
+      json(200, {
+        hosts: [host, alternateHost].map((domain) => ({ host: domain, revision: 1 })),
+        routing: {
+          bindingSnapshot: 'a'.repeat(64),
+          defaultLanguage: 'cs',
+          indexable: true,
+          languages: profile.languages,
+          ...designation,
+        },
+        storefrontAppId: identity.storefrontAppId,
+        storefrontApplicationId: identity.storefrontApplicationId,
+        tenantId,
+      }),
+    ],
+    [
+      (seen) =>
+        seen.url.pathname.endsWith('/context') &&
+        seen.url.searchParams.get('view') === 'routing' &&
+        seen.url.searchParams.has('language'),
       (seen: SeenRequest) => {
         const params = seen.url.searchParams;
         const reference = params.get('target');

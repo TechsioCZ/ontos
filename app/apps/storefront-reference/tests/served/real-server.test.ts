@@ -124,18 +124,18 @@ const serving = Effect.gen(function* start() {
     HttpServerRequest.HttpServerRequest.use((request) =>
       Effect.gen(function* reply() {
         const url = new URL(request.url, base);
-        paths.push(url.pathname);
+        paths.push(url.pathname + url.search);
         if (url.pathname === '/token') {
           return yield* HttpServerResponse.json({ access_token: 'test-only', expires_in: 300, token_type: 'Bearer' });
         }
-        if (url.pathname.endsWith('/host-bindings')) {
+        if (url.pathname.endsWith('/context') && url.search === '?view=routing') {
           return yield* HttpServerResponse.json({
             ...connection.application,
             hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
             routing: { indexable: false, languages: enabled ? languages : [] },
           });
         }
-        if (url.pathname.endsWith('/context')) {
+        if (url.pathname.endsWith('/context') && !url.searchParams.has('view')) {
           return yield* HttpServerResponse.json({
             channel: 'B2C',
             choices: [{ channel: 'B2C', ...market }],
@@ -143,7 +143,7 @@ const serving = Effect.gen(function* start() {
             status: 'RESOLVED',
           });
         }
-        if (url.pathname.endsWith('/addresses')) {
+        if (url.pathname.endsWith('/context') && url.searchParams.get('view') === 'routing') {
           const path = url.searchParams.get('path');
           if (path === '/cs/outage') {
             return HttpServerResponse.empty({ status: 503 });
@@ -282,7 +282,7 @@ it.effect(
         expect(reserved.headers.get('cache-control')).toBe('no-store');
         expect(log.join('')).not.toContain(SECRET);
         expect(log.join('')).not.toMatch(/unhandled|UnhandledPromiseRejection/iu);
-        expect(paths.some((path) => path.endsWith('/addresses'))).toBe(true);
+        expect(paths.some((path) => path.includes('view=routing') && path.includes('language='))).toBe(true);
         expect((yield* fetchOnce(port, '/cs/missing')).status).toBe(404);
         expect((yield* fetchOnce(port, '/cs/gone')).status).toBe(410);
         const promo = yield* fetchOnce(port, '/cs/promo');

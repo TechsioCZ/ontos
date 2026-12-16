@@ -127,12 +127,27 @@ const startRuntime = Effect.acquireRelease(
   (resource) => Effect.promise(resource.dispose.bind(resource)),
 ).pipe(
   Effect.map(
-    (resource) => (path: string) =>
-      Effect.promise(() => resource.handler(new Request(`http://localhost${apiPrefix}${path}`))),
+    (resource) =>
+      (path: string, method = 'GET') =>
+        Effect.promise(() => resource.handler(new Request(`http://localhost${apiPrefix}${path}`, { method }))),
   ),
 );
 
 describe('Storefront API documentation routes', () => {
+  it.live('leaves no handler for retired storefront routes', () =>
+    Effect.gen(function* retiredRoutes() {
+      const send = yield* startRuntime;
+      for (const [method, path] of [
+        ['GET', 'host-bindings'],
+        ['GET', 'addresses'],
+        ['POST', 'guest-sessions'],
+      ] as const) {
+        const response = yield* send(`/storefront/v1/${path}`, method);
+        expect(response.status, path).toBe(404);
+      }
+    }),
+  );
+
   it.live('serves the OpenAPI document without a token', () =>
     Effect.gen(function* servesDocument() {
       const send = yield* startRuntime;

@@ -20,8 +20,6 @@ export const D24_OPERATIONS = [
   'contents.product-read',
   'contents.read',
   'contents.variant-read',
-  'host-bindings.read',
-  'host-bindings.resolve',
   'markets.list',
   'products.availability',
   'products.detail',

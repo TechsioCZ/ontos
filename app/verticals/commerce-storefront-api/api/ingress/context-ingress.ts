@@ -3,7 +3,10 @@ import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-a
 import type { StorefrontContextQuery } from '@app/commerce-storefront-api-contracts/context';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Result } from 'effect';
+import { StorefrontAddressQuerySchema } from '@app/commerce-storefront-api-contracts/host-bindings';
+import type { HttpServerRequest } from 'effect/http';
+import { readHostBindings, resolveAddress } from './host-bindings-ingress.ts';
+import { Effect, Result, Schema } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
@@ -22,9 +25,27 @@ export const contextChannelEntrypoint = defineTenantModuleEntrypoint({
  * Catalog it asks; the edge builds the request from the token and projects the allowlisted answer.
  */
 const loadContext = Effect.fn('ContextIngress.load')(function* loadStorefrontContext(
-  { query }: { readonly query: StorefrontContextQuery },
+  {
+    query,
+    request: incoming,
+  }: { readonly query: StorefrontContextQuery; readonly request: HttpServerRequest.HttpServerRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  if (query.view === 'routing') {
+    if (query.language === undefined) {
+      return yield* readHostBindings({ request: incoming }, channel);
+    }
+    if (channel.channel !== 'B2C') {
+      return yield* channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+    }
+    const address = yield* Schema.decodeUnknownEffect(StorefrontAddressQuerySchema)(query).pipe(
+      Effect.catchTag('SchemaError', () => channel.refuse({ code: 'REQUEST_INVALID' })),
+    );
+    return yield* resolveAddress({ query: address, request: incoming }, channel);
+  }
+  if (Object.keys(query).some((key) => key !== 'marketId' && key !== 'sellingLegalEntityId')) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
   const request = marketBootstrapRequest(query, channel);
   if (Result.isFailure(request)) {
     return yield* channel.refuse(request.failure);

@@ -7,8 +7,6 @@ import type {
   StorefrontAddressQuery,
   StorefrontAddressResponse,
 } from '@app/commerce-storefront-api-contracts/host-bindings';
-import { defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { StorefrontContentReadQuerySchema } from '@app/commerce-storefront-api-contracts/contents';
 import { answerRead, answerProductRead } from './contents-ingress.ts';
 import { finishByOf, readVisibleProduct } from './visible-product.ts';
@@ -21,16 +19,7 @@ import {
 } from '@app/commerce-storefront-api-contracts/host-bindings';
 import type { HttpServerRequest } from 'effect/http';
 
-import { commerceStorefrontApiApi } from '../../shared/api.ts';
-import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-
-export const hostBindingsChannelEntrypoint = defineTenantModuleEntrypoint({
-  access: 'read',
-  authorization: { kind: 'authenticated_principal' },
-  entrypointKey: 'commerce.storefront-api.api.host-bindings',
-  moduleKey: 'commerce.storefront-api',
-  role: 'api',
-});
+import { callStorefrontOwner } from './channel-gateway.ts';
 
 const unavailable: StorefrontProblemCause = { code: 'AUTHORIZATION_UNAVAILABLE' };
 const notCurrent: StorefrontProblemCause = { code: 'STOREFRONT_NOT_CURRENT' };
@@ -114,13 +103,13 @@ const bindingSnapshotOf = Effect.fn('HostBindingsIngress.snapshot')(function* sn
  * The Storefront Registry answers the hosts of the application the credential's own client binding names, on every
  * request and without a cache: a host released, or a binding revoked, stops being listed with the next read.
  */
-const readHostBindings = Effect.fn('HostBindingsIngress.read')(function* readStorefrontHostBindings(
+export const readHostBindings = Effect.fn('HostBindingsIngress.read')(function* readStorefrontHostBindings(
   { request }: UnselectedRequest,
   channel: StorefrontChannelRequestContext,
 ) {
   // The route has no selector, and a request that names one is refused as every Content route refuses it.
   const [, query = ''] = request.url.split('?', 2);
-  if (new URLSearchParams(query).size > 0) {
+  if (new URLSearchParams(query).size !== 1) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });
   }
   const delegation = yield* channel.delegate('storefront-registry', 'tenant');
@@ -315,9 +304,7 @@ const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(functio
   if (new Set([primary.language, ...candidates.map((entry) => entry.language)]).size !== candidates.length + 1) {
     return incomplete('UNAVAILABLE');
   }
-  const finishBy = yield* finishByOf('host-bindings.resolve', channel.startedAtMillis).pipe(
-    Effect.orElseSucceed(() => 0),
-  );
+  const finishBy = yield* finishByOf('context.read', channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0));
   const remaining = finishBy - (yield* Clock.currentTimeMillis);
   if (remaining <= 0) {
     return incomplete('UNAVAILABLE');
@@ -351,13 +338,14 @@ const checkAlternates = Effect.fn('HostBindingsIngress.checkAlternates')(functio
   );
 });
 
-const resolveAddress = Effect.fn('HostBindingsIngress.resolve')(function* resolve(
+export const resolveAddress = Effect.fn('HostBindingsIngress.resolve')(function* resolve(
   { query, request }: { readonly query: StorefrontAddressQuery; readonly request: HttpServerRequest.HttpServerRequest },
   channel: StorefrontChannelRequestContext,
 ) {
   const { host, language, path, target } = query;
   const params = new URLSearchParams(request.url.split('?')[1]);
   const keys = new Set([
+    'view',
     'host',
     'path',
     'target',
@@ -425,12 +413,3 @@ const resolveAddress = Effect.fn('HostBindingsIngress.resolve')(function* resolv
   }
   return { ...primary, alternates: yield* checkAlternates(channel, binding.success, query, primary, alternates) };
 });
-
-export const hostBindingsChannelIngressLive = HttpApiBuilder.group(
-  commerceStorefrontApiApi,
-  'host-bindings',
-  (handlers) =>
-    handlers
-      .handle('resolve', publicRead({ channels: ['B2C'], routeKey: 'host-bindings.resolve' }, resolveAddress))
-      .handle('read', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'host-bindings.read' }, readHostBindings)),
-).pipe(Layer.provide(storefrontChannelBoundaryLive(hostBindingsChannelEntrypoint)));

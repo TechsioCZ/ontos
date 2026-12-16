@@ -196,7 +196,12 @@ for (const [name, ownerStatus, status] of [
       const asked = world
         .reads()
         .slice(readBefore)
-        .filter(({ url }) => url.pathname.endsWith('/addresses') && url.searchParams.get('path') === world.productPath);
+        .filter(
+          ({ url }) =>
+            url.pathname.endsWith('/context') &&
+            url.searchParams.has('language') &&
+            url.searchParams.get('path') === world.productPath,
+        );
       expect(asked.length).toBeGreaterThanOrEqual(answers.length);
     }),
   );

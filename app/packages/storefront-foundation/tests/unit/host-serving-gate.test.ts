@@ -34,7 +34,8 @@ const otherTenant = '0198c000-0000-7000-8000-0000000000ee';
 const otherApplication = '0198c000-0000-7000-8000-0000000000dd';
 
 const isToken = (seen: SeenRequest) => seen.url.pathname.endsWith('/auth/oauth2/token');
-const isBindings = (seen: SeenRequest) => seen.url.pathname.endsWith('/storefront/v1/host-bindings');
+const isBindings = (seen: SeenRequest) =>
+  seen.url.pathname.endsWith('/storefront/v1/context') && seen.url.searchParams.get('view') === 'routing';
 const issued = (value: string) => json(200, { access_token: value, expires_in: 300, token_type: 'Bearer' });
 const token = [isToken, issued('token-1')] as const;
 
@@ -83,7 +84,7 @@ it.effect('admits a profile-approved host the verified client holds as Current, 
     expect(sent?.headers['authorization']).toBe('Bearer token-1');
     expect(sent?.headers['ontos-channel']).toBe('B2C');
     expect(Object.keys(sent?.headers ?? {})).not.toContain('ontos-customer-session');
-    expect(sent?.url.search).toBe('');
+    expect(sent?.url.search).toBe('?view=routing');
   }),
 );
 

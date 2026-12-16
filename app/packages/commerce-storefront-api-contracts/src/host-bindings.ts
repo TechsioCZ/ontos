@@ -1,18 +1,11 @@
+import { Schema } from 'effect';
+import { StorefrontContentUseKeySchema } from './product-content.ts';
 /**
  * The hosts the storefront's own application is bound to now (ADR-0037, amendment of 11 December 2026). A storefront
  * backend reads it with its own credential to prove that the hostname it serves, its configuration and the client
  * credential the API verified all name the same application and Tenant. The Storefront Registry answers it for the
  * credential's own binding; no parameter names another application, host or Tenant, so no other one can be read.
  */
-import { StorefrontContentUseKeySchema } from './product-content.ts';
-import { Schema } from 'effect';
-import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-
-import { storefrontEndpoints } from './annotations.ts';
-import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { subjectTextCodes, subjectOperations } from './contents.ts';
-import { edgeTest, publicRead, PRODUCT_LISTING } from './endpoint-facts.ts';
-import { storefrontProblemSchemas } from './problems.ts';
 
 /** The Registry's read of the hosts of the calling client's own application. */
 export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';
@@ -143,55 +136,3 @@ export const StorefrontAddressResponseSchema = Schema.Union([
   }),
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
-
-const hostBindingsEndpoints = [
-  HttpApiEndpoint.get('resolve', '/storefront/v1/addresses', {
-    error: storefrontProblemSchemas,
-    query: StorefrontAddressQuerySchema,
-    success: StorefrontAddressResponseSchema,
-  }),
-  HttpApiEndpoint.get('read', '/storefront/v1/host-bindings', {
-    error: storefrontProblemSchemas,
-    success: StorefrontHostBindingsResponseSchema,
-  }),
-] as const;
-
-const bindingGroup = 'host-bindings';
-export const HostBindingsChannelApi = HttpApi.make('HostBindingsChannelApi').add(
-  HttpApiGroup.make('host-bindings')
-    .add(...hostBindingsEndpoints)
-    .middleware(StorefrontChannelBoundary)
-    .annotateMerge(
-      storefrontEndpoints(hostBindingsEndpoints, {
-        read: publicRead({
-          audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
-          errorCodes: [
-            'AUTHORIZATION_UNAVAILABLE',
-            'INTERNAL_ERROR',
-            'ORIGIN_NOT_ALLOWED',
-            'OWNER_SERVICE_TIMEOUT',
-            'REQUEST_INVALID',
-            'REQUEST_LIMIT_EXCEEDED',
-            'REQUEST_TOO_LARGE',
-            'STOREFRONT_AUTHENTICATION_FAILED',
-            'STOREFRONT_CHANNEL_FORBIDDEN',
-            'STOREFRONT_CONFIGURATION_UNAVAILABLE',
-            'STOREFRONT_NOT_CURRENT',
-            'STOREFRONT_NOT_PERMITTED',
-          ],
-          ownerOperations: [STOREFRONT_APPLICATION_HOSTS],
-          positive: [edgeTest(bindingGroup, 'RD-01')],
-          purpose:
-            'The hosts the storefront’s own application is bound to now: the application’s `storefrontAppId`, its Registry `storefrontApplicationId`, its `tenantId` and each Current host with its binding revision, ordered by `host`. A host the application released is not listed, and no host or application of another Tenant is ever answered. The read takes no parameter: any query member is `REQUEST_INVALID`. A storefront backend compares the answer with the host it serves and with its configuration before it serves a request; `STOREFRONT_NOT_CURRENT` means the application is not serving, `AUTHORIZATION_UNAVAILABLE` that the Registry cannot say.',
-        }),
-        resolve: publicRead({
-          audience: { actors: ['guest'], channels: ['B2C'] },
-          errorCodes: subjectTextCodes,
-          ownerOperations: [STOREFRONT_APPLICATION_HOSTS, ...subjectOperations, PRODUCT_LISTING],
-          positive: [edgeTest(bindingGroup, 'RD-02')],
-          purpose:
-            'Resolve an exact host and path or look up a target in the requested language. Pass routing.bindingSnapshot from the host binding read to reject changes to the current hosts or public routing during page assembly. Pass alternates=true to check up to eight other assigned languages in the same address inventory revision. COMPLETE includes only verified translations, possibly none. LIMIT_REACHED and UNAVAILABLE retain the primary and return no alternate entries. Only publish a complete set. Homepage Content uses require separate verification by the storefront. Supply either host and path together or target alone. Target references are homepage, product:<uuid> or content:<uuid>/<useKey>/<scope> with an optional /product:<uuid>. Scope is tenant, channel:B2C or storefront:B2C:<appId>. Only a currently visible representation returns its preferred host and canonical path. PERMANENT and TEMPORARY redirect directly to that address. For a Product, variantId requires exact membership in the visible detail. A missing exact Variant returns UNKNOWN. Alternatively hintVariantId reports APPLIED or NOT_APPLIED without changing the canonical address. UNKNOWN discloses nothing. GONE indicates explicit withdrawal.',
-        }),
-      }),
-    ),
-);

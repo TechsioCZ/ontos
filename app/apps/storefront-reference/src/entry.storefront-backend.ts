@@ -76,19 +76,23 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   const reader = yield* D24Reader;
   const result = yield* reader
     .read({
-      call: (client) => client['host-bindings'].read(),
+      call: (client) => client.context.read({ query: { view: 'routing' } }),
       context: { application: profile.application, channel: profile.d24.channel },
-      operation: 'host-bindings.read',
+      operation: 'context.read',
     })
     .pipe(
+      Effect.map((reply) =>
+        reply.outcome === 'ANSWER' && 'hosts' in reply.value ? Option.some(reply.value) : Option.none(),
+      ),
       withNewD24Page(4),
       Effect.timeoutOption('10 seconds'),
+      Effect.map(Option.flatten),
       Effect.orElseSucceed(() => Option.none()),
     );
-  if (Option.isNone(result) || result.value.outcome !== 'ANSWER') {
+  if (Option.isNone(result)) {
     return refuse(503);
   }
-  const binding = result.value.value;
+  const binding = result.value;
   const { application } = profile;
   if (
     binding.tenantId !== application.tenantId ||

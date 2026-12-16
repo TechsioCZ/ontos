@@ -314,7 +314,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
 
       const firstToken = yield* world.accessToken(world.storefront);
       const secondToken = yield* world.accessToken(second);
-      const ask = (bearer: string) => world.storefrontCall({ bearer, path: 'host-bindings' });
+      const ask = (bearer: string) => world.storefrontCall({ bearer, path: 'context?view=routing' });
 
       // Each credential reads its own application, its Tenant and its Current hosts, ordered, and nothing of the other.
       const own = yield* hostsOf(world, yield* ask(firstToken));
@@ -341,7 +341,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
       // the other application's hosts in the answer.
       const named = yield* world.storefrontCall({
         bearer: firstToken,
-        path: `host-bindings?host=shop-eu.example.cz&storefrontAppId=${SECOND_APP}`,
+        path: `context?view=routing&host=shop-eu.example.cz&storefrontAppId=${SECOND_APP}`,
       });
       yield* expectProblem(world, named, 400, 'REQUEST_INVALID');
       expect(named.text).not.toContain('shop-eu.example.cz');

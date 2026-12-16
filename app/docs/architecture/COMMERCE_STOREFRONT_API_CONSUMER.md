@@ -62,17 +62,17 @@ The examples are fictional and are not evidence that a route works in a deployme
     `{"email": …, "journey": "EXISTING_ACCOUNT"}` and its portal session in `Ontos-Customer-Session`: the edge hands
     only the portal cookies to the realm, which proves the session. Without one the start is `401`
     `CUSTOMER_SESSION_INVALID`.
-11. `GET /storefront/v1/host-bindings` answers which application the credential belongs to: its `storefrontAppId`,
+11. `GET /storefront/v1/context?view=routing` answers which application the credential belongs to: its `storefrontAppId`,
     its `storefrontApplicationId`, its `tenantId` and the hosts it is bound to now, each with its binding `revision`
     and ordered by `host`. It names nothing in the request and answers only the credential's own application; a released
     host is not listed. Compare the answer with the host you serve and with your configuration before you serve a
     request, and refuse to serve when any of them differs. `403` `STOREFRONT_NOT_CURRENT` means the application is not
     serving (suspended, retired, a draft or never bound: the API does not say which); `503` `AUTHORIZATION_UNAVAILABLE`
-    that the Registry cannot say, which is never an empty list. A query member is `400` `REQUEST_INVALID`. Ask on every
+    that the Registry cannot say, which is never an empty list. An unrelated query member is `400` `REQUEST_INVALID`. Ask on every
     decision: the answer is not a permission to keep. Keep `tenantId` in your backend: it is for the comparison and is
     never forwarded to a browser.
-    For a B2C page use `GET /storefront/v1/addresses?language=cs&host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka`.
-    For a link supply `language` and `target` instead, for example `target=product%3A<uuid>`. Pass the selected
+    For a B2C page use `GET /storefront/v1/context?view=routing&language=cs&host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka`.
+    For a link supply `view=routing`, `language` and `target` instead, for example `target=product%3A<uuid>`. Pass the selected
     `marketId` when required. Pass the same `routing.bindingSnapshot` from the host binding read as the
     `bindingSnapshot` query parameter on each lookup for this page. A changed host or public route returns
     `503` `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Start the page again from a fresh host binding read.
@@ -211,7 +211,7 @@ again. No answer ever carries the recipient, the secret or the reason behind a s
 ## What the OpenAPI document does not tell you
 
 The document states the request headers (`Ontos-Channel` and the correlation headers on all 52 operations,
-`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 25 changes, `If-Match` on 17 of them),
+`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
 one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read an `If-Match` they never use, and a
 malformed one is `400`, without declaring it
 ([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
@@ -355,8 +355,6 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                               | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                        |
 | `customer-enrollment-detail.read`                  | GET `/commerce-storefront-api-api/storefront/v1/customer-enrollments/:attemptId`                                                  | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (RD-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                             |
 | `customer-enrollments.start`                       | POST `/commerce-storefront-api-api/storefront/v1/customer-enrollments`                                                            | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (ACT-01, ACT-05); `verticals/commerce-customer-context/tests/integration/enrollment-journeys-http.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08) |
-| `host-bindings.read`                               | GET `/commerce-storefront-api-api/storefront/v1/host-bindings`                                                                    | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/host-bindings.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
-| `host-bindings.resolve`                            | GET `/commerce-storefront-api-api/storefront/v1/addresses`                                                                        | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/host-bindings.test.ts` (RD-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
 | `invitation-acceptance.accept`                     | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                     |
 | `markets.list`                                     | GET `/commerce-storefront-api-api/storefront/v1/markets`                                                                          | B2C, B2B | Available        | none                      | `commerce-storefront-price.test.ts` (ID-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                             |
 | `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                           |
@@ -430,18 +428,17 @@ Channel from `Ontos-Channel`; Storefront Registry confirms the application and C
 request. Every owner decides from its Current facts at the time of the request. A client identifier
 is a selector the owner checks, never proof.
 
-| Routes                                                   | Acting person      | Subject and Market selectors                                                  | Deciding owners                                |
-| -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------- |
-| `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId`                                   | Customer Context, Market Catalog               |
-| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`                                    | Assortment (with Market Catalog), Catalog      |
-| `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                  |
-| `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing             |
-| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, `variantId`, the same                               | Assortment, Catalog, Customer Context, Pricing |
-| `host-bindings.read`                                     | None (Guest)       | none                                                                          | Storefront Registry                            |
-| `me.read`                                                | Customer Principal | none                                                                          | Customer Context                               |
-| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                                                      | Customer Context                               |
-| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                               |
-| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`                                                 | Customer Context, then Payment Term Catalog    |
+| Routes                                                   | Acting person      | Subject and Market selectors                                                  | Deciding owners                                                          |
+| -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `context.read`                                           | None (Guest)       | Market selection or `view=routing` with optional page selectors               | Registry, Customer Context, Market Catalog, Assortment, Catalog, Content |
+| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`                                    | Assortment (with Market Catalog), Catalog                                |
+| `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                                            |
+| `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing                                       |
+| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, `variantId`, the same                               | Assortment, Catalog, Customer Context, Pricing                           |
+| `me.read`                                                | Customer Principal | none                                                                          | Customer Context                                                         |
+| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                                                      | Customer Context                                                         |
+| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                                                         |
+| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`                                                 | Customer Context, then Payment Term Catalog                              |
 
 A Market is chosen only on the context and Product routes. No route takes a Cart or Order reference.
 `products.price` and `products.availability` optionally take a Guest session in `Ontos-Guest-Session`; one that

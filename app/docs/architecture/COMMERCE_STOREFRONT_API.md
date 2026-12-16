@@ -121,7 +121,7 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 56 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+(optional) on all 54 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
 `Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
 on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
@@ -1330,12 +1330,14 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
 
 ## Host bindings
 
-_Implemented_ (`api/ingress/host-bindings-ingress.ts`), `B2C` and `B2B`, anonymous. `GET /storefront/v1/host-bindings`
-(route key `host-bindings.read`) is the one read by which a storefront backend proves that the hostname it serves, its
+_Implemented_ (`api/ingress/host-bindings-ingress.ts`), `B2C` and `B2B`, anonymous. `GET /storefront/v1/context?view=routing`
+(route key `context.read`) is the one read by which a storefront backend proves that the hostname it serves, its
 configuration and the client credential the API verified name the same application and Tenant (ADR-0037, amendment of
 11 December 2026; #1568).
 
-- **Request.** No parameter, and a query member is `400` `REQUEST_INVALID`, as on the Content routes. Tenant and
+- **Request.** With just `view=routing`, return the current hosts and enabled languages. On B2C, adding
+  `language` and either `host` with `path` or `target` resolves a public page instead. The default Market read
+  is unchanged when `view` is absent. Tenant and
   Storefront come from the access token, like every route; nothing of the request reaches the Registry, so no host,
   application or Tenant other than the credential's own can be asked.
 - **Owner.** The edge relays the credential's own identity to the Storefront Registry's

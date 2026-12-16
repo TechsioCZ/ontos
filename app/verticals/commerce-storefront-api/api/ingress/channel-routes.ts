@@ -1,8 +1,7 @@
-import { MAXIMUM_ADDRESS_ALTERNATES } from '@app/commerce-storefront-api-contracts/host-bindings';
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import {
   channelEndpoints,
-  CONTENT_VISIBILITY_BATCH_BUDGET,
+  routingOwnerAttempts,
   decodeRouteLimit,
 } from '@app/commerce-storefront-api-contracts/deployment';
 import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
@@ -92,12 +91,15 @@ export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclara
 // Registration and address inventory cost two calls. A Product-scoped Content page
 // needs Assortment, Catalog, Content and up to two visibility batches per language.
 export const requestOwnerAttempts = (route: ChannelRouteKey, configured: number, url: string) => {
-  if (route !== 'host-bindings.resolve') {
+  if (route !== 'context.read') {
     return configured;
   }
-  const optIn = new URLSearchParams(url.split('?')[1]).get('alternates') === 'true';
-  const languages = optIn ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1;
-  return Math.min(configured, 2 + languages * (3 + CONTENT_VISIBILITY_BATCH_BUDGET));
+  const params = new URLSearchParams(url.split('?')[1]);
+  if (params.get('view') !== 'routing' || !params.has('language')) {
+    return Math.min(configured, 2);
+  }
+  const optIn = params.get('alternates') === 'true';
+  return Math.min(configured, routingOwnerAttempts(optIn));
 };
 
 /**

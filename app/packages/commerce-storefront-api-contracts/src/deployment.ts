@@ -3,6 +3,7 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from './annotations.ts';
 import type { StorefrontEndpoint } from './annotations.ts';
+import { MAXIMUM_ADDRESS_ALTERNATES } from './host-bindings.ts';
 import { StorefrontApi } from './storefront-api.ts';
 
 type StorefrontGroups = typeof StorefrontApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
@@ -46,6 +47,11 @@ const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMM
 
 /** The most listings one Content request asks; a named Product beyond them is not shown. */
 export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
+
+// Registration and inventory cost two reads. Each language can require Assortment,
+// Catalog, Content and up to two Product visibility batches.
+export const routingOwnerAttempts = (alternates: boolean) =>
+  2 + (alternates ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1) * (3 + CONTENT_VISIBILITY_BATCH_BUDGET);
 
 /**
  * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
@@ -110,8 +116,6 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'counterparty-profile.read': declared('counterparty-profile.read'),
       'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
       'customer-enrollments.start': declared('customer-enrollments.start'),
-      'host-bindings.read': declared('host-bindings.read'),
-      'host-bindings.resolve': declared('host-bindings.resolve'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),

@@ -701,7 +701,7 @@ it.effect('a served page no owner answered for cannot pass a row', () =>
         { ownerCalls: [] },
         { ownerCalls: [404, 503] },
         { method: 'HEAD', ownerCalls: [] },
-        { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/host-bindings' },
+        { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context?view=routing' },
         { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context?marketId=a' },
       ] as const;
       for (const [index, unanswered] of cases.entries()) {

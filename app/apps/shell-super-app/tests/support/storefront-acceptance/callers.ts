@@ -15,11 +15,11 @@ export const subjectOfBearer = (authorization = '') =>
   ).pipe(Option.map(({ sub }) => sub));
 
 /** Reads of the deployment's own setup: a page that made only these read nothing of what it shows. */
-const SETUP_READ = /\/storefront\/v1\/(?:context|host-bindings)(?:\?|$)/u;
+const SETUP_READ = /\/storefront\/v1\/context(?:\?|$)/u;
 
 /** Whether an owner call answered a read of content: a 2xx of anything but the deployment's host bindings and context. */
 export const answeredRead = ({ path = '', status }: { readonly path?: string | undefined; readonly status: number }) =>
-  status >= 200 && status < 300 && !SETUP_READ.test(path);
+  status >= 200 && status < 300 && (!SETUP_READ.test(path) || new URLSearchParams(path.split('?')[1]).has('language'));
 
 /** Whether the call carried the token of that client Principal. */
 export const madeBy = (principalId: string, { request }: RelayedCall) =>

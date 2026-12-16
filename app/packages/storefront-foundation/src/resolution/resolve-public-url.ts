@@ -273,9 +273,9 @@ export const registryPageLayer = Layer.unwrap(
       );
       const result = yield* reader
         .read({
-          call: (client) => client['host-bindings'].resolve({ query }),
+          call: (client) => client.context.read({ query: { ...query, view: 'routing' } }),
           context: withOptional({ application: profile.application, channel: profile.d24.channel }, 'market', market),
-          operation: 'host-bindings.resolve',
+          operation: 'context.read',
         })
         .pipe(stopOnFailure);
       if (result.outcome === 'SESSION_REFUSED') {
@@ -288,6 +288,9 @@ export const registryPageLayer = Layer.unwrap(
         return { _tag: 'UNKNOWN' } as const;
       }
       const answer = result.value;
+      if ('hosts' in answer || 'choices' in answer) {
+        return yield* lookupFailure('Unexpected routing response');
+      }
       if (!Predicate.isTagged(answer, 'FOUND')) {
         return answer;
       }
