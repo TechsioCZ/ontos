@@ -470,8 +470,8 @@ export const ProductCutting = ({
         aria-label={cs.product.cutting.title}
         className={
           inVariantRow
-            ? "h-form-control-sm w-(--height-form-control-sm) shrink-0 px-(--dimension-0) @max-sf-variant-table/sf-variants:w-full"
-            : undefined
+            ? "h-form-control-sm w-(--height-form-control-sm) shrink-0 px-(--dimension-0) [--color-button-border-secondary:var(--color-border-primary)] @max-sf-variant-table/sf-variants:w-full"
+            : "[--color-button-border-secondary:var(--color-border-primary)]"
         }
         icon="icon-[mdi--ruler]"
         onClick={() => {
