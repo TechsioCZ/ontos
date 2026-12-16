@@ -208,7 +208,7 @@ const admissionStands = (
  * Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
  */
 const decideStorefrontFence = (
-  fence: StorefrontFenceObservation,
+  fence: StorefrontFenceObservation & { readonly catalog: ReturnType<typeof decodeGuestSearchFenceRow> },
   admission: AdmissionMemo,
   { catalogBasis, productRefs, seal }: DiscoveryReleaseEvidence,
   now: DateTime.Utc,
@@ -218,7 +218,7 @@ const decideStorefrontFence = (
   if (policyEpoch === undefined) {
     return undecidedOwners;
   }
-  const row = Option.getOrUndefined(decodeGuestSearchFenceRow(fence.catalog));
+  const row = Option.getOrUndefined(fence.catalog);
   if (row === undefined) {
     return undecidedOwners;
   }
@@ -517,7 +517,9 @@ const makeHandle = ({
     const observed = yield* Effect.exit(
       context.transaction(
         Effect.fnUntraced(function* readFenceAndGroups(services: FastServices) {
-          const fence = yield* observeStorefrontFence(services, evidence);
+          const observedFence = yield* observeStorefrontFence(services, evidence);
+          // Decode only this statement's facts. Re-evaluate the verdict against the clock after group reads.
+          const fence = { ...observedFence, catalog: decodeGuestSearchFenceRow(observedFence.catalog) };
           const checkedAt = yield* DateTime.now;
           const decision =
             groupReads === undefined ? undefined : decideStorefrontFence(fence, admission, evidence, checkedAt);
@@ -534,7 +536,7 @@ const makeHandle = ({
             yield* groupReads.read(services);
             // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
             if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
-              const before = catalogSourceStamp(decodeGuestSearchFenceRow(fence.catalog));
+              const before = catalogSourceStamp(fence.catalog);
               const after = yield* services.storefrontFence.catalogStamp();
               if (Option.isNone(before) || Option.isNone(after)) {
                 return yield* new TransactionAborted({ reason: 'owner_unavailable' });
