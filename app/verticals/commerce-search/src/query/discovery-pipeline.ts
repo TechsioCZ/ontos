@@ -23,6 +23,7 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredStoreService,
 } from '@app/core-runtime/search/structured/contracts';
+import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { Context, DateTime, Effect, Exit, Option, Predicate, Ref, Schema } from 'effect';
 import assert from 'node:assert/strict';
 import {
@@ -707,7 +708,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         const projection = yield* CoreSearchProjectionStore;
         const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
         const inventory = yield* transaction((services) =>
-          readRetailInventory(services, discovery, identity, generation),
+          readRetailInventory(services, discovery, identity, generation, unit),
         ).pipe(Effect.catch(unavailable));
         const { pin } = inventory.population;
         if (
@@ -783,7 +784,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         }
         if (
           retail !== undefined &&
-          !retail.matches(yield* readRetailInventory(services, fresh, freshIdentity, generation))
+          !retail.matches(yield* readRetailInventory(services, fresh, freshIdentity, generation, unit))
         ) {
           return yield* unavailable();
         }
@@ -819,6 +820,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   const verify = Effect.fnUntraced(function* verify(
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
+    basis: CoreSearchPublicGenerationPin['basis'],
     groupReads?: DiscoveryReleaseContext['groupReads'],
   ) {
     const baseEvidence = {
@@ -838,7 +840,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
       {
         call: snapshotCall,
         deferredAdmission: context.deferredAdmission,
-        fast: context.fast,
+        fast: context.fast === undefined ? undefined : { core: { basis, unit }, handle: context.fast },
         groupReads,
         scope,
       },
@@ -909,7 +911,7 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
     value,
   } = yield* withGroupReads(
     Effect.suspend(readGroups),
-    (read) => verify([], [], groupsForRelease('suggestions', configuration, read)),
+    (read) => verify([], [], generation, groupsForRelease('suggestions', configuration, read)),
     context,
   );
   return { proof, value };
@@ -1195,6 +1197,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   const { evidence, proof } = yield* verify(
     productRefs,
     facets,
+    page.basis,
     groupsForRelease(intent.kind, configuration, input.groupReads),
   );
   if (continuation && proof.rejectedProductRefs !== undefined) {

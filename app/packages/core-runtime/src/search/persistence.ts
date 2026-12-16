@@ -471,7 +471,7 @@ interface CarriedStageState {
 const decodeStage = (input: CoreSearchPersistenceCause) =>
   Schema.decodeUnknownEffect(StageStateSchema)(input).pipe(Effect.mapError(unavailable));
 
-const unitPredicate = (unit: ProjectionUnit) => {
+export const unitPredicate = (unit: ProjectionUnit) => {
   const location = projectionLocation(unit.projection);
   return and(
     eq(searchProjectionRebuilds.tenantId, unit.tenantId),

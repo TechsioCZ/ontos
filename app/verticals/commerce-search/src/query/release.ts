@@ -4,6 +4,7 @@ import {
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -22,7 +23,7 @@ export type DiscoveryReleaseContext = Pick<
 > & {
   readonly deferredAdmission?: DeferredAdmission | undefined;
   /** Present only inside the storefront fast path: the release is decided by one fence statement. */
-  readonly fast?: StorefrontFastHandle | undefined;
+  readonly fast?: { readonly core: CoreSearchPublicGenerationPin; readonly handle: StorefrontFastHandle } | undefined;
   /**
    * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
    * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
@@ -194,7 +195,12 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       return yield* releaseProof(evidence, scope, validUntil);
     }
     if (context.fast !== undefined && fenceRecheck !== undefined) {
-      return yield* context.fast.release(evidence, context.groupReads, fenceRecheck, call);
+      return yield* context.fast.handle.release(
+        { ...evidence, core: context.fast.core },
+        context.groupReads,
+        fenceRecheck,
+        call,
+      );
     }
     const request = {
       channel: guest.channel,

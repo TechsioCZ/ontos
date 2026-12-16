@@ -36,10 +36,26 @@ const row = {
   saved_address_id: '60000000-0000-4000-8000-000000000001',
 };
 
+const captureWrites = (entry: ReturnType<typeof savedAddressStaffIndexEntry>) =>
+  Effect.gen(function* collectWrites() {
+    const writes: CoreSearchStaffEntryWriteInput[] = [];
+    yield* upsertSavedAddressStaffIndexEntry(entry, scope).pipe(
+      Effect.provideService(CoreSearchStaffWriter, {
+        alias: () => Effect.die('no staff alias is written here'),
+        changeEpoch: () => Effect.die('the entry test changes no epoch'),
+        write: (write: CoreSearchStaffEntryWriteInput) =>
+          Effect.sync(() => {
+            writes.push(write);
+            return { applied: true };
+          }),
+      }),
+    );
+    return writes;
+  });
+
 describe('Saved Address staff entry', () => {
   it.effect('is titled by its label, finds its postal address and names its Legal Entity', () =>
     Effect.gen(function* savedAddressEntry() {
-      const writes: CoreSearchStaffEntryWriteInput[] = [];
       const entry = savedAddressStaffIndexEntry(row);
       expect(entry).toMatchObject({
         fields: { postalAddress: { value: 'Vídeňská 12, 63900, Brno, CZ' } },
@@ -47,22 +63,51 @@ describe('Saved Address staff entry', () => {
         title: 'Sklad Brno',
         version: '3',
       });
-      yield* upsertSavedAddressStaffIndexEntry(entry, scope).pipe(
-        Effect.provideService(CoreSearchStaffWriter, {
-          alias: () => Effect.die('no staff alias is written here'),
-          changeEpoch: () => Effect.die('the entry test changes no epoch'),
-          write: (write: CoreSearchStaffEntryWriteInput) =>
-            Effect.sync(() => {
-              writes.push(write);
-              return { applied: true };
-            }),
-        }),
-      );
-      expect(writes.map(({ kind }) => kind)).toEqual(['upsert']);
+      const writes = yield* captureWrites(entry);
+      expect(writes).toMatchObject([
+        {
+          kind: 'upsert',
+          structured: {
+            fields: [
+              { role: 'title', source: { fact: 'label' }, text: 'Sklad Brno' },
+              {
+                role: 'secondary',
+                source: { fact: 'postal-address' },
+                text: 'Vídeňská 12, 63900, Brno, CZ',
+              },
+            ],
+          },
+          title: 'Sklad Brno',
+        },
+      ]);
     }),
   );
 
-  it('an address without a label is titled by its postal address', () => {
-    expect(savedAddressStaffIndexEntry({ ...row, label: Option.none() }).title).toBe('Vídeňská 12, 63900, Brno, CZ');
-  });
+  for (const [description, label] of [
+    ['missing', Option.none<string>()],
+    ['empty', Option.some('')],
+    ['whitespace-only', Option.some('  \t ')],
+  ] as const) {
+    it.effect(`keeps postal text only in the secondary field for a ${description} label`, () =>
+      Effect.gen(function* neutralTitle() {
+        const writes = yield* captureWrites(savedAddressStaffIndexEntry({ ...row, label }));
+        expect(writes).toMatchObject([
+          {
+            kind: 'upsert',
+            structured: {
+              fields: [
+                { role: 'title', source: { fact: 'label' }, text: 'Saved address' },
+                {
+                  role: 'secondary',
+                  source: { fact: 'postal-address' },
+                  text: 'Vídeňská 12, 63900, Brno, CZ',
+                },
+              ],
+            },
+            title: 'Saved address',
+          },
+        ]);
+      }),
+    );
+  }
 });

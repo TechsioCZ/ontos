@@ -4,6 +4,8 @@ import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-co
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { coreSearchGenerationCurrentSql } from '@app/core-runtime/search/structured/live';
+import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
@@ -22,7 +24,7 @@ import {
 } from '@app/commerce-customer-context-contracts/storefront-search-read-functions';
 import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
 import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
-import { discoveryProjectionUnit } from '../projection/run/registration.ts';
+import { discoveryGenerationReadRegistration, discoveryProjectionUnit } from '../projection/run/registration.ts';
 import { logProductSearchFailure, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 
@@ -188,6 +190,7 @@ export interface StorefrontFenceReads {
     key: DiscoveryGuest,
     laneId: string,
     catalog: { readonly productIds: readonly string[]; readonly sourceEpoch: string },
+    core: CoreSearchPublicGenerationPin,
   ) => Effect.Effect<StorefrontFenceObservation, EffectDrizzleQueryError>;
 }
 
@@ -208,7 +211,7 @@ export const makeStorefrontFenceReads = (
       .select(generationColumns)
       .from(sql`(select 1) as owner_instant`)
       .pipe(Effect.map((rows) => (rows.length === 1 ? decodeGenerations(rows[0]) : Option.none()))),
-  observe: (key, laneId, { productIds, sourceEpoch }) =>
+  observe: (key, laneId, { productIds, sourceEpoch }, core) =>
     tx
       .select({
         ...generationColumns,
@@ -240,6 +243,7 @@ export const makeStorefrontFenceReads = (
           eq(sliceLanes.tenantId, discoverySlices.tenantId),
           eq(sliceLanes.sliceId, discoverySlices.sliceId),
           eq(sliceLanes.laneId, laneId),
+          coreSearchGenerationCurrentSql({ ...core, registrations: [discoveryGenerationReadRegistration], tx }),
           eq(sliceLanes.laneId, discoverySlices.servingLaneId),
           ne(discoverySlices.state, retired),
         ),

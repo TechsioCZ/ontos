@@ -37,6 +37,7 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredHit,
+  CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
@@ -299,6 +300,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   guestDurationMs = 60_000,
   liveDecision = 'admits-all',
   matchOnly = false,
+  moveCoreAfterPage,
   patch,
   policyEpoch = '1',
   releaseDeadlineMs,
@@ -324,6 +326,8 @@ const fixture = Effect.fnUntraced(function* fixture({
    */
   readonly liveDecision?: 'admits-all' | 'other-generation' | { readonly withholds: readonly string[] };
   readonly matchOnly?: boolean;
+  /** Activate the next Core generation after this page read without resealing the serving lane. */
+  readonly moveCoreAfterPage?: number;
   readonly patch?: SearchOptionsPatch;
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
@@ -678,10 +682,17 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
     return yield* memory.projectionStore.readGeneration(unit, scope);
   });
-  let publication = yield* publish('1', 0, '0', '0');
-  const replaceGeneration = Effect.gen(function* replaceGeneration() {
-    publication = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision);
+  let liveCore = yield* publish('1', 0, '0', '0');
+  let publication = liveCore;
+  const moveCore = Effect.gen(function* moveCore() {
+    liveCore = yield* publish('2', 2, liveCore.activeRevision, liveCore.invalidationRevision);
   });
+  const replaceGeneration = Effect.gen(function* replaceGeneration() {
+    yield* moveCore;
+    publication = liveCore;
+  });
+  const generationPins: Parameters<StorefrontFenceReads['observe']>[3][] = [];
+  const pageBases: CoreSearchStructuredPageBasis[] = [];
   const requests: CoreSearchStructuredPageRequestInput[] = [];
   const localLaneReads: Parameters<SliceDirectory['lookup']>[0][] = [];
   const fencedLanes: { laneId: string; marketId: string }[] = [];
@@ -886,8 +897,12 @@ const fixture = Effect.fnUntraced(function* fixture({
             events.push('generations');
             return Option.some({ ...ownerGenerations });
           }),
-        observe: (key, observedLaneId, catalog) =>
+        observe: (key, observedLaneId, catalog, pin) =>
           Effect.sync(() => {
+            generationPins.push(pin);
+            const current =
+              liveCore.activeRevision === pin.basis.activeRevision &&
+              liveCore.invalidationRevision === pin.basis.invalidationRevision;
             events.push('fence');
             fencedLanes.push({ laneId: observedLaneId, marketId: key.marketId });
             if (policyEpoch === '1') {
@@ -904,7 +919,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
               entry:
-                !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
+                current && !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
                   ? laneEntry()
                   : Option.none(),
               generations: Option.some({ ...ownerGenerations }),
@@ -914,6 +929,12 @@ const fixture = Effect.fnUntraced(function* fixture({
       },
     }),
   });
+  const capturePage = ({ basis }: { readonly basis: CoreSearchStructuredPageBasis }) => {
+    pageBases.push(basis);
+    return pageBases.length === moveCoreAfterPage
+      ? moveCore.pipe(Effect.orDie, Effect.tap(Effect.sync(() => events.push('core-moved'))))
+      : Effect.void;
+  };
   const store = CoreSearchStructuredStore.of({
     ...memory.structuredStore,
     queryPage: (request, readScope) =>
@@ -921,7 +942,9 @@ const fixture = Effect.fnUntraced(function* fixture({
         requests.push(request);
         events.push('page');
         // Occurrence evidence is read for page rows only.
-        const result = memory.structuredStore.queryPage(request, readScope).pipe(Effect.tap(reportEvidenceRows));
+        const result = memory.structuredStore
+          .queryPage(request, readScope)
+          .pipe(Effect.tap(reportEvidenceRows), Effect.tap(capturePage));
         if (topK === undefined) {
           return result;
         }
@@ -962,11 +985,13 @@ const fixture = Effect.fnUntraced(function* fixture({
     facetValues,
     fencedLanes,
     fenceStatements,
+    generationPins,
     guestAnswer,
     listingOptions,
     localLaneReads,
     options,
     ownerGenerations,
+    pageBases,
     profile,
     provide,
     replaceGeneration,
@@ -3191,6 +3216,21 @@ describe('storefront fast path', () => {
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('withholds warm hits when Core moves after the page read but the original lane is still sealed', () =>
+    Effect.gen(function* moveBeforeFence() {
+      const selected = yield* fixture({ moveCoreAfterPage: 2 });
+      const memo = yield* makeMemo;
+      const read = () => answer(selected, operations.listing, memo);
+      expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] } });
+
+      const start = selected.events.length;
+      const result = yield* read();
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.slice(start, start + 3)).toEqual(['page', 'core-moved', 'fence']);
+      expect(selected.generationPins[1]).toEqual({ basis: selected.pageBases[1], unit: selected.unit });
+      expect(selected.serving.sealRevision).toBe(1n);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>

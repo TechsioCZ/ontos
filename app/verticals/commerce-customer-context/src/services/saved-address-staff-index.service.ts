@@ -25,11 +25,9 @@ const postalAddressText = (row: SavedAddressStaffFacts): string =>
     .filter((part) => part !== '')
     .join(', ');
 
-/** The hit title of a Saved Address: its label, its postal address, or the kind of entry it is. */
-const savedAddressTitle = (row: SavedAddressStaffFacts): string => {
-  const postal = postalAddressText(row);
-  return Option.getOrElse(row.label, () => (postal === '' ? 'Saved address' : postal));
-};
+/** Postal text must never be exposed under the label grant. */
+const savedAddressTitle = (row: SavedAddressStaffFacts): string =>
+  Option.isSome(row.label) && row.label.value.trim() !== '' ? row.label.value : 'Saved address';
 
 /** The staff entry of one active Saved Address, from a staff read's row or the facts of the write that changed it. */
 export const savedAddressStaffIndexEntry = (row: SavedAddressStaffFacts): SavedAddressStaffIndexEntry => {
