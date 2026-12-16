@@ -607,7 +607,7 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
           "principalId": "<uuid>",
           "authBindingId": "<uuid>",
           "email": "<email>",
-          "password": "<at least 8 characters>",
+          "password": "<12–128 characters>",
           "displayName": "<name>",
           "grants": {
             "owner": true,
@@ -628,6 +628,7 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 - The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
+- Use 12–128 characters (Better Auth counts UTF-16 code units) for new or changed passwords. An existing matching 8–11 character password can still sign in and rerun bootstrap unchanged. Replace it in the operator file before recreating the account.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
 
 #### Stage workload bindings and enrollment
