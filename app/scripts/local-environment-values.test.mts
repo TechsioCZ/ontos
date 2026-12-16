@@ -11,7 +11,7 @@ import {
   localStorefrontValues,
 } from './local-environment-values.mts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
-import { ChannelRouteLimitsSchema } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import { ChannelRouteLimitsSchema } from '@app/commerce-storefront-api-contracts/deployment';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';

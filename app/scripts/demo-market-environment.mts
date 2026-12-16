@@ -1,18 +1,17 @@
-import { Config, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Config, Effect, Option, Record as Rec, Redacted, Result, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
-
-import { ChannelRouteLimitsSchema } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const customer = 'commerce-customer-context';
 const storefront = 'commerce-storefront-api';
 export const worker = 'outbox-worker-host';
 
 // Effect's Node spawner deletes undefined overrides from an inherited environment.
-export const withoutDemoMarketSettings = {
-  ONTOS_PURCHASING_CONTEXT_KEY: undefined,
-  ONTOS_STOREFRONT_CURSOR_KEY: undefined,
-  ONTOS_STOREFRONT_ROUTE_LIMITS: undefined,
-};
+const marketSettings = [
+  'ONTOS_PURCHASING_CONTEXT_KEY',
+  'ONTOS_STOREFRONT_CURSOR_KEY',
+  'ONTOS_STOREFRONT_ROUTE_LIMITS',
+] as const;
+export const withoutDemoMarketSettings = Rec.fromIterableWith(marketSettings, (key) => [key, undefined]);
 
 class DemoMarketConfigurationError extends Schema.TaggedError<DemoMarketConfigurationError>()(
   'DemoMarketConfigurationError',
@@ -46,8 +45,11 @@ export const demoMarketEnvironment = Effect.fn('Demo.marketEnvironment')(functio
     }
   }
   if (modules.includes(storefront)) {
-    const decode = Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema), {
-      onExcessProperty: 'error',
+    const decode = yield* Effect.promise(async () => {
+      const { ChannelRouteLimitsSchema } = await import('@app/commerce-storefront-api-contracts/deployment');
+      return Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema), {
+        onExcessProperty: 'error',
+      });
     });
     const purchasing = environments.get(customer)?.['ONTOS_PURCHASING_CONTEXT_KEY'];
     const cursor = yield* required(
