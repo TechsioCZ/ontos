@@ -26,3 +26,19 @@ pre-commit:
         - 'app/tools/oxlint/effect-native/tests/*.test.mts'
       exclude: *lint_exclusions
       run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}
+    # Both access artifacts are derived from production descriptors; never hand-edit them. Regenerate and stage
+    # them on every production source commit so the commit cannot carry descriptors with stale artifacts. The CI
+    # drift checks remain the guard for commits that bypass hooks.
+    - name: generated-access-artifacts
+      root: 'app/'
+      glob:
+        - 'app/{apps,verticals,packages}/*.{ts,tsx,mts}'
+        - 'app/topology/reference-topology.json'
+        - 'app/topology/authorization-catalog.json'
+        - 'app/topology/staff-search-composition.json'
+        - 'app/scripts/zerops/module-credential-callers.generated.mts'
+      run: >-
+        pnpm exec node ./scripts/authorization-catalog-artifact.mts &&
+        pnpm exec node ./scripts/staff-search-composition-artifact.mts &&
+        git add topology/authorization-catalog.json scripts/zerops/module-credential-callers.generated.mts
+        topology/staff-search-composition.json

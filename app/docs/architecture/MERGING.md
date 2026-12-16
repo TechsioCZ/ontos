@@ -30,8 +30,10 @@ One merge takes one pinned main commit into one pinned demo commit. It runs in a
    Merge Adaptation Check. Start the gates for the same branch:
    `gh workflow run ultramodern-workspace-gates.yml --ref candidate/main-merge-<yyyymmdd> -f base-ref=demo/sales-crm -f keep=true`.
    Fix what they report on the candidate and push again until both are green. V5 to V7 say how to
-   fix the preflight findings. An `authorization-catalog-stale` finding is fixed by
-   `pnpm authorization:catalog:artifact` (from `app/`) and committing the result.
+   fix the preflight findings. The pre-commit hook regenerates and stages the authorization catalog and staff-search
+   composition artifacts on every production source commit; if an artifact-stale finding still appears, the commit
+   bypassed the hook, so run the artifact generator from `app/` (`pnpm authorization:catalog:artifact` or
+   `pnpm staff-search:composition`) and commit the result.
 7. **Promote.** `git fetch origin demo/sales-crm`. If demo is still `$D`, push the proven commit:
    `git push origin HEAD:demo/sales-crm`. If demo moved, merge its new tip into the candidate with
    `git merge origin/demo/sales-crm` (a merge, so the proven merge commit stays in the history). When

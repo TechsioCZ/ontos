@@ -20,6 +20,14 @@ import { inScope } from '../plan-ci-checks.mts';
  */
 
 const repository = path.resolve(import.meta.dirname, '../../..');
+const PRE_COMMIT = 'pre-commit';
+const lefthookPreCommitSchema = Schema.Struct({
+  [PRE_COMMIT]: Schema.Struct({ jobs: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
+});
+const readPreCommitJobs = () =>
+  Schema.decodeUnknownSync(lefthookPreCommitSchema)(
+    parse(readFileSync(path.join(repository, 'lefthook.yml'), 'utf-8')),
+  )[PRE_COMMIT].jobs;
 /** The demo trunk's matrices: the shared file with the overlay its gates workflow names. */
 const templates = Result.getOrThrow(
   parseCiMatrices(
@@ -244,12 +252,7 @@ it('lints both whole storefront trees through the shared hook instead of repeati
     );
   }
 
-  const hook = Schema.decodeUnknownSync(
-    Schema.Struct({
-      'pre-commit': Schema.Struct({ jobs: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
-    }),
-  )(parse(readFileSync(path.join(repository, 'lefthook.yml'), 'utf-8')));
-  const lintJobs = hook['pre-commit'].jobs.filter((job) => job['name'] === 'lint');
+  const lintJobs = readPreCommitJobs().filter((job) => job['name'] === 'lint');
   expect(lintJobs).toHaveLength(1);
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-storefront-hook-'));
   try {
@@ -258,7 +261,7 @@ it('lints both whole storefront trees through the shared hook instead of repeati
     writeFileSync(
       path.join(directory, 'lefthook.yml'),
       JSON.stringify({
-        'pre-commit': {
+        [PRE_COMMIT]: {
           jobs: lintJobs.map((job) => ({
             ...job,
             run: String.raw`printf '%s\0' {staged_files} > selected-files`,
@@ -286,7 +289,7 @@ it('lints both whole storefront trees through the shared hook instead of repeati
     execFileSync(git, ['add', '.'], { cwd: directory });
     execFileSync(
       path.join(repository, 'app/node_modules/.bin/lefthook'),
-      ['run', 'pre-commit', '--job', 'lint', '--files-from-stdin', '--no-auto-install', '--no-stage-fixed'],
+      ['run', PRE_COMMIT, '--job', 'lint', '--files-from-stdin', '--no-auto-install', '--no-stage-fixed'],
       { cwd: directory, input: `${[...files, ...excluded].join('\0')}\0` },
     );
     const selected = readFileSync(path.join(directory, 'app/selected-files'), 'utf-8').split('\0').filter(Boolean);
@@ -295,6 +298,30 @@ it('lints both whole storefront trees through the shared hook instead of repeati
     );
   } finally {
     rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('regenerates and stages both derived access artifacts on a production source commit', () => {
+  const jobs = readPreCommitJobs().filter((job) => job['name'] === 'generated-access-artifacts');
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]).toMatchObject({
+    glob: [
+      'app/{apps,verticals,packages}/*.{ts,tsx,mts}',
+      'app/topology/reference-topology.json',
+      'app/topology/authorization-catalog.json',
+      'app/topology/staff-search-composition.json',
+      'app/scripts/zerops/module-credential-callers.generated.mts',
+    ],
+    root: 'app/',
+  });
+  const run = Schema.decodeUnknownSync(Schema.String)(jobs[0]?.['run']);
+  for (const fragment of [
+    'authorization-catalog-artifact.mts',
+    'staff-search-composition-artifact.mts',
+    'git add topology/authorization-catalog.json scripts/zerops/module-credential-callers.generated.mts',
+    'topology/staff-search-composition.json',
+  ]) {
+    expect(run).toContain(fragment);
   }
 });
 
