@@ -67,6 +67,11 @@ The examples are fictional and are not evidence that a route works in a deployme
     when needed. Use `context.status` to distinguish a required choice from a resolved Market. Use the
     returned `binding` for this request only. The `page` contains the localized product or content and the
     canonical destination. No preliminary Market, host, language or identity request is required.
+    For required homepage texts, include `homepageUses=TENANT:about-us,STOREFRONT:notice`.
+    The edge accepts up to 14 distinct scope and use pairs. It derives the channel and application
+    from the authenticated request. Missing mandatory text hides the homepage. If verifying the
+    primary and all translations would exceed 15 text reads, only the primary is returned with
+    `LIMIT_REACHED`. The first 16 distinct product references share a link batch across texts.
     If you already know the resource, use `host`, `language` and `resource` instead of `path`.
     Render verified `page.alternates.entries` only for `COMPLETE` at the page revision. For
     `LIMIT_REACHED` or `UNAVAILABLE` keep the primary and omit alternate links.
@@ -208,7 +213,8 @@ to the relevant cases. A ceiling includes retries and is not a measured call cou
 The [page operation tests](../../verticals/commerce-storefront-api/tests/unit/pages.test.ts) exercise
 the HTTP boundary, scoped routing, alternate limits and a replacement service layer. The
 [reference request test](../../apps/storefront-reference/tests/unit/page-call-budget.test.ts)
-counts public requests when rendering a localized product. Acquiring the OAuth token is separate.
+counts public requests for a product and a homepage with two required texts. The collection test
+checks one Registry batch at both one and 50 visible products. Acquiring the OAuth token is separate.
 
 The inventory records 17 available operations and 38 blocked on owners. Availability alone does
 not certify ADR-0041 compliance. Keep blocked operations open until exercised with their owners.
