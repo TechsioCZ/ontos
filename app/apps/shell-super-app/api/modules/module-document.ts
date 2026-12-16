@@ -1,7 +1,10 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { Effect, Schema, Stream } from 'effect';
 import { HttpClient } from 'effect/http';
 import { DomUtils, ElementType, parseDocument } from 'htmlparser2';
 
+import { AppIdSchema } from '../../shared/browser-api.ts';
 import type { ResolvedModuleTarget } from '../../shared/browser-api.ts';
 import { ModuleElementSchema, ModuleTag } from '../../shared/module-document.ts';
 import type { ModuleElement } from '../../shared/module-document.ts';
@@ -53,6 +56,58 @@ export const readOwnerPage = (html: string, appId: string, buildMarker: string, 
   );
 };
 
+// The renderer build ID belongs to the browser manifest. The deployment contract
+// identifies the backend, which can have a different marker even at the same SHA.
+const rendererManifest = Schema.fromJsonString(
+  Schema.Struct({
+    metaData: Schema.Struct({
+      ultramodernRenderer: Schema.Struct({
+        identities: Schema.Struct({
+          index: Schema.Struct({
+            appId: AppIdSchema,
+            buildId: Schema.NonEmptyString.pipe(Schema.brand('RendererBuildId')),
+            renderer: Schema.Literal('react'),
+          }),
+        }),
+      }),
+    }),
+  }),
+);
+
+export const readRendererBuild = Effect.fn('Shell.readRendererBuild')(function* readRendererBuild(
+  bytes: Uint8Array,
+  appId: string,
+  digest: string,
+) {
+  if (bytesToHex(sha256(bytes)) !== digest) {
+    return yield* new ModuleDocumentUnavailable();
+  }
+  const manifest = yield* Schema.decodeEffect(rendererManifest)(new TextDecoder().decode(bytes));
+  const identity = manifest.metaData.ultramodernRenderer.identities.index;
+  if (identity.appId !== appId) {
+    return yield* new ModuleDocumentUnavailable();
+  }
+  return identity.buildId;
+});
+
+const readArtifact = Effect.fn('Shell.readArtifact')(function* readArtifact(url: URL, language?: string) {
+  const response = yield* HttpClient.get(url, {
+    headers:
+      language === undefined ? { accept: 'application/json' } : { accept: 'text/html', 'accept-language': language },
+  });
+  if (
+    response.status !== 200 ||
+    (language !== undefined && response.headers['content-type']?.startsWith('text/html') !== true)
+  ) {
+    return yield* new ModuleDocumentUnavailable();
+  }
+  return yield* response.stream.pipe(
+    Stream.mapError(() => new ModuleDocumentUnavailable()),
+    Stream.limitBytes(512_000, () => Stream.fail(new ModuleDocumentUnavailable())),
+    Stream.mkUint8Array,
+  );
+}, Effect.timeout('1 second'));
+
 // Called after the governed read. Neither the destination nor its path is supplied
 // by the caller. Never pass Shell cookies or follow redirects to another release.
 export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwnerPage(
@@ -76,18 +131,14 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
     .join('/');
   const url = new URL(`/${language}${path}`, owner.backend.baseUrl);
   url.searchParams.set('__mf_expose', page.expose);
-  const response = yield* HttpClient.get(url, { headers: { accept: 'text/html', 'accept-language': language } });
-  if (response.status !== 200 || response.headers['content-type']?.startsWith('text/html') !== true) {
-    return yield* new ModuleDocumentUnavailable();
-  }
-  const decoder = new TextDecoder();
-  const html = yield* Stream.runFoldEffect(
-    response.stream,
-    () => '',
-    (body, bytes) => {
-      const next = body + decoder.decode(bytes, { stream: true });
-      return next.length > 512_000 ? Effect.fail(new ModuleDocumentUnavailable()) : Effect.succeed(next);
-    },
+  const [html, buildId] = yield* Effect.all(
+    [
+      readArtifact(url, language),
+      readArtifact(new URL('/mf-manifest.json', owner.backend.baseUrl)).pipe(
+        Effect.flatMap((bytes) => readRendererBuild(bytes, target.appId, target.federation.manifest.sha256)),
+      ),
+    ],
+    { concurrency: 2 },
   );
-  return yield* readOwnerPage(html + decoder.decode(), target.appId, owner.deployment.buildMarker, page.expose);
-}, Effect.timeout('1 second'));
+  return yield* readOwnerPage(new TextDecoder().decode(html), target.appId, buildId, page.expose);
+});
