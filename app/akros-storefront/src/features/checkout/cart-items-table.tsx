@@ -204,6 +204,15 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
   const { cart, dispatch } = useCart();
   const quote = useCartQuote();
 
+  const verified =
+    quote?.enabled !== true ||
+    (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged);
+  const linePrice = (line: CartLine) => {
+    if (line.cut !== undefined && line.cutQuote === undefined) {
+      return cs.cart.priceCheckNote;
+    }
+    return verified ? formatCheckoutPrice(getLineTotal(line), money) : "—";
+  };
   const tableStyle: CSSProperties & { "--sf-cart-max-quantity-characters": number } = {
     "--sf-cart-max-quantity-characters": Math.max(
       2,
@@ -276,12 +285,17 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                       line.yourPrice &&
                       line.priceExcludingVatMinor !== undefined && (
                         <span
-                          className="basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary)"
-                          data-sf-your-price=""
+                          aria-hidden={!verified}
+                          className="min-h-[1lh] basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary)"
+                          data-sf-your-price={verified ? "" : undefined}
                         >
-                          {cs.product.yourPrice}{" "}
-                          {formatCheckoutPrice(line.priceExcludingVatMinor, money)}{" "}
-                          {cs.product.excludingVat}
+                          {verified && (
+                            <>
+                              {cs.product.yourPrice}{" "}
+                              {formatCheckoutPrice(line.priceExcludingVatMinor, money)}{" "}
+                              {cs.product.excludingVat}
+                            </>
+                          )}
                         </span>
                       )}
                     {quote?.status === "ready" &&
@@ -311,9 +325,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
               <Table.Cell align="end" style={{ width: "var(--sf-cart-price-width)" }}>
                 <div className="sf-cart-row-content min-w-0 justify-end @max-sf-cart-wide/sf-cart:justify-start @max-sf-cart-wide/sf-cart:text-left">
                   <strong className="whitespace-normal font-(weight:--sf-cart-price-weight)">
-                    {line.cut !== undefined && line.cutQuote === undefined
-                      ? cs.cart.priceCheckNote
-                      : formatCheckoutPrice(getLineTotal(line), money)}
+                    {linePrice(line)}
                   </strong>
                 </div>
               </Table.Cell>

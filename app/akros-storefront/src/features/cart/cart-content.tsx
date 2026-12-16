@@ -75,7 +75,12 @@ export const CartNavigation = () => {
           >
             {cs.cart.chooseDelivery}
           </Button>
-          <p className="text-xs text-(--color-fg-secondary)" id="cart-continue-blocked">
+          <p
+            className={
+              quote?.status === "checking" ? "sr-only" : "text-xs text-(--color-fg-secondary)"
+            }
+            id="cart-continue-blocked"
+          >
             {quote?.blockedReason}
           </p>
         </div>
