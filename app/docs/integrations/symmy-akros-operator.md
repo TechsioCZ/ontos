@@ -5,6 +5,16 @@ they send to. That page is generated from the routes' own schemas; its guide and
 [`apps/shell-super-app/api/symmy/docs.ts`](../../apps/shell-super-app/api/symmy/docs.ts). This page is only for the
 OntOS side.
 
+## Customer upload readiness
+
+`POST /api/symmy/v1/customers/batch` requires the Symmy integration principal for the AKROS company to hold the
+`privacy.core.source-processing-check` workload binding registered for that company. The customer authority bootstrap
+grants it when the demo fixtures are enabled. The bootstrap no longer retires this workload from the integration
+principal; when a previous bootstrap left its deterministic binding revoked, the next apply creates a fresh registration
+instead of reopening the revoked row. Deployments that do not run the demo bootstrap restore it through
+`core.identity.register-integration-workloads` in the AKROS company context with the integration principal and
+`workloadKeys: ["privacy.core.source-processing-check"]`.
+
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
 order, once per ERP item. The one-time Akros setup (unit `ks`, warehouse location with its `LOCATION` correlation,
 inventory backend `akros-erp`, currency CZK, the products, stock, customer-groups and three price-list route
