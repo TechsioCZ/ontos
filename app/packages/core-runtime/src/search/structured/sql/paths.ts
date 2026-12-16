@@ -331,22 +331,58 @@ const summaryOf = (kind: string, key: string): SQL =>
 const summaryStateSql = (kind: string, key: string): SQL =>
   sql`coalesce((select case when y.state = ${SUMMARY_UNIFORM}::text then 2 else 1 end from ${summaryOf(kind, key)}), 0)`;
 
-/** The common metric of a uniform metric summary of entry `e`; null when unknown, absent or varying. */
-const summaryMetricSql = (metric: string): SQL =>
-  sql`(select y.metric_value from ${summaryOf(SUMMARY_METRIC, metric)} and y.state = ${SUMMARY_UNIFORM}::text)`;
+/** The alias of a metric summary row joined to the visible population row. */
+const metricSummaryAlias = (metricIndex: number): string => `ms${Math.trunc(metricIndex)}`;
+
+/** All summary state lookups of one kind: one keyed scan per entry when the request names several. */
+const summaryStateJoin = (kind: string, prefix: 'qt' | 'qn', keys: readonly string[], alias: 'fs' | 'ns'): SQL => {
+  if (keys.length <= 1) {
+    return sql.empty();
+  }
+  const columns = keys.map(
+    (key, index) =>
+      sql`coalesce(max(case when y.summary_key = ${key}::text then case when y.state = ${SUMMARY_UNIFORM}::text then 2 else 1 end end), 0) as ${structuredSqlName(prefix, index)}`,
+  );
+  return sql` left join lateral (select ${structuredSqlList(columns)} from ${searchStructuredValueSummaries} y where y.entry_id = e.entry_id and y.summary_kind = ${kind}::text and y.summary_key = any(${structuredTextArray(keys)})) ${sql.raw(alias)} on true`;
+};
+
+/** The metric summaries of the visible population row: one lookup per metric for state and value. */
+const metricSummaryJoins = (keys: SummaryKeys): SQL =>
+  keys.metrics.length === 0
+    ? sql.empty()
+    : sql.join(
+        keys.metrics.map(({ metric, metricIndex }) => {
+          const alias = sql.raw(metricSummaryAlias(metricIndex));
+          return sql` left join lateral (select ms.state, ms.metric_value from ${searchStructuredValueSummaries} ms where ms.entry_id = e.entry_id and ms.summary_kind = ${SUMMARY_METRIC}::text and ms.summary_key = ${metric}::text offset 0) ${alias} on true`;
+        }),
+        sql.empty(),
+      );
+
+/** The summary joins of the visible population row: one keyed lookup per named key kind. */
+const summaryJoins = (keys: SummaryKeys): SQL =>
+  sql`${summaryStateJoin(SUMMARY_TERMS, 'qt', keys.facets, 'fs')}${summaryStateJoin(SUMMARY_NUMBER, 'qn', keys.numberSummaries, 'ns')}${metricSummaryJoins(keys)}`;
 
 /** The summary columns of the visible population row: `qt<i>`, `qn<i>`, `qm<n>`, `mv<n>`. */
 const summaryColumns = (keys: SummaryKeys): readonly SQL[] => [
-  ...keys.facets.map(
-    (facet, index) => sql`${summaryStateSql(SUMMARY_TERMS, facet)} as ${structuredSqlName('qt', index)}`,
+  ...keys.facets.map((facet, index) =>
+    keys.facets.length > 1
+      ? sql`${indexedColumn('fs', 'qt', index)} as ${structuredSqlName('qt', index)}`
+      : sql`${summaryStateSql(SUMMARY_TERMS, facet)} as ${structuredSqlName('qt', index)}`,
   ),
-  ...keys.numberSummaries.map(
-    (summaryKey, index) => sql`${summaryStateSql(SUMMARY_NUMBER, summaryKey)} as ${structuredSqlName('qn', index)}`,
+  ...keys.numberSummaries.map((summaryKey, index) =>
+    keys.numberSummaries.length > 1
+      ? sql`${indexedColumn('ns', 'qn', index)} as ${structuredSqlName('qn', index)}`
+      : sql`${summaryStateSql(SUMMARY_NUMBER, summaryKey)} as ${structuredSqlName('qn', index)}`,
   ),
-  ...keys.metrics.flatMap(({ metric, metricIndex }) => [
-    sql`${summaryStateSql(SUMMARY_METRIC, metric)} as ${structuredSqlName('qm', metricIndex)}`,
-    sql`${summaryMetricSql(metric)} as ${structuredSqlName('mv', metricIndex)}`,
-  ]),
+  ...keys.metrics.flatMap(({ metricIndex }) => {
+    const alias = sql.raw(metricSummaryAlias(metricIndex));
+    const state = sql`case when ${alias}.state = ${SUMMARY_UNIFORM}::text then 2 when ${alias}.state is null then 0 else 1 end`;
+    const value = sql`case when ${alias}.state = ${SUMMARY_UNIFORM}::text then ${alias}.metric_value end`;
+    return [
+      sql`${state} as ${structuredSqlName('qm', metricIndex)}`,
+      sql`${value} as ${structuredSqlName('mv', metricIndex)}`,
+    ];
+  }),
 ];
 
 /** The summary columns carried from the population row to `doc`. */
@@ -694,20 +730,28 @@ const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly
  * through text the caller could not find on the related entry itself; nothing of the related entry is returned.
  */
 const relatedLeavesSql = (scope: StructuredSqlScope, count: number, decided: SQL): SQL => {
-  // The related entry's own key, or an alias key of its record (one probe of the alias index).
-  const named = sql`(t.unit_key || chr(31) || t.record_key = any(b.related_refs) or exists (select 1 from ${searchStructuredStaffAliases} a where ${structuredScopePredicate(scope, 'a')} and a.unit_id = t.unit_id and a.record_key = t.record_key and t.unit_key || chr(31) || a.alias_key = any(b.related_refs)))`;
   const indexes = Array.from({ length: count }, (_, index) => index);
-  const own = indexes.map((index) => sql`t.${structuredSqlName(OWN_LEAF, index)}`);
-  const anyLeaf = own.map((leaf, index) => sql`bool_or(${leaf}) as ${structuredSqlName(RELATED_LEAF, index)}`);
+  const targetLeaves = indexes.map((index) => sql`t.${structuredSqlName(OWN_LEAF, index)}`);
   const held = indexes.map((index) => sql`b.${structuredSqlName(OWN_LEAF, index)}`);
-  // One pass over the related entries that hold some leaf, for every leaf at once; none where the
-  // entry's own text already holds every leaf.
-  const related = sql`select ${structuredSqlList(anyLeaf)} from base t where b.related_refs is not null and not ${structuredSqlAll(held)} and t.unit_key is not null and ${structuredSqlAny(own)} and ${named}`;
+  const targetColumns = (ref: SQL): SQL => structuredSqlList([sql`${ref} as ref`, ...targetLeaves]);
+  const anyTargetLeaf = structuredSqlAny(targetLeaves);
+  const occupied = sql`t.unit_key is not null and t.record_key is not null and ${anyTargetLeaf}`;
+  // Each related entry is named by its own record key and by every alias key of that record. Build
+  // the target leaf bits once per population entry for every referencing entry, then join the
+  // references to them; no lateral pass over the whole population runs once per referencing row.
+  const targetRef = sql`t.unit_key || chr(31) || t.record_key`;
+  const aliasRef = sql`t.unit_key || chr(31) || a.alias_key`;
+  const targets = sql`select ${targetColumns(targetRef)} from base t where ${occupied} union all select ${targetColumns(aliasRef)} from base t join ${searchStructuredStaffAliases} a on ${structuredScopePredicate(scope, 'a')} and a.unit_id = t.unit_id and a.record_key = t.record_key where ${occupied}`;
+  const keys = sql`select b.entry_id, r.ref from base b cross join lateral unnest(b.related_refs) r(ref) where b.related_refs is not null and not ${structuredSqlAll(held)}`;
+  const aggregates = indexes.map(
+    (index) => sql`bool_or(t.${structuredSqlName(OWN_LEAF, index)}) as ${structuredSqlName(RELATED_LEAF, index)}`,
+  );
+  const related = sql`select r.entry_id, ${structuredSqlList(aggregates)} from related_keys r join related_targets t on t.ref = r.ref group by r.entry_id`;
   const leaves = held.map(
     (leaf, index) =>
       sql`(${leaf} or coalesce(z.${structuredSqlName(RELATED_LEAF, index)}, false)) as ${structuredSqlName(LEAF, index)}`,
   );
-  return sql`with base as (${decided}) select b.*, ${structuredSqlList(leaves)} from base b cross join lateral (${related}) z`;
+  return sql`with base as (${decided}), related_targets as (${targets}), related_keys as (${keys}), related as (${related}) select b.*, ${structuredSqlList(leaves)} from base b left join related z on z.entry_id = b.entry_id`;
 };
 
 /**
@@ -732,21 +776,39 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
   // A staff entry's leaves also hold when they hold on an admitted related entry of the same population.
   const related = plan.visibility !== undefined && compiled.leaves.length > 0;
   const ownLeaf = related ? OWN_LEAF : LEAF;
-  const fullText = structuredTextProbes(structuredFullTextTarget(scope, POPULATION, caller, 'tf'));
+  const fullTarget = structuredFullTextTarget(scope, POPULATION, caller, 'tf');
+  const fullText = structuredTextProbes(fullTarget);
+  // A facet marker decides only a varying facet (state 1); a browse without text leaves reads no
+  // full vector where every filter or selector facet is uniform or absent on the entry.
+  const markerFacets = [
+    ...new Set([
+      ...terms(compiled).flatMap(({ filter }) => (termIds(plan, filter.valueKeys).length === 0 ? [] : [filter.facet])),
+      ...selectors(plan).map(({ facet }) => facet),
+    ]),
+  ];
+  const markerText =
+    compiled.leaves.length === 0 && markerFacets.length > 0
+      ? structuredTextProbes({
+          ...fullTarget,
+          rows: sql`select v.stored, v.segment from (${fullTarget.rows}) v where ${structuredSqlAny(
+            markerFacets.map((facet) => varying(facetState(keys, POPULATION, facet))),
+          )}`,
+        })
+      : fullText;
   const leaves = compiled.leaves.map(
     (leaf, index) => sql`${fullText.holds(leaf)} as ${structuredSqlName(ownLeaf, index)}`,
   );
   const decisions = [
     ...terms(compiled).map(
       ({ filter, index }) =>
-        sql`${termDecisionSql(plan, fullText, { facet: filter.facet, ids: termIds(plan, filter.valueKeys), state: facetState(keys, POPULATION, filter.facet) })} as ${structuredSqlName('t', index)}`,
+        sql`${termDecisionSql(plan, markerText, { facet: filter.facet, ids: termIds(plan, filter.valueKeys), state: facetState(keys, POPULATION, filter.facet) })} as ${structuredSqlName('t', index)}`,
     ),
     ...ranges(compiled).map(
       ({ filter, index }) => sql`${rangeDecisionSql(plan, keys, filter)} as ${structuredSqlName('r', index)}`,
     ),
     ...selectors(plan).map(
       ({ facet, id, index }) =>
-        sql`${termDecisionSql(plan, fullText, { facet, ids: [id], state: facetState(keys, POPULATION, facet) })} as ${structuredSqlName('v', index)}`,
+        sql`${termDecisionSql(plan, markerText, { facet, ids: [id], state: facetState(keys, POPULATION, facet) })} as ${structuredSqlName('v', index)}`,
     ),
   ];
   const codes = docCodesSql(plan);
@@ -762,8 +824,8 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
     ...decisions,
   ]);
   const visibleColumns = structuredSqlList([ENTRY_COLUMNS, population.columns, ...summaryColumns(keys)]);
-  const visible = sql`select ${visibleColumns} from ${population.from} where ${population.where}`;
-  const decided = sql`select ${columns} from (${visible}) x${fullText.lateral()}${codes.join}`;
+  const visible = sql`select ${visibleColumns} from ${population.from}${summaryJoins(keys)} where ${population.where}`;
+  const decided = sql`select ${columns} from (${visible}) x${fullText.lateral()}${markerText === fullText ? sql.empty() : markerText.lateral()}${codes.join}`;
   const withLeaves = related ? relatedLeavesSql(scope, compiled.leaves.length, decided) : decided;
   return sql`select ${sql.raw(DOC_ROW)}.*, ${needsMembersSql(plan, keys, DOC_ROW)} as needs_members from (${withLeaves}) ${sql.raw(DOC_ROW)}`;
 };
@@ -918,6 +980,16 @@ export const structuredMetricMinimumSql = (alias: string, metricIndex: number, s
  */
 export const structuredAggSql = (plan: StructuredSqlPlan): SQL => {
   const { compiled } = plan;
+  if (
+    compiled.codes === undefined &&
+    compiled.tierFormulas.length === 0 &&
+    selectors(plan).length === 0 &&
+    structuredMetricUses(compiled).length === 0
+  ) {
+    // Rankless, codeless browse: every path has a null text tier and no code and no metric or
+    // selector is used, so one filtered count replaces the three constant aggregates.
+    return sql`select p.entry_id, count(*) filter (where ${STRUCTURED_MATCHED_PATH}) as matched_count, null::integer as text_tier, false as current_code, false as historical_code from paths p group by p.entry_id`;
+  }
   const metrics = structuredMetricUses(compiled).map(
     ({ members, metricIndex }) =>
       sql`${structuredMetricMinimumSql('p', metricIndex, members === ALL_MEMBERS ? undefined : STRUCTURED_MATCHED_PATH)} as ${structuredSqlName('u', metricIndex)}`,

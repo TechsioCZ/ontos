@@ -37,7 +37,7 @@ import {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { assert, expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Deferred, Effect, Exit, Fiber, Match, Option, Redacted, Ref, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -1271,6 +1271,19 @@ it.live(
         yield* admin`grant select on public.erp_fixture_ack_gate to ontos_runtime`;
         yield* admin`grant usage on sequence public.erp_fixture_lost_ack to ontos_runtime`;
         yield* admin`create trigger erp_fixture_lose_settlement before update of state on symmy_integration.job_effects for each row execute function public.erp_fixture_lose_settlement()`;
+        // Load the recovery worker before pausing an owner transaction on its receipt lock. The owner
+        // pool's 30 s statement deadline includes lock waits, so worker startup must not hold that lock.
+        const files = yield* FileSystem.FileSystem;
+        const retryGate = `${yield* files.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_MEMBERSHIP_ERP_RETRY_' })}/start`;
+        const retry = yield* startProductWorker(
+          fixture.workerArtifact,
+          {
+            ...environment,
+            ONTOS_C14_WORKER_CLAIM_OWNER: 'ERP_RECLAIMED',
+            ONTOS_C14_WORKER_START_GATE: retryGate,
+          },
+          fixture.moduleKey,
+        );
         const receiptLock = yield* pauseReceipt(pinnedCommand.effectId, prepared.jobId, 'ERP_ORIGINAL');
         const { worker: first } = receiptLock;
         const ownerState = admin<{
@@ -1290,7 +1303,7 @@ it.live(
           admin,
           admin`select effect_id from symmy_integration.job_effects where tenant_id=${tenantId} and job_id in (${prepared.jobId},${next.jobId},${successor.jobId}) for update`,
         );
-        const retry = yield* recoveryWorker('ERP_RECLAIMED');
+        yield* files.writeFileString(retryGate, 'release\n');
         yield* observeCustomerFixtureUntil(
           deliveryFor(prepared.jobId),
           ([row]) => row?.status === 'processing' && row.reclaimed,

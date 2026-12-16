@@ -310,12 +310,10 @@ const run = (
 it.effect('uses one customer context and one customer Pricing grant for the entire exact roster', () =>
   Effect.gen(function* verifyRoster() {
     const { body, calls, grants, result } = yield* run({ ...scope, purchasingContext });
-    expect(Result.isSuccess(result)).toBe(true);
-    if (Result.isSuccess(result)) {
-      expect(result.success.answer).toStrictEqual({ kind: 'verified', prices });
-      expect(result.success.retailPricing).toStrictEqual(listing.retailPricing);
-      expect(DateTime.formatIso(result.success.validUntil)).toBe(validUntil);
-    }
+    const verifiedAnswer = Result.getOrThrow(result);
+    expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices });
+    expect(verifiedAnswer.retailPricing).toStrictEqual(listing.retailPricing);
+    expect(DateTime.formatIso(verifiedAnswer.validUntil)).toBe(validUntil);
     expect(grants).toStrictEqual([
       'workload:commerce-customer-context',
       'customer:commerce-customer-context',
@@ -363,11 +361,9 @@ it.effect('prices the Catalog roster even when Search ranks the product without 
       },
     });
     const { result } = yield* run(issued, undefined, catalogResponse, prices, validUntil, undefined, input);
-    expect(Result.isSuccess(result)).toBe(true);
-    if (Result.isSuccess(result)) {
-      expect(result.success.listing).toStrictEqual(input);
-      expect(result.success.answer.prices).toStrictEqual(prices);
-    }
+    const verifiedAnswer = Result.getOrThrow(result);
+    expect(verifiedAnswer.listing).toStrictEqual(input);
+    expect(verifiedAnswer.answer.prices).toStrictEqual(prices);
   }),
 );
 
@@ -392,10 +388,8 @@ it.effect('bounds customer issuance by Market, not the shorter listing budget', 
       expect(grants).toStrictEqual(['workload:commerce-customer-context', 'customer:commerce-customer-context']);
     }
     const { result } = yield* run(issued, now + 1000);
-    expect(Result.isSuccess(result)).toBe(true);
-    if (Result.isSuccess(result)) {
-      expect(DateTime.toEpochMillis(result.success.validUntil)).toBe(now + 1000);
-    }
+    const verifiedAnswer = Result.getOrThrow(result);
+    expect(DateTime.toEpochMillis(verifiedAnswer.validUntil)).toBe(now + 1000);
   }),
 );
 
@@ -893,20 +887,18 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       discovery,
       search(secondProof),
     ]);
-    expect(Result.isSuccess(result)).toBe(true);
-    if (Result.isSuccess(result)) {
-      expect(result.success.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
-      expect(result.success.pairs).toStrictEqual([
-        { price: listingPrices[0], purchase: purchases[0] },
-        { price: listingPrices[1], purchase: purchases[1] },
-      ]);
-      expect(result.success.listing.products).toStrictEqual(listing.products);
-      expect(DateTime.formatIso(result.success.validUntil)).toBe(isoAfter(15_000));
-    }
+    const verifiedAnswer = Result.getOrThrow(result);
+    expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
+    expect(verifiedAnswer.pairs).toStrictEqual([
+      { price: listingPrices[0], purchase: purchases[0] },
+      { price: listingPrices[1], purchase: purchases[1] },
+    ]);
+    expect(verifiedAnswer.listing.products).toStrictEqual(listing.products);
+    expect(DateTime.formatIso(verifiedAnswer.validUntil)).toBe(isoAfter(15_000));
   }),
 );
 
-const unavailableListing = Result.fail({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+const unavailableListing = { code: 'CUSTOMER_DATA_UNAVAILABLE' };
 
 it.effect('stops before renewed discovery for malformed or unknown Pricing occurrences', () =>
   Effect.gen(function* invalidOccurrences() {
@@ -915,7 +907,7 @@ it.effect('stops before renewed discovery for malformed or unknown Pricing occur
         .toReversed()
         .map((price, index) => (index === 0 ? { ...price, occurrenceId } : price));
       const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, response);
-      expect(result).toMatchObject(unavailableListing);
+      expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
     }
   }),
 );
@@ -924,7 +916,7 @@ it.effect('maps Market cutoff and rollback during delegation or transport to cus
   Effect.gen(function* marketWindow() {
     for (const stage of ['workload', 'workload-rollback', 'market-return']) {
       const answer = yield* run(issued, now + 1000, catalogResponse, prices, validUntil, stage);
-      expect(answer.result).toMatchObject(unavailableListing);
+      expect(Option.getOrThrow(Result.getFailure(answer.result))).toMatchObject(unavailableListing);
       expect(answer.grants).toStrictEqual(['workload:commerce-customer-context']);
       expect(answer.calls).toStrictEqual(stage === 'market-return' ? answer.grants : []);
     }
@@ -936,8 +928,12 @@ it.effect('requires fresh membership IDs even when both Search observations shar
     const replay = observedPage(0, 15_000);
     const fresh = observedPage(0, 15_000, 0, 1000);
     const duplicate = observedPage(0, 15_000, 0, 'duplicate');
-    expect((yield* verifyListing(duplicate, false, undefined, 0)).result).toMatchObject(unavailableListing);
-    expect((yield* verifyListing(replay, false, undefined, 0)).result).toMatchObject(unavailableListing);
+    expect(
+      Option.getOrThrow(Result.getFailure((yield* verifyListing(duplicate, false, undefined, 0)).result)),
+    ).toMatchObject(unavailableListing);
+    expect(
+      Option.getOrThrow(Result.getFailure((yield* verifyListing(replay, false, undefined, 0)).result)),
+    ).toMatchObject(unavailableListing);
     expect(Result.isSuccess((yield* verifyListing(fresh, false, undefined, 0)).result)).toBe(true);
   }),
 );
@@ -945,7 +941,9 @@ it.effect('requires fresh membership IDs even when both Search observations shar
 it.effect('accepts a Catalog assessment at renewed Search receipt but not one millisecond later', () =>
   Effect.gen(function* futureAssessment() {
     const future = observedPage(1000, 15_000, 1001);
-    expect((yield* verifyListing(future)).result).toMatchObject(unavailableListing);
+    expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(future)).result))).toMatchObject(
+      unavailableListing,
+    );
     expect(Result.isSuccess((yield* verifyListing(future, false, undefined, 1000, 1001)).result)).toBe(true);
   }),
 );
@@ -983,10 +981,16 @@ it.effect('withholds computed prices when renewed discovery is denied or listing
         products: { ...products, hits: products.hits.map((hit) => ({ ...hit, title: 'Different drill' })) },
       },
     ]) {
-      expect((yield* verifyListing(recheck)).result).toMatchObject(unavailableListing);
+      expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(recheck)).result))).toMatchObject(
+        unavailableListing,
+      );
     }
-    expect((yield* verifyListing('denied')).result).toMatchObject(Result.fail({ code: 'PROFILE_ACCESS_DENIED' }));
-    expect((yield* verifyListing(renewedPage, true)).result).toMatchObject(unavailableListing);
+    expect(Option.getOrThrow(Result.getFailure((yield* verifyListing('denied')).result))).toMatchObject({
+      code: 'PROFILE_ACCESS_DENIED',
+    });
+    expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, true)).result))).toMatchObject(
+      unavailableListing,
+    );
   }),
 );
 
@@ -1019,7 +1023,9 @@ it.effect('rejects wrong sort, missing facets and oversized results before Prici
       { page: initialPage, request: { facets: true } },
       { page: oversized, request: { limit: 1 } },
     ] as const) {
-      expect((yield* verifyListing(renewedPage, false, mismatch)).result).toMatchObject(unavailableListing);
+      expect(
+        Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, false, mismatch)).result)),
+      ).toMatchObject(unavailableListing);
     }
   }),
 );

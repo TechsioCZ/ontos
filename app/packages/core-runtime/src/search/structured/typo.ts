@@ -284,14 +284,34 @@ const verifyTypoTerms = (input: TypoVerification): readonly TypoMatch[] => {
  * `frequencies`, or zero) takes no place; then distance ascending, document frequency descending,
  * term in code point order.
  */
-const rankTypoTerms = (matches: readonly TypoMatch[], frequencies: ReadonlyMap<string, number>): readonly TypoTerm[] =>
-  matches
-    .flatMap(({ distance, term }): TypoTerm[] => {
-      const documentFrequency = frequencies.get(term) ?? 0;
-      return documentFrequency > 0 ? [{ distance, documentFrequency, term }] : [];
-    })
-    .toSorted(compareTypoTerms)
-    .slice(0, STRUCTURED_TYPO_TERMS_PER_TOKEN);
+const rankTypoTerms = (
+  matches: readonly TypoMatch[],
+  frequencies: ReadonlyMap<string, number>,
+): readonly TypoTerm[] => {
+  const ranked: TypoTerm[] = [];
+  for (const { distance, term } of matches) {
+    const documentFrequency = frequencies.get(term) ?? 0;
+    if (documentFrequency <= 0 || Number.isNaN(documentFrequency)) {
+      continue;
+    }
+    const candidate: TypoTerm = { distance, documentFrequency, term };
+    let position = 0;
+    for (const existing of ranked) {
+      if (compareTypoTerms(candidate, existing) >= 0) {
+        position += 1;
+      } else {
+        break;
+      }
+    }
+    if (position < STRUCTURED_TYPO_TERMS_PER_TOKEN) {
+      ranked.splice(position, 0, candidate);
+      if (ranked.length > STRUCTURED_TYPO_TERMS_PER_TOKEN) {
+        ranked.pop();
+      }
+    }
+  }
+  return ranked;
+};
 
 /** The largest reported frequency of each distinct term. */
 const frequenciesOf = (candidates: readonly TypoCandidate[]): ReadonlyMap<string, number> => {
@@ -303,7 +323,7 @@ const frequenciesOf = (candidates: readonly TypoCandidate[]): ReadonlyMap<string
 };
 
 interface TypoProbe {
-  readonly budget: 1 | 2;
+  readonly budget: TypoDeletions;
   readonly keys: readonly bigint[];
 }
 
@@ -387,9 +407,13 @@ const discoverTypoTerms = Effect.fn('CoreSearch.structured.discoverTypoTerms')(f
     return { frequencies, verified: verifyProbes(probes, frequencies.keys(), context) };
   }
   const verified = verifyProbes(probes, yield* typo.source.lookupTerms(keys), context);
-  const survivors = [...new Set([...verified.values()].flatMap((matches) => matches.map(({ term }) => term)))].toSorted(
-    compareCoreSearchText,
-  );
+  const survivorTerms = new Set<string>();
+  for (const matches of verified.values()) {
+    for (const { term } of matches) {
+      survivorTerms.add(term);
+    }
+  }
+  const survivors = [...survivorTerms].toSorted(compareCoreSearchText);
   const counted = survivors.length === 0 ? [] : yield* typo.source.countVisible(survivors);
   return { frequencies: frequenciesOf(counted), verified };
 });

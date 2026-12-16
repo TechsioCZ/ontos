@@ -418,6 +418,8 @@ it.effect('prepares every plain Variant and both uncoded alternatives beyond 50,
     expect(releases).toHaveLength(1);
     expect(releases[0]).toContainEqual(choices?.map(({ quantityBasis }) => quantityBasis.targetRef.resourceId));
     expect(releases[0]).toContainEqual(choices?.map(({ quantityBasis }) => quantityBasis.targetDivisibilityRevision));
+    // The live PostgreSQL driver cannot infer an element type from an all-null array.
+    expect(releases[0]).not.toContainEqual(choices?.map(() => null));
   }),
 );
 

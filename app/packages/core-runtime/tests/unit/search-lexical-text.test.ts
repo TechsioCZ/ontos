@@ -1,6 +1,8 @@
+import { Array as Arr } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  boundedCodePointEditDistance,
   boundedLexicalEditDistance,
   lexicalCodePoints,
   normalizeLexicalText,
@@ -74,4 +76,65 @@ it('splits code points by scalar, not by UTF-16 unit, for the typo distance', ()
   expect(lexicalCodePoints('a😀e\u0301\uD800')).toEqual(['a', '😀', 'e', '\u0301', '\uD800']);
   expect(lexicalCodePoints('')).toEqual([]);
   expect(boundedLexicalEditDistance('phnoe', 'phone', 1)).toBe(1);
+});
+
+const optimalStringAlignment = (a: readonly string[], b: readonly string[]): number => {
+  const matrix = Array.from({ length: a.length + 1 }, (_, i) =>
+    Array.from({ length: b.length + 1 }, (_cell, j) => i + j),
+  );
+  const at = (i: number, j: number) => Arr.getUnsafe(Arr.getUnsafe(matrix, i), j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = Arr.getUnsafe(matrix, i);
+    for (let j = 1; j <= b.length; j += 1) {
+      const swap = i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1];
+      row[j] = Math.min(
+        at(i - 1, j) + 1,
+        at(i, j - 1) + 1,
+        at(i - 1, j - 1) + Number(a[i - 1] !== b[j - 1]),
+        swap ? at(i - 2, j - 2) + 1 : Infinity,
+      );
+    }
+  }
+  return at(a.length, b.length);
+};
+
+it('matches full-matrix optimal string alignment at every typo budget', () => {
+  const mismatches: string[] = [];
+  const check = (left: string, right: string) => {
+    const a = lexicalCodePoints(left);
+    const b = lexicalCodePoints(right);
+    const distance = optimalStringAlignment(a, b);
+    for (const budget of [0, 1, 2] as const) {
+      const expected = distance <= budget ? distance : undefined;
+      const actual = boundedCodePointEditDistance(a, b, budget);
+      if (actual !== expected) {
+        mismatches.push(`${left} → ${right} at ${budget}: expected ${expected}, got ${actual}`);
+      }
+    }
+  };
+
+  const binary = [''];
+  for (let length = 1; length <= 4; length += 1) {
+    for (let n = 0; n < 2 ** length; n += 1) {
+      binary.push(n.toString(2).padStart(length, '0'));
+    }
+  }
+  for (const left of binary) {
+    for (const right of binary) {
+      check(left, right);
+    }
+  }
+
+  for (const [left, right] of [
+    // Unrestricted distance is two; OSA cannot insert inside a swapped pair.
+    ['ca', 'abc'],
+    ['abcdef', 'bcadef'],
+    ['prefix-abcd-suffix', 'prefix-badc-suffix'],
+    ['prefix-😀abc-suffix', 'prefix-a😀bxc-suffix'],
+    ['aaaa😀bbbb', 'aaaa𐐀bbxbb'],
+  ] as const) {
+    check(left, right);
+    check(right, left);
+  }
+  expect(mismatches).toEqual([]);
 });
