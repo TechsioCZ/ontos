@@ -88,23 +88,41 @@ const classAttempts = (
   }).filter((question) => question !== undefined);
 };
 
-// Plain Product lookups share the filter route, not its cost. Keep those probes in the mixed workload.
+const hasIds = (ids: readonly string[] | undefined) => (ids?.length ?? 0) > 0;
+
+const namedGroup = (expected: {
+  readonly requiredCategoryIds?: readonly string[];
+  readonly requiredContentIds?: readonly string[];
+}) => hasIds(expected.requiredCategoryIds) || hasIds(expected.requiredContentIds);
+
+// Diagnostic probes stay in the mixed run. A sustained sample must require an independently named hit:
+// an empty page or a ready facet container alone does not establish that the operation was performed.
 const sustainedQuestion = (question: CapacityQuestion) => {
   if (question.class === 'storefront.suggestions') {
-    return question.expect.state === 'suggestions';
+    const { expect } = question;
+    return expect.state === 'suggestions' && (namedGroup(expect) || hasIds(expect.requiredProductIds));
   }
   if (question.class === 'storefront.full') {
-    return question.expect.state === 'results';
+    const { expect } = question;
+    return (
+      expect.state === 'results' &&
+      (namedGroup(expect) || expect.products.firstProductId !== undefined || hasIds(expect.products.requiredProductIds))
+    );
   }
   if (question.class !== 'storefront.listing') {
     return true;
   }
   const { facets, filters } = question.request;
+  const { expect } = question;
   return (
     facets === true &&
     filters !== undefined &&
     Object.values(filters).some((values) => values.length > 0) &&
-    question.expect.state === 'results'
+    expect.state === 'results' &&
+    hasIds(expect.requiredProductIds) &&
+    expect.total !== undefined &&
+    'exact' in expect.total &&
+    expect.total.exact > 0
   );
 };
 

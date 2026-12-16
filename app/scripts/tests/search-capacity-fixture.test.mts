@@ -33,6 +33,7 @@ const record = (kind: string, moduleId: string, resourceType: string, ordinal: n
 
 const party = record('party', 'party.registry', 'party.registry.party', 0);
 const project = record('project', 'projects', 'projects.project', 1);
+const WRONG_ANSWER = 'wrong-answer';
 const CATALOG = 'commerce.catalog';
 const CATEGORY_TYPE = 'commerce.catalog.product-category';
 const product = record('product', CATALOG, 'commerce.catalog.product', 2);
@@ -81,6 +82,27 @@ const questionOf = (questions: readonly CapacityQuestion[], questionId: string) 
   questions.find((question) => question.id === questionId);
 
 describe('Search capacity fixture manifest', () => {
+  it.effect('checks the filtered Product and exact total even when the response has ready facets', () =>
+    Effect.gen(function* filteredListing() {
+      const { questions } = yield* decodedManifest;
+      const browse = yield* Effect.fromNullishOr(questionOf(questions, 'sf.listing.deep.root-browse'));
+      const page = (productId: string, total: number) =>
+        judgeAnswer(
+          browse,
+          JSON.stringify({
+            facets: { items: [], state: 'ready' },
+            items: [{ matches: [], name: 'Test', productId }],
+            sort: 'TITLE_DESC',
+            state: 'results',
+            total,
+          }),
+        ).kind;
+      expect(page(facts.deep.product.productId, 1)).toBe('answered');
+      expect(page(product.resourceId, 1)).toBe(WRONG_ANSWER);
+      expect(page(facts.deep.product.productId, 2)).toBe(WRONG_ANSWER);
+    }),
+  );
+
   it.effect('rejects a stale projection or a serving lane for a different storefront or locale', () =>
     Effect.gen(function* projection() {
       const { questions } = yield* decodedManifest;
@@ -106,7 +128,7 @@ describe('Search capacity fixture manifest', () => {
         { freshness: 'STALE' },
         { servingLaneId: id(3) },
       ]) {
-        expect(check(patch)).toBe('wrong-answer');
+        expect(check(patch)).toBe(WRONG_ANSWER);
       }
     }),
   );
@@ -145,7 +167,7 @@ describe('Search capacity fixture manifest', () => {
           { exactTarget: { ...exactTarget, variantId: id(105) } },
           { matches: [{ code, historical: true, kind: 'code' }] },
         ] as const) {
-          expect(answer(patch)).toBe('wrong-answer');
+          expect(answer(patch)).toBe(WRONG_ANSWER);
         }
       }
     }),
@@ -324,7 +346,7 @@ it.effect('requires a complete population, measured opens and sustained windows 
       population: { ...fixture.population, maxCodesPerProduct: 4000, products: 100_000, variants: 500_000 },
       unmeasured: [],
     };
-    const schedule = buildCapacitySchedule({
+    const plan = {
       attemptsPerClass: {
         operator: 50,
         'staff.full': 50,
@@ -336,25 +358,47 @@ it.effect('requires a complete population, measured opens and sustained windows 
       interleaveSeed: 1599,
       questions: fixture.questions,
       sustainedAttemptsPerClass: 50,
-    });
-    const records = schedule.windows.flat().flatMap(({ attempts }) =>
-      attempts.map(({ cohort, phase, question, sequence, window }): MeasuredAttempt => ({
-        capacityClass: question.class,
-        cohort,
-        elapsedMs: 20,
-        inFlightAtStart: (sequence % 50) + 1,
-        outcome: { kind: 'answered' },
-        phase,
-        questionId: question.id,
-        route: question.class,
-        sequence,
-        window,
-      })),
-    );
+    };
+    const schedule = buildCapacitySchedule(plan);
+    const samplesOf = (workload: typeof schedule) =>
+      workload.windows.flat().flatMap(({ attempts }) =>
+        attempts.map(({ cohort, phase, question, sequence, window }): MeasuredAttempt => ({
+          capacityClass: question.class,
+          cohort,
+          elapsedMs: 20,
+          inFlightAtStart: (sequence % 50) + 1,
+          outcome: { kind: 'answered' },
+          phase,
+          questionId: question.id,
+          route: question.class,
+          sequence,
+          window,
+        })),
+      );
+    const records = samplesOf(schedule);
     const catalog = { digest: 'offline', maxVariantsPerProduct: 1000, products: 100_000, variants: 500_000 };
     const evidence = { catalog, failedTokenRenewals: 0 };
     const judge = (samples: readonly MeasuredAttempt[]) => judgeCapacity(complete, schedule, samples, null, evidence);
     expect(judge(records).outcome).toBe('PASS');
+    for (const omitted of ['identity', 'total', 'both'] as const) {
+      const questions = fixture.questions.map((question): CapacityQuestion => {
+        if (question.class !== 'storefront.listing' || question.expect.state !== 'results') {
+          return question;
+        }
+        const base = { facets: 'present', state: 'results' } as const;
+        if (omitted === 'identity') {
+          return { ...question, expect: { ...base, total: { exact: 1 } } };
+        }
+        if (omitted === 'total') {
+          return { ...question, expect: { ...base, requiredProductIds: question.expect.requiredProductIds ?? [] } };
+        }
+        return { ...question, expect: base };
+      });
+      const unverified = buildCapacitySchedule({ ...plan, questions });
+      const result = judgeCapacity({ ...complete, questions }, unverified, samplesOf(unverified), null, evidence);
+      expect(result.outcome).toBe('BLOCKED');
+      expect(result.missing).toContain('sustained: insufficient storefront.listing attempts in at least one window');
+    }
     for (const receipt of [null, { ...catalog, products: 99_999 }, { ...catalog, variants: 499_999 }]) {
       expect(judgeCapacity(complete, schedule, records, null, { ...evidence, catalog: receipt }).outcome).toBe(
         'BLOCKED',

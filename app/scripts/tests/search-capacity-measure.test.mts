@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'effect-rstest';
+import { Effect } from 'effect';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { judgeAll } from '../bench/search-foundation/measure.mts';
 import type { AttemptOutcome, AttemptRecord } from '../bench/search-foundation/measure.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
+import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
 
 const LISTING = 'storefront.listing';
@@ -119,47 +121,55 @@ describe('search capacity verdicts', () => {
 });
 
 describe('search capacity schedule', () => {
-  it('reserves the sustained listing segment for real filters with facets, never plain Product lookups', () => {
-    const filtered: CapacityQuestion = {
-      class: LISTING,
-      cohort: ORDINARY,
-      expect: { facets: 'present', state: 'results' },
-      id: 'filtered',
-      request: { facets: true, filters: { categoryIds: ['00000000-0000-4000-8000-000000000001'] }, locale: 'cs-CZ' },
-    };
-    const schedule = buildCapacitySchedule({
-      attemptsPerClass: {
-        [LISTING]: 10,
-        operator: 0,
-        [STAFF]: 10,
-        'staff.suggestions': 0,
-        'storefront.full': 0,
-        'storefront.suggestions': 0,
-      },
-      interleaveSeed: 1599,
-      questions: [
-        questionOf(STAFF),
-        questionOf(LISTING),
-        {
-          ...filtered,
-          id: 'empty-filter',
-          request: { facets: true, filters: { brandIds: [] }, locale: 'cs', query: 'nov' },
+  it.effect('reserves the sustained listing segment for real filters with facets, never plain Product lookups', () =>
+    Effect.gen(function* scheduleListings() {
+      const filtered = yield* decodeCapacityQuestion({
+        class: LISTING,
+        cohort: ORDINARY,
+        expect: {
+          facets: 'present',
+          requiredProductIds: ['00000000-0000-4000-8000-000000000002'],
+          state: 'results',
+          total: { exact: 1 },
         },
-        { ...filtered, id: 'no-facets', request: { ...filtered.request, facets: false } },
-        filtered,
-      ],
-      sustainedAttemptsPerClass: 7,
-    });
-    expect(schedule.windows).toHaveLength(3);
-    for (const segments of schedule.windows) {
-      expect(segments.map(({ attempts: asked, label }) => [label, asked.length])).toEqual([
-        ['mixed', 20],
-        [STAFF, 7],
-        [LISTING, 7],
-      ]);
-      expect(new Set(segments[1]?.attempts.map(({ question: asked }) => asked.class))).toEqual(new Set([STAFF]));
-      expect(segments[0]?.attempts.some(({ question }) => question.id === 'listing')).toBe(true);
-      expect(new Set(segments[2]?.attempts.map(({ question }) => question.id))).toEqual(new Set(['filtered']));
-    }
-  });
+        id: 'filtered',
+        request: { facets: true, filters: { categoryIds: ['00000000-0000-4000-8000-000000000001'] }, locale: 'cs-CZ' },
+      });
+      assert(filtered.class === LISTING);
+      const schedule = buildCapacitySchedule({
+        attemptsPerClass: {
+          [LISTING]: 10,
+          operator: 0,
+          [STAFF]: 10,
+          'staff.suggestions': 0,
+          'storefront.full': 0,
+          'storefront.suggestions': 0,
+        },
+        interleaveSeed: 1599,
+        questions: [
+          questionOf(STAFF),
+          questionOf(LISTING),
+          {
+            ...filtered,
+            id: 'empty-filter',
+            request: { facets: true, filters: { brandIds: [] }, locale: 'cs', query: 'nov' },
+          },
+          { ...filtered, id: 'no-facets', request: { ...filtered.request, facets: false } },
+          filtered,
+        ],
+        sustainedAttemptsPerClass: 7,
+      });
+      expect(schedule.windows).toHaveLength(3);
+      for (const segments of schedule.windows) {
+        expect(segments.map(({ attempts: asked, label }) => [label, asked.length])).toEqual([
+          ['mixed', 20],
+          [STAFF, 7],
+          [LISTING, 7],
+        ]);
+        expect(new Set(segments[1]?.attempts.map(({ question: asked }) => asked.class))).toEqual(new Set([STAFF]));
+        expect(segments[0]?.attempts.some(({ question }) => question.id === 'listing')).toBe(true);
+        expect(new Set(segments[2]?.attempts.map(({ question }) => question.id))).toEqual(new Set(['filtered']));
+      }
+    }),
+  );
 });
