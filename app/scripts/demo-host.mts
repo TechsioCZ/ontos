@@ -6,12 +6,10 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import topology from '../topology/reference-topology.json' with { type: 'json' };
 import { encodeActiveApplicationCompositionSnapshot } from './active-application-composition.mts';
 import { migrateDemo, publishDemo } from './demo-database.mts';
+import { demoMarketEnvironment, withoutDemoMarketSettings, worker } from './demo-market-environment.mts';
 import { demoOwnerFile } from './demo-owner.mts';
 import { demoHttpServer } from './demo-router.mts';
-import {
-  readOutboxWorkerHostRelease,
-  readOutboxWorkerReleaseMembership,
-} from './generate-outbox-worker-deployment.mjs';
+import { readOutboxWorkerHostRelease } from './generate-outbox-worker-deployment.mjs';
 import { observeHostedComposition } from './hosted-composition.mts';
 import {
   GATEWAY_MODULE_API_KEY_VARIABLE,
@@ -26,7 +24,6 @@ class DemoProcessError extends Schema.TaggedError<DemoProcessError>()('DemoProce
 }) {}
 
 const shell = topology.shell.id;
-const worker = 'outbox-worker-host';
 const privateSource = 'http://127.0.0.1:3001/active';
 const settings = [
   'DATABASE_URL',
@@ -90,7 +87,7 @@ const optionalSettings = new Map([
 const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
   id: string,
   port: number,
-  urls: Record<string, string>,
+  workerOwners: readonly string[],
 ) {
   const entries = yield* Effect.forEach([...settings, ...(ownerSettings.get(id) ?? [])], (key) =>
     Config.Redacted(key).pipe(Effect.map((value) => [key, Redacted.value(value)] as const)),
@@ -101,8 +98,7 @@ const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
     optional.set(owner.moduleCredentialVariable, GATEWAY_MODULE_API_KEY_VARIABLE);
   }
   if (id === worker) {
-    const { host } = yield* readOutboxWorkerHostRelease(process.cwd());
-    for (const { ownerId } of host?.owners ?? []) {
+    for (const ownerId of workerOwners) {
       const key = ownerRuntimeConfiguration(ownerId)?.moduleCredentialVariable;
       if (key !== undefined) {
         optional.set(key, key);
@@ -119,7 +115,6 @@ const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
   const portName = id === worker ? 'OUTBOX_WORKER_HEALTH_PORT' : unitPort;
   return {
     ...Object.fromEntries(entries),
-    ...urls,
     NODE_ENV: 'production',
     ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: privateSource,
     PORT: String(port),
@@ -129,24 +124,11 @@ const runtimeEnv = Effect.fn('Demo.runtimeEnv')(function* runtimeEnv(
   };
 });
 
-const start = Effect.fn('Demo.start')(function* start(id: string, port: number, urls: Record<string, string>) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(process.execPath, [id === worker ? 'worker.mjs' : 'index.js'], {
-      cwd: `.zerops/runtime/${id}`,
-      env: yield* runtimeEnv(id, port, urls),
-      extendEnv: false,
-      stderr: 'inherit',
-      stdin: 'ignore',
-      stdout: 'inherit',
-    }),
-  );
-  return handle.exitCode.pipe(Effect.flatMap((code) => Effect.fail(new DemoProcessError({ code, processName: id }))));
-});
-
 const program = Effect.gen(function* main() {
   const publicOrigin = yield* Config.String('ONTOS_PUBLIC_ORIGIN');
-  const { moduleAppIds } = yield* readOutboxWorkerReleaseMembership(process.cwd());
+  const { moduleAppIds, host: workerHost } = yield* readOutboxWorkerHostRelease(process.cwd());
+  const workerOwners = workerHost?.owners.map(({ ownerId }) => ownerId) ?? [];
+  const market = yield* demoMarketEnvironment(moduleAppIds, workerOwners);
   const ports = yield* readDevelopmentPorts(process.cwd());
   const browserModules = new Set(topology.shell.verticalRefs);
   const modules = moduleAppIds.map((appId) => ({ appId, browser: browserModules.has(appId), port: ports[appId] ?? 0 }));
@@ -158,9 +140,27 @@ const program = Effect.gen(function* main() {
       appId === 'price-group-catalog' ? 'PRICE_GROUP_CATALOG' : `${appId.toUpperCase().replaceAll('-', '_')}_API`;
     urls.set(`ONTOS_${name}_BASE_URL`, `http://127.0.0.1:${port}/${appId}-api`);
   }
+  const launch = Effect.fn('Demo.launch')(function* launch(id: string, port: number) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const handle = yield* spawner.spawn(
+      ChildProcess.make(process.execPath, [id === worker ? 'worker.mjs' : 'index.js'], {
+        cwd: `.zerops/runtime/${id}`,
+        env: {
+          ...(yield* runtimeEnv(id, port, workerOwners)),
+          ...Object.fromEntries(urls),
+          ...market.get(id),
+        },
+        extendEnv: false,
+        stderr: 'inherit',
+        stdin: 'ignore',
+        stdout: 'inherit',
+      }),
+    );
+    return handle.exitCode.pipe(Effect.flatMap((code) => Effect.fail(new DemoProcessError({ code, processName: id }))));
+  });
   yield* migrateDemo();
   const stopped = yield* Effect.forEach([...modules, { appId: shell, port: shellPort }], ({ appId, port }) =>
-    start(appId, port, Object.fromEntries(urls)),
+    launch(appId, port),
   );
   const publish = Effect.gen(function* observe() {
     const snapshot = yield* observeHostedComposition(host).pipe(
@@ -187,6 +187,7 @@ const program = Effect.gen(function* main() {
       Effect.gen(function* bootstrap() {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const env = {
+          ...withoutDemoMarketSettings,
           ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: privateSource,
           ONTOS_STAGE_ACCOUNTS_FILE: yield* demoOwnerFile,
         };
@@ -209,7 +210,7 @@ const program = Effect.gen(function* main() {
         }
       }),
     );
-    const outboxStopped = yield* start(worker, 4100, Object.fromEntries(urls));
+    const outboxStopped = yield* launch(worker, 4100);
     yield* NodeHttpServer.make(() => demoHttpServer(host), { host: '0.0.0.0', port: 3000 });
     yield* Effect.logInfo('Main demo ready');
     const renew = Effect.gen(function* renewSnapshot() {
