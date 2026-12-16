@@ -1090,6 +1090,9 @@ const verifyCompatibilityAnswers = Effect.fnUntraced(function* verifyCompatibili
   return { caseCount, observations: {} };
 });
 
+// Two signed pages, replay of the same continuation after revocation, and an independent Guest listing.
+const retailPaginationCases = 4;
+
 const verifySafeRelevance = Effect.fnUntraced(function* verifySafeRelevance(
   input: Extract<DiscoveryAnswers, { readonly scenario: 'safeRelevance' }>,
 ) {
@@ -1122,7 +1125,14 @@ const verifySafeRelevance = Effect.fnUntraced(function* verifySafeRelevance(
   // Tenant and denied-title probes (50), Guest/Retail/Guest rankings (3), private facts (6),
   // Content lifecycle (12), impossible red + large under both policies (2), and code controls.
   const caseCount =
-    50 + 3 + 6 + 12 + 2 + discoveryQuestionCounts.normalizedSku + discoveryQuestionCounts.attributedGtin;
+    50 +
+    3 +
+    retailPaginationCases +
+    6 +
+    12 +
+    2 +
+    discoveryQuestionCounts.normalizedSku +
+    discoveryQuestionCounts.attributedGtin;
   return { caseCount, observations: {} };
 });
 
@@ -1366,7 +1376,7 @@ const verifyOwnerAnswers = Effect.fnUntraced(function* verifyOwnerAnswers(
     return yield* rejected();
   }
   // Both questions with no session, signed in, after revocation, and as unaffected Guest.
-  return { caseCount: questions.length * 4, observations: { total } };
+  return { caseCount: questions.length * 4 + retailPaginationCases, observations: { total } };
 });
 
 const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: DiscoveryAnswers) {

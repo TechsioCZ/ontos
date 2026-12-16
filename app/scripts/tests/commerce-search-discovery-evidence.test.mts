@@ -124,6 +124,7 @@ import {
   offlinePassword,
   page,
   retail,
+  retailCursor,
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
 
@@ -434,7 +435,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION',
       ]);
       expect(row).toMatchObject({
-        caseCount: 8,
+        caseCount: 12,
         observedSafeFields: { total: 1 },
         scopedFixtureRefs: { subjectClass: 'retail' },
       });
@@ -453,6 +454,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         cookie,
         offlinePassword,
         offlineStorefront,
+        retailCursor,
         'retailProof',
       ]) {
         expect(serialized).not.toContain(text);
@@ -1537,7 +1539,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       });
       const projectionRevision = `a:cs-CZ:${host.projectionRevision}:en-US:${host.englishProjectionRevision}:b:cs-CZ:${second.projectionRevision}:en-US:${second.englishProjectionRevision}`;
       expect(row).toMatchObject({
-        caseCount: 94,
+        caseCount: 98,
         configRevision: tenant.configRevision,
         fixtureId: structuredCorrectness,
         projectionRevision,
@@ -1593,6 +1595,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         draftTitle,
         offlinePassword,
         cookie,
+        retailCursor,
         'retailProof',
         setQuery,
       ]) {

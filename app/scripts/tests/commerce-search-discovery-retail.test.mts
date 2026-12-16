@@ -16,16 +16,27 @@ import {
   limitProductIds,
   offlinePassword,
   page,
+  privateCatalogIds,
   retail,
   retailMarketId,
+  retailCursor,
+  signedPage,
   subjectPage,
   revokedTitle,
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
 
+const guestQueries = ['guest:exactSku', 'guest:title'] as const;
+const missingExactSku = 'missing:exactSku';
+const retailExactSku = 'retail:exactSku';
+const firstRetailPage = 'retail:first';
+const secondRetailPage = 'retail:second';
+const revokedSecondPage = 'revoked:second';
+const revokedExactSku = 'revoked:exactSku';
 const guestSubject = 'guest:subject';
 const lane = randomUUID();
+const guardedIds = [lane, ...Object.values(privateCatalogIds)];
 const revision = `${lane}:1:2:0`;
 
 describe('D24 signed-in Retail discovery over the Portal and the public Storefront routes', () => {
@@ -73,29 +84,31 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         expect(isDiscoveryRetailProof(Object.freeze({}), catalog, revision)).toBe(false);
         expect(isDiscoveryRetailProof(proof, { ...catalog }, revision)).toBe(false);
         expect(events).toStrictEqual([
-          'guest:exactSku',
-          'guest:title',
+          ...guestQueries,
           'missing:title',
-          'missing:exactSku',
+          missingExactSku,
           'portal',
           guestSubject,
           'retail:title',
-          'retail:exactSku',
+          retailExactSku,
           'retail:subject',
           'disclosure',
           guestSubject,
+          firstRetailPage,
+          secondRetailPage,
           'revoke',
+          revokedSecondPage,
+          guestSubject,
           revokedTitle,
-          'revoked:exactSku',
-          'guest:exactSku',
-          'guest:title',
+          revokedExactSku,
+          ...guestQueries,
         ]);
       }),
   );
 
   it.effect('rejects a leaked denied product, wrong rank or inaccurate total on each subject probe', () =>
     Effect.gen(function* wrongSubject() {
-      for (const [probe, signed] of [false, true, false].entries()) {
+      for (const [probe, signed] of [false, true, false, false].entries()) {
         const expected = subjectPage(signed);
         for (const body of [
           subjectPage(!signed),
@@ -122,6 +135,105 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           yield* Effect.flip(run(revision));
           expect(events.at(-1)).toBe(signed ? 'retail:subject' : guestSubject);
           expect(seen).toBe(probe + 1);
+        }
+      }
+    }),
+  );
+
+  it.effect('requires an opaque continuation and exact signed page boundaries before revocation', () =>
+    Effect.gen(function* boundaries() {
+      const first = { ...signedPage(true), nextCursor: retailCursor };
+      const second = signedPage(false);
+      for (const [target, bodies] of [
+        [
+          firstRetailPage,
+          [
+            signedPage(true),
+            { ...first, nextCursor: '' },
+            { ...first, nextCursor: 'not-opaque' },
+            { ...first, nextCursor: `${retailCursor}_${limitProductIds[1].toUpperCase()}` },
+            ...guardedIds.map((id) => ({ ...first, nextCursor: `${retailCursor}_${id.toUpperCase()}` })),
+            { ...first, items: second.items },
+            { ...first, total: 3 },
+          ],
+        ],
+        [
+          secondRetailPage,
+          [
+            { ...second, items: first.items },
+            { ...second, total: 2 },
+            { ...second, nextCursor: 'v1.fixture.0123456789abcdef.unneeded' },
+            { ...second, items: subjectPage(false).items.slice(3, 5) },
+          ],
+        ],
+      ] as const) {
+        for (const body of bodies) {
+          const { events, run } = journey((stage, reply) => (stage === target ? { ...reply, body } : reply));
+          yield* Effect.flip(run(revision));
+          expect(events.at(-1)).toBe(target);
+        }
+      }
+    }),
+  );
+
+  it.effect('rejects the previously valid second page after access is revoked', () =>
+    Effect.gen(function* stalePage() {
+      const { events, run } = journey((stage, reply) =>
+        stage === revokedSecondPage
+          ? {
+              body: signedPage(false),
+              headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
+              status: 200,
+            }
+          : reply,
+      );
+      const error = yield* Effect.flip(run(revision));
+      expect(error.message).toBe('D24: expected 403 PROFILE_ACCESS_DENIED');
+      expect(events.slice(-3)).toStrictEqual([secondRetailPage, 'revoke', revokedSecondPage]);
+    }),
+  );
+
+  it.effect('rejects a reflected cursor in all later responses', () =>
+    Effect.gen(function* leakedCursor() {
+      const first = journey((stage, reply) => {
+        if (stage === firstRetailPage) {
+          reply.headers.set('x-debug', retailCursor.toUpperCase());
+        }
+        return reply;
+      });
+      yield* Effect.flip(first.run(revision));
+      expect(first.events.at(-1)).toBe(firstRetailPage);
+      const denied = journey((stage, reply) => {
+        if (stage === revokedSecondPage) {
+          reply.headers.set('x-debug', limitProductIds[1].toUpperCase());
+        }
+        return reply;
+      });
+      expect((yield* Effect.flip(denied.run(revision))).message).toBe('D24 subject: private data in public response');
+      expect(denied.events.at(-1)).toBe(revokedSecondPage);
+      for (const target of [
+        secondRetailPage,
+        revokedSecondPage,
+        guestSubject,
+        revokedTitle,
+        revokedExactSku,
+        ...guestQueries,
+      ]) {
+        for (const header of [true, false]) {
+          const { events, run } = journey((stage, reply, afterFirst) => {
+            if (!afterFirst || stage !== target) {
+              return reply;
+            }
+            if (!header) {
+              return { ...reply, body: { ...reply.body, debug: retailCursor.toUpperCase() } };
+            }
+            reply.headers.set('x-debug', retailCursor.toUpperCase());
+            return reply;
+          });
+          const error = yield* Effect.flip(run(revision));
+          expect(events.at(-1)).toBe(target);
+          expect(error.message).toMatch(/^D24 (?:subject|title|exactSku): private data in public response$/u);
+          expect(error.cause).toBeUndefined();
         }
       }
     }),
@@ -159,7 +271,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
     'rejects Guest fallback, a stale success, a different refusal or a leaking problem on either side of sign-in',
     () =>
       Effect.gen(function* wrongRefusal() {
-        for (const target of ['missing:title', 'missing:exactSku', revokedTitle, 'revoked:exactSku']) {
+        for (const target of ['missing:title', missingExactSku, revokedTitle, revokedExactSku]) {
           const changes: readonly ((reply: Reply) => Reply)[] = [
             (reply) => ({ ...reply, body: page(title), status: 200 }),
             (reply) => ({ ...reply, status: 503 }),
@@ -220,9 +332,23 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         expect(failure.message).toBe('Discovery: transport failure');
         expect(failure.cause).toBeUndefined();
       }
+      for (const target of [missingExactSku, retailExactSku, ...guestQueries]) {
+        for (const id of guardedIds) {
+          const { events, run } = journey((stage, reply) => {
+            if (stage === target) {
+              reply.headers.set('x-debug', id.toUpperCase());
+            }
+            return reply;
+          });
+          expect((yield* Effect.flip(run(revision))).message).toMatch(
+            /^D24 (?:title|exactSku): private data in public response$/u,
+          );
+          expect(events.at(-1)).toBe(target);
+        }
+      }
       for (const value of [retail.authBindingId, 'offline-storefront', offlinePassword, 'opaque%2Bvalue%3D']) {
         const { run } = journey((stage, reply) => {
-          if (stage === 'retail:exactSku') {
+          if (stage === retailExactSku) {
             reply.headers.set('x-debug', value);
           }
           return reply;

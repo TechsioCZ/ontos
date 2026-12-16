@@ -10,6 +10,7 @@ import {
   StorefrontForbiddenProblemSchema,
   StorefrontUnavailableProblemSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import {
   discoveryDualSku,
   discoveryEnglish,
@@ -18,11 +19,19 @@ import {
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
 import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import { opaqueCursor } from './commerce-search-discovery-policy-exchange.mts';
+
+const normalize = (value: string) => value.normalize('NFC').toLowerCase();
 
 interface Storefront {
   readonly bearer: Redacted.Redacted;
   readonly correlations?: Set<string>;
   readonly d24BaseUrl: string;
+}
+
+interface GuardedStorefront extends Storefront {
+  readonly privateHeaders: readonly string[];
+  readonly reflectsCursor?: (normalized: string) => boolean;
 }
 
 interface Retail {
@@ -40,6 +49,9 @@ interface Retail {
 interface RetailInput extends Storefront {
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly cccBaseUrl: string;
+  readonly deniedProductId: string;
+  readonly deniedVariantId: string;
+  readonly dualVariantId: string;
   readonly limitProductIds: readonly string[];
   readonly marketId: string;
   readonly projectionRevision: string;
@@ -142,10 +154,19 @@ const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: Retail
   return Redacted.make(Cookies.toCookieHeader(Cookies.fromIterable([cookie])));
 });
 
+const reflectsPrivateData = (
+  { privateHeaders, reflectsCursor }: GuardedStorefront,
+  body: string,
+  fields: readonly string[],
+) =>
+  (reflectsCursor !== undefined && (reflectsCursor(body) || fields.some(reflectsCursor))) ||
+  privateHeaders.some((value) => fields.some((field) => field.includes(value)));
+
 const ask = Effect.fnUntraced(function* ask(
-  storefront: Storefront,
+  storefront: GuardedStorefront,
   question: Parameters<typeof verifyDiscoveryListing>[1] | 'subject',
   selection?: Selection,
+  page?: { readonly cursor?: string; readonly limit: number },
 ) {
   const correlation = randomUUID();
   storefront.correlations?.add(correlation);
@@ -157,7 +178,7 @@ const ask = Effect.fnUntraced(function* ask(
   };
   const query =
     question === 'subject'
-      ? { locale: facts.intent.languageTag, query: discoveryLimitCorpus.query, sort: 'TITLE_ASC' }
+      ? { locale: facts.intent.languageTag, query: discoveryLimitCorpus.query, sort: 'TITLE_ASC', ...page }
       : { locale: facts.intent.languageTag, query: facts[question].query };
   const response = yield* post(
     `${storefront.d24BaseUrl}/storefront/v1/product-searches`,
@@ -181,6 +202,8 @@ const ask = Effect.fnUntraced(function* ask(
   }
   storefront.correlations?.add(correlationId.toLowerCase());
   const privateValues = [Redacted.value(storefront.bearer)];
+  const fields = Object.entries(received).flat().map(normalize);
+  const normalizedBody = normalize(body);
   if (selection !== undefined) {
     const { authBindingId, bindingId, email, partyId, principalId, profileId } = selection.retail;
     privateValues.push(
@@ -198,9 +221,10 @@ const ask = Effect.fnUntraced(function* ask(
     privateValues.push(cookie.slice(cookie.indexOf('=') + 1));
   }
   if (
-    privateValues.some(
-      (value) => body.includes(value) || Object.values(received).some((field) => field.includes(value)),
-    )
+    reflectsPrivateData(storefront, normalizedBody, fields) ||
+    privateValues
+      .map(normalize)
+      .some((value) => normalizedBody.includes(value) || fields.some((field) => field.includes(value)))
   ) {
     return yield* Effect.fail(new Error(`D24 ${question}: private data in public response`));
   }
@@ -237,7 +261,7 @@ export const verifyDiscoveryUnavailable = Effect.fnUntraced(function* verifyDisc
   catalog: RetailInput['catalog'],
   storefront: { readonly principalId: string; readonly secret: Redacted.Redacted },
 ) {
-  const answer = yield* ask(client, 'title');
+  const answer = yield* ask({ ...client, privateHeaders: [] }, 'title');
   yield* verifyRefusal(answer, 503);
   const fields = [...Object.keys(answer.headers), ...Object.values(answer.headers)];
   const privateValues = [
@@ -261,7 +285,7 @@ export const verifyDiscoveryUnavailable = Effect.fnUntraced(function* verifyDisc
 });
 
 const listing = Effect.fnUntraced(function* listing(
-  storefront: Storefront,
+  storefront: GuardedStorefront,
   question: Parameters<typeof verifyDiscoveryListing>[1],
   selection?: Selection,
 ) {
@@ -272,52 +296,73 @@ const listing = Effect.fnUntraced(function* listing(
   return { body, correlationId, status };
 });
 
-export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* readGuest(storefront: Storefront) {
-  return { exactSku: yield* listing(storefront, 'exactSku'), title: yield* listing(storefront, 'title') };
+export const readDiscoveryGuest = Effect.fn('Discovery.readGuest')(function* readGuest(
+  storefront: Storefront | GuardedStorefront,
+) {
+  const guest = 'privateHeaders' in storefront ? storefront : { ...storefront, privateHeaders: [] };
+  return { exactSku: yield* listing(guest, 'exactSku'), title: yield* listing(guest, 'title') };
 });
 
-export const readDiscoveryPackage = (storefront: Storefront) => listing(storefront, 'packageGtin');
+export const readDiscoveryPackage = (storefront: Storefront) =>
+  listing({ ...storefront, privateHeaders: [] }, 'packageGtin');
 
 const canonicalId = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
-const decodeSubject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeSubject = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResultsSchema), {
+  onExcessProperty: 'error',
+});
 const subjectListing = Effect.fnUntraced(function* subjectListing(
-  client: Storefront,
+  client: GuardedStorefront,
   limitProductIds: readonly string[],
-  privateHeaders: readonly string[],
   selection?: Selection,
+  page?: { readonly cursor?: string; readonly limit: number },
 ) {
-  const { body, headers, status } = yield* ask(client, 'subject', selection);
+  const { body, headers, status } = yield* ask(client, 'subject', selection, page);
+  const result = Option.getOrUndefined(decodeSubject(body));
+  const first = page !== undefined && page.cursor === undefined;
+  const next = result?.nextCursor;
   const order = selection === undefined ? [0, 2, 5, 1, 3, 4] : [0, 2, 5, 3, 4];
   const items = order.map((index) => ({
     matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
     name: discoveryLimitCorpus.products[index],
     productId: limitProductIds[index],
   }));
-  const fields = Object.entries(headers)
-    .flat()
-    .map((field) => field.toLowerCase());
+  const fields = Object.entries(headers).flat().map(normalize);
+  const listingResult = { items, sort: 'TITLE_ASC', state: 'results', total: items.length };
+  let expected: typeof listingResult & { nextCursor?: string | undefined } = listingResult;
+  if (page !== undefined) {
+    expected = first
+      ? { ...listingResult, items: items.slice(0, page.limit), nextCursor: next }
+      : { ...listingResult, items: items.slice(page.limit) };
+  }
   if (
     status !== 200 ||
+    (first &&
+      (next === undefined ||
+        !opaqueCursor.test(next) ||
+        client.privateHeaders.some((value) => normalize(next).includes(value)) ||
+        fields.some((field) => field.includes(normalize(next))))) ||
     headers['content-type']?.split(';')[0] !== 'application/json' ||
     headers['www-authenticate'] !== undefined ||
-    privateHeaders.some((value) => fields.some((field) => field.includes(value.toLowerCase()))) ||
-    !isDeepStrictEqual(Option.getOrUndefined(decodeSubject(body)), {
-      items,
-      sort: 'TITLE_ASC',
-      state: 'results',
-      total: items.length,
-    })
+    !isDeepStrictEqual(result, expected)
   ) {
     return yield* Effect.fail(new Error('D24 subject: invalid listing or disclosure'));
   }
-  return yield* Effect.void;
+  return next;
 });
 
 /** Reuse the same Portal session after revocation: only the customer's access should have changed. */
 export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {
   const { catalog, marketId, projectionRevision, retail } = input;
   const limitProductIds = [...input.limitProductIds];
+  if (!servingRevision(projectionRevision)) {
+    return yield* Effect.fail(new Error('Discovery: invalid Retail serving revision'));
+  }
+  const lane = projectionRevision.slice(0, projectionRevision.indexOf(':'));
   const privateIds = new Set([
+    lane,
+    input.deniedProductId,
+    input.deniedVariantId,
+    input.dualVariantId,
     catalog.hidden,
     catalog.hiddenVariant,
     catalog.permitted,
@@ -330,6 +375,7 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     retail.authBindingId,
   ]);
   if (
+    ![input.deniedProductId, input.deniedVariantId, input.dualVariantId].every(canonicalId) ||
     !canonicalId(retail.profileId) ||
     !canonicalId(marketId) ||
     limitProductIds.length !== discoveryLimitCorpus.products.length ||
@@ -339,15 +385,6 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
   ) {
     return yield* Effect.fail(new Error('Discovery: invalid subject identities'));
   }
-  const client = { bearer: input.bearer, correlations: new Set<string>(), d24BaseUrl: input.d24BaseUrl };
-  if (!servingRevision(projectionRevision)) {
-    return yield* Effect.fail(new Error('Discovery: invalid Retail serving revision'));
-  }
-  for (const question of questions) {
-    yield* verifyRefusal(yield* ask(client, question, { marketId, retail }), 401);
-  }
-  const signed = { marketId, retail, session: yield* signIn(input) };
-  const cookie = Redacted.value(signed.session);
   const privateHeaders = [
     ...privateIds,
     ...limitProductIds,
@@ -359,21 +396,42 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     retail.email,
     Redacted.value(retail.password),
     Redacted.value(input.bearer),
-    cookie.slice(cookie.indexOf('=') + 1),
-  ];
-  yield* subjectListing(client, limitProductIds, privateHeaders);
+  ].map(normalize);
+  const client = {
+    bearer: input.bearer,
+    correlations: new Set<string>(),
+    d24BaseUrl: input.d24BaseUrl,
+    privateHeaders,
+  };
   for (const question of questions) {
-    const answer = yield* listing(client, question, signed);
+    yield* verifyRefusal(yield* ask(client, question, { marketId, retail }), 401);
+  }
+  const signed = { marketId, retail, session: yield* signIn(input) };
+  const cookie = Redacted.value(signed.session);
+  const guarded = { ...client, privateHeaders: [...privateHeaders, normalize(cookie.slice(cookie.indexOf('=') + 1))] };
+  yield* subjectListing(guarded, limitProductIds);
+  for (const question of questions) {
+    const answer = yield* listing(guarded, question, signed);
     yield* verifyDiscoveryListing(catalog, question, answer.body);
   }
-  yield* subjectListing(client, limitProductIds, privateHeaders, signed);
+  yield* subjectListing(guarded, limitProductIds, signed);
   yield* input.verifyDisclosure;
-  yield* subjectListing(client, limitProductIds, privateHeaders);
-  yield* retail.revokeAccess;
-  for (const question of questions) {
-    yield* verifyRefusal(yield* ask(client, question, signed), 403);
+  yield* subjectListing(guarded, limitProductIds);
+  const limit = 3;
+  const cursor = yield* subjectListing(guarded, limitProductIds, signed, { limit });
+  if (cursor === undefined || cursor === '') {
+    return yield* Effect.fail(new Error('D24 Retail: missing continuation'));
   }
-  const guest = yield* readDiscoveryGuest(client);
+  const continuation = { cursor, limit };
+  const later = { ...guarded, reflectsCursor: (field: string) => field.includes(normalize(cursor)) };
+  yield* subjectListing(later, limitProductIds, signed, continuation);
+  yield* retail.revokeAccess;
+  yield* verifyRefusal(yield* ask(later, 'subject', signed, continuation), 403);
+  yield* subjectListing(later, limitProductIds);
+  for (const question of questions) {
+    yield* verifyRefusal(yield* ask(later, question, signed), 403);
+  }
+  const guest = yield* readDiscoveryGuest(later);
   for (const question of questions) {
     yield* verifyDiscoveryListing(catalog, question, guest[question].body);
   }

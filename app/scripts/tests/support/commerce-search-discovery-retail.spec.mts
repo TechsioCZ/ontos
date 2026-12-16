@@ -37,6 +37,11 @@ export const retail = {
   profileId: randomUUID(),
   trustedOrigin: 'https://shop.invalid',
 };
+export const privateCatalogIds = {
+  deniedProductId: randomUUID(),
+  deniedVariantId: randomUUID(),
+  dualVariantId: randomUUID(),
+};
 export const retailMarketId = randomUUID();
 export const limitProductIds = [
   randomUUID(),
@@ -76,6 +81,12 @@ export const subjectPage = (signed: boolean) => {
     state: 'results',
     total: signed ? 5 : 6,
   };
+};
+const firstRetailPage = 'retail:first';
+export const retailCursor = 'v1.fixture.0123456789abcdef.Abcd-ef_gh';
+export const signedPage = (first: boolean) => {
+  const full = subjectPage(true);
+  return { ...full, items: first ? full.items.slice(0, 3) : full.items.slice(3) };
 };
 const requestText = (request: HttpClientRequest.HttpClientRequest) =>
   Match.value(request.body).pipe(
@@ -124,7 +135,7 @@ export const attributionReader = (matches: (params: readonly unknown[]) => boole
 
 /** Only the network is scripted. Identify requests by what crossed the wire, not by their position. */
 export const journey = (
-  change: (stage: string, reply: Reply) => Reply | 'offline' = (_stage, reply) => reply,
+  change: (stage: string, reply: Reply, afterFirst: boolean) => Reply | 'offline' = (_stage, reply) => reply,
   failAt?: 'disclosure' | 'revoke',
 ) => {
   const events: string[] = [];
@@ -141,7 +152,7 @@ export const journey = (
       expect(headers['cookie']).toBeUndefined();
       const send = (stage: string, answer: Reply) => {
         events.push(stage);
-        const reply = change(stage, answer);
+        const reply = change(stage, answer, events.includes(firstRetailPage) && stage !== firstRetailPage);
         if (reply === 'offline') {
           return Effect.fail(
             new HttpClientError.HttpClientError({
@@ -196,10 +207,25 @@ export const journey = (
       const signed = Object.hasOwn(payload, 'retail');
       const session = headers['ontos-customer-session'];
       if (signed) {
-        expect(payload).toStrictEqual({
-          ...query,
-          retail: { marketId: retailMarketId, retailProfileId: retail.profileId },
-        });
+        const selection = { ...query, retail: { marketId: retailMarketId, retailProfileId: retail.profileId } };
+        if (question === 'subject' && Object.hasOwn(payload, 'limit')) {
+          expect(session).toBe(cookie);
+          const first = !Object.hasOwn(payload, 'cursor');
+          const requestPage = { ...selection, limit: 3 };
+          expect(payload).toStrictEqual(first ? requestPage : { ...requestPage, cursor: retailCursor });
+          if (events.includes('revoke')) {
+            expect(first).toBe(false);
+            expect(events).toContain('retail:second');
+            return yield* send('revoked:second', yield* problem('PROFILE_ACCESS_DENIED'));
+          }
+          expect(events.includes(firstRetailPage)).toBe(!first);
+          return yield* send(first ? firstRetailPage : 'retail:second', {
+            body: first ? { ...signedPage(true), nextCursor: retailCursor } : signedPage(false),
+            headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
+            status: 200,
+          });
+        }
+        expect(payload).toStrictEqual(selection);
         if (session === undefined) {
           return yield* send(`missing:${question}`, yield* problem('CUSTOMER_SESSION_REQUIRED'));
         }
@@ -226,6 +252,7 @@ export const journey = (
     ...storefront,
     catalog,
     cccBaseUrl,
+    ...privateCatalogIds,
     limitProductIds,
     marketId: retailMarketId,
     retail: { ...retail, revokeAccess: step('revoke') },
