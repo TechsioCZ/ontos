@@ -102,10 +102,9 @@ export const CatalogQuantityHandoffSchema = Schema.Union([
 ]);
 export type CatalogQuantityHandoff = typeof CatalogQuantityHandoffSchema.Type;
 
-const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));
-
 /** Catalog leases an unscheduled Pricing meaning for five to ten minutes on a stable grid. */
 export const pricingLeaseEnd = (assessedAt: string): string => {
+  const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));
   const step = Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(assessedAt)) / pricingLeaseStep);
   return DateTime.formatIso(DateTime.makeUnsafe((step + 2) * pricingLeaseStep));
 };

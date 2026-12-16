@@ -33,7 +33,11 @@ import {
   searchGateRows,
 } from '../support/search-gates/wire-backend.ts';
 import type { SearchGateAnswer, SearchGateBackend } from '../support/search-gates/wire-backend.ts';
-import { searchWorstCaseCorpus, searchWorstCaseStaffVisibility } from '../support/search-worst-case-fixture.ts';
+import {
+  searchWorstCaseCorpus,
+  searchWorstCaseRegistrationFingerprint,
+  searchWorstCaseStaffVisibility,
+} from '../support/search-worst-case-fixture.ts';
 
 /*
  * Hop gates (P-8, F-5, F-7 T2): the cost of one governed request per path, counted by the X1
@@ -134,7 +138,7 @@ const staffDetails = (index: number) => ({
 const hitIndexes = Array.from({ length: discoveryHits }, (_, index) => index);
 
 const discoveryResponder =
-  (fingerprint: string) =>
+  (fingerprint: string, onVisibleFrequency: () => void = constVoid) =>
   (statement: string): SearchGateAnswer => {
     const opener = openerAnswer(SHARED_RUNTIME, statement);
     if (opener !== undefined) {
@@ -148,6 +152,13 @@ const discoveryResponder =
     }
     if (statement.includes(' as details')) {
       return searchGateRows([{ details: jsonb(hitIndexes.map(staffDetails)) }]);
+    }
+    if (statement.includes('core.search_structured_typo_lookup(')) {
+      return searchGateRows([{ term: text('zaznan') }]);
+    }
+    if (statement.includes('count(*)::integer as doc_frequency')) {
+      onVisibleFrequency();
+      return searchGateRows([{ doc_frequency: int4(1), term: text('zaznan') }]);
     }
     if (statement.includes('tenant_module_states')) {
       return searchGateRows(
@@ -167,8 +178,8 @@ const discoveryResponder =
     if (statement.includes('search_structured_units')) {
       return searchGateRows(
         corpus.staff.units.map((unit) => ({
-          registration_fingerprint: text('c'.repeat(64)),
-          serving_epoch: text('1'),
+          registration_fingerprint: text(searchWorstCaseRegistrationFingerprint(unit.key)),
+          serving_epoch: text(unit.unitEpoch),
           source_module_key: text(unit.moduleId),
           source_resource_type: text(unit.resourceType),
           writer_module_key: text(unit.writerModuleKey),
@@ -220,7 +231,13 @@ const settleEvidence = (
  */
 const discovery = Effect.gen(function* ontosDiscovery() {
   const deployment = yield* ontosSearchCorpusDeployment(SEARCH_GATE_TENANT_ID);
-  const backend = yield* searchGateBackend(discoveryResponder(deployment.binding.fingerprint), 8);
+  let frequencyReads = 0;
+  const backend = yield* searchGateBackend(
+    discoveryResponder(deployment.binding.fingerprint, () => {
+      frequencyReads += 1;
+    }),
+    8,
+  );
   const client = yield* searchGateClient(backend);
   const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
   const authorization =
@@ -229,24 +246,31 @@ const discovery = Effect.gen(function* ontosDiscovery() {
     SEARCH_GATE_TENANT_ID,
     INDEXED_MODULES,
   );
-  const page = makePostgresCoreSearchStaffCorpus(
+  const store = makePostgresCoreSearchStaffCorpus(
     { executor },
     { ...deployment, enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
-  ).queryPage(staffFullSearch('záznam', deployment.binding.fingerprint), authorization, searchGateScope);
+  );
+  const request = staffFullSearch('zaznam', deployment.binding.fingerprint);
+  const page = store.queryReferencePage(request, authorization, searchGateScope);
+  const fullPage = store.queryPage(request, authorization, searchGateScope);
   const evidence = (hits: number) =>
     settleEvidence(backend, [evidenceRow(searchGateScope, 'ontos-search.api.discovery', hits)], searchGateScope);
   const whole = yield* recordSearchCost(
     Effect.gen(function* discoveryExecution() {
       yield* moduleStates;
-      const { hits } = yield* page;
-      yield* evidence(hits.length);
-      return hits.length;
+      const { references } = yield* page;
+      yield* evidence(references.length);
+      return references.length;
     }),
   );
+  const measuredFull = yield* recordSearchCost(fullPage);
+  const measuredReferences = yield* recordSearchCost(page);
   return {
     evidence: yield* recordSearchCost(evidence(discoveryHits)),
+    frequencyReads,
+    fullPage: measuredFull,
     moduleStates: yield* recordSearchCost(moduleStates),
-    page: yield* recordSearchCost(page),
+    page: measuredReferences,
     whole,
   };
 }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
@@ -338,7 +362,7 @@ const storefront = (warm: boolean) =>
     const page = makePostgresCoreSearchStaffCorpus(
       { executor },
       { ...deployment, enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
-    ).queryPage(staffFullSearch('záznam', deployment.binding.fingerprint), authorization, searchGateScope);
+    ).queryPage(staffFullSearch('zaznam', deployment.binding.fingerprint), authorization, searchGateScope);
     return yield* recordSearchCost(
       Effect.gen(function* storefrontExecution() {
         if (!warm) {
@@ -383,13 +407,14 @@ const noHop = { causalDepth: 0, mints: 0, ownerCallTargets: [], redemptions: 0 }
 
 /*
  * The measured statements of each part: the module states are one statement; the staff page is
- * one REPEATABLE READ snapshot of nine statements (transaction mode, the scope install in three,
- * the corpus scope, the units, the typo lookup, the page, the details of the page rows); the
+ * one REPEATABLE READ snapshot of eight statements (transaction mode, the enrolled scope install in two,
+ * the corpus scope, the units, the typo lookup, caller-visible frequencies, the page; full hits add a details statement); the
  * evidence settlement is one fenced transaction of six (transaction mode, the fence, the post-lock
  * authority, the scope install and its read-back with the trusted time, one insert of every row).
  */
 const MODULE_STATE_STATEMENTS = 1;
 const STAFF_PAGE_STATEMENTS = 9;
+const REFERENCE_PAGE_STATEMENTS = STAFF_PAGE_STATEMENTS - 1;
 const EVIDENCE_STATEMENTS = 6;
 /** A governed callee transaction: transaction mode, fence, authority, gateway install, read-back, one body statement. */
 const CALLEE_STATEMENTS = 6;
@@ -397,7 +422,21 @@ const CONTROLS_PER_TRANSACTION = 2;
 
 it.effect('an OntOS discovery costs two transactions, no owner call and one set-based evidence write', () =>
   Effect.gen(function* discoveryGate() {
-    const { evidence, moduleStates, page, whole } = yield* discovery;
+    const { evidence, frequencyReads, fullPage, moduleStates, page, whole } = yield* discovery;
+    // Governed discovery and both standalone pages.
+    expect(frequencyReads).toBe(3);
+    const { hits, ...metadata } = yield* fullPage.exit;
+    expect(salesRep?.grants).toHaveLength(7);
+    expect(metadata.unavailableUnits).toEqual([]);
+    expect(fullPage.ledger.statements).toBe(STAFF_PAGE_STATEMENTS);
+    expect(page.ledger.statements).toBe(REFERENCE_PAGE_STATEMENTS);
+    expect(page.exit).toEqual(
+      Exit.succeed({
+        ...metadata,
+        references: hits.map(({ document: { ref, title } }) => ({ ref, title })),
+      }),
+    );
+    expect(page.ledger.roundTrips).toBe(fullPage.ledger.roundTrips - 1);
     expect(whole.exit).toEqual(Exit.succeed(discoveryHits));
     expect([Exit.isSuccess(evidence.exit), Exit.isSuccess(moduleStates.exit), Exit.isSuccess(page.exit)]).toEqual([
       true,
@@ -416,8 +455,8 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
       ...noHop,
       commits: 1,
       evidenceRows: 0,
-      roundTrips: STAFF_PAGE_STATEMENTS + CONTROLS_PER_TRANSACTION,
-      statements: STAFF_PAGE_STATEMENTS,
+      roundTrips: REFERENCE_PAGE_STATEMENTS + CONTROLS_PER_TRANSACTION,
+      statements: REFERENCE_PAGE_STATEMENTS,
       transactions: 1,
     });
     expectWithin(evidence.ledger, {
@@ -428,7 +467,7 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
       statements: EVIDENCE_STATEMENTS,
       transactions: 1,
     });
-    const statements = MODULE_STATE_STATEMENTS + STAFF_PAGE_STATEMENTS + EVIDENCE_STATEMENTS;
+    const statements = MODULE_STATE_STATEMENTS + REFERENCE_PAGE_STATEMENTS + EVIDENCE_STATEMENTS;
     expectWithin(whole.ledger, {
       ...noHop,
       commits: 2,

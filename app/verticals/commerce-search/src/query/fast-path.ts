@@ -162,7 +162,6 @@ const earliest = (first: DateTime.Utc, ...rest: readonly (DateTime.Utc | undefin
 };
 
 type OwnerDecision =
-  | { readonly kind: 'moved'; readonly part: MemoPart }
   | { readonly kind: 'undecided' }
   | {
       readonly coverageEnd: DateTime.Utc;
@@ -198,13 +197,10 @@ const admissionStands = (
 const decideStorefrontFence = (
   fence: StorefrontFenceObservation,
   admission: AdmissionMemo,
-  { catalogBasis, guest, productRefs, seal }: DiscoveryReleaseEvidence,
+  { catalogBasis, productRefs, seal }: DiscoveryReleaseEvidence,
   now: DateTime.Utc,
 ): OwnerDecision => {
   const { admitted } = admission;
-  if (!admissionStands(fence, admission, { guest, seal }, now)) {
-    return { kind: 'moved', part: 'admission' };
-  }
   const policyEpoch = Option.getOrUndefined(fence.policyEpoch);
   if (policyEpoch === undefined) {
     return undecidedOwners;
@@ -381,6 +377,9 @@ const readServedLane = Effect.fnUntraced(function* readServedLane(
   return { configuration, discovery } satisfies LaneMemo;
 });
 
+const agrees = (admitted: GuestStorefrontDiscoveryContext, { discovery }: LaneMemo): boolean =>
+  admitted.marketId === discovery.guest.marketId && admitted.materialBasis?.basisKey === discovery.lane.sliceBasisKey;
+
 /** The memoized serving lane and configuration of the admitted slice, read where missing. */
 const laneOf = Effect.fnUntraced(function* laneOf(
   slot: MemoSlot,
@@ -389,7 +388,7 @@ const laneOf = Effect.fnUntraced(function* laneOf(
   now: DateTime.Utc,
 ) {
   const kept = Effect.map(Ref.get(slot.memos), ({ lanes }) =>
-    Option.filter(Option.fromNullishOr(lanes.get(slot.key)), (memo) => laneLive(memo, now)),
+    Option.filter(Option.fromNullishOr(lanes.get(slot.key)), (memo) => laneLive(memo, now) && agrees(admitted, memo)),
   );
   const cached = yield* kept;
   if (Option.isSome(cached)) {
@@ -407,9 +406,6 @@ const laneOf = Effect.fnUntraced(function* laneOf(
     );
   return yield* makeAlone(slot, { make, part: 'lane', reread: kept });
 });
-
-const agrees = (admitted: GuestStorefrontDiscoveryContext, { discovery }: LaneMemo): boolean =>
-  admitted.marketId === discovery.guest.marketId && admitted.materialBasis?.basisKey === discovery.lane.sliceBasisKey;
 
 /** The admission and lane of one fast attempt; none sends the read to the full path. */
 const prepare = Effect.fnUntraced(function* prepare(slot: MemoSlot, context: FastContext, guest: GuestRequest) {
@@ -516,6 +512,10 @@ const makeHandle = ({
       return yield* moved('lane');
     }
     const now = yield* DateTime.now;
+    // If both moved, renew the admission first: its Market and basis select the next lane.
+    if (!admissionStands(observed.value, admission, evidence, now)) {
+      return yield* moved('admission');
+    }
     const served = servedLane(observed.value, evidence, now);
     if (Result.isFailure(served)) {
       return yield* moved('lane');
@@ -525,9 +525,6 @@ const makeHandle = ({
       return yield* moved('lane');
     }
     const decision = decideStorefrontFence(observed.value, admission, evidence, now);
-    if (decision.kind === 'moved') {
-      return yield* moved(decision.part);
-    }
     if (decision.kind === 'undecided') {
       return yield* undecided;
     }
@@ -572,7 +569,12 @@ const makeHandle = ({
   return {
     configuration: lane.configuration,
     discovery: lane.discovery,
-    laneMoved: moved('lane'),
+    // Core rejected this publication before the owner fence could certify either memo.
+    laneMoved: Ref.update(slot.memos, (memos) =>
+      memos.admissions.get(slot.key) === admission
+        ? { ...memos, admissions: withoutEntry(memos.admissions, slot.key) }
+        : memos,
+    ).pipe(Effect.andThen(moved('lane'))),
     release,
   };
 };

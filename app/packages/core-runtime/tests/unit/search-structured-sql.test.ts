@@ -1897,6 +1897,50 @@ describe('statement grammar', () => {
     expect(render(structuredStaffUnitsStatement(scope)).sql).toContain('u.registration_fingerprint');
   });
 
+  const ownerUnits = staffVisibility.units.map((grant) => ({
+    ...grant,
+    hiddenTitle: false,
+    hiddenWeightClasses: [],
+    owner: { principalId: anchorRowId, sqlFunction: 'test.visible_records' },
+    unit: { ...grant.unit, resourceType: 'test.catalog.owner_product' },
+    unitKey: 'unit-2',
+  }));
+
+  it('checks owners only at admission and skips weight probes even with title-only restrictions', () => {
+    const visibility = { units: ownerUnits };
+    const plan = { ...planOf(textQuery), visibility };
+    const page = render(structuredPageStatement(plan)).sql;
+    expect(page).toContain('0 as hidden');
+    expect(page.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+    expect(page).not.toContain('d.hidden & 15');
+    const titleOnly = { units: ownerUnits.map((grant) => ({ ...grant, hiddenTitle: true })) };
+    const titlePage = render(structuredPageStatement({ ...plan, visibility: titleOnly })).sql;
+    expect(titlePage).toContain('then 16 else 0 end');
+    expect(titlePage).toContain('x.hidden & 16');
+    for (const text of [page, titlePage, render(structuredPageDetailsStatement(plan, [anchorRowId])).sql]) {
+      expect(text).not.toContain('array_remove(array[case when');
+    }
+    const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility: titleOnly }, ['triko'], [0])).sql;
+    expect(typo.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+    expect(typo).toContain('v.typo_term_ids @> array[r.term_id]');
+    expect(typo).not.toContain('ts_filter');
+    expect(typo).not.toContain('role_spans');
+  });
+
+  it('retains both admissions but only the nonzero mask and its weight probes in a mixed population', () => {
+    const visibility = { units: [...ownerUnits, ...staffVisibility.units] };
+    const page = render(structuredPageStatement({ ...planOf(textQuery), visibility })).sql;
+    const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility }, ['triko'], [0])).sql;
+    for (const text of [page, typo]) {
+      expect(text.match(/"test"\."visible_records"/gu)).toHaveLength(1);
+      expect(text.match(/u\.registration_fingerprint = /gu)).toHaveLength(3);
+      expect(text).toContain('then 20 else 0 end');
+      expect(text).toContain('ts_filter');
+    }
+    expect(typo).toContain('v.hidden & 15 = 0');
+    expect(typo).toContain('m.role_spans');
+  });
+
   it('discovers staff typo terms without reading an entry and counts only the named verified terms', () => {
     const discovery = render(structuredStaffTypoTermsStatement(scope, [1n]));
     expect(discovery.sql).not.toContain('search_structured_entries');

@@ -298,6 +298,23 @@ describe('Commerce structured query', () => {
     }),
   );
 
+  it.effect('requires empty predicates on both sides of a query-only listing', () =>
+    Effect.gen(function* scenario() {
+      const input = yield* fixture({}, 'omit', 'unfiltered');
+      const page = yield* buildCoreQuery({ ...input, listingTerms: emptyTerms });
+      expect(page.binding).toBe(discoveryRequestBinding(binding));
+      expect(page.counts).toEqual([]);
+      expect(page.filters).toEqual([]);
+      const filtered = yield* fixture({}, 'omit');
+      for (const mismatch of [
+        { ...input, listingTerms: terms },
+        { ...filtered, listingTerms: emptyTerms },
+      ]) {
+        expect(Schema.is(QueryInvalid)(yield* buildCoreQuery(mismatch).pipe(Effect.flip))).toBe(true);
+      }
+    }),
+  );
+
   it.effect('gates selected and offered facets by their exact policy identity', () =>
     Effect.gen(function* scenario() {
       const input = yield* fixture();

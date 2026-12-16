@@ -268,7 +268,7 @@ export const structuredTsQuerySql = (node: TsQueryNode, atom: (node: TsQueryNode
 
 /**
  * The caller columns of a population row: `hidden` (the mask) and `weights` (the visible classes
- * as `"char"[]`). Absent for a public slice, where nothing is hidden.
+ * as `"char"[]`). Absent when no unit can hide a weight class.
  */
 export interface StructuredCallerColumns {
   readonly hidden: SQL;
@@ -287,13 +287,16 @@ export const structuredVisibleWeightsSql = (hidden: SQL): SQL => {
   return sql`array_remove(array[${structuredSqlList(classes)}], null)::"char"[]`;
 };
 
-/** The caller columns of a relation that carries the `hidden` mask; none for a public read. */
+/** The caller columns of a relation that carries the `hidden` mask; none when all weights are visible. */
 export const structuredCallerColumns = (
   plan: Pick<StructuredSqlPlan, 'visibility'>,
   alias: string,
 ): StructuredCallerColumns | undefined => {
+  if (plan.visibility === undefined || !plan.visibility.units.some((unit) => unit.hiddenWeightClasses.length > 0)) {
+    return undefined;
+  }
   const hidden = structuredSqlColumn(alias, 'hidden');
-  return plan.visibility === undefined ? plan.visibility : { hidden, weights: structuredVisibleWeightsSql(hidden) };
+  return { hidden, weights: structuredVisibleWeightsSql(hidden) };
 };
 
 /** A stored vector as the caller sees it: without the positions of hidden weight classes. */
@@ -706,9 +709,10 @@ export const structuredPopulationSql = (
     };
   }
   const { units } = visibility;
-  const hidden = units.map(
-    (unit) => sql`(case when ${admitsSql(unit)} then ${structuredSqlInteger(structuredHiddenMask(unit))} else 0 end)`,
-  );
+  const hidden = units.flatMap((unit) => {
+    const bits = structuredHiddenMask(unit);
+    return bits === 0 ? [] : [sql`(case when ${admitsSql(unit)} then ${structuredSqlInteger(bits)} else 0 end)`];
+  });
   const unitKeys = units.map((unit) => sql`when ${unitIdentitySql(unit.unit)} then ${unit.unitKey}::text`);
   const mask = hidden.length === 0 ? SQL_ZERO : sql.join(hidden, SQL_BIT_OR);
   const unitKey = unitKeys.length === 0 ? SQL_NULL_TEXT : sql`(case ${sql.join(unitKeys, SQL_SPACE)} end)`;
@@ -867,27 +871,8 @@ const lexemeQuerySql = (text: SQL): SQL =>
 export const structuredStaffTypoTermsStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL =>
   sql`select t.term from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
 
-/**
- * `TypoStaffCandidateSource.countVisible` as one statement: the document frequency of each of the
- * named (verified) terms over the caller-visible population as the caller sees it; no other term
- * is counted. A visible entry counts when the term is one of its typo terms and, where the
- * admitting units hide weight classes, the term still occurs in a visible position of a
- * typo-enabled role (`coreSearchStaffCallerDocument`). The entries that contain the term are found
- * through the GIN lookups of `t:<term> | u:<term>`. Only terms with a positive frequency are
- * returned; a term only hidden entries carry is absent. Columns: `term, doc_frequency`.
- */
-export const structuredStaffTypoFrequencyStatement = (
-  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
-  terms: readonly string[],
-  typoRoles: readonly number[],
-): SQL => {
-  const { scope } = plan;
-  const prefix = structuredScopePrefix(scope.scopeId);
-  const tenant = structuredTenantParam(scope);
-  const scopeId = structuredScopeParam(scope);
-  const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
+const typoVisibilitySql = (prefix: string, typoRoles: readonly number[], weights: SQL): SQL => {
   const roles = structuredIntegerArray(typoRoles);
-  const weights = structuredVisibleWeightsSql(sql`v.hidden`);
   const documentLexeme = sql`${prefix}::text || r.member_lexeme`;
   const segmentLexemes = sql`ts_filter(s.lexemes, ${weights})`;
   const documentSegment = lexemeInRolesSql(segmentLexemes, sql`v.role_spans`, SEGMENT_BASE, documentLexeme, roles);
@@ -908,14 +893,41 @@ export const structuredStaffTypoFrequencyStatement = (
   );
   const documentPresent = sql`(case when v.segmented then exists (select 1 from ${searchStructuredTextSegments} s where s.entry_id = v.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_FULL)} and s.member_ordinal = 0 and ${documentSegment}) else ${documentRow} end)`;
   const memberPresent = sql`exists (select 1 from ${searchStructuredMembers} m where m.entry_id = v.entry_id and (case when m.segmented then exists (select 1 from ${searchStructuredTextSegments} s where s.entry_id = m.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_MEMBER)} and s.member_ordinal = m.ordinal and ${memberSegment}) else ${memberRow} end))`;
-  const visible = sql`(v.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 or ${documentPresent} or ${memberPresent})`;
+  return sql` and (v.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 or ${documentPresent} or ${memberPresent})`;
+};
+
+/**
+ * `TypoStaffCandidateSource.countVisible` as one statement: the document frequency of each of the
+ * named (verified) terms over the caller-visible population as the caller sees it; no other term
+ * is counted. A visible entry counts when the term is one of its typo terms and, where the
+ * admitting units hide weight classes, the term still occurs in a visible position of a
+ * typo-enabled role (`coreSearchStaffCallerDocument`). The entries that contain the term are found
+ * through the GIN lookups of `t:<term> | u:<term>`. Only terms with a positive frequency are
+ * returned; a term only hidden entries carry is absent. Columns: `term, doc_frequency`.
+ */
+export const structuredStaffTypoFrequencyStatement = (
+  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
+  terms: readonly string[],
+  typoRoles: readonly number[],
+): SQL => {
+  const { scope } = plan;
+  const prefix = structuredScopePrefix(scope.scopeId);
+  const tenant = structuredTenantParam(scope);
+  const scopeId = structuredScopeParam(scope);
+  const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
+  const caller = structuredCallerColumns(plan, 'v');
+  const visible = caller === undefined ? sql.empty() : typoVisibilitySql(prefix, typoRoles, caller.weights);
   const documentTerm = lexemeQuerySql(sql`${prefix}::text || ${STRUCTURED_LEXEME_SURFACE}::text || w.term`);
   const memberTerm = lexemeQuerySql(sql`${prefix}::text || ${STRUCTURED_LEXEME_MEMBER_SURFACE}::text || w.term`);
   const query = sql`${documentTerm} || ${memberTerm}`;
   const named = sql`select w.term, w.term_id, ${query} as query, ${STRUCTURED_LEXEME_SURFACE}::text || w.term as member_lexeme from ${searchStructuredTypoTerms} w where ${structuredScopePredicate(scope, 'w')} and w.term = any(${structuredTextArray(terms)})`;
   const containing = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query) c union select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query) c`;
-  const entries = sql`select e.entry_id, e.segmented, e.lex_full, e.role_spans, e.typo_term_ids, ${population.columns} from ${population.from} where ${population.where}`;
-  return sql`select r.term, count(*)::integer as doc_frequency from (${named}) r cross join lateral (${containing}) c cross join lateral (${entries}) v where v.typo_term_ids @> array[r.term_id] and ${visible} group by r.term`;
+  const vectors =
+    caller === undefined
+      ? sql.empty()
+      : sql`, e.entry_id, e.segmented, e.lex_full, e.role_spans, ${population.columns}`;
+  const entries = sql`select e.typo_term_ids${vectors} from ${population.from} where ${population.where}`;
+  return sql`select r.term, count(*)::integer as doc_frequency from (${named}) r cross join lateral (${containing}) c cross join lateral (${entries}) v where v.typo_term_ids @> array[r.term_id]${visible} group by r.term`;
 };
 
 /**

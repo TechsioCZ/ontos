@@ -458,7 +458,7 @@ interface WorldOptions {
   readonly access?: Pick<AccessDecisionService, 'listMany'>;
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
-  readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
+  readonly queryReferencePage?: CoreSearchStaffCorpusService['queryReferencePage'];
 }
 
 /**
@@ -471,7 +471,11 @@ const recordingWorld = (
   answers: Readonly<Record<string, TestGateAnswer>>,
   options: WorldOptions = {},
 ) => {
-  const { catalog = installedCatalog, moduleStates = allActive, queryPage = store.queryPage } = options;
+  const {
+    catalog = installedCatalog,
+    moduleStates = allActive,
+    queryReferencePage = store.queryReferencePage,
+  } = options;
   const counts = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
   const gate = makeTestAccessDecision({ answers });
   const { listMany } = options.access ?? gate;
@@ -482,11 +486,11 @@ const recordingWorld = (
         return listMany(input);
       }),
   };
-  const corpus: CoreSearchStaffCorpusService = {
-    queryPage: (request, authorization, readScope) =>
+  const corpus: Pick<CoreSearchStaffCorpusService, 'queryReferencePage'> = {
+    queryReferencePage: (request, authorization, readScope) =>
       Effect.suspend(() => {
         counts.pageStatements += 1;
-        return queryPage(request, authorization, readScope);
+        return queryReferencePage(request, authorization, readScope);
       }),
   };
   const admission = makeOntosSearchAdmission({
@@ -765,7 +769,7 @@ for (const failure of ['defect', 'interruption'] as const) {
       const store = yield* staffCorpus;
       const marker = new Error('Core page invariant failed');
       const world = recordingWorld(store, allowedLists, {
-        queryPage: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
+        queryReferencePage: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
       });
       const exit = yield* discover(world, scope, QUERY).pipe(Effect.exit);
       expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(failure === 'defect');
@@ -780,7 +784,7 @@ it.effect('interrupting a discovery cancels its in-flight Core page', () =>
     const started = yield* Deferred.make<true>();
     const cancelled = yield* Deferred.make<true>();
     const world = recordingWorld(store, allowedLists, {
-      queryPage: () =>
+      queryReferencePage: () =>
         Deferred.succeed(started, true).pipe(
           Effect.andThen(Effect.never),
           Effect.onInterrupt(() => Deferred.succeed(cancelled, true)),
