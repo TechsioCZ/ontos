@@ -33,7 +33,9 @@ export const percentile = (sorted: Arr.NonEmptyReadonlyArray<number>, fraction: 
   return Arr.getUnsafe(sorted, index);
 };
 
-type TimingSample = Pick<Exchange, 'elapsedMs' | 'headerWaitMs' | 'status'> & { readonly ok: boolean };
+type TimingSample = Pick<Exchange, 'correlationId' | 'elapsedMs' | 'headerWaitMs' | 'status'> & {
+  readonly ok: boolean;
+};
 
 export const summarizeTiming = (kind: TimingKind, samples: readonly TimingSample[]): ProofTiming => {
   const sorted = samples.map(({ elapsedMs }) => elapsedMs).toSorted((left, right) => left - right);
@@ -63,7 +65,7 @@ export const summarizeTiming = (kind: TimingKind, samples: readonly TimingSample
     }
   }
   const slowestIndex = samples.findIndex(({ elapsedMs }) => elapsedMs === maxMs);
-  const headerWaitMs = Arr.getUnsafe(samples, slowestIndex).headerWaitMs ?? null;
+  const { correlationId, headerWaitMs = null } = Arr.getUnsafe(samples, slowestIndex);
   const result: ProofTiming = {
     ...counts,
     firstMs: first.elapsedMs,
@@ -75,7 +77,10 @@ export const summarizeTiming = (kind: TimingKind, samples: readonly TimingSample
   };
   const measured =
     headerWaitMs === null ? result : { ...result, slowestPhases: { bodyReadMs: maxMs - headerWaitMs, headerWaitMs } };
-  return subsequentMaxMs === undefined ? measured : { ...measured, subsequentMaxMs };
+  const summary = subsequentMaxMs === undefined ? measured : { ...measured, subsequentMaxMs };
+  return kind.startsWith('storefront.') && correlationId !== undefined
+    ? { ...summary, slowestCorrelationId: correlationId }
+    : summary;
 };
 
 export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
@@ -85,12 +90,10 @@ export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
 ) {
   const attempts = yield* Stream.fromEffectRepeat(
     send.pipe(
-      Effect.map(({ answer, ok }) => ({
-        elapsedMs: answer.elapsedMs,
-        headerWaitMs: answer.headerWaitMs ?? null,
-        ok,
-        status: answer.status,
-      })),
+      Effect.map(({ answer: { correlationId, elapsedMs, headerWaitMs = null, status }, ok }) => {
+        const sample = { elapsedMs, headerWaitMs, ok, status };
+        return correlationId === undefined ? sample : { ...sample, correlationId };
+      }),
       Effect.result,
     ),
   ).pipe(Stream.take(samples), Stream.takeUntil(Result.isFailure), Stream.runCollect);

@@ -14,8 +14,14 @@ export type JsonValue = string | number | boolean | null | readonly JsonValue[] 
 /** A JSON request body: one object of JSON values. */
 export type JsonBody = Readonly<Record<string, JsonValue>>;
 
+export const CorrelationIdSchema = Schema.String.check(Schema.isUUID(4), Schema.isLowercased()).pipe(
+  Schema.brand('ProofCorrelationId'),
+);
+const isCorrelationId = Schema.is(CorrelationIdSchema);
+
 export interface Exchange {
   readonly body: string;
+  readonly correlationId?: typeof CorrelationIdSchema.Type;
   readonly elapsedMs: number;
   readonly headerWaitMs?: number | null;
   /** The HTTP status, or null when no answer arrived (transport failure). */
@@ -29,12 +35,17 @@ export const exchange = (
 ): Effect.Effect<Exchange> =>
   Effect.gen(function* timedExchange() {
     const started = yield* Clock.monotonicTimeNanos;
+    let correlationId: Exchange['correlationId'];
     let headerWaitMs: number | null = null;
     const answered = yield* Effect.result(
       client.execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store'))).pipe(
         Effect.flatMap((response) =>
           Effect.gen(function* readBody() {
             headerWaitMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+            const id = response.headers['x-correlation-id'];
+            if (isCorrelationId(id)) {
+              correlationId = id;
+            }
             const body = yield* response.text;
             return { body, status: response.status };
           }),
@@ -42,10 +53,11 @@ export const exchange = (
       ),
     );
     const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
-    return Result.match(answered, {
+    const answer = Result.match(answered, {
       onFailure: (): Exchange => ({ body: '', elapsedMs, headerWaitMs, status: null }),
       onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, headerWaitMs, status }),
     });
+    return correlationId === undefined ? answer : { ...answer, correlationId };
   });
 
 /** The `httpStatus` member of a check: present exactly when a status is known. */

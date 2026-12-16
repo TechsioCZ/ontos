@@ -1,5 +1,7 @@
 import { Console, Context, Effect, Layer, Ref, Schema } from 'effect';
 
+import { CorrelationIdSchema } from './http.mts';
+
 /*
  * The typed record of one DEV proof run. Every check ends in exactly one verdict with the real HTTP status it saw and
  * the response fields that prove it; every timed kind ends in one timing. Each is printed as one table line the moment
@@ -60,6 +62,7 @@ export const ProofTimingSchema = Schema.Struct({
   p50Ms: Schema.optionalKey(Schema.Number),
   p95Ms: Schema.optionalKey(Schema.Number),
   samples: Schema.Int,
+  slowestCorrelationId: Schema.optionalKey(CorrelationIdSchema),
   /** Zero-based index of the earliest maximum in request order. */
   slowestIndex: Schema.optionalKey(Schema.Int),
   /** Phases of that same request, omitted if it never returned headers. */

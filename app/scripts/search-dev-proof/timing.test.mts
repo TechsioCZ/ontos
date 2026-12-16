@@ -3,8 +3,10 @@ import { TestClock } from 'effect/testing';
 import { pollSearch, scopedBearer, timedBearer } from './storefront.mts';
 import { expect, it } from 'effect-rstest';
 
+import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { exchange } from './http.mts';
 import type { JsonBody } from './http.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, ProofRecorderLive, timingLine } from './report.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import { typedPrefix } from './staff.mts';
 import { staffSample, storefrontSample, summarizeTiming, timeKind } from './timing.mts';
@@ -94,6 +96,57 @@ it.effect('keeps the distinguishing ordinal in DEV suggestions before and after 
 
 const listingKind = 'storefront.listing';
 const fullKind = 'storefront.full';
+
+const correlationId = 'abcdef01-2345-4678-babc-0123456789ab';
+const offlineExchange = (id?: string) => {
+  const client = HttpClient.make((request) => {
+    const headers = new Headers();
+    if (id !== undefined) {
+      headers.set('X-Correlation-Id', id);
+    }
+    return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(fullPage([item]), { headers })));
+  });
+  return exchange(client, HttpClientRequest.get('https://offline.invalid/search'));
+};
+
+it.effect('exchange admits only a single lowercase UUIDv4 correlation header', () =>
+  Effect.gen(function* correlationHeader() {
+    expect((yield* offlineExchange(correlationId)).correlationId).toBe(correlationId);
+    for (const id of [
+      undefined,
+      correlationId.toUpperCase(),
+      correlationId.replace('-4', '-7'),
+      correlationId.replace('-b', '-c'),
+      `${correlationId}, ${productId}`,
+      `private-${correlationId}`,
+    ]) {
+      const answer = yield* offlineExchange(id);
+      expect(answer.status).toBe(200);
+      expect(answer).not.toHaveProperty('correlationId');
+    }
+  }),
+);
+
+it.effect('only storefront reports correlate the earliest maximum, never console output or a later tie', () =>
+  Effect.gen(function* correlatedTiming() {
+    const first = { ...(yield* offlineExchange(productId)), elapsedMs: 99.999, ok: true };
+    const maximum = { ...(yield* offlineExchange(correlationId)), elapsedMs: 100, ok: true };
+    const tie = { ...(yield* offlineExchange(tenantId)), elapsedMs: 100, ok: true };
+    const samples = [first, maximum, tie];
+    for (const kind of [listingKind, fullKind, 'storefront.suggestions'] as const) {
+      const timing = summarizeTiming(kind, samples);
+      expect(timing).toMatchObject({ slowestCorrelationId: correlationId, slowestIndex: 1 });
+      expect(timingLine(timing)).not.toContain(correlationId);
+    }
+    for (const kind of ['staff.full', 'staff.suggestions'] as const) {
+      expect(summarizeTiming(kind, samples)).not.toHaveProperty('slowestCorrelationId');
+    }
+    const missing = { ...(yield* offlineExchange()), elapsedMs: 100, ok: true };
+    expect(summarizeTiming(fullKind, [first, missing, tie])).not.toHaveProperty('slowestCorrelationId');
+    yield* timeKind(fullKind, 1, Effect.succeed(storefrontSample('full', productId)(maximum)));
+    expect(yield* (yield* ProofRecorder).timings).toMatchObject([{ slowestCorrelationId: correlationId }]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
 
 it.effect('counts each sample once, retaining transport times and rejecting schema-valid non-200s', () =>
   Effect.gen(function* samples() {

@@ -164,6 +164,11 @@ const prove = (options: ProofOptions) =>
           recorder.add('shell' in item.fields || 'storefrontApi' in item.fields ? { ...item, fields: {} } : item),
       })),
     );
+    // Reserve the private destination before any remote request or persistent fixture creation.
+    const fileSystem = yield* FileSystem.FileSystem;
+    const output = yield* fileSystem
+      .open(options.out, { flag: 'wx', mode: 0o600 })
+      .pipe(Effect.mapError(() => new SearchDevProofFailed({ message: 'FAIL: --out must be a new writable file.' })));
     const approved =
       Option.isSome(config) && config.value.shellOrigin === devOrigin && config.value.storefrontApi === devEdge;
     let release: Pick<ProofReport, 'edgeSha' | 'edgeBuildMarker' | 'compositionRevision' | 'releaseStatus'> = {
@@ -202,9 +207,8 @@ const prove = (options: ProofOptions) =>
     const report = yield* encodeReport(
       approved ? { ...base, origins: { shell: devOrigin, storefrontApi: devEdge } } : base,
     );
-    const fileSystem = yield* FileSystem.FileSystem;
-    yield* fileSystem
-      .writeFileString(options.out, `${report}\n`)
+    yield* output
+      .writeAll(new TextEncoder().encode(`${report}\n`))
       .pipe(
         Effect.mapError(() => new SearchDevProofFailed({ message: 'FAIL: could not write the DEV proof report.' })),
       );
@@ -244,7 +248,7 @@ const cli = Command.make(
       Flag.withDescription('How long the storefront may take to serve the run Product and its rename'),
       Flag.withDefault(120),
     ),
-    out: Flag.String('out').pipe(Flag.withDescription('Where the JSON report is written')),
+    out: Flag.String('out').pipe(Flag.withDescription('A new file for the private JSON report (mode 0600)')),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
     sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
       Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),

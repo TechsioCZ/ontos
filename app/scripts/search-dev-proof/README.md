@@ -5,13 +5,15 @@ One rerunnable command that proves OntOS staff search and Commerce storefront se
 (`PASS|FAIL|MISSING|BLOCKED  phase  step | HTTP <status>`). Dynamic steps use the check number so account and
 record identifiers stay out of the console. Key cleanup warnings remain visible. Keep the JSON report at `--out`
 private: it includes each step, the HTTP status and response fields, release pins, timings, counts and `needsOnDev`.
+The proof reserves a new file (mode 0600) before contacting DEV. It never overwrites a previous run.
 
 ```sh
 cd app
 umask 077
-mise exec -- node ./scripts/search-dev-proof/cli.mts --dry-run --out /tmp/search-dev-proof.json   # inputs only
-mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof.json \
-  --existing-query '<a word that finds a Demo record>'                                            # the proof
+proof="$(mktemp -d)"
+mise exec -- node ./scripts/search-dev-proof/cli.mts --dry-run --out "$proof/dry.json"
+mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
+  --existing-query '<a word that finds a Demo record>'
 ```
 
 `--dry-run` reads and validates the inputs and sends nothing; it exits 0 when no input check FAILed (what DEV lacks is
@@ -65,6 +67,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
-   machine, network included.
+   machine, network included. For each storefront route, `slowestCorrelationId` in the private JSON identifies
+   the same request as `slowestIndex` and `slowestPhases` when the edge supplied a UUIDv4. Match that ID to the
+   private `Commerce storefront request` log to compare edge and client durations. Neither identifies owner cost.
 
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.
