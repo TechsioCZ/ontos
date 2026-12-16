@@ -11,7 +11,7 @@ import type {
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
 import { executeCurrentPricingAlternativesWithAuthorization } from '@app/pricing-contracts/current-pricing-alternatives/client';
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
-import { Array as Arr, Clock, Duration, DateTime, Effect, HashMap, Option, Redacted, Schema } from 'effect';
+import { Clock, Duration, DateTime, Effect, HashMap, Option, Redacted, Schema } from 'effect';
 
 import { callCustomerOwner, callStorefrontOwner } from './channel-gateway.ts';
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
@@ -166,38 +166,43 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
 });
 
 /** The wire schema guarantees distinct occurrence IDs; their order is not authoritative. */
-const releasedPricesMatch = (
+const pairReleasedPrices = (
   request: CurrentPricingAlternativesRequest,
   answer: Extract<CurrentPricingAlternativesResponse, { kind: 'verified' }>,
   { customerExpiry, view }: RetailContext,
   window: RetailReadWindow,
 ) => {
-  const leases = HashMap.fromIterable(
-    request.purchases.flatMap(({ decision }) =>
-      decision.lines.map(({ catalog, occurrenceId }) => [occurrenceId, catalog.evidence.validUntil] as const),
-    ),
-  );
-  return (
-    answer.prices.length === HashMap.size(leases) &&
-    answer.prices.every(({ currencyCode, nextApplicabilityBoundary, observedAt, occurrenceId }) => {
-      const lease = HashMap.get(leases, occurrenceId).pipe(
-        Option.flatMap(Option.fromUndefinedOr),
-        Option.flatMap((end) => DateTime.make(end)),
-      );
-      return (
-        currencyCode === view.currencyCode &&
-        Option.exists(DateTime.make(observedAt), (time) => window.observed(time)) &&
-        nextApplicabilityBoundary !== undefined &&
-        Option.isSome(lease) &&
-        Option.exists(
-          DateTime.make(nextApplicabilityBoundary),
-          (end) =>
-            DateTime.toEpochMillis(end) > window.checkedAt &&
-            DateTime.isLessThanOrEqualTo(end, DateTime.min(customerExpiry, lease.value)),
-        )
-      );
-    })
-  );
+  if (answer.prices.length !== request.purchases.length) {
+    return null;
+  }
+  const prices = HashMap.fromIterable(answer.prices.map((price) => [price.occurrenceId, price] as const));
+  const pairs = [];
+  let expires = DateTime.makeUnsafe(window.until);
+  for (const purchase of request.purchases) {
+    const [line] = purchase.decision.lines;
+    if (line === undefined || purchase.decision.lines.length !== 1 || line.catalog.evidence.validUntil === undefined) {
+      return null;
+    }
+    const match = HashMap.get(prices, line.occurrenceId);
+    if (Option.isNone(match) || match.value.nextApplicabilityBoundary === undefined) {
+      return null;
+    }
+    const lease = DateTime.make(line.catalog.evidence.validUntil);
+    const boundary = DateTime.make(match.value.nextApplicabilityBoundary);
+    if (
+      match.value.currencyCode !== view.currencyCode ||
+      !Option.exists(DateTime.make(match.value.observedAt), (time) => window.observed(time)) ||
+      Option.isNone(lease) ||
+      Option.isNone(boundary) ||
+      DateTime.toEpochMillis(boundary.value) <= window.checkedAt ||
+      DateTime.isGreaterThan(boundary.value, DateTime.min(customerExpiry, lease.value))
+    ) {
+      return null;
+    }
+    expires = DateTime.min(expires, boundary.value);
+    pairs.push({ price: match.value, purchase });
+  }
+  return { expires, pairs };
 };
 
 const matchesDiscovery = (
@@ -253,20 +258,20 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   }
   const request = yield* retailAlternativesRequest(channel, retailPricing, context, nowAtRequest);
   const answer = yield* dispatchPricing(channel, window, request);
-  if (answer.kind !== 'verified' || !releasedPricesMatch(request, answer, context, window)) {
+  if (answer.kind !== 'verified') {
     return yield* unavailable();
   }
-  const expires = Arr.reduce(answer.prices, DateTime.makeUnsafe(window.until), (end, price) =>
-    price.nextApplicabilityBoundary === undefined
-      ? DateTime.makeUnsafe(window.checkedAt)
-      : DateTime.min(end, DateTime.makeUnsafe(price.nextApplicabilityBoundary)),
-  );
+  const released = pairReleasedPrices(request, answer, context, window);
+  if (released === null) {
+    return yield* unavailable();
+  }
+  const { expires, pairs } = released;
   const checkedAt = yield* DateTime.now;
   if (!window.shorten(expires) || !window.accepts(DateTime.toEpochMillis(checkedAt))) {
     return yield* unavailable();
   }
   const dispatchedAt = DateTime.makeUnsafe(window.dispatchedAt);
-  return { answer, checkedAt, dispatchedAt, request, retailPricing, validUntil: expires };
+  return { answer, checkedAt, dispatchedAt, pairs, request, retailPricing, validUntil: expires };
 });
 
 /** Three single-use grants from the listing budget: storefront Market, customer context, customer Pricing. */

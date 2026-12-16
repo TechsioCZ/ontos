@@ -425,6 +425,7 @@ it.effect('rejects omitted or substituted occurrences and expired price windows'
   Effect.gen(function* rejectPrices() {
     for (const response of [
       prices.slice(1),
+      prices.map((price, index) => (index === 0 ? { ...price, occurrenceId: '' } : price)),
       prices.map((price) => ({ ...price, occurrenceId: 'selection-0' })),
       prices.map((price) => Struct.omit(price, ['nextApplicabilityBoundary'])),
       prices.map((price) => ({ ...price, nextApplicabilityBoundary: '2026-12-01T08:01:00.001Z' })),
@@ -614,6 +615,11 @@ it.effect('checks each price against its own handoff, independently of response 
     const matching = prices
       .map((price, index) => (index === 1 ? { ...price, nextApplicabilityBoundary: early } : price))
       .toReversed();
+    const crossed = matching.map((price) => ({
+      ...price,
+      nextApplicabilityBoundary: price.occurrenceId === 'selection-0' ? early : validUntil,
+    }));
+    expect((yield* run(issued, undefined, response, crossed)).result._tag).toBe('Failure');
     expect((yield* run(issued, undefined, response, matching)).result._tag).toBe('Success');
   }),
 );
@@ -757,6 +763,7 @@ const verifyListing = (
   },
   proofAt = 1000,
   receiptAt = expire ? 2000 : proofAt,
+  rejectedPrices?: typeof listingPrices,
 ) =>
   Effect.gen(function* verifyListingRead() {
     yield* TestClock.setTime(now);
@@ -802,7 +809,7 @@ const verifyListing = (
                 ...price,
                 nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
               }))
-            : listingPrices,
+            : (rejectedPrices ?? listingPrices.toReversed()),
         },
       ],
       [proofPath, recheck === 'denied' ? { outcome: 'DENIED' } : proof(secondProof)],
@@ -842,9 +849,10 @@ const verifyListing = (
       Effect.result,
     );
     const sent = yield* Queue.clear(requests);
-    const steps = recheck === 'denied' ? listingGrants.slice(0, -1) : listingGrants;
-    const expected = steps
-      .slice(0, mismatch === undefined ? steps.length : 2)
+    const recheckEnd = recheck === 'denied' ? listingGrants.length - 1 : listingGrants.length;
+    const pricingEnd = rejectedPrices === undefined ? recheckEnd : 5;
+    const expected = listingGrants
+      .slice(0, mismatch === undefined ? pricingEnd : 2)
       .map((grant, position) => `${grant}:${position}`);
     expect(yield* Ref.get(grants)).toStrictEqual(expected);
     expect(sent.map((request) => request.headers.get('authorization'))).toStrictEqual(expected);
@@ -864,31 +872,34 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       query: 'drill',
       retail: { discoveryProof, marketId, pricing: 'one_unit' },
     });
+    const purchases = initialPage.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
+      decision: {
+        commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
+        currencyCode: 'CZK',
+        lines: [{ catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef } }],
+        monetaryBoundary: 'PRE_TAX',
+        operationTime,
+        purchasingContext,
+        tenantId,
+      },
+      subject: purchasingContext.subject,
+    }));
     expect(bodies).toStrictEqual([
       discovery,
       search(firstProof),
       { channel: 'B2C', marketId },
       { marketContextRef: 'market', subject: { kind: 'RETAIL', profileId } },
-      {
-        purchases: initialPage.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
-          decision: {
-            commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
-            currencyCode: 'CZK',
-            lines: [{ catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef } }],
-            monetaryBoundary: 'PRE_TAX',
-            operationTime,
-            purchasingContext,
-            tenantId,
-          },
-          subject: purchasingContext.subject,
-        })),
-      },
+      { purchases },
       discovery,
       search(secondProof),
     ]);
     expect(result._tag).toBe('Success');
     if (Result.isSuccess(result)) {
-      expect(result.success.answer).toStrictEqual({ kind: 'verified', prices: listingPrices });
+      expect(result.success.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
+      expect(result.success.pairs).toStrictEqual([
+        { price: listingPrices[0], purchase: purchases[0] },
+        { price: listingPrices[1], purchase: purchases[1] },
+      ]);
       expect(result.success.listing.products).toStrictEqual(listing.products);
       expect(DateTime.formatIso(result.success.validUntil)).toBe(isoAfter(15_000));
     }
@@ -896,6 +907,18 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
 );
 
 const unavailableListing = { _tag: 'Failure', failure: { code: 'CUSTOMER_DATA_UNAVAILABLE' } };
+
+it.effect('stops before renewed discovery for malformed or unknown Pricing occurrences', () =>
+  Effect.gen(function* invalidOccurrences() {
+    for (const occurrenceId of ['', 'selection-2']) {
+      const response = listingPrices
+        .toReversed()
+        .map((price, index) => (index === 0 ? { ...price, occurrenceId } : price));
+      const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, response);
+      expect(result).toMatchObject(unavailableListing);
+    }
+  }),
+);
 
 it.effect('maps Market cutoff and rollback during delegation or transport to customer data unavailable', () =>
   Effect.gen(function* marketWindow() {
