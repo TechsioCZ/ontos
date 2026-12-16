@@ -286,6 +286,7 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 
 interface CatalogState {
   catchUp: readonly string[] | undefined;
+  catchUpEpoch?: string;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
   categoryDelayMs?: number;
   categoryReads: number;
@@ -753,6 +754,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     });
   // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
   const catalogState: CatalogState = { catchUp, categories: [], categoryReads: 0, contentReads: 0 };
+  const observedSourceEpoch = () =>
+    catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : (catalogState.catchUpEpoch ?? '3');
   const applyWithdrawal = () => {
     if (catalogState.withdrawProductDuringVerification !== undefined) {
       catalogState.categories = [];
@@ -907,12 +910,7 @@ const fixture = Effect.fnUntraced(function* fixture({
           }),
       },
       storefrontFence: {
-        catalogStamp: () =>
-          Effect.sync(() =>
-            Option.some(
-              `${catalogBasis.incarnation}:${catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3'}`,
-            ),
-          ),
+        catalogStamp: () => Effect.sync(() => Option.some(`${catalogBasis.incarnation}:${observedSourceEpoch()}`)),
         generations: () =>
           Effect.sync(() => {
             events.push('generations');
@@ -938,7 +936,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 incarnation: catalogBasis.incarnation,
                 inventoryEpoch: catalogBasis.inventoryEpoch,
                 nextBoundary: null,
-                sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
+                sourceEpoch: observedSourceEpoch(),
               },
               entry:
                 current && !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
@@ -3357,6 +3355,61 @@ describe('storefront fast path', () => {
       selected.serving.sealRevision = 2n;
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
+    Effect.gen(function* withdrawDuringConfirmation() {
+      const selected = yield* fixture({
+        catchUp: [id('5')],
+        patch: { autocompleteLimits: { content: 0, products: 0 } },
+        states: groupStates,
+      });
+      const { catalogState, options } = selected;
+      const category = categoryHit('3');
+      const categoryId = category.identity.categoryRef.resourceId;
+      const reference = `category:${categoryId}`;
+      catalogState.categories = [category];
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const link = { state: 'available', url: 'https://shop.example.test/categories/table' } as const;
+      const confirmations: boolean[] = [];
+      const read = (withdraw: boolean) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.suggestions,
+            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+          memo,
+        ).pipe(
+          Effect.provideService(StorefrontAddressesLookupService, {
+            confirm: ({ targets }) =>
+              Effect.sync(() => {
+                expect(targets).toEqual([{ reference, target: { categoryId, kind: 'PRODUCT_CATEGORY' } }]);
+                selected.events.push('confirmed');
+                confirmations.push(withdraw);
+                if (withdraw) {
+                  catalogState.categories = [];
+                  // Both fences see the same Product impacts. Only the Catalog source epoch changes.
+                  catalogState.catchUpEpoch = '4';
+                }
+                return new Map([[reference, link]]);
+              }),
+          }),
+        );
+      yield* yield* read(false);
+      expect(yield* yield* read(false)).toMatchObject({
+        groups: [{ group: 'CATEGORIES', hits: [{ ...category, link }] }],
+        state: 'suggestions',
+      });
+      const start = selected.events.length;
+      const result = yield* read(true);
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(confirmations).toEqual([false, false, true]);
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
   );

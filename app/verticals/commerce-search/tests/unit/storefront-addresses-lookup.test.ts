@@ -7,11 +7,13 @@ import type { StorefrontAddressesRequest } from '@app/storefront-url-contracts/s
 import { Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
+  linkTargetOfCategory,
   linkTargetOfProduct,
   linkTargetOfVariant,
   TEMPORARILY_UNAVAILABLE,
   NO_ROUTE,
 } from '../../src/integrations/storefront-addresses/link-mapping.ts';
+import { SearchConsumerCredentialUnavailableError } from '../../src/integrations/storefront-addresses/search-consumer-credential-unavailable-error.ts';
 import {
   SearchConsumerCredential,
   searchConsumerCredentialLayer,
@@ -44,6 +46,15 @@ const target = (n: number) =>
       tenantId,
     }),
   );
+const categoryTarget = (n: number) =>
+  Option.getOrThrow(
+    linkTargetOfCategory(tenantId, {
+      moduleId: 'commerce.catalog',
+      resourceId: id(n),
+      resourceType: 'commerce.catalog.product-category',
+      tenantId,
+    }),
+  );
 const url = 'https://shop.example.test/cs/produkt-a';
 const answer = {
   _tag: 'LINKS',
@@ -53,9 +64,15 @@ const answer = {
   profileRevision: 1,
   revision: 1,
 };
-const decode = Schema.decodeUnknownSync(StorefrontAddressesResponseSchema);
+const categoryUrl = 'https://shop.example.test/cs/kategorie';
+const categoryAnswer = { ...answer, _tag: 'CATEGORY_LINKS', links: [{ categoryId: id(3), url: categoryUrl }] };
+const decode = Schema.decodeUnknownEffect(StorefrontAddressesResponseSchema);
 
-const confirm = (responses: readonly unknown[], seen: StorefrontAddressesRequest[], targets = [target(3), target(4)]) =>
+const confirm = (
+  responses: readonly unknown[] | ((request: StorefrontAddressesRequest) => Schema.Json),
+  seen: StorefrontAddressesRequest[],
+  targets = [target(3), target(4)],
+) =>
   Effect.gen(function* confirmPage() {
     const service = yield* StorefrontAddressesLookupService;
     return yield* service.confirm({
@@ -74,7 +91,11 @@ const confirm = (responses: readonly unknown[], seen: StorefrontAddressesRequest
             hasUniqueKey: () => true,
             read: ({ payload }) => {
               seen.push(payload);
-              return Effect.succeed(decode(responses[seen.length - 1]));
+              return decode(Predicate.isFunction(responses) ? responses(payload) : responses[seen.length - 1]).pipe(
+                Effect.mapError(
+                  () => new SearchConsumerCredentialUnavailableError({ reason: 'Invalid Registry response' }),
+                ),
+              );
             },
           }),
         ),
@@ -158,21 +179,25 @@ it.effect('checks only the original deadline for a local skip, but rechecks even
         ),
         Effect.provide(wire.layer),
       );
+    const invalidKey = { ...key, tenantId: id(11) };
     for (const local of [
-      read([key], { category: true }),
-      read([{ ...key, tenantId: id(11) }]),
+      read([invalidKey], { category: true }),
+      read([invalidKey]),
       read([key, key]),
       read([key], { language: '' }),
     ]) {
       expect(yield* local).toMatchObject({ groups: [{ hits: [{ link: TEMPORARILY_UNAVAILABLE }] }] });
     }
-    const failure = yield* Effect.flip(read([key], { category: true, expired: true }));
+    const failure = yield* Effect.flip(read([invalidKey], { category: true, expired: true }));
     expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
     expect(wire.seen).toHaveLength(0);
     expect(checks).toEqual(['local', 'local', 'local', 'local']);
     yield* read([key], { language: 'cs-cz' });
     expect(wire.seen).toHaveLength(1);
     expect(checks.at(-1)).toBe('fresh');
+    yield* read([key], { category: true });
+    expect(wire.seen).toHaveLength(2);
+    expect(checks).toEqual(['local', 'local', 'local', 'local', 'fresh', 'fresh']);
   }),
 );
 
@@ -204,16 +229,69 @@ it.effect(
       }
     }),
 );
+it.effect(
+  'confirms Product and Category independently for the same UUID and marks only valid omissions as no route',
+  () =>
+    Effect.gen(function* categories() {
+      const seen: StorefrontAddressesRequest[] = [];
+      const links = yield* confirm(({ query }) => ('categoryIds' in query ? categoryAnswer : answer), seen, [
+        target(3),
+        categoryTarget(3),
+        categoryTarget(4),
+      ]);
+      expect(seen).toHaveLength(2);
+      expect(seen).toContainEqual({
+        application,
+        query: { _tag: 'LINKS', categoryIds: [id(3), id(4)], language: 'cs' },
+      });
+      expect(seen).toContainEqual({ application, query: { _tag: 'LINKS', language: 'cs', productIds: [id(3)] } });
+      expect(links.get(target(3).reference)).toEqual({ state: 'available', url });
+      expect(links.get(categoryTarget(3).reference)).toEqual({ state: 'available', url: categoryUrl });
+      expect(links.get(categoryTarget(4).reference)).toEqual(NO_ROUTE);
+    }),
+);
+
+it.effect('keeps wrong-kind, mismatched and malformed Category replies temporary, including omitted targets', () =>
+  Effect.gen(function* invalidCategories() {
+    const targets = [categoryTarget(3), categoryTarget(4)];
+    for (const variation of [
+      { _tag: 'LINKS', links: [] },
+      { application: { ...application, storefrontApplicationId: id(8) } },
+      { application: { ...application, tenantId: id(7) } },
+      { language: 'sk' },
+      { links: [...categoryAnswer.links, ...categoryAnswer.links] },
+      { links: [...categoryAnswer.links, { categoryId: id(10), url }] },
+      { links: [{ categoryId: id(3), url: `${categoryUrl}?page=2` }] },
+      { links: [{ categoryId: id(3), url: `${categoryUrl}/` }] },
+    ]) {
+      const links = yield* confirm([{ ...categoryAnswer, ...variation }], [], targets);
+      for (const { reference } of targets) {
+        expect(links.get(reference)).toEqual(TEMPORARILY_UNAVAILABLE);
+      }
+    }
+  }),
+);
+
 it.effect('deduplicates hits and bounds each Registry request', () =>
   Effect.gen(function* bounded() {
-    const seen: StorefrontAddressesRequest[] = [];
-    const empty = { ...answer, links: [] };
-    yield* confirm([], seen, []);
-    expect(seen).toEqual([]);
-    yield* confirm([empty, empty], seen, [target(3), ...Array.from({ length: 101 }, (_, index) => target(index + 3))]);
-    expect(seen.map(({ query }) => (Predicate.isTagged(query, 'LINKS') ? query.productIds.length : 0))).toEqual([
-      100, 1,
-    ]);
+    const skipped: StorefrontAddressesRequest[] = [];
+    yield* confirm([], skipped, []);
+    expect(skipped).toEqual([]);
+    const ids = Array.from({ length: 101 }, (_, index) => id(index + 3));
+    for (const [makeTarget, response, field] of [
+      [target, answer, 'productIds'],
+      [categoryTarget, categoryAnswer, 'categoryIds'],
+    ] as const) {
+      const seen: StorefrontAddressesRequest[] = [];
+      const empty = { ...response, links: [] };
+      yield* confirm([empty, empty], seen, [makeTarget(3), ...ids.map((_, index) => makeTarget(index + 3))]);
+      expect(seen).toEqual(
+        [ids.slice(0, 100), ids.slice(100)].map((batch) => ({
+          application,
+          query: { _tag: 'LINKS', [field]: batch, language: 'cs' },
+        })),
+      );
+    }
   }),
 );
 

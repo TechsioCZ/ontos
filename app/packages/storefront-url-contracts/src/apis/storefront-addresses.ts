@@ -4,9 +4,9 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { ConsumerProductIdSchema, ConsumerVariantIdSchema } from '../consumer/target.ts';
+import { ConsumerCategoryIdSchema, ConsumerProductIdSchema, ConsumerVariantIdSchema } from '../consumer/target.ts';
 import { NormalizedHostSchema } from '../host.ts';
-import { PublicUrlSchema, NormalizedPathSchema } from '../path.ts';
+import { CanonicalPublicUrlSchema, NormalizedPathSchema } from '../path.ts';
 import { StorefrontApplicationIdentitySchema } from '../identity.ts';
 import { StorefrontLanguageSchema } from '../language.ts';
 import { StorefrontRouteTargetSchema } from '../target.ts';
@@ -35,8 +35,14 @@ export const StorefrontAddressesRequestSchema = Schema.Struct({
   query: Schema.Union([
     Schema.TaggedStruct('PROFILE', {}),
     Schema.TaggedStruct('LINKS', {
+      categoryIds: Schema.optionalKey(Schema.Never),
       language: StorefrontLanguageSchema,
       productIds: Schema.Array(ConsumerProductIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+    }),
+    Schema.TaggedStruct('LINKS', {
+      categoryIds: Schema.Array(ConsumerCategoryIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+      language: StorefrontLanguageSchema,
+      productIds: Schema.optionalKey(Schema.Never),
     }),
     Schema.TaggedStruct('ADDRESS', { host: NormalizedHostSchema, path: NormalizedPathSchema }),
     Schema.TaggedStruct('TARGET', { language: StorefrontLanguageSchema, target: StorefrontRouteTargetSchema }),
@@ -61,12 +67,31 @@ export const StorefrontAddressesResponseSchema = Schema.Union([
   Schema.TaggedStruct('LINKS', {
     application: StorefrontApplicationIdentitySchema,
     language: StorefrontLanguageSchema,
-    links: Schema.Array(Schema.Struct({ productId: ConsumerProductIdSchema, url: PublicUrlSchema })),
+    links: Schema.Array(
+      Schema.Struct({
+        categoryId: Schema.optionalKey(Schema.Never),
+        productId: ConsumerProductIdSchema,
+        url: CanonicalPublicUrlSchema,
+      }),
+    ).check(Schema.isMaxLength(100)),
     profileRevision: revision,
     revision,
     variantParameter: Schema.optionalKey(
       Schema.String.check(Schema.isMaxLength(64), Schema.isPattern(/^[A-Za-z0-9_.-]+$/u)),
     ),
+  }),
+  Schema.TaggedStruct('CATEGORY_LINKS', {
+    application: StorefrontApplicationIdentitySchema,
+    language: StorefrontLanguageSchema,
+    links: Schema.Array(
+      Schema.Struct({
+        categoryId: ConsumerCategoryIdSchema,
+        productId: Schema.optionalKey(Schema.Never),
+        url: CanonicalPublicUrlSchema,
+      }),
+    ).check(Schema.isMaxLength(100)),
+    profileRevision: revision,
+    revision,
   }),
   Schema.TaggedStruct('UNKNOWN', { revision }),
   Schema.TaggedStruct('CONFLICT', {}),

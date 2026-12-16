@@ -144,6 +144,9 @@ const languageRoute = Schema.Struct({
   language: languageTag,
   namespaces: Schema.Struct({ content: segment, product: segment, productCategory: segment }),
   preferredHost: StorefrontHostSchema,
+  /** The Storefront owner declares that the active application revision serves public Category pages in this language.
+   * Missing or false means unsupported. This neither grants Catalog disclosure nor establishes an indexed hit. */
+  servesProductCategories: Schema.optionalKey(Schema.Boolean),
   urlSegment: Schema.optionalKey(segment),
 });
 
