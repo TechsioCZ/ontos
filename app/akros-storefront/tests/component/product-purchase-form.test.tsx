@@ -841,6 +841,56 @@ describe("ProductPurchaseForm", () => {
     expect(variantReads).toBe(1);
   });
 
+  it.each(["success", "failure"])(
+    "disables variant purchases until verification ends in %s",
+    async (outcome) => {
+      const user = userEvent.setup();
+      const verify = answer;
+      const gate = Promise.withResolvers<null>();
+      let requests = 0;
+      answer = async (request) => {
+        requests += 1;
+        if (requests === 1) {
+          await gate.promise;
+          if (outcome === "failure") {
+            return new Response(null, { status: 503 });
+          }
+        }
+        return await verify(request);
+      };
+      render(
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={variants} />
+          <CartLines />
+        </CartProvider>,
+      );
+      const first = screen.getByRole("button", { name: "Koupit M 2 × 5" });
+      const second = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+      try {
+        await user.click(first);
+        await waitFor(() => expect(requests).toBe(1));
+        expect(second.hasAttribute("disabled")).toBe(true);
+        expect(first.hasAttribute("disabled")).toBe(true);
+        await user.click(second);
+      } finally {
+        gate.resolve(null);
+      }
+      await waitFor(() => expect(second.hasAttribute("disabled")).toBe(false));
+      expect(first.hasAttribute("disabled")).toBe(false);
+      expect(requests).toBe(1);
+      await user.click(second);
+      const firstLine = expect.objectContaining({ quantity: 10, variantId: "item-1" });
+      const expected = outcome === "success" ? [firstLine] : [];
+      await waitFor(() =>
+        expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
+          ...expected,
+          expect.objectContaining({ quantity: 10, variantId: "item-2" }),
+        ]),
+      );
+      expect(requests).toBe(2);
+    },
+  );
+
   it("adds the selected source variant with its minimum order quantity", async () => {
     const user = userEvent.setup();
 
