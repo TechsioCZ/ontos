@@ -3,6 +3,7 @@ import { Effect, Match, Schema } from 'effect';
 import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../media/identity.ts';
 import { MediaAssetMetadataSchema, toMediaAssetMetadata } from '../media/public-contract.ts';
+import { mediaDocumentLinksFromTransaction } from '../media/owner-link.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
 import { MediaRestoreHold } from '../media/restore-hold.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
@@ -46,7 +47,10 @@ export const assetMetadataRead = defineRead<
   typeof AssetMetadataRequestSchema,
   typeof AssetMetadataResponseSchema,
   'core.media',
-  { readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction> },
+  {
+    readonly links: ReturnType<typeof mediaDocumentLinksFromTransaction>;
+    readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction>;
+  },
   ReadHandlerNotFound | ReadHandlerUnavailable,
   MediaRestoreHold
 >(
@@ -89,9 +93,14 @@ export const assetMetadataRead = defineRead<
         Effect.mapError(readFailureOf),
       );
       const asset = yield* Effect.mapError(context.services.repository.find(mediaAssetId), readFailureOf);
+      yield* context.services.links.requireDocumentReader(mediaAssetId).pipe(Effect.mapError(readFailureOf));
       const result = yield* toMediaAssetMetadata(asset).pipe(Effect.mapError(readFailureOf));
       return { evidence: { resultCount: 1 }, result };
     }),
   },
-  (transaction) => Effect.succeed({ repository: mediaAssetRepositoryFromTransaction(transaction) }),
+  (transaction) =>
+    Effect.succeed({
+      links: mediaDocumentLinksFromTransaction(transaction),
+      repository: mediaAssetRepositoryFromTransaction(transaction),
+    }),
 );

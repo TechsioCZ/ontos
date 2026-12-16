@@ -316,6 +316,34 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
     }),
   );
 
+  suite.effect('keeps only a signal from recognised HeadObject encryption algorithms, never key ids or metadata', () =>
+    Effect.gen(function* encryptionEvidence() {
+      const headers = {
+        'content-length': '3',
+        etag: '"abc"',
+        'x-amz-meta-server-side-encryption': 'AES256',
+        'x-amz-server-side-encryption-aws-kms-key-id': 'private-key-id',
+      };
+      const plain = { byteSize: 3, versionRef: 'etag:"abc"' };
+      for (const algorithm of ['AES256', 'aws:kms', 'aws:kms:dsse']) {
+        const { storage } = storageOn(configWith(), () =>
+          ok({ ...headers, 'x-amz-server-side-encryption': algorithm }),
+        );
+        const service = yield* storage;
+        expect(yield* service.stat(key)).toStrictEqual({ ...plain, advertisesAtRestEncryption: true });
+        expect((yield* service.get(key)).stat).toStrictEqual(plain);
+      }
+      for (const response of [
+        headers,
+        { ...headers, 'x-amz-server-side-encryption': 'aws:kms, AES256' },
+        { ...headers, 'x-amz-server-side-encryption': SECRET },
+      ]) {
+        const { storage } = storageOn(configWith(), () => ok(response));
+        expect(yield* (yield* storage).stat(key)).toStrictEqual(plain);
+      }
+    }),
+  );
+
   suite.effect('gives a read and a stat of the same stored object the same pin, and a rewritten object another', () =>
     Effect.gen(function* samePin() {
       const answers = ['"first"', '"first"', '"second"'];

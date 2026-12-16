@@ -7,6 +7,28 @@ import { Schema } from 'effect';
 export const CATALOG_DOCUMENT_OWNER_MODULE_ID = 'commerce.catalog';
 export const CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD = 'core.media.catalog-document-download';
 
+/** The exact owner read required to open a linked document, pinned against Catalog's registration in its boundary test. */
+export const CATALOG_DOCUMENT_READER = {
+  accessDeclaration: {
+    key: 'commerce.catalog.catalog-document-current.read',
+    kind: 'read',
+    modes: ['run'],
+    placement: { group: 'catalog-document', level: 'basic' },
+    risk: 'routine',
+    selectors: [],
+  },
+  entrypoint: {
+    access: 'read',
+    authorization: { kind: 'protected' },
+    entrypointKey: 'commerce.catalog.api.catalog-document-current',
+    moduleKey: CATALOG_DOCUMENT_OWNER_MODULE_ID,
+    role: 'api',
+    scope: 'tenant',
+  },
+  legalEntityScope: 'optional',
+  schemaVersion: '1',
+} as const;
+
 const DocumentIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
   Schema.brand('LinkedDocumentId'),
 );

@@ -37,6 +37,7 @@ import { KernelTransactionsLive } from '../execution/transaction.ts';
 import { ModuleOperationRouteSchema, RequestExecutionSchema } from '../sdk/index.ts';
 import type { RequestExecution } from '../sdk/index.ts';
 import type { AccessAnswers, AccessQuestions } from '../sdk/read.ts';
+import { withDocumentReader } from './document-reader.ts';
 import { answerAccessQuestions } from './access-questions.ts';
 import { ReadRunEvidenceLive } from './run-evidence-live.ts';
 import { executeRunFormRead, preserveFailureCause, sanitizeReadHandlerFailure } from './run-form.ts';
@@ -2208,6 +2209,7 @@ const readRuntimeFromDependencies = <
                 ),
               ),
             ).pipe(
+              withDocumentReader(input.registration, accessDecision, transaction, scope, opening.operationAt),
               Effect.mapError((failure) =>
                 sanitizeReadHandlerFailure(getReadDomainErrorSchema(input.registration), failure),
               ),

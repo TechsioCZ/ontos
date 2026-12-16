@@ -2682,8 +2682,15 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(
               Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, second))),
             ).toBe(true);
-            // The person path never needed a link and still does not.
-            expect(yield* bodyOf(yield* downloadAs(world, DOWNLOAD_HOLDER, first))).toEqual(Buffer.from(content));
+            // Neither ending the last link nor naming a different document turns a Core grant into owner access.
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, first)))).toBe(
+              true,
+            );
+            expect(
+              Schema.is(ReadHandlerNotFound)(
+                yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, second, { document: 'other' })),
+              ),
+            ).toBe(true);
           }),
         ),
     );

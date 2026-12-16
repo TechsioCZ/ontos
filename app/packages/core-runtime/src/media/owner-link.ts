@@ -1,11 +1,11 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import { DateTime, Effect } from 'effect';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { Context, DateTime, Effect } from 'effect';
 
 import { mediaLinks } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import { CATALOG_DOCUMENT_OWNER_MODULE_ID } from './linked-owner.ts';
-import { mediaUnavailable } from './errors.ts';
-import type { MediaUnavailable } from './errors.ts';
+import { mediaAssetNotFound, mediaUnavailable } from './errors.ts';
+import type { MediaAssetNotFound, MediaUnavailable } from './errors.ts';
 import type { MediaAssetId } from './identity.ts';
 
 /*
@@ -18,6 +18,12 @@ import type { MediaAssetId } from './identity.ts';
  */
 
 const DOCUMENT_OWNER_LINK_KIND = 'document_owner_download';
+
+/** Only the Read runner can bind the owner's question to the caller's transaction. No caller-supplied document id. */
+export const CatalogDocumentReader = Context.Reference<Effect.Effect<void, MediaAssetNotFound | MediaUnavailable>>(
+  '@app/core-runtime/media/owner-link/CatalogDocumentReader',
+  { defaultValue: () => Effect.fail(mediaUnavailable('The document reader could not be established')) },
+);
 
 export interface DocumentLinkTarget {
   readonly resourceId: string;
@@ -52,6 +58,34 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       .limit(1)
       .pipe(Effect.mapError(persistenceUnavailable));
     return rows.length > 0;
+  });
+
+  /** An END must never turn a previously protected file back into a standalone upload. */
+  const requireDocumentReader = Effect.fn('MediaDocumentLinks.requireDocumentReader')(function* requireDocumentReader(
+    mediaAssetId: MediaAssetId,
+  ) {
+    const owners = yield* transaction
+      .select({ active: sql<boolean>`bool_or(${mediaLinks.deletedAt} is null)`, moduleKey: mediaLinks.targetModuleKey })
+      .from(mediaLinks)
+      .where(
+        and(
+          eq(mediaLinks.tenantId, tenantId),
+          eq(mediaLinks.mediaAssetId, mediaAssetId),
+          eq(mediaLinks.linkKind, DOCUMENT_OWNER_LINK_KIND),
+        ),
+      )
+      .groupBy(mediaLinks.targetModuleKey)
+      .pipe(Effect.mapError(persistenceUnavailable));
+    if (owners.length === 0) {
+      return;
+    }
+    const [owner] = owners;
+    // Refuse ambiguous ownership rather than choosing a less restrictive owner.
+    if (owners.length !== 1 || owner?.moduleKey !== CATALOG_DOCUMENT_OWNER_MODULE_ID || !owner.active) {
+      yield* mediaAssetNotFound();
+    }
+    const requireReader = yield* CatalogDocumentReader;
+    yield* requireReader;
   });
 
   /** One active link per asset and document: linking an already linked pair changes nothing. */
@@ -93,5 +127,5 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       .pipe(Effect.mapError(persistenceUnavailable));
   });
 
-  return { end, isLinked, link };
+  return { end, isLinked, link, requireDocumentReader };
 };

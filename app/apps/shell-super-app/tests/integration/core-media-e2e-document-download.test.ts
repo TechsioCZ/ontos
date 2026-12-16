@@ -20,7 +20,7 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
-import { bytesOf, downloadOf, putBytes, refOf, reserve } from '../support/core-media-e2e-steps.ts';
+import { bytesOf, downloadOf, metadataOf, putBytes, refOf, reserve } from '../support/core-media-e2e-steps.ts';
 
 /*
  * EVIDENCE: INTEGRATION EXECUTED (#1791). The two real HTTP routes of the first document owner path on the production
@@ -339,15 +339,44 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 ).pathname.slice(apiPrefix.length);
                 const openAs = (actor?: E2eActor) => edge.request({ actor, method: 'GET', path: opened });
                 const recipient = person(world, 'downloader');
-                const recipientGrant = yield* world.grant(recipient, [MEDIA_CAPABILITIES.download], {
-                  targets: [linked],
+                const recipientGrant = yield* world.grant(
+                  recipient,
+                  [MEDIA_CAPABILITIES.download, MEDIA_CAPABILITIES.metadata],
+                  {
+                    targets: [linked],
+                  },
+                );
+                const head = () => edge.request({ actor: recipient, method: 'HEAD', path: opened });
+                const refused = Effect.fn(function* refused() {
+                  expect((yield* openAs(recipient)).status).toBe(404);
+                  expect((yield* head()).status).toBe(404);
+                  expect((yield* metadataOf(edge, recipient, linked)).status).toBe(404);
                 });
+                // The exact Core grants alone must not open a Catalog document, even via its bare asset URL.
+                yield* refused();
+                const ownerRead = yield* world.grant(recipient, ['commerce.catalog.catalog-document-current.read']);
+                expect((yield* head()).status).toBe(204);
+                expect((yield* metadataOf(edge, recipient, linked)).status).toBe(200);
                 const read = yield* openAs(recipient);
                 expect(read.status).toBe(200);
                 expect(read.bytes).toEqual(content);
                 expect((yield* openAs()).status).toBe(401);
                 expect((yield* openAs(nobody)).status).toBe(403);
                 expect((yield* downloadOf(edge, recipient, unlinked)).status).toBe(403);
+                // Suspending the owner also closes the direct route without changing either grant.
+                const catalogState = (state: 'active' | 'suspended') =>
+                  world.admin
+                    .unsafe(
+                      `update core.tenant_module_states set state = $1 where tenant_id = $2::uuid and module_key = 'commerce.catalog'`,
+                      [state, world.tenantId],
+                    )
+                    .pipe(Effect.orDie);
+                yield* catalogState('suspended');
+                yield* refused();
+                yield* catalogState('active');
+                expect((yield* openAs(recipient)).status).toBe(200);
+                yield* world.revoke(ownerRead.incarnationId);
+                yield* refused();
                 yield* world.revoke(recipientGrant.incarnationId);
                 expect((yield* openAs(recipient)).status).toBe(403);
                 // Exactly the linked asset, in its own tenant.
@@ -389,6 +418,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 expect(yield* readable(linked)).toBe(false);
                 expect((yield* bytesOfDocument(DOCUMENT_B)).bytes).toEqual(content);
                 expect(new Uint8Array(yield* throughCatalog(linked, DOCUMENT_B))).toEqual(content);
+                // A second current link keeps the asset governed; the last END never declassifies it.
+                expect((yield* openAs(owner)).status).toBe(200);
+                expect(
+                  (yield* changeLink(edge, owner, world, { ...linkB, change: 'END', idempotencyKey: 'end-b' })).status,
+                ).toBe(200);
+                expect((yield* openAs(owner)).status).toBe(404);
+                expect((yield* metadataOf(edge, owner, linked)).status).toBe(404);
               }),
             ),
           { contracts: [catalogContract()] },

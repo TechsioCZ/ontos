@@ -87,6 +87,8 @@ export const ObjectStorageFailureSchema = Schema.Union([
 
 /** What the provider reports about a stored object. `versionRef` is a technical pin, never a revision. */
 export interface ObjectStat {
+  /** Provider-advertised at-rest encryption. Absence says nothing about whether the object is encrypted. */
+  readonly advertisesAtRestEncryption?: true;
   readonly byteSize: number;
   readonly versionRef?: string;
 }
