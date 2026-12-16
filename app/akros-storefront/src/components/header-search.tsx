@@ -1,5 +1,6 @@
 "use client";
 
+import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Predicate, Result, Schema } from "effect";
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
@@ -40,7 +41,7 @@ const responseSchema = Schema.Struct({
   ),
   items: Schema.Array(
     Schema.Struct({
-      currency: Schema.Literals(["CZK", "EUR", "PLN"]),
+      currency: MarketCurrencySchema,
       hasVariants: Schema.Boolean,
       imageSrc: Schema.String,
       name: Schema.String,

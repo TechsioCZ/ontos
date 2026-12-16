@@ -1,3 +1,5 @@
+import { cs } from "@/i18n/cs";
+import { testMoney } from "../support/market-fixture";
 import { describe, expect, it } from "vitest";
 import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
@@ -7,9 +9,9 @@ const eur = { currency: "EUR" as const, locale: "sk-SK" };
 
 describe("catalog price label", () => {
   it("shows the variant-price prompt instead of a group lower bound", () => {
-    expect(getCatalogPriceLabel({ currency: "CZK", priceIsFrom: true, priceMinor: 254 })).toBe(
-      "Cena dle varianty",
-    );
+    expect(
+      getCatalogPriceLabel({ currency: "CZK", priceIsFrom: true, priceMinor: 254 }, cs, testMoney),
+    ).toBe("Cena dle varianty");
     expect(
       getCatalogPriceLabel({ currency: "EUR", priceIsFrom: true, priceMinor: 254 }, sk, eur),
     ).toBe("Cena podľa variantu");
@@ -21,7 +23,7 @@ describe("catalog price label", () => {
   });
   it("never formats a missing, zero or foreign-currency price", () => {
     expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 0 }, en),
+      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 0 }, en, testMoney),
     ).toEqual({
       kind: "unavailable",
       label: "Price unavailable",

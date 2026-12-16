@@ -46,7 +46,10 @@ export const PricingCurrencyCodeSchema = Schema.String.check(
 export const PricingCurrencyCodeSetSchema = Schema.Array(PricingCurrencyCodeSchema).check(
   Schema.makeFilter((codes) => (new Set(codes).size === codes.length ? undefined : 'Currency codes must be unique')),
 );
-export const PricingNonEmptyCurrencyCodeSetSchema = PricingCurrencyCodeSetSchema.check(Schema.isMinLength(1));
+const canonicalCurrencies = SchemaGetter.transform((codes: readonly string[]) => codes.toSorted());
+export const PricingNonEmptyCurrencyCodeSetSchema = PricingCurrencyCodeSetSchema.check(Schema.isMinLength(1)).pipe(
+  Schema.decode({ decode: canonicalCurrencies, encode: canonicalCurrencies }),
+);
 
 export const CurrencySupportEffectivePeriodSchema = Schema.Struct({
   effectiveFrom: PricingInstantSchema,

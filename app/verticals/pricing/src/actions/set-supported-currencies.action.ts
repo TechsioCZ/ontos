@@ -80,8 +80,8 @@ export interface PricingAdministrationTrustedContext {
   readonly trustedOperationAt: Date;
 }
 
-const isLaunchCurrencySet = (currencies: readonly string[]): boolean =>
-  currencies.length === 1 && currencies[0] === 'CZK';
+const matchesCurrencies = (actual: readonly string[], expected: readonly string[]): boolean =>
+  actual.length === expected.length && actual.toSorted().join() === expected.toSorted().join();
 
 const expectedRootTenant = (payload: SetSupportedCurrenciesPayload): string | undefined =>
   payload.expectedState.state === 'PRESENT' ? payload.expectedState.supportRootRef.tenantId : undefined;
@@ -108,10 +108,10 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
   trusted: PricingAdministrationTrustedContext,
   setCurrent: CurrencySupportPersistence['setCurrent'],
 ) {
-  if (!isLaunchCurrencySet(payload.supportedCurrencies)) {
+  if (!Schema.is(PricingNonEmptyCurrencyCodeSetSchema)(payload.supportedCurrencies)) {
     return yield* new SupportedCurrenciesAdministrationRejected({
-      code: 'supported_currencies_launch_set_invalid',
-      reason: 'Launch Pricing Currency Support must contain exactly CZK',
+      code: 'supported_currencies_set_invalid',
+      reason: 'Expected a non-empty set of distinct recognized currency codes',
     });
   }
 
@@ -131,6 +131,7 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
 
   const outcome = yield* setCurrent({
     ...payload,
+    supportedCurrencies: payload.supportedCurrencies.toSorted(),
     actingPrincipalId: trusted.actorPrincipalId,
     actionInvocationId: trusted.actionInvocationId,
     tenantId: trusted.tenantId,
@@ -141,7 +142,7 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
     if (
       outcome.acknowledgement.actingPrincipalId !== trusted.actorPrincipalId ||
       outcome.acknowledgement.supportRootRef.tenantId !== trusted.tenantId ||
-      !isLaunchCurrencySet(outcome.acknowledgement.intendedSupportedCurrencies)
+      !matchesCurrencies(outcome.acknowledgement.intendedSupportedCurrencies, payload.supportedCurrencies)
     ) {
       return yield* unavailableEvidence();
     }
@@ -152,12 +153,6 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
     });
   }
   if (outcome.outcome === 'CONFLICT') {
-    if (outcome.reason === 'LAUNCH_CURRENCY_REJECTED') {
-      return yield* new SupportedCurrenciesAdministrationRejected({
-        code: 'supported_currencies_launch_set_invalid',
-        reason: 'Launch Pricing Currency Support must contain exactly CZK',
-      });
-    }
     return yield* new SupportedCurrenciesRevisionConflict({
       code: 'supported_currencies_revision_conflict',
       reason: outcome.reason,
@@ -167,7 +162,12 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
     outcome.result.supportRootRef.tenantId !== trusted.tenantId ||
     outcome.result.current.supportRevisionRef.tenantId !== trusted.tenantId ||
     outcome.result.current.supportRevisionRef.supportRootId !== outcome.result.supportRootRef.resourceId ||
-    !isLaunchCurrencySet(outcome.result.current.supportedCurrencies)
+    !matchesCurrencies(
+      outcome.result.current.supportedCurrencies,
+      payload.intent === 'SCHEDULE_REVISION'
+        ? payload.expectedState.current.supportedCurrencies
+        : payload.supportedCurrencies,
+    )
   ) {
     return yield* unavailableEvidence();
   }
@@ -196,7 +196,7 @@ export const handleSetSupportedCurrencies = Effect.fn('SetSupportedCurrenciesAct
   yield* context.recordAuditEvidence({
     intent: payload.intent,
     reason: payload.reason,
-    supportedCurrencies: payload.supportedCurrencies,
+    supportedCurrencies: payload.supportedCurrencies.toSorted(),
   });
   const targetResourceId =
     payload.expectedState.state === 'PRESENT'

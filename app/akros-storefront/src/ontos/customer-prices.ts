@@ -1,4 +1,5 @@
 import "server-only";
+import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 // The signed-in customer's own Price Group prices of the products imported or linked through the ERP connector Symmy
 // (a product or variant carrying `catalogVariantId`). Merchandise holds only the no-group price every shopper sees;
 // the customer's group price is in Pricing, which names a customer only for Commerce's portal. So the price is read
@@ -517,7 +518,7 @@ export const createCustomerPriceReader =
       return page;
     }
     const scope = priceScope();
-    if (scope === undefined || (page.market?.currency ?? "CZK") !== scope.currencyCode) {
+    if (scope === undefined || currencyOf(page.market) !== scope.currencyCode) {
       return page;
     }
     const products = await withVariantRecords(page.products, operation, account);

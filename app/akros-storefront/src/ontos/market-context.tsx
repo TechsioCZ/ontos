@@ -8,7 +8,7 @@ import type { Dictionary } from "@/i18n";
 import { dictionaryFor } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import type { MoneyFormat, StoreCurrency } from "@/lib/format";
-import { CZK_MONEY, formatPrice } from "@/lib/format";
+import { formatPrice, requireCurrency } from "@/lib/format";
 import { localizeHref, stripLocale } from "./market-locale";
 
 /** Serializable market summary for the browser (no owner refs, no credentials). */
@@ -25,29 +25,31 @@ export interface ClientMarket {
 interface MarketContextValue {
   dictionary: Dictionary;
   formatPrice: (priceMinor: number) => string;
-  /** Undefined outside a market (isolated component tests): links stay unprefixed, money is CZK. */
-  market?: ClientMarket;
+  market: ClientMarket;
   money: MoneyFormat;
   storeHref: (href: string) => string;
 }
 
-const MarketContext = createContext<MarketContextValue>({
-  dictionary: cs,
-  formatPrice: (priceMinor) => formatPrice(priceMinor, CZK_MONEY),
-  money: CZK_MONEY,
-  storeHref: (href) => href,
-});
+const MarketContext = createContext<MarketContextValue | undefined>(undefined);
+const unprefixed = (href: string) => href;
+const usePriceContext = () => {
+  const context = useContext(MarketContext);
+  if (!context) {
+    throw new Error("MarketProvider is required to display prices");
+  }
+  return context;
+};
 
 const marketValue = (market: ClientMarket, previous?: MarketContextValue): MarketContextValue => {
   const { locale } = market;
-  const money = { currency: market.currency, locale: market.formatLocale };
+  const money = { currency: requireCurrency(market.currency), locale: market.formatLocale };
   return {
     dictionary: dictionaryFor(locale),
     formatPrice: (priceMinor) => formatPrice(priceMinor, money),
     market,
     money,
     storeHref:
-      previous?.market?.locale === locale
+      previous?.market.locale === locale
         ? previous.storeHref
         : (href) => localizeHref(href, locale),
   };
@@ -67,14 +69,14 @@ export const MarketProvider = ({
   return <MarketContext.Provider value={value}>{children}</MarketContext.Provider>;
 };
 
-export const useMarket = () => useContext(MarketContext).market;
+export const useMarket = () => useContext(MarketContext)?.market;
 /** UI chrome strings of the market locale. */
-export const useDictionary = () => useContext(MarketContext).dictionary;
+export const useDictionary = () => useContext(MarketContext)?.dictionary ?? cs;
 /** Currency and locale of the market's prices. */
-export const useMoney = () => useContext(MarketContext).money;
+export const useMoney = () => usePriceContext().money;
 /** Formats a minor-unit amount in the market currency. */
-export const useFormatPrice = () => useContext(MarketContext).formatPrice;
+export const useFormatPrice = () => usePriceContext().formatPrice;
 /** Prefixes internal hrefs (`/kosik`) with the market locale (`/sk/kosik`). */
-export const useStoreHref = () => useContext(MarketContext).storeHref;
+export const useStoreHref = () => useContext(MarketContext)?.storeHref ?? unprefixed;
 /** The current storefront route without the locale prefix (`/kosik/shrnuti`). */
 export const useStorePathname = () => stripLocale(usePathname() ?? "/");

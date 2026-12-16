@@ -31,7 +31,7 @@ type DomainProblemIdentity =
   | { readonly code: 'supported_currencies_revision_conflict'; readonly kind: 'conflict' }
   | { readonly code: 'supported_currencies_scope_mismatch'; readonly kind: 'forbidden' }
   | {
-      readonly code: 'supported_currencies_acknowledgement_mismatch' | 'supported_currencies_launch_set_invalid';
+      readonly code: 'supported_currencies_acknowledgement_mismatch' | 'supported_currencies_set_invalid';
       readonly kind: 'ineligible';
     }
   | { readonly code: 'currency_support_persistence_unavailable'; readonly kind: 'unavailable' };
@@ -55,7 +55,7 @@ const supportedCurrenciesAdministrationRejectedProblemByCode = {
     code: 'supported_currencies_acknowledgement_mismatch',
     kind: 'ineligible',
   },
-  supported_currencies_launch_set_invalid: { code: 'supported_currencies_launch_set_invalid', kind: 'ineligible' },
+  supported_currencies_set_invalid: { code: 'supported_currencies_set_invalid', kind: 'ineligible' },
   supported_currencies_scope_mismatch: { code: 'supported_currencies_scope_mismatch', kind: 'forbidden' },
 } as const satisfies Record<
   Extract<DomainError, { readonly _tag: 'SupportedCurrenciesAdministrationRejected' }>['code'],

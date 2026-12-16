@@ -1,3 +1,4 @@
+import { testMoney } from "../support/market-fixture";
 import assert from "node:assert/strict";
 
 import { cleanup, screen } from "@testing-library/react";
@@ -163,7 +164,9 @@ describe("ProductGrid", () => {
     expect(summary.priceIsFrom).toBe(false);
     render(<ProductGrid products={[summary]} />);
     expect(
-      screen.getByText(formatPrice(product.detail.variants[0].priceMinor).replaceAll(/\s/gu, " ")),
+      screen.getByText(
+        formatPrice(product.detail.variants[0].priceMinor, testMoney).replaceAll(/\s/gu, " "),
+      ),
     ).toBeDefined();
     expect(screen.queryByText("Cena dle varianty")).toBeNull();
     expect(screen.queryByText(/^od /u)).toBeNull();
