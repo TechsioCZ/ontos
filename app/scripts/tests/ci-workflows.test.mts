@@ -1239,7 +1239,8 @@ it('restores same-run Node metadata only for unit rows that execute public contr
     'Unit Tests (Shell 1/2)',
     'Unit Tests (Shell 2/2)',
     'Unit and Component Tests (Catalog, Commerce Customer Context, and Inventory)',
-    'Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)',
+    'Unit and Component Tests (Pricing)',
+    'Unit and Component Tests (Market Catalog, Privacy, and Symmy)',
   ]);
   for (const row of job.strategy.matrix.include) {
     const [unitCommand] = row.commands.split('\n');
@@ -1267,6 +1268,8 @@ it('restores same-run Node metadata only for unit rows that execute public contr
 const WEIGHTED_UNIT_LINE =
   /^pnpm --filter (?<filter>\.\/[a-z/-]+) exec bash "\$PWD\/scripts\/ci\/rstest-weighted-shard\.sh" (?<shard>\d+\/\d+) unit$/u;
 
+const SINGLE_WORKER_UNIT_LINE = /^pnpm --filter (?<filter>\.\/[a-z/-]+) run test:unit --pool\.maxWorkers 1$/u;
+
 it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
   const { scripts } = readRootScripts();
   // The shards run exactly what the root script runs, split by package.
@@ -1291,6 +1294,13 @@ it('runs the root unit and component tests of every workspace package in exactly
       expect(rest).toEqual([]);
       weighted.set(filter, entry);
       return [];
+    }
+    const serial = SINGLE_WORKER_UNIT_LINE.exec(unit ?? '')?.groups;
+    if (serial !== undefined) {
+      const filter = serial['filter'] ?? '';
+      expect(component).toBe(`pnpm --filter ${filter} --if-present run test:component`);
+      expect(rest).toEqual([]);
+      return [[filter]];
     }
     if (unit === undefined || !unit.endsWith(' run test:unit')) {
       return [];
