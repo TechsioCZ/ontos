@@ -137,8 +137,19 @@ const TextLanguageSchema = Schema.Union([
 ]);
 
 /**
- * One owner-valid value. MEASUREMENT keeps the stored amount with its exact unit revision; no
- * conversion, canonical amount or symbol-matched unit is part of this contract.
+ * The same measured quantity in another Unit of the Tenant, converted exactly by Catalog along the
+ * merchant's recorded Unit conversions. A Unit without such a conversion never appears here.
+ */
+export const CatalogSearchMeasurementEquivalentSchema = Schema.Struct({
+  amount: decimalText,
+  dimension: storedDimension,
+  unit: CatalogSearchUnitRevisionSchema,
+});
+export type CatalogSearchMeasurementEquivalent = typeof CatalogSearchMeasurementEquivalentSchema.Type;
+
+/**
+ * One owner-valid value. MEASUREMENT keeps the stored amount with its exact unit revision. Its
+ * equivalents are Catalog's own exact conversions; a consumer never converts or matches symbols.
  */
 export const CatalogSearchValueSchema = Schema.Union([
   Schema.Struct({
@@ -155,9 +166,22 @@ export const CatalogSearchValueSchema = Schema.Union([
   Schema.Struct({
     amount: decimalText,
     dimension: storedDimension,
+    equivalents: Schema.optionalKey(
+      Schema.Array(CatalogSearchMeasurementEquivalentSchema).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+    ),
     kind: Schema.Literal(measurementKind),
     unit: CatalogSearchUnitRevisionSchema,
-  }),
+  }).check(
+    Schema.makeFilter(({ dimension, equivalents = [], unit }) => {
+      const unitIds = [unit, ...equivalents.map((equivalent) => equivalent.unit)].map(
+        ({ unitRef }) => unitRef.resourceId,
+      );
+      return new Set(unitIds).size === unitIds.length &&
+        equivalents.every((equivalent) => equivalent.dimension === dimension)
+        ? undefined
+        : 'An equivalent is one other Unit of the same dimension';
+    }),
+  ),
   Schema.Struct({
     kind: Schema.Literal(specialKind),
     state: Schema.Literals(['UNKNOWN', 'NONE', 'NOT_APPLICABLE']),
@@ -169,7 +193,9 @@ const valueRefs = (value: CatalogSearchValue): readonly CatalogSearchRefIdentity
   if (value.kind === controlledKind) {
     return [value.valueRef];
   }
-  return value.kind === measurementKind ? [value.unit.unitRef] : [];
+  return value.kind === measurementKind
+    ? [value.unit.unitRef, ...(value.equivalents ?? []).map(({ unit }) => unit.unitRef)]
+    : [];
 };
 
 /**

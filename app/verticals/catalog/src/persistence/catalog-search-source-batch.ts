@@ -998,6 +998,7 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
       skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
       values: Effect.all(
         {
+          conversions: sourceRows<ValueRow<'conversions'>>(executor, 'values.conversions', value.conversions),
           rules: sourceRows<ValueRow<'rules'>>(executor, 'values.rules', value.rules),
           sets: sourceRows<ValueRow<'sets'>>(executor, 'values.sets', value.sets),
           units: sourceRows<ValueRow<'units'>>(executor, 'values.units', value.units),
@@ -1265,14 +1266,17 @@ const familySources = (facts: PageFacts, parts: CandidateParts) => {
       variantId,
     }),
   );
-  const units: readonly Schema.Json[] = ofProduct(values.units, productId).map(
-    ({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
+  const bound = ofProduct(values.units, productId);
+  // A measured value carries Catalog's conversions into every Current Unit of the Tenant.
+  const units: readonly Schema.Json[] = [
+    ...bound.map(({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
       attributeDefinitionId,
       revision,
       unitRevision,
       unitSymbol,
-    }),
-  );
+    })),
+    ...(bound.length === 0 ? [] : values.conversions.map(({ revision, unitId }) => ({ revision, unitId }))),
+  ];
   const members: readonly Schema.Json[] = parts.members.members.map(({ revision, variantId }) => ({
     revision,
     variantId,

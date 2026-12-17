@@ -101,6 +101,7 @@ const removal = {
   variantId: firstVariant,
 };
 const rows: CatalogSearchValueRows = {
+  conversions: [],
   rules: [rule],
   sets: [productSet, removal],
   units: [],
@@ -240,8 +241,15 @@ it('uses the same statements and parameter counts for empty, single and multi-Pr
   const render = (productIds: readonly string[]) =>
     Object.values(catalogSearchValueStatements({ ...page, productIds })).map((query) => dialect.sqlToQuery(query));
   const single = render([productId]);
-  expect(single.every(({ sql }) => /unnest[\s\S]*cross join lateral/iu.test(sql))).toBe(true);
   const statements = catalogSearchValueStatements(page);
+  const conversionsSql = dialect.sqlToQuery(statements.conversions).sql;
+  // Every family but the Tenant's Unit conversions is bounded by the page's Products.
+  expect(single.filter(({ sql }) => sql !== conversionsSql).length).toBe(single.length - 1);
+  expect(single.every(({ sql }) => sql === conversionsSql || /unnest[\s\S]*cross join lateral/iu.test(sql))).toBe(true);
+  // The Current revision is the latest one started at the instant, still active and not ended.
+  expect(conversionsSql.replaceAll(/\s+/gu, ' ')).toMatch(
+    /later\.revision > u\.revision and later\.effective_from <= \$\d+::timestamptz/u,
+  );
   const rulesSql = dialect.sqlToQuery(statements.rules).sql;
   expect(rulesSql).toContain('dr.revision as "verifiedDefinitionRevision"');
   expect(rulesSql.replaceAll(/\s+/gu, ' ')).toContain(
@@ -475,6 +483,7 @@ it.effect('assembles each Product family the same with or without its page neigh
     const children = measurementRows(2100);
     const both = { ...page, productIds: [productId, otherId] };
     const input = {
+      conversions: [],
       rules: [multiple, { ...multiple, productId: otherId }],
       sets: [...children, ...children.map((row) => ({ ...row, productId: otherId, setId: removal.setId }))],
       units: [unit, { ...unit, productId: otherId }],
@@ -661,6 +670,71 @@ it.effect('uses only needed unit bindings and distinguishes a broken revision fr
   }),
 );
 
+const unitRef = (resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.unit',
+  tenantId,
+});
+
+it.effect("hands over Catalog's exact equivalents only in Units the merchant converts to", () =>
+  Effect.gen(function* equivalents() {
+    const authority = yield* profile;
+    const metre = 'c0a80101-0000-4000-8000-00000000000c';
+    const millimetre = 'c0a80101-0000-4000-8000-00000000000d';
+    const bay = 'c0a80101-0000-4000-8000-00000000000e';
+    const noBase = { baseDenominator: null, baseNumerator: null, baseUnitId: null, baseUnitRevision: null };
+    const conversions = [
+      { ...noBase, dimension: 'length', revision: 1, unitId: metre },
+      {
+        baseDenominator: '100',
+        baseNumerator: '1',
+        baseUnitId: metre,
+        baseUnitRevision: 1,
+        dimension: 'length',
+        revision: unit.unitRevision,
+        unitId: unit.unitId,
+      },
+      {
+        baseDenominator: '10',
+        baseNumerator: '1',
+        baseUnitId: unit.unitId,
+        baseUnitRevision: unit.unitRevision,
+        dimension: 'length',
+        revision: 1,
+        unitId: millimetre,
+      },
+      // A merchant's own unit without a recorded conversion stays distinct.
+      { ...noBase, dimension: 'length', revision: 1, unitId: bay },
+    ];
+    const input = { ...rows, conversions, sets: measurementRows(1), units: [unit] };
+    const facts = yield* assembleCatalogSearchValues(page, input, authority);
+    expect(facts.productValues.get(productId)?.map(({ value }) => value)).toEqual([
+      {
+        amount: '1.00',
+        dimension: 'length',
+        equivalents: [
+          { amount: '0.01', dimension: 'length', unit: { revision: 1, unitRef: unitRef(metre) } },
+          { amount: '10', dimension: 'length', unit: { revision: 1, unitRef: unitRef(millimetre) } },
+        ],
+        kind: 'MEASUREMENT',
+        unit: { revision: unit.unitRevision, unitRef: unitRef(unit.unitId) },
+      },
+    ]);
+    // Revising the bound Unit withdraws its conversions until the merchant records them again.
+    const revised = conversions.map((row) => (row.unitId === unit.unitId ? { ...row, revision: 3 } : row));
+    const withdrawn = yield* assembleCatalogSearchValues(page, { ...input, conversions: revised }, authority);
+    expect(withdrawn.productValues.get(productId)?.map(({ value }) => value)).toEqual([
+      {
+        amount: '1.00',
+        dimension: 'length',
+        kind: 'MEASUREMENT',
+        unit: { revision: unit.unitRevision, unitRef: unitRef(unit.unitId) },
+      },
+    ]);
+  }),
+);
+
 it.effect('keeps a bound measurement until the exclusive unit end', () =>
   Effect.gen(function* unitEnd() {
     const authority = yield* withGrants([grant], asOf, {
@@ -701,6 +775,7 @@ it.effect('allows a cleared type with a removed declaration but rejects a missin
     const variantTombstone = { ...removal, productId: typeId };
     const productTombstone = { ...variantTombstone, setId: productSet.setId, variantId: null };
     const input = {
+      conversions: [],
       rules: [rule, untyped],
       sets: [productSet, productTombstone, variantTombstone],
       units: [],
