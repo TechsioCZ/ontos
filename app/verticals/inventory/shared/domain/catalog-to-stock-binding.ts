@@ -172,6 +172,8 @@ export interface CatalogToStockBindingStockItemReader {
   ) => EffectType.Effect<Option.Option<StockItem>, CatalogToStockBindingUnavailable>;
 }
 
+const sameCatalogSelection = Schema.toEquivalence(CatalogSelectionSchema);
+const sameStockItemRef = Schema.toEquivalence(StockItemSchema.fields.stockItemRef);
 const sameMeaning = (left: ExactCatalogSelectionMeaning, right: ExactCatalogSelectionMeaning) =>
   left.id === right.id && left.kind === right.kind;
 const sameUnit = (left: StockItem['unitRef'], right: StockItem['unitRef']) =>
@@ -218,11 +220,21 @@ export const makeCatalogToStockBindingResolver = (
           if (current.length !== 1) {
             return Effect.fail(rejected('MULTIPLE_CURRENT_BINDINGS'));
           }
+          // Configured stock has its own identity comparison: definition revisions are evidence, not identity.
+          if (
+            demand.exactSelectionMeaning.kind !== 'CONFIGURED_SELECTION' &&
+            !sameCatalogSelection(binding.catalogSelection, demand.catalogSelection)
+          ) {
+            return Effect.fail(rejected('INTRINSIC_MEANING_MISMATCH'));
+          }
           return stockItems.findById(binding.stockItemRef.tenantId, binding.stockItemRef.resourceId).pipe(
             Effect.flatMap(
               Option.match({
                 onNone: () => Effect.fail(rejected('STOCK_ITEM_NOT_FOUND', binding.bindingRef, binding.stockItemRef)),
                 onSome: (stockItem) => {
+                  if (!sameStockItemRef(binding.stockItemRef, stockItem.stockItemRef)) {
+                    return Effect.fail(rejected('INTRINSIC_MEANING_MISMATCH'));
+                  }
                   if (
                     !sameMeaning(binding.exactSelectionMeaning, demand.exactSelectionMeaning) ||
                     !sameMeaning(stockItem.exactSelectionMeaning, demand.exactSelectionMeaning)
