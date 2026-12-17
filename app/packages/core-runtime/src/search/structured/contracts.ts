@@ -711,16 +711,17 @@ const pinsAreDistinct = (adjustments: readonly CoreSearchRankAdjustment[]): bool
  * The resource id, and after it in a staff corpus the unit key, are the last tie-breaks and ascend
  * in every order and direction.
  */
+const CoreSearchStructuredRelevanceOrderSchema = Schema.Struct({
+  adjustments: Schema.Array(CoreSearchRankAdjustmentSchema).check(
+    Schema.isMaxLength(64),
+    Schema.makeFilter(pinsAreDistinct),
+  ),
+  classWeights: Schema.Struct({ A: classWeight, B: classWeight, C: classWeight, D: classWeight }),
+  kind: Schema.Literal(RELEVANCE),
+  priorities: tierPermutation,
+});
 export const CoreSearchStructuredOrderSchema = Schema.Union([
-  Schema.Struct({
-    adjustments: Schema.Array(CoreSearchRankAdjustmentSchema).check(
-      Schema.isMaxLength(64),
-      Schema.makeFilter(pinsAreDistinct),
-    ),
-    classWeights: Schema.Struct({ A: classWeight, B: classWeight, C: classWeight, D: classWeight }),
-    kind: Schema.Literal(RELEVANCE),
-    priorities: tierPermutation,
-  }),
+  CoreSearchStructuredRelevanceOrderSchema,
   Schema.Struct({
     direction: orderDirection,
     kind: Schema.Literal(METRIC),
@@ -856,6 +857,58 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
 );
 export type CoreSearchStructuredPageRequest = typeof CoreSearchStructuredPageRequestSchema.Type;
 export type CoreSearchStructuredPageRequestInput = typeof CoreSearchStructuredPageRequestSchema.Encoded;
+
+/** A read names at most this many group pages beside its page (Categories and Content). */
+export const CORE_SEARCH_MAX_GROUP_PAGES = 2;
+/** The most hits one group page returns. */
+export const CORE_SEARCH_MAX_GROUP_PAGE_SIZE = 24;
+
+/**
+ * One group page read beside a page, in the same snapshot (`CoreSearchStructuredStoreService.queryPage`): a
+ * lexical page of another unit in relevance order, with no cursor, total, counts, filters, codes, rank
+ * adjustments or match details, so its read needs no dictionary lookup and no details statement.
+ * `lexical.request` is compiled against the group unit's own profile and slice.
+ */
+export const CoreSearchStructuredGroupPageRequestSchema = Schema.Struct({
+  binding: Schema.String.check(Schema.isMaxLength(300)),
+  lexical: Schema.Struct({
+    query: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200), representable),
+    request: LexicalRequestSchema,
+  }),
+  /** Relevance without rank adjustments: merchandising applies to the page only. */
+  order: CoreSearchStructuredRelevanceOrderSchema.check(
+    Schema.makeFilter(({ adjustments }) => adjustments.length === 0),
+  ),
+  pageSize: Schema.Int.check(Schema.isBetween({ maximum: CORE_SEARCH_MAX_GROUP_PAGE_SIZE, minimum: 1 })),
+  profileFingerprint: CoreSearchDigestSchema,
+  unit: CoreSearchProjectionUnitSchema,
+});
+export type CoreSearchStructuredGroupPageRequest = typeof CoreSearchStructuredGroupPageRequestSchema.Type;
+export type CoreSearchStructuredGroupPageRequestInput = typeof CoreSearchStructuredGroupPageRequestSchema.Encoded;
+
+/** The group pages of one read, in request order, and each group unit once. */
+export const CoreSearchStructuredGroupPageRequestsSchema = Schema.Array(
+  CoreSearchStructuredGroupPageRequestSchema,
+).check(
+  Schema.isMaxLength(CORE_SEARCH_MAX_GROUP_PAGES),
+  Schema.makeFilter((groups) => hasUniqueTexts(groups.map(({ unit }) => coreSearchStableJson(unit)))),
+);
+
+/** The page request of one group: the group request with no cursor, total, counts, filters or details. */
+export const coreSearchStructuredGroupPageRequest = (
+  group: CoreSearchStructuredGroupPageRequest,
+): CoreSearchStructuredPageRequest => ({
+  ...group,
+  counts: [],
+  filters: [],
+  include: { matchedMembers: 0, total: false },
+});
+
+/** One group page: its basis and its hits, best first, at most the requested page size. */
+export interface CoreSearchStructuredGroupPage {
+  readonly basis: CoreSearchStructuredPageBasis;
+  readonly hits: readonly CoreSearchProjectionHit[];
+}
 
 export type CoreSearchStructuredCodeState = typeof structuredCodeState.Type;
 export type CoreSearchStructuredCodeCompatibility = typeof STRICT | typeof BROAD;
@@ -1020,6 +1073,11 @@ export interface CoreSearchStructuredPage {
   readonly basis: CoreSearchStructuredPageBasis;
   /** One entry per count request, in request order. */
   readonly counts: readonly CoreSearchStructuredCount[];
+  /**
+   * The group pages the read named, in request order, read in the snapshot of the page; absent when the read
+   * named none.
+   */
+  readonly groups?: readonly CoreSearchStructuredGroupPage[];
   readonly hits: readonly CoreSearchStructuredHit[];
   /** Present exactly when a hit follows the last one of this page; equals the cursor after it. */
   readonly next?: CoreSearchStructuredCursorInput;
@@ -1077,11 +1135,14 @@ export interface CoreSearchStructuredStoreService {
   /**
    * Reads one page of the active generation. A closed fence, a profile or analyzer mismatch is
    * `CoreSearchProjectionUnavailable`; a foreign or stale cursor is `CoreSearchProjectionInvalid`.
+   * `groups` names up to two group pages of other units, read in the same snapshot after the page
+   * (`page.groups`); any closed group unit fails the whole read the same way. The constraint binds the page only.
    */
   readonly queryPage: (
     request: CoreSearchStructuredPageRequestInput,
     scope: OperationalScope,
     constraint?: CoreSearchStructuredReadConstraint,
+    groups?: readonly CoreSearchStructuredGroupPageRequestInput[],
   ) => Effect.Effect<
     CoreSearchStructuredPage,
     CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError | LexicalFailure

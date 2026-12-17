@@ -45,6 +45,8 @@ import {
 } from '../support/structured-fixtures.ts';
 
 const ids = ({ hits }: CoreSearchStructuredPage) => hits.map(({ document }) => document.ref.resourceId);
+const groupIds = ({ groups }: CoreSearchStructuredPage) =>
+  (groups ?? []).map(({ hits }) => hits.map(({ ref }) => ref.resourceId));
 // Scope IDs and row handles are allocated by each store, so only their local identity can be compared.
 const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) => ({
   ...page,
@@ -211,6 +213,44 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         const actual = yield* postgres.structuredStore.queryPage(request, scope);
         expect(comparable(actual), query).toEqual(comparable(yield* memory.structuredStore.queryPage(request, scope)));
         expect(ids(actual), query).toEqual(expected);
+      }
+    }),
+  );
+
+  suite.effect('reads a group page in the snapshot of the page the same way in both stores', () =>
+    Effect.gen(function* groupPages() {
+      const fixture = yield* fixtureEffect(undefined, { connectorWords: true, leadingTitle: true });
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, scope, unit } = fixture;
+      yield* seedStores(fixture, [
+        product('c1', 'Barové židle'),
+        product('c2', 'Židle kancelářské'),
+        product('c3', 'Mikiny/svetry'),
+        product('c4', 'Pouzdra na telefony'),
+      ]);
+      const cases = [
+        ['židle', { prefix: true }, ['c2', 'c1']],
+        ['svetyr', { prefix: false, typo: true }, ['c3']],
+        ['pouzdar telefony', { prefix: false, typo: true }, ['c4']],
+        ['chybi', { prefix: false }, []],
+      ] as const;
+      for (const [query, options, expected] of cases) {
+        const lexical = lexicalOf(query, options);
+        const request = requestOf({ include: { matchedMembers: 0, total: false }, lexical, order: relevance });
+        // The page's own unit read again as a group: the group page is the page's documents, at its own size.
+        const group = {
+          binding: request.binding,
+          lexical,
+          order: relevance,
+          pageSize: 1,
+          profileFingerprint: request.profileFingerprint,
+          unit,
+        };
+        const actual = yield* postgres.structuredStore.queryPage(request, scope, undefined, [group]);
+        const oracle = yield* memory.structuredStore.queryPage(request, scope, undefined, [group]);
+        expect(groupIds(actual), query).toEqual(groupIds(oracle));
+        expect(groupIds(actual), query).toEqual([expected.slice(0, 1)]);
+        expect(ids(actual), query).toEqual(expected);
+        expect(actual.groups?.[0]?.hits, query).toEqual(actual.hits.slice(0, 1).map(({ document }) => document));
       }
     }),
   );

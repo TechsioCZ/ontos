@@ -3,6 +3,7 @@ import type { SQL } from 'drizzle-orm';
 import { Match, Result } from 'effect';
 
 import {
+  searchProjectionRebuilds,
   searchStructuredCodes,
   searchStructuredEntries,
   searchStructuredKeys,
@@ -412,6 +413,22 @@ export const structuredScopeInsertStatement = (
 /** Columns: `scope_id` (decimal text), `profile_fingerprint, profile_json, next_key_id`. */
 export const structuredScopeStatement = (unit: StructuredUnitColumns, generationKey: string): SQL =>
   sql`select s.scope_id::text as scope_id, s.profile_fingerprint, s.profile_json, s.next_key_id from ${searchStructuredScopes} s where ${structuredUnitPredicate(unit, 's')} and s.generation_key = ${generationKey}::text`;
+
+/**
+ * The read gate of up to two group units in one statement, one row per unit that has a rebuild row: `ordinal` (the
+ * unit's index in `units`), its fence (`coverage_verified`, `invalidation_revision`, `covered_invalidation_revision`),
+ * `active_revision`, the lexical scope its active generation began under (`lexical_scope`, as
+ * `coreSearchActiveLexicalScope` reads the stage) and the public scope row of the active generation (`scope_id`,
+ * `profile_fingerprint`, null when it has none). Revisions are decimal text.
+ */
+export const structuredGroupFenceStatement = (units: readonly StructuredUnitColumns[]): SQL =>
+  sql.join(
+    units.map(
+      (unit, ordinal) =>
+        sql`select ${ordinal}::integer as ordinal, r.coverage_verified, r.active_revision::text as active_revision, r.invalidation_revision::text as invalidation_revision, r.covered_invalidation_revision::text as covered_invalidation_revision, case when r.staging_json->>'generationKey' = r.active_generation_key then r.staging_json->>'lexicalScope' else r.staging_json->>'activeLexicalScope' end as lexical_scope, s.scope_id::text as scope_id, s.profile_fingerprint from ${searchProjectionRebuilds} r left join ${searchStructuredScopes} s on ${structuredUnitPredicate(unit, 's')} and s.generation_key = r.active_generation_key and s.corpus_kind = 'public' where ${structuredUnitPredicate(unit, 'r')}`,
+    ),
+    sql` union all `,
+  );
 
 /** Number of structured entries of the scope, for the activation and checkpoint checks. Column: `entries`. */
 export const structuredEntryCountStatement = (scope: StructuredSqlScope): SQL =>

@@ -52,11 +52,14 @@ import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../found
 import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
 import {
   coreSearchStableJson,
+  coreSearchStructuredGroupPageRequest,
+  CoreSearchStructuredGroupPageRequestsSchema,
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredStore,
   matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
+  CoreSearchStructuredGroupPageRequestInput,
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredScopeIdSchema,
   CoreSearchStructuredPageRequest,
@@ -69,9 +72,10 @@ import type {
 } from './contracts.ts';
 import { STRUCTURED_MAX_RETIRE_ROWS, StructuredMorphologyLexicons } from './model.ts';
 import type { MorphologyLexicon } from './model.ts';
-import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
+import { executeStructured, readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
 import {
+  readGroupPages,
   readStructuredPage,
   readStructuredReferencePage,
   verifyStructuredPublicResources,
@@ -183,6 +187,21 @@ const decodeRequest = (input: CoreSearchStructuredPageRequestInput) =>
           cause: { kind: failure._tag },
           code: INVALID_CODE,
           reason: 'Core Search structured page request is invalid',
+        }),
+    ),
+  );
+
+const decodeGroupsSchema = Schema.decodeUnknownEffect(CoreSearchStructuredGroupPageRequestsSchema, ERROR_ON_EXCESS);
+
+/** The group requests of a read, decoded like its page request; none when the read names none. */
+const decodeGroups = (input: readonly CoreSearchStructuredGroupPageRequestInput[] | undefined) =>
+  decodeGroupsSchema(input ?? []).pipe(
+    Effect.mapError(
+      (failure) =>
+        new CoreSearchProjectionInvalid({
+          cause: { kind: failure._tag },
+          code: INVALID_CODE,
+          reason: 'Core Search structured group page request is invalid',
         }),
     ),
   );
@@ -321,12 +340,24 @@ export const makePostgresCoreSearchStructuredStore = (
 
   const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
     'CoreSearchStructuredStore.queryPagePostgres',
-  )(function* queryStructuredPage(input, scope, evidence) {
-    const [constraint, request] = yield* Effect.all(
-      [snapshotStructuredReadConstraint(evidence), decodeRequest(input)],
+  )(function* queryStructuredPage(input, scope, evidence, groupInput) {
+    const [constraint, request, groups] = yield* Effect.all(
+      [snapshotStructuredReadConstraint(evidence), decodeRequest(input), decodeGroups(groupInput)],
       { concurrency: 1 },
     );
     const { binding, lexicon } = yield* admit(request, scope);
+    const groupReads = yield* Effect.forEach(
+      groups,
+      (group) =>
+        admit(group, scope).pipe(
+          Effect.map((admitted) => ({
+            ...admitted,
+            request: coreSearchStructuredGroupPageRequest(group),
+            unit: coreSearchStructuredUnitColumns(group.unit),
+          })),
+        ),
+      { concurrency: 1 },
+    );
     return yield* runOwnedTransaction(
       Effect.fnUntraced(function* pageTransaction(transaction: CoreTransaction) {
         const { basis, structuredScope } = yield* openPublicScope(
@@ -351,7 +382,15 @@ export const makePostgresCoreSearchStructuredStore = (
           scope,
           structuredScope,
         });
-        return page;
+        if (groupReads.length === 0) {
+          return page;
+        }
+        const groupPages = yield* readGroupPages((statement) => executeStructured(transaction, statement), {
+          decodeDocument: decodeHitDocument,
+          reads: groupReads,
+          scope,
+        });
+        return { ...page, groups: groupPages };
       }),
     ).pipe(
       Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>

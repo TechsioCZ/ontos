@@ -673,6 +673,21 @@ export const structuredPageStatement = (plan: StructuredSqlPlan): SQL => {
   return sql`with ${structuredSqlList(structuredPageRelations(plan))} select ${columns}`;
 };
 
+/**
+ * The pages of the group units of one read as one statement: each plan's `structuredPageStatement`, with its own
+ * order and limit, one row per unit. Columns: `ordinal` (the unit's index among the read's groups), `hits`.
+ */
+export const structuredGroupPagesStatement = (
+  pages: readonly { readonly ordinal: number; readonly plan: StructuredSqlPlan }[],
+): SQL =>
+  sql.join(
+    pages.map(
+      ({ ordinal, plan }) =>
+        sql`select ${ordinal}::integer as ordinal, p.hits from (${structuredPageStatement(plan)}) p`,
+    ),
+    sql` union all `,
+  );
+
 /* The rows of the page ------------------------------------------------------------------------- */
 
 /**

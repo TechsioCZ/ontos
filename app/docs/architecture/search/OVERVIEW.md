@@ -420,6 +420,13 @@ continuation.
   run inside the one fence transaction; on the full path each enabled group reads in its own Search transaction before
   the coverage call. See
   [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
+- **Group pages from Core (not yet read by Search).** Core's structured store reads up to two group units beside the
+  Product page, in the page's own snapshot (`queryPage(request, scope, constraint, groups)`, `readGroupPages`): one
+  statement for both units' fences, lexical-scope pins and scope rows, one typo lookup across both scopes only when a
+  query token probes, and one statement of both pages, each with its own order and limit. A group has no cursor,
+  total, counts, filters, rank adjustments or details statement; a closed or missing group unit fails the whole read.
+  The Category and Content group units are built from the owners' paged reads (design
+  `category-content-index`, steps 6 and 7); the query path switches to them in step 8.
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
