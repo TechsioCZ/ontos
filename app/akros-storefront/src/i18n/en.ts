@@ -1173,6 +1173,7 @@ export const en: Dictionary = {
       ownerRejected: (label: string) => `${label}: OntOS did not accept this item right now.`,
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: order multiples of ${formatCount(step)} ${unit}.`,
+      paymentPriceChanged: (price: string) => `The payment fee changed to ${price}.`,
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: the price changed from ${previous} to ${current}. Please confirm the new price.`,
       priceChangedPlain: (label: string) =>
@@ -1220,8 +1221,6 @@ export const en: Dictionary = {
       invalidPage: "Invalid page.",
       invalidPayment: "Invalid payment method.",
       signIn: "Sign in to your account.",
-      termsChanged:
-        "The shipping or payment price has changed. Review the new terms in the order summary and confirm them.",
     },
     orderStatus: {
       invalid: "Invalid order status request.",

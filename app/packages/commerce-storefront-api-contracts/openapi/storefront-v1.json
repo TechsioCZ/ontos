@@ -33911,6 +33911,7 @@
                               "PRICE_CHANGED",
                               "PRICE_UNAVAILABLE",
                               "SHIPPING_PRICE_CHANGED",
+                              "PAYMENT_PRICE_CHANGED",
                               "MARKET_UNAVAILABLE",
                               "NOT_OFFERED_IN_MARKET"
                             ]
@@ -34546,6 +34547,11 @@
                           },
                           "dryRun": {
                             "type": "boolean"
+                          },
+                          "expectedPaymentPriceMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
                           },
                           "expectedShippingPriceMinor": {
                             "type": "integer",

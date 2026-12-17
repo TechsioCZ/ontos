@@ -10,6 +10,7 @@ import type {
   PaymentMethod,
 } from "@/features/checkout/checkout-state";
 import {
+  CheckoutPriceError,
   CheckoutRejectionError,
   CheckoutTermsError,
   readCheckoutQuote,
@@ -42,6 +43,7 @@ import { guestOrderKey } from "./guest-order-confirmation";
 
 const isCheckoutRejectionError = Schema.is(Schema.instanceOf(CheckoutRejectionError));
 const isCheckoutTermsError = Schema.is(Schema.instanceOf(CheckoutTermsError));
+const isCheckoutPriceError = Schema.is(Schema.instanceOf(CheckoutPriceError));
 /** A cart check that refused the order: its owner-authored message is shown as is. */
 class CartCheckError extends Error {
   override name = "CartCheckError";
@@ -480,12 +482,15 @@ const showCurrentTerms = async ({
   await requestCartQuote(cart, draft, receiveQuote).catch(() => null);
 };
 
-/** OntOS refused the shown shipping/payment price: show the current terms for the shopper to accept. */
+/**
+ * OntOS refused a shown price (shipping/payment terms or a goods price): show the current ones, so the recap offers
+ * "Přijmout nové podmínky" or the cart panel "Přijmout nové ceny".
+ */
 const showRefusedTerms = async (
   error: CheckoutRejectionError,
   input: Omit<PresendInput, "acceptedTerms" | "errors">,
 ) => {
-  if (isCheckoutTermsError(error)) {
+  if (isCheckoutTermsError(error) || isCheckoutPriceError(error)) {
     await showCurrentTerms(input);
   }
 };

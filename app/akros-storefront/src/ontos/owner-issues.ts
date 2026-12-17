@@ -119,6 +119,11 @@ export const ownerIssueText = (
     case "SHIPPING_PRICE_CHANGED": {
       return changedShippingPrice(issue.currentUnitPriceMinor, t, money);
     }
+    case "PAYMENT_PRICE_CHANGED": {
+      return amount(issue.currentUnitPriceMinor)
+        ? t.server.cart.paymentPriceChanged(formatPrice(issue.currentUnitPriceMinor, money))
+        : t.server.orders.cartChanged;
+    }
     case "MARKET_UNAVAILABLE": {
       return messages.marketUnavailable;
     }
