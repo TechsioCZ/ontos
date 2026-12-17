@@ -46,7 +46,7 @@ import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
 import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
-import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
+import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';
 import {
   answerCreate,
   answerDeliver,

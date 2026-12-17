@@ -55,7 +55,7 @@ export const StorefrontIdempotencyKeySchema = idempotencyKeyText.pipe(
   Schema.decodeTo(idempotencyKeyText),
 );
 
-/** Customer Context's reference of one Guest session, as the issue route answers it. It grants no access by itself. */
+/** An existing Guest session reference issued by Customer Context. It grants no access by itself. */
 export const StorefrontGuestSessionRefSchema = Schema.String.check(
   Schema.isPattern(/^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
 );

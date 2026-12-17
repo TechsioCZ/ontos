@@ -486,3 +486,17 @@ export const withProductLinks = Effect.fn('Storefront.linkText')(function* linkT
   const [linkedText] = yield* withContentLinks([content], channel, expectedRevision);
   return linkedText ?? content;
 });
+
+const linked =
+  <Input, Failure, Services>(
+    read: (
+      input: Input,
+      channel: StorefrontChannelRequestContext,
+    ) => Effect.Effect<StorefrontContent, Failure, Services>,
+  ) =>
+  (input: Input, channel: StorefrontChannelRequestContext) =>
+    read(input, channel).pipe(Effect.flatMap((content) => withProductLinks(content, channel)));
+
+export const readLinkedContent = linked(answerRead);
+export const readLinkedProductContent = linked(answerProductRead);
+export const readLinkedVariantContent = linked(answerVariantRead);
