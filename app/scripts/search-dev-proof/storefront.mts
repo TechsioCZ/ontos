@@ -99,6 +99,14 @@ export const edgeRequest = (config: DevProofConfig, route: StorefrontRoute, toke
 export const questionOf = (route: StorefrontRoute, query: string) =>
   route === 'suggestions' ? { locale: STOREFRONT_LOCALE, query } : { limit: 24, locale: STOREFRONT_LOCALE, query };
 
+export const filteredQuestionOf = (query: string, categoryId: string) => ({
+  facets: true,
+  filters: { categoryIds: [categoryId] },
+  limit: 24,
+  locale: STOREFRONT_LOCALE,
+  query,
+});
+
 interface ProductAnswer {
   readonly completeListing: boolean;
   readonly fields: ProofFields;
@@ -112,6 +120,45 @@ const listingAnswer = strictAnswer(StorefrontProductSearchResultsSchema);
 const fullAnswer = strictAnswer(StorefrontSearchResultsSchema);
 const suggestionsAnswer = strictAnswer(StorefrontSearchSuggestionsSchema);
 
+type Listing = typeof StorefrontProductSearchResultsSchema.Type;
+
+// Catch-up can suppress both the cursor and the total even when more hits exist.
+const isCompleteListing = (page: Listing) => page.nextCursor === undefined && page.total === page.items.length;
+
+export const judgeFilteredAnswer = (
+  answer: Exchange,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  categoryId: string,
+): boolean =>
+  answer.status === 200 &&
+  Option.exists(listingAnswer(answer.body), (page) => {
+    if (
+      !isCompleteListing(page) ||
+      page.facets?.state !== 'ready' ||
+      page.items.length !== 1 ||
+      page.items[0]?.productId !== target.productId ||
+      page.items[0].name !== target.productName
+    ) {
+      return false;
+    }
+    const groups = page.facets.items.filter(({ key }) => key.kind === 'category');
+    const [group] = groups;
+    if (
+      groups.length !== 1 ||
+      group?.kind !== 'values' ||
+      page.facets.items.some(
+        (facet) =>
+          facet.kind === 'values' &&
+          facet.values.some(({ value }) => (value.kind === 'category') !== (facet.key.kind === 'category')),
+      )
+    ) {
+      return false;
+    }
+    // Prospective counts add the value to the filter. Adding the already selected Category leaves membership unchanged.
+    const selected = group.values.filter(({ value }) => value.kind === 'category' && value.categoryId === categoryId);
+    return selected.length === 1 && selected[0]?.count === page.total;
+  });
+
 const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<ProductAnswer> => {
   if (answer.status !== 200) {
     return Option.none();
@@ -119,8 +166,7 @@ const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<Pro
   if (route === 'listing') {
     return listingAnswer(answer.body).pipe(
       Option.map((page) => ({
-        // Catch-up can suppress both the cursor and the total even when more hits exist.
-        completeListing: page.nextCursor === undefined && page.total === page.items.length,
+        completeListing: isCompleteListing(page),
         fields: { items: page.items.length, state: page.state, total: page.total ?? null },
         products: page.items,
       })),
@@ -468,6 +514,7 @@ export interface StorefrontProofInput {
 }
 
 export interface StorefrontProofResult {
+  readonly assignedCategoryId?: string;
   readonly client: StorefrontClient;
   readonly productId: string;
   readonly productName: string;
@@ -535,12 +582,17 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
 
     // Freshness: from the publication to the first listing that names the Product by its word.
-    const target = (query: string): StorefrontProofResult => ({
-      client,
-      productId: product.productId,
-      productName: productFacts(query, product.ordinal).name,
-      query,
-    });
+    const target = (query: string): StorefrontProofResult => {
+      const seeded = {
+        client,
+        productId: product.productId,
+        productName: productFacts(query, product.ordinal).name,
+        query,
+      };
+      return product.assignedCategoryId === undefined
+        ? seeded
+        : { ...seeded, assignedCategoryId: product.assignedCategoryId };
+    };
     const initial = target(product.marker);
     const fresh = yield* pollRoute(config, initial, 'listing', product.marker, 'present', input.freshnessTimeout);
     yield* recordPoll(
@@ -634,7 +686,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       if (Option.isSome(sharedDone)) {
         const afterShared = yield* pollRoute(config, current, 'listing', renamed, 'present', input.freshnessTimeout);
         yield* recordPoll(
-          `after the category rename the re-sealed lane serves "${renamed}" again`,
+          `after the category rename the listing serves "${renamed}" again`,
           `${product.productId} among the items, every answer meanwhile HTTP 200`,
           renamed,
           { ...afterShared, passes: afterShared.passes && afterShared.non200 === 0 },

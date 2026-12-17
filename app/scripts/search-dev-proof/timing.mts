@@ -3,14 +3,21 @@ import { HttpClient } from 'effect/http';
 
 import { SEARCH_LOCAL_BUDGETS_MS } from '../search-local/timing.mts';
 import type { DevProofConfig } from './config.mts';
-import { exchange } from './http.mts';
-import type { Exchange } from './http.mts';
-import { recordTiming } from './report.mts';
+import { exchange, statusField } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
+import { check, record, recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
 import type { ProofRecord } from './seed.mts';
 import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffSearchMode } from './staff.mts';
-import { edgeRequest, issueToken, questionOf, judgeStorefrontAnswer } from './storefront.mts';
+import {
+  edgeRequest,
+  filteredQuestionOf,
+  issueToken,
+  judgeFilteredAnswer,
+  judgeStorefrontAnswer,
+  questionOf,
+} from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
@@ -24,6 +31,7 @@ import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 const BUDGETS = {
   'staff.full': SEARCH_LOCAL_BUDGETS_MS.fullSearch,
   'staff.suggestions': SEARCH_LOCAL_BUDGETS_MS.suggestions,
+  'storefront.filter': SEARCH_LOCAL_BUDGETS_MS.listing,
   'storefront.full': SEARCH_LOCAL_BUDGETS_MS.fullSearch,
   'storefront.listing': SEARCH_LOCAL_BUDGETS_MS.listing,
   'storefront.suggestions': SEARCH_LOCAL_BUDGETS_MS.suggestions,
@@ -88,6 +96,29 @@ export interface TimingInput {
   readonly storefront: Option.Option<StorefrontProofResult>;
 }
 
+const measureStorefront =
+  ({ config, samples }: TimingInput, { client }: StorefrontProofResult) =>
+  (kind: TimingKind, route: StorefrontRoute, body: JsonBody, passes: (answer: Exchange) => boolean) =>
+    Effect.gen(function* measure() {
+      // A token request is setup, never a Search sample. One refused exchange blocks only this kind.
+      const issued = yield* issueToken(config, client);
+      if (Option.isNone(issued.token)) {
+        yield* record(
+          check('timing', kind, 'BLOCKED', {
+            ...statusField(issued.answer),
+            expected: 'A Storefront Client token before timing the route.',
+          }),
+        );
+        return;
+      }
+      const http = yield* HttpClient.HttpClient;
+      const bearer = Redacted.make(issued.token.value.access_token);
+      const send = exchange(http, edgeRequest(config, route, bearer, body)).pipe(
+        Effect.map((answer) => ({ answer, ok: passes(answer) })),
+      );
+      yield* timeKind(kind, samples, send);
+    });
+
 export const runTimings = (input: TimingInput) =>
   Effect.gen(function* timings() {
     if (Option.isSome(input.owner)) {
@@ -108,27 +139,29 @@ export const runTimings = (input: TimingInput) =>
       return;
     }
     const target = input.storefront.value;
-    const { client, query } = target;
-    const http = yield* HttpClient.HttpClient;
+    const { query } = target;
+    const timeStorefront = measureStorefront(input, target);
     const routes: readonly (readonly [TimingKind, StorefrontRoute, string])[] = [
       ['storefront.listing', 'listing', query],
       ['storefront.full', 'full', query],
       ['storefront.suggestions', 'suggestions', typedPrefix(query)],
     ];
     for (const [kind, route, text] of routes) {
-      // One token per kind, issued before its clock starts: 20 requests stay well inside its lifetime.
-      const issued = yield* issueToken(input.config, client);
-      const token = issued.token.pipe(Option.map(({ access_token: accessToken }) => Redacted.make(accessToken)));
-      const send = Option.match(token, {
-        onNone: () => Effect.succeed({ answer: issued.answer, ok: false }),
-        onSome: (bearer) =>
-          exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text))).pipe(
-            Effect.map((answer) => {
-              const judgement = judgeStorefrontAnswer(route, answer, target, 'present');
-              return { answer, ok: Option.isSome(judgement) && judgement.value.passes };
-            }),
-          ),
+      yield* timeStorefront(kind, route, questionOf(route, text), (answer) => {
+        const judgement = judgeStorefrontAnswer(route, answer, target, 'present');
+        return Option.isSome(judgement) && judgement.value.passes;
       });
-      yield* timeKind(kind, input.samples, send);
     }
+    const { assignedCategoryId } = target;
+    if (assignedCategoryId === undefined) {
+      yield* record(
+        check('timing', 'storefront.filter', 'BLOCKED', {
+          expected: 'The run Category needs a confirmed Product assignment and a guest FACET grant.',
+        }),
+      );
+      return;
+    }
+    yield* timeStorefront('storefront.filter', 'listing', filteredQuestionOf(query, assignedCategoryId), (answer) =>
+      judgeFilteredAnswer(answer, target, assignedCategoryId),
+    );
   });

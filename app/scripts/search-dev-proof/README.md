@@ -36,7 +36,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    `authenticated` in their tenant (`access_blocked` for demo-norole).
 2. **Seed** (`seed.mts`), as demo-owner through the owners' governed Actions with run-stable idempotency keys (the local
    harness's `governedAction`): a Party, a Category, a Product (with `cs` facts) and a Project, each titled with the
-   run's own word (`alfa<token><n>`).
+   run's own word (`alfa<token><n>`). Catalog must confirm the new Product’s assignment to this new Category,
+   then grant `CATEGORY_IDENTITY` for guest `FACET` use on that Category only. This requires the owner's
+   governed discovery authority Action; the proof cannot grant itself access.
 3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
    holds each owner's LIST capability. Visibility is never assumed from role names, except for Parties: a Party belongs
    to no company, and the owner decided that demo-sales and demo-finance find every Party of the tenant (their tenant
@@ -60,13 +62,20 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner
-   rebuilds, until the re-sealed lane serves it again.
+   rebuilds, until the listing serves it again. Presence alone does not establish a new seal.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
-   listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
+   listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
    machine, network included. Each timed answer must contain the seeded Product, not just return HTTP 200.
    Storefront timings and positive freshness checks require the exact ID and current `cs` name together in
    listing items, full search Products or the PRODUCTS suggestion group. Only HTTP 200 with the route’s strict
    results or suggestions shape counts; `empty_query` and `disabled` never prove absence.
+   `storefront.filter` runs last with its own token and the listing budget (800 ms), without retries. It filters by
+   the assigned run Category and requests facets. Each sample requires HTTP 200, strict, complete results (no next
+   cursor and an explicit total equal to the item count), only the seeded Product ID with its current `cs` name, and a
+   ready category facet whose count for that Category matches the filtered total of one. Without the confirmed
+   assignment and grant, the run records `BLOCKED` instead of a filter timing. A failed token exchange blocks
+   only that timing kind and never counts as a Search sample. Diagnostics omit customer queries. Small samples
+   describe this run only; they do not establish p95 acceptance.
 
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.

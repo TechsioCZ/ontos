@@ -47,12 +47,13 @@ export const TimingKindSchema = Schema.Literals([
   'storefront.listing',
   'storefront.full',
   'storefront.suggestions',
+  'storefront.filter',
 ]);
 export type TimingKind = typeof TimingKindSchema.Type;
 
 export const ProofTimingSchema = Schema.Struct({
   budgetMs: Schema.Int,
-  /** Requests that did not answer 200 with a body of the owner's schema; each counts against the kind. */
+  /** Requests that failed HTTP, schema or result checks. */
   errors: Schema.Int,
   kind: TimingKindSchema,
   maxMs: Schema.Number,

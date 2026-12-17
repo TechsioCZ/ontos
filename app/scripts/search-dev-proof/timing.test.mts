@@ -135,7 +135,7 @@ it.effect('proves old-name absence only from a complete, answered listing and by
   }),
 );
 
-it.effect('times only the seeded product with its current localized name on each storefront route', () =>
+const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | 'token failure') =>
   Effect.gen(function* storefrontTimings() {
     const client = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
       clientId: '4ace6e93-22c5-48ef-bae2-d57096f883df',
@@ -177,6 +177,41 @@ it.effect('times only the seeded product with its current localized name on each
           token_type: 'Bearer',
         }),
       );
+    const assignedCategoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+    const category = (count: number, categoryId = assignedCategoryId) => ({
+      count,
+      value: { categoryId, kind: 'category' },
+    });
+    const ready = (...values: ReturnType<typeof category>[]) => ({
+      items: [{ key: { kind: 'category' }, kind: 'values', values }],
+      state: 'ready',
+    });
+    const filtered = Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema);
+    const pageOfProducts = { ...listing(product), facets: ready(category(1)) };
+    const complete = { ...pageOfProducts, total: 1 };
+    const valid = ok(filtered(complete));
+    const facetReplies = [
+      valid,
+      ok(filtered({ ...complete, facets: ready(category(1, other.productId)) })),
+      ok(filtered({ ...complete, facets: ready(category(2)) })),
+      ok(filtered({ ...complete, facets: { state: 'unavailable' } })),
+      ok(filtered({ ...complete, facets: ready(category(1), category(1)) })),
+      ok(filtered({ ...complete, facets: ready(category(2)), items: [other, product], total: 2 })),
+      ok(filtered({ ...complete, facets: ready(category(1), category(2, other.productId)) })),
+      valid,
+    ];
+    const productReplies = [
+      ok(filtered({ ...complete, items: [stale] })),
+      ok(filtered({ ...complete, items: [other] })),
+      ok(filtered({ ...complete, facets: ready(category(2)), items: [product, product], total: 2 })),
+      ok(filtered({ ...complete, nextCursor: 'another-page' })),
+      ok(filtered(pageOfProducts)),
+      ok(filtered({ ...complete, facets: ready(category(3)), total: 3 })),
+      { ...valid, status: 202 },
+      refused(filtered(complete)),
+    ];
+    const assigned = scenario !== 'unassigned';
+    const tokenFailed = scenario === 'token failure';
     const replies = [
       token('listing'),
       ok(listing(product)),
@@ -206,6 +241,11 @@ it.effect('times only the seeded product with its current localized name on each
       ok(suggestions(empty)),
       ok({ ...suggest(product), items: [product] }),
     ];
+    if (tokenFailed) {
+      replies.push(refused({}));
+    } else if (assigned) {
+      replies.push(token('filter'), ...(scenario === 'facets' ? facetReplies : productReplies));
+    }
     const calls: unknown[] = [];
     const http = HttpClient.make((request, url) => {
       const body = Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '';
@@ -225,11 +265,12 @@ it.effect('times only the seeded product with its current localized name on each
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(reply.body, { status: reply.status })));
     });
     const samples = 8;
+    const seeded = { client, productId, productName, query };
     yield* runTimings({
       config,
       owner: Option.none(),
       samples,
-      storefront: Option.some({ client, productId, productName, query }),
+      storefront: Option.some(assigned ? { ...seeded, assignedCategoryId } : seeded),
     }).pipe(Effect.provideService(HttpClient.HttpClient, http));
     const credentials = btoa(`${client.clientId}:unused`);
     const issue = {
@@ -253,13 +294,49 @@ it.effect('times only the seeded product with its current localized name on each
       ...reads('searches', 'full', page),
       issue,
       ...reads('search-suggestions', 'suggestions', { locale: 'cs', query: 'orchi' }),
+      ...(assigned ? [issue] : []),
+      ...(assigned && !tokenFailed
+        ? reads('product-searches', 'filter', {
+            ...page,
+            facets: true,
+            filters: { categoryIds: [assignedCategoryId] },
+          })
+        : []),
     ]);
     const recorder = yield* ProofRecorder;
     const failed = { samples, statuses: { '200': 7, '503': 1 }, verdict: 'FAIL' };
-    expect(yield* recorder.timings).toMatchObject([
+    const timings = yield* recorder.timings;
+    expect(timings.slice(0, 3)).toMatchObject([
       { errors: 5, kind: 'storefront.listing', ...failed },
       { errors: 6, kind: 'storefront.full', ...failed },
       { errors: 7, kind: 'storefront.suggestions', ...failed },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+    if (!assigned || tokenFailed) {
+      expect(timings).toHaveLength(3);
+      const blocked = { phase: 'timing', step: 'storefront.filter', verdict: 'BLOCKED' };
+      expect(yield* recorder.checks).toMatchObject([tokenFailed ? { ...blocked, httpStatus: 503 } : blocked]);
+      return;
+    }
+    expect(timings.slice(3)).toMatchObject([
+      {
+        errors: scenario === 'facets' ? 5 : 8,
+        kind: 'storefront.filter',
+        samples,
+        statuses: scenario === 'facets' ? { '200': 8 } : { '200': 6, '202': 1, '503': 1 },
+        verdict: 'FAIL',
+      },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive));
+
+it.effect('requires a ready, unique assigned Category facet counted across the complete filtered listing', () =>
+  storefrontTimingsFor('facets'),
+);
+it.effect('rejects stale, wrong, duplicate, incomplete or non-200 filtered Product answers', () =>
+  storefrontTimingsFor('products'),
+);
+it.effect('blocks filter timing without an assignment and still measures the other storefront routes', () =>
+  storefrontTimingsFor('unassigned'),
+);
+it.effect('records one refused token, not eight synthetic listing samples', () =>
+  storefrontTimingsFor('token failure'),
 );
