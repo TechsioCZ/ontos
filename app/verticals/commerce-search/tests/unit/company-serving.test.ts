@@ -34,10 +34,12 @@ import {
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
+import { REQUEST_DEADLINE_HEADER, withStatedRequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInAnswers, ExecutionStandInStep } from '@app/core-runtime/testing/sdk';
-import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Headers } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -369,6 +371,8 @@ interface Scenario {
   /** The relayed storefront client of the request; by default the one storefront every admission names. */
   readonly scope?: OperationalScope;
   readonly seal?: SealAnswer;
+  /** This owner never answers: only the deadline the request's caller stated ends the wait. */
+  readonly silentOwner?: 'companyCoverage' | 'signedIn';
 }
 
 /** The storefront options of a configuration whose suggestions carry no Product group. */
@@ -397,6 +401,13 @@ const coverageAnswer = (seal: SealAnswer, at: DateTime.Utc) => {
 const listingCalls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 const searchCalls = discoveryQueryCalls('commerce.search.api.storefront-search');
 const suggestionCalls = discoveryQueryCalls('commerce.search.api.storefront-search-suggestions');
+
+/** An owner that never answers: it marks `reached` once asked and records that its wait was interrupted. */
+const unansweredOwner = (reached: Deferred.Deferred<true>, interrupted: string[], owner: string) =>
+  Deferred.succeed(reached, true).pipe(
+    Effect.andThen(Effect.never),
+    Effect.onInterrupt(() => Effect.sync(() => interrupted.push(owner))),
+  );
 
 const callName = (step: ExecutionStandInStep) => (step.kind === 'call' ? [step.name] : []);
 
@@ -469,7 +480,11 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
     revokedAfterAdmission = false,
     scope: relayed = scope,
     seal = 'CURRENT',
+    silentOwner,
   }: Scenario = {}) => {
+    const reached = Deferred.makeUnsafe<true>();
+    const interrupted: string[] = [];
+    const unanswered = (owner: NonNullable<Scenario['silentOwner']>) => unansweredOwner(reached, interrupted, owner);
     const lookups: DiscoveryLaneKey[] = [];
     const fastPathReads: string[] = [];
     const verified: {
@@ -520,6 +535,9 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
     const answers: ExecutionStandInAnswers<typeof listingCalls> = {
       companyCoverage: (request) =>
         Effect.gen(function* verify() {
+          if (silentOwner === 'companyCoverage') {
+            return yield* unanswered('companyCoverage');
+          }
           verified.push({
             counterpartyId: request.counterpartyId,
             digest: request.seal.digest,
@@ -553,6 +571,9 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       signedIn: (request) =>
         Effect.gen(function* admitBuyer() {
           expect(request).toMatchObject({ channel: 'B2B', marketId });
+          if (silentOwner === 'signedIn') {
+            return yield* unanswered('signedIn');
+          }
           const at = yield* DateTime.now;
           // Customer Context admits the proof's buyer on the storefront it was issued for, whatever relays it.
           if (request.discoveryProof === proofs.A) {
@@ -611,7 +632,19 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       );
     const ownerCalls = () =>
       [...listingOwners.steps, ...searchOwners.steps, ...suggestionOwners.steps].flatMap(callName);
-    return { admittedListing, fastPathReads, listing, lookups, memo, ownerCalls, search, suggest, verified };
+    return {
+      admittedListing,
+      fastPathReads,
+      interrupted,
+      listing,
+      lookups,
+      memo,
+      ownerCalls,
+      reached,
+      search,
+      suggest,
+      verified,
+    };
   };
 });
 
@@ -764,6 +797,40 @@ it.effect('answers unavailable, never an empty result, for a stale or unverifiab
         Effect.flip(attempt.suggest({ ...searchRequest, ...buyer(company) })),
       ]) {
         expect(Schema.is(ReadHandlerUnavailable)(yield* answer)).toBe(true);
+      }
+    }
+  }),
+);
+
+/**
+ * The edge states what is left of its route deadline on every business buyer's read, as on a Guest's. A Customer Context
+ * or Assortment that does not answer holds the read exactly that long: the waiting owner call is interrupted with it and
+ * the answer is the edge's unavailable, never a partial or earlier page.
+ */
+it.effect("ends a business buyer's read at its caller's deadline while an owner does not answer", () =>
+  Effect.gen(function* silentOwners() {
+    const attempts = yield* fixture();
+    type Attempt = ReturnType<typeof attempts>;
+    const reads: readonly ((attempt: Attempt) => Effect.Effect<unknown, unknown>)[] = [
+      (attempt) => attempt.listing({ ...listingRequest, ...buyer('A') }),
+      (attempt) => attempt.search({ ...searchRequest, ...buyer('A') }),
+      (attempt) => attempt.suggest({ ...searchRequest, ...buyer('A') }),
+    ];
+    for (const owner of ['signedIn', 'companyCoverage'] as const) {
+      for (const read of reads) {
+        const attempt = attempts({ silentOwner: owner });
+        const stated = Headers.fromInput({ [REQUEST_DEADLINE_HEADER]: '300' });
+        const fiber = yield* read(attempt).pipe(
+          withStatedRequestDeadline(stated, () => 'deadline' as const),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(attempt.reached);
+        yield* TestClock.adjust('299 millis');
+        expect(attempt.interrupted).toEqual([]);
+        yield* TestClock.adjust('1 millis');
+        expect(yield* Effect.flip(Fiber.join(fiber))).toBe('deadline');
+        expect(attempt.interrupted).toEqual([owner]);
+        expect(attempt.ownerCalls().at(-1)).toBe(owner);
       }
     }
   }),
