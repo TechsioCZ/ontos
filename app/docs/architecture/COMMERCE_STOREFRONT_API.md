@@ -601,7 +601,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 | under `{p}/default-addresses/{billing,delivery}`                 |                                         |                                    |
 | `GET access-grants`                                              | `counterparty-commerce-access-list`     | `counterparty.access.read`         |
 | `POST access-grants`                                             | `grant-counterparty-commerce-access`    | `counterparty.access.manage`       |
-| `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
+| `DELETE access-grants/{grantId}`                                 | `counterparty-commerce-access-list`,    | `counterparty.access.read` and     |
+|                                                                  | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
 | `POST invitations`                                               | `create-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `POST invitations/{invitationId}/deliveries?scope=`              | `resend-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `GET invitations/{invitationId}?scope=`                          | `counterparty-access-invitation-read`   | `counterparty.access.read`         |
