@@ -1,4 +1,5 @@
 import { StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
+import type { StorefrontPageResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
 import {
@@ -58,8 +59,16 @@ export const decodeProfile = (
   input: typeof StorefrontDeploymentProfileSchema.Encoded = profileInput(),
 ): StorefrontDeploymentProfile => Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)(input);
 
-export const deploymentLayer = (profile: StorefrontDeploymentProfile = decodeProfile()) =>
-  Layer.succeed(StorefrontDeployment, {
+export const deploymentLayer = (
+  profile: StorefrontDeploymentProfile = decodeProfile(),
+  response?: StorefrontPageResponse,
+) => {
+  const local = {
     credentials: { clientId: Redacted.make(clientIdText), clientSecret: Redacted.make(secretText) },
     profile,
-  });
+  };
+  return Layer.succeed(
+    StorefrontDeployment,
+    response === undefined ? local : { ...local, requestHost: shopHost, response },
+  );
+};

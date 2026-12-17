@@ -30,9 +30,20 @@ const pageOwners = [
   'commerce.catalog.api.customer-product-page',
 ];
 
+const localizedProductOwners = [
+  ...pageOwners,
+  'commerce.customer-context.api.storefront-purchasing-context',
+  'commerce.catalog.api.quantity-preparation',
+  'commerce.pricing.api.current-pricing-decision',
+  'commerce.availability.api.current-availability',
+];
+
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
-  if (routeKey === 'pages.read') {
+  if (routeKey === 'products.localized') {
+    return localizedProductOwners.length;
+  }
+  if (['contents.homepage', 'contents.localized'].includes(routeKey)) {
     return pageOwners.length;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
@@ -76,7 +87,10 @@ describe('Commerce Storefront route table', () => {
 
   it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
     expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
-    expect(channelRoutes['pages.read'].ownerCalls).toStrictEqual(pageOwners);
+    expect(channelRoutes['products.localized'].ownerCalls).toStrictEqual(localizedProductOwners);
+    for (const route of ['contents.homepage', 'contents.localized'] as const) {
+      expect(channelRoutes[route].ownerCalls).toStrictEqual(pageOwners);
+    }
     expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 
@@ -85,7 +99,6 @@ describe('Commerce Storefront route table', () => {
       const { channels, form } = channelRoutes[routeKey];
       if (
         routeKey.startsWith('retail-') ||
-        routeKey === 'pages.read' ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('search.') ||

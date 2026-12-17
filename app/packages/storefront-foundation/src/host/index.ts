@@ -8,18 +8,11 @@ export type { AdmittedIngress, IngressDeclaration, IngressHeaders, IngressReject
 export { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
 export { resolveLanguage } from './language.ts';
 export type { LanguageDeclaration, LanguageResolution } from './language.ts';
-export {
-  PublicUrlRefused,
-  approvedPublicUrl,
-  hostResolutionFromBindings,
-  hostResolutionFromRegistry,
-  isApprovedHost,
-} from './host-binding.ts';
-export type { ApprovedPublicUrlInput, HostBindingsResolutionInput, HostResolutionInput } from './host-binding.ts';
-export { HostAdmissionRefusedError } from './host-admission-refused-error.ts';
+export { PublicUrlRefused, approvedPublicUrl, hostResolutionFromRegistry, isApprovedHost } from './host-binding.ts';
+export type { ApprovedPublicUrlInput, HostResolutionInput } from './host-binding.ts';
 export { HostAdmissionUnavailableError } from './host-admission-unavailable-error.ts';
 export { HostAdmission } from './host-admission.ts';
-export type { HostAdmissionFailure, HostAdmissionService } from './host-admission.ts';
+export type { HostAdmissionService } from './host-admission.ts';
 export { HOST_NORMALIZER_VERSION, normalizeHost } from './normalize-host.ts';
 export { StorefrontHostRejected } from '@app/storefront-registry-contracts/storefront-host';
 export type { StorefrontHostRejectionReason } from '@app/storefront-registry-contracts/storefront-host';

@@ -1,7 +1,6 @@
 import { HttpApi } from 'effect/http-api';
 
 import { ContextChannelApi } from './context.ts';
-import { PagesChannelApi } from './pages.ts';
 import { CustomerEnrollmentDetailChannelApi } from './customer-enrollment-detail.ts';
 import { CustomerEnrollmentsChannelApi } from './customer-enrollments.ts';
 import { CounterpartyAccessChangeChannelApi } from './counterparty-access-change.ts';
@@ -31,7 +30,6 @@ import { SearchChannelApi } from './search.ts';
  */
 export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(ContextChannelApi)
-  .addHttpApi(PagesChannelApi)
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
   .addHttpApi(CounterpartyAddressBookChannelApi)

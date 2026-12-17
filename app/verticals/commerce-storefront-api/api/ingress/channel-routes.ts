@@ -1,9 +1,10 @@
-import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import {
+  isLocalizedResourceKey,
   channelEndpoints,
   routingOwnerAttempts,
   decodeRouteLimit,
 } from '@app/commerce-storefront-api-contracts/deployment';
+import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
 import { Config, Effect, Record, Schema } from 'effect';
@@ -92,7 +93,7 @@ export const requestOwnerAttempts = (route: ChannelRouteKey, configured: number)
   if (route === 'context.read') {
     return Math.min(configured, 2);
   }
-  return route === 'pages.read' ? Math.min(configured, routingOwnerAttempts(true)) : configured;
+  return isLocalizedResourceKey(route) ? Math.min(configured, routingOwnerAttempts(true)) : configured;
 };
 
 /**

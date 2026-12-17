@@ -122,6 +122,96 @@
         }
       ]
     },
+    "contents.homepage": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/homepage",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "host": "shop.example",
+              "path": "/"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "context": {
+                "channel": "B2C",
+                "choices": [
+                  {
+                    "channel": "B2C",
+                    "marketId": "33333333-3333-4333-8333-333333333333",
+                    "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                  }
+                ],
+                "market": {
+                  "marketId": "33333333-3333-4333-8333-333333333333",
+                  "selectionSource": "SOLE_ELIGIBLE",
+                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                },
+                "status": "RESOLVED"
+              },
+              "page": {
+                "_tag": "FOUND",
+                "disposition": "CANONICAL",
+                "host": "shop.example",
+                "language": "cs-CZ",
+                "path": "/",
+                "revision": 1,
+                "target": {
+                  "kind": "HOMEPAGE"
+                },
+                "alternates": {
+                  "entries": [],
+                  "revision": 1,
+                  "status": "COMPLETE"
+                },
+                "canonicalUrl": "https://shop.example/"
+              },
+              "hostRevision": 1,
+              "indexable": true,
+              "catalogLocale": "cs-CZ"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/homepage",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "33333333-3333-4333-8333-333333333333",
+              "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555",
+              "host": "shop.example",
+              "path": "/"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Pro zvolený výběr trh není dostupný.",
+              "status": 422,
+              "title": "market unavailable for selection",
+              "type": "https://ontos.dev/problems/commerce-storefront/market-unavailable-for-selection",
+              "code": "MARKET_UNAVAILABLE_FOR_SELECTION",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.market.notAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "contents.list": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -243,6 +333,128 @@
               "code": "REQUEST_INVALID",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "contents.localized": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/articles",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "host": "shop.example",
+              "path": "/pages/o-nas"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "context": {
+                "channel": "B2C",
+                "choices": [
+                  {
+                    "channel": "B2C",
+                    "marketId": "33333333-3333-4333-8333-333333333333",
+                    "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                  }
+                ],
+                "market": {
+                  "marketId": "33333333-3333-4333-8333-333333333333",
+                  "selectionSource": "SOLE_ELIGIBLE",
+                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                },
+                "status": "RESOLVED"
+              },
+              "page": {
+                "_tag": "FOUND",
+                "disposition": "CANONICAL",
+                "host": "shop.example",
+                "language": "cs-CZ",
+                "path": "/pages/o-nas",
+                "revision": 1,
+                "target": {
+                  "kind": "CONTENT",
+                  "useKey": "about-us",
+                  "contentScope": "TENANT",
+                  "contentId": "44444444-4444-4444-8444-444444444444"
+                },
+                "alternates": {
+                  "entries": [],
+                  "revision": 1,
+                  "status": "COMPLETE"
+                },
+                "canonicalUrl": "https://shop.example/pages/o-nas",
+                "content": {
+                  "blocks": [
+                    {
+                      "blockId": "intro",
+                      "spans": [
+                        {
+                          "text": "Ukázkový text obsahu.",
+                          "type": "text"
+                        }
+                      ],
+                      "subjects": [],
+                      "type": "paragraph"
+                    }
+                  ],
+                  "changePosition": 42,
+                  "contentId": "44444444-4444-4444-8444-444444444444",
+                  "dependencies": {
+                    "assetRefs": [],
+                    "blockVariantIds": [],
+                    "hostKeys": [],
+                    "linkedTargets": []
+                  },
+                  "kind": "PAGE",
+                  "language": "cs-CZ",
+                  "revisionId": "55555555-5555-4555-8555-555555555555",
+                  "title": "O nás",
+                  "useKey": "about-us",
+                  "variantId": "66666666-6666-4666-8666-666666666666"
+                }
+              },
+              "hostRevision": 1,
+              "indexable": true,
+              "catalogLocale": "cs-CZ"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/articles",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "33333333-3333-4333-8333-333333333333",
+              "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555",
+              "host": "shop.example",
+              "path": "/pages/o-nas"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Pro zvolený výběr trh není dostupný.",
+              "status": 422,
+              "title": "market unavailable for selection",
+              "type": "https://ontos.dev/problems/commerce-storefront/market-unavailable-for-selection",
+              "code": "MARKET_UNAVAILABLE_FOR_SELECTION",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.market.notAllowed",
               "severity": "error"
             }
           }
@@ -2559,119 +2771,6 @@
         }
       ]
     },
-    "pages.read": {
-      "availability": "PUBLISHED",
-      "exchanges": [
-        {
-          "request": {
-            "method": "GET",
-            "path": "/storefront/v1/pages",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "query": {
-              "host": "shop.example",
-              "path": "/"
-            }
-          },
-          "response": {
-            "status": 200,
-            "body": {
-              "binding": {
-                "hosts": [
-                  {
-                    "host": "shop.example",
-                    "revision": 1
-                  }
-                ],
-                "storefrontAppId": "shop",
-                "storefrontApplicationId": "11111111-1111-4111-8111-111111111111",
-                "tenantId": "22222222-2222-4222-8222-222222222222",
-                "routing": {
-                  "languages": [
-                    {
-                      "catalogLocale": "en",
-                      "language": "en",
-                      "preferredHost": "shop.example",
-                      "namespaces": {
-                        "product": "products",
-                        "productCategory": "categories",
-                        "content": "pages"
-                      }
-                    }
-                  ],
-                  "indexable": true
-                }
-              },
-              "context": {
-                "channel": "B2C",
-                "choices": [
-                  {
-                    "channel": "B2C",
-                    "marketId": "33333333-3333-4333-8333-333333333333",
-                    "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
-                  }
-                ],
-                "market": {
-                  "marketId": "33333333-3333-4333-8333-333333333333",
-                  "selectionSource": "SOLE_ELIGIBLE",
-                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
-                },
-                "status": "RESOLVED"
-              },
-              "page": {
-                "_tag": "FOUND",
-                "disposition": "CANONICAL",
-                "host": "shop.example",
-                "language": "en",
-                "path": "/",
-                "revision": 1,
-                "target": {
-                  "kind": "HOMEPAGE"
-                },
-                "alternates": {
-                  "entries": [],
-                  "revision": 1,
-                  "status": "COMPLETE"
-                },
-                "canonicalUrl": "https://shop.example/"
-              }
-            }
-          }
-        },
-        {
-          "request": {
-            "method": "GET",
-            "path": "/storefront/v1/pages",
-            "headers": {
-              "ontos-channel": "B2C",
-              "x-correlation-id": "example-correlation-1"
-            },
-            "query": {
-              "marketId": "33333333-3333-4333-8333-333333333333",
-              "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555",
-              "host": "shop.example",
-              "path": "/"
-            }
-          },
-          "response": {
-            "status": 422,
-            "body": {
-              "_tag": "StorefrontIneligibleProblem",
-              "detail": "Pro zvolený výběr trh není dostupný.",
-              "status": 422,
-              "title": "market unavailable for selection",
-              "type": "https://ontos.dev/problems/commerce-storefront/market-unavailable-for-selection",
-              "code": "MARKET_UNAVAILABLE_FOR_SELECTION",
-              "correlationId": "example-correlation-1",
-              "messageKey": "storefront.market.notAllowed",
-              "severity": "error"
-            }
-          }
-        }
-      ]
-    },
     "products.availability": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -2911,6 +3010,110 @@
               "code": "ASSORTMENT_VERIFICATION_UNAVAILABLE",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.assortment.verificationUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "products.localized": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/product-details",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "host": "shop.example",
+              "path": "/products/ukazka"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "context": {
+                "channel": "B2C",
+                "choices": [
+                  {
+                    "channel": "B2C",
+                    "marketId": "33333333-3333-4333-8333-333333333333",
+                    "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                  }
+                ],
+                "market": {
+                  "marketId": "33333333-3333-4333-8333-333333333333",
+                  "selectionSource": "SOLE_ELIGIBLE",
+                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                },
+                "status": "RESOLVED"
+              },
+              "page": {
+                "_tag": "FOUND",
+                "disposition": "CANONICAL",
+                "host": "shop.example",
+                "language": "cs-CZ",
+                "path": "/products/ukazka",
+                "revision": 1,
+                "target": {
+                  "kind": "PRODUCT",
+                  "productId": "11111111-1111-4111-8111-111111111111"
+                },
+                "alternates": {
+                  "entries": [],
+                  "revision": 1,
+                  "status": "COMPLETE"
+                },
+                "canonicalUrl": "https://shop.example/products/ukazka",
+                "product": {
+                  "channel": "B2C",
+                  "locale": "cs-CZ",
+                  "name": "Ukázkový produkt",
+                  "notices": [],
+                  "productId": "11111111-1111-4111-8111-111111111111",
+                  "provenance": {
+                    "product": "commerce.catalog.api.customer-product-detail",
+                    "visibility": "commerce.assortment.api.storefront-product-visibility"
+                  },
+                  "variants": [],
+                  "visibilityContext": "PUBLIC"
+                }
+              },
+              "hostRevision": 1,
+              "indexable": true,
+              "catalogLocale": "cs-CZ"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/product-details",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "33333333-3333-4333-8333-333333333333",
+              "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555",
+              "host": "shop.example",
+              "path": "/products/ukazka"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Pro zvolený výběr trh není dostupný.",
+              "status": 422,
+              "title": "market unavailable for selection",
+              "type": "https://ontos.dev/problems/commerce-storefront/market-unavailable-for-selection",
+              "code": "MARKET_UNAVAILABLE_FOR_SELECTION",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.market.notAllowed",
               "severity": "error"
             }
           }

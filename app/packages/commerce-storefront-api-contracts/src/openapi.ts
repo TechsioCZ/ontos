@@ -1,4 +1,9 @@
-import { channelRouteKeys, channelRouteOwnerAttempts, routingOwnerAttempts } from './deployment.ts';
+import {
+  channelRouteKeys,
+  channelRouteOwnerAttempts,
+  isLocalizedResourceKey,
+  routingOwnerAttempts,
+} from './deployment.ts';
 import { Context, Effect, Layer, Option, Record } from 'effect';
 import type { Scope } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -35,7 +40,7 @@ type OpenApiDocument = ReturnType<typeof OpenApi.fromApi>;
 const operationBudgets = new Map<string, number>(
   channelRouteKeys.map((key) => [
     key,
-    key === 'pages.read' ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(key),
+    isLocalizedResourceKey(key) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(key),
   ]),
 );
 const documentedGroup = (group: HttpApiGroup.Top): HttpApiGroup.Top => {
