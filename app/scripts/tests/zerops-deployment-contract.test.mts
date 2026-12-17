@@ -32,6 +32,7 @@ const stagePushPath = new URL('../zerops/stage-push.sh', import.meta.url);
 const DELIVER_STAGE = './.github/actions/deliver-stage';
 const INSTALL_APP = './.github/actions/install-app';
 const INSTALL_WORKSPACE = 'Install the app workspace';
+const SYNC_SECRET = 'sync-service-secret.sh';
 
 const ZeropsYamlSchema = Schema.Struct({
   zerops: Schema.Array(Schema.Struct({ run: Schema.Struct({ base: Schema.String }), setup: Schema.String })),
@@ -703,9 +704,10 @@ it('requires full CI before stage secrets and marks the attempt before any remot
   for (const step of deliverApp.steps.slice(0, index(MUTATION_MARKER))) {
     expect(step.run ?? '', step.name).not.toMatch(/sync-service-secret|stage-push|push-service/u);
   }
-  // The delivery syncs every secret before its first push, and ends with the origin check, unconditionally.
+  // The delivery syncs the app's secrets and checks every storefront secret before its first push, and ends with the
+  // origin check, unconditionally.
   const steps = deliverySteps();
-  const sync = steps.findIndex(({ run }) => run?.includes('sync-service-secret.sh') === true);
+  const sync = steps.findIndex(({ run }) => run?.includes(SYNC_SECRET) === true);
   const firstPush = steps.findIndex(({ run }) => run?.includes('stage-push.sh start') === true);
   expect(sync).toBe(0);
   expect(firstPush).toBeGreaterThan(sync);
@@ -773,6 +775,58 @@ it('keeps every unit of an app push for the next one, building those the Zerops 
     `\${{ needs.deliver.outputs.build_units != 'true' && needs.deliver.outputs.missing || '' }}`,
   );
   expect(deliver.outputs.missing).toBe(`\${{ steps.taken.outputs.missing }}`);
+});
+
+// STABLE, twice: the storefronts went live on the new commit within a minute while the app stayed UPGRADING for 21
+// minutes on a refused composition publication and then failed, so the new storefronts talked to the old app and
+// checkout broke. The app deploys first; the storefront services are touched only once it is ACTIVE on this commit.
+it('deploys the app first and touches the storefront services only once the app is live on this commit', () => {
+  const steps = deliverySteps();
+  const at = (predicate: (step: DeliveryStep) => boolean) => steps.findIndex(predicate);
+  const named = (name: string) => at((step) => step.name === name);
+  const runs = (command: string) => at(({ run }) => run?.includes(command) === true);
+  const appPush = at(({ id }) => id === 'push-app');
+  const appWait = at(({ run }) => run === 'bash app/scripts/zerops/stage-push.sh wait app');
+  const live = at(({ run }) => run === 'bash app/scripts/zerops/stage-push.sh live-app');
+  const storefrontSecrets = named('Sync the storefront secrets');
+  const storefrontPushes = steps.flatMap(({ run }, index) =>
+    /stage-push\.sh start (?:storefront|shop|n1)/u.test(run ?? '') ? [index] : [],
+  );
+  const storefrontWait = named('Wait for the storefront deployments');
+  const route = runs('route-stage-domains.sh');
+  expect(steps[appPush]?.run).toBe('bash app/scripts/zerops/stage-push.sh start app');
+  expect(appWait).toBeGreaterThan(appPush);
+  expect(live).toBe(appWait + 1);
+  expect(steps[appWait]?.if).toBe("inputs.app == 'true'");
+  expect(steps[live]?.if).toBe("inputs.app == 'true'");
+  // Every write to a storefront service, its secrets included, follows the live app.
+  expect(storefrontSecrets).toBe(live + 1);
+  expect(steps[storefrontSecrets]?.run).toContain(SYNC_SECRET);
+  // Before any mutation, the first step proves every selected storefront secret present without writing it.
+  expect(steps[0]?.run).toContain('SHOP_STOREFRONT_API_KEY:?');
+  expect(steps[0]?.run).toContain('ONTOS_N1_STOREFRONT_API_KEY:?');
+  expect(steps.slice(0, live).some(({ run }) => /ZEROPS_(?:SHOP_|N1_)?STOREFRONT_SERVICE_ID/u.test(run ?? ''))).toBe(
+    false,
+  );
+  expect(storefrontPushes).toHaveLength(2);
+  for (const push of storefrontPushes) {
+    expect(push).toBeGreaterThan(storefrontSecrets);
+    expect(push).toBeLessThan(storefrontWait);
+  }
+  expect(route).toBeGreaterThan(storefrontWait);
+  // A failed app deploy skips them all: no storefront step outruns a failure, and no failure step starts a push.
+  for (const step of steps.slice(appWait, route + 1)) {
+    expect(step.if ?? '', step.name).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/u);
+    expect(step['continue-on-error'], step.name).toBeUndefined();
+  }
+  for (const step of steps.filter(({ if: condition }) => /always\(\)|failure\(\)/u.test(condition ?? ''))) {
+    expect(step.run ?? '', step.name).not.toMatch(/stage-push\.sh start|sync-service-secret/u);
+  }
+  // The operator reads the app's refusal in the job summary.
+  const logs = named('Show app runtime and build logs after a failed deploy');
+  expect(logs).toBeGreaterThan(named('Wait for every push this job started'));
+  expect(steps[logs]?.if).toBe("failure() && steps.push-app.outcome != 'skipped'");
+  expect(steps[logs]?.run).toContain('bash app/scripts/zerops/stage-push.sh refusal "$runtime"');
 });
 
 /** Lines that run, without comments: a comment may name node or pnpm. */
