@@ -40,6 +40,7 @@ import {
   DISCOVERY_TUPLE_ROUTINE_SQL,
   GROUP_POINTER_GENERATION_SQL,
   GROUP_UNIT_ROUTINE_SQL,
+  LANE_RECLAMATION_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   runRoutines,
@@ -400,6 +401,7 @@ describe('Commerce Search database contract', () => {
       'read_reconcile_lanes(uuid, uuid)',
       'read_reconcile_schedule(uuid, uuid, text)',
       'read_requests(uuid, uuid, text)',
+      'read_retired_lanes(uuid, uuid, text)',
       'read_run_pages(uuid, uuid, uuid)',
       'read_run_record(uuid, uuid, uuid)',
       'read_slices(uuid, uuid)',
@@ -416,6 +418,7 @@ describe('Commerce Search database contract', () => {
       'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz)',
       'stage_lane_successor(uuid, uuid, uuid, jsonb, bigint, text)',
       'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb, uuid)',
+      'write_lane_reclamation(uuid, uuid, text, uuid, jsonb, jsonb)',
       'write_reconcile_pass(uuid, uuid, text, jsonb, bigint, bigint)',
       'write_run_record(uuid, uuid, text, uuid, text, jsonb, jsonb)',
     ].map((signature) => `GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_${signature} TO ontos_runtime;`);
@@ -876,6 +879,33 @@ describe('Commerce Search database contract', () => {
     );
   });
 
+  it('adds the reclamation of retired lanes after the group pointers, written by runner routines alone', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(17);
+    const [pointers, folder] = folders.slice(15);
+    expect(pointers).toMatch(/_group_pointer_serving$/u);
+    expect(folder).toMatch(/_lane_reclamation$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclamation" jsonb;--> statement-breakpoint\n` +
+        `CREATE INDEX "commerce_search_slice_lanes_reclaim_idx" ON "commerce_search"."slice_lanes" ("tenant_id","slice_id") WHERE "state" = 'RETIRED' and ("reclamation" ->> 'state') is distinct from 'RECLAIMED';--> statement-breakpoint\n` +
+        `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclamation_ck" CHECK ("reclamation" is null or ("state" = 'RETIRED' and jsonb_typeof("reclamation") = 'object'));\n` +
+        `--> statement-breakpoint\n${LANE_RECLAMATION_ROUTINE_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(pointers));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'reclamation',
+        notNull: false,
+        table: 'slice_lanes',
+        type: 'jsonb',
+      }),
+    );
+  });
+
   it('recreates the runner attach with its configuration generation after the gates, without schema changes', () => {
     const folders = migrationFolders();
     expect(folders).toHaveLength(18);
@@ -1324,6 +1354,7 @@ describe('Commerce Search projection schema', () => {
         'lane_id:uuid:true',
         'policy_epoch:text:false',
         'profile_fingerprint:text:true',
+        'reclamation:jsonb:false',
         'release_deadline:timestamp with time zone:false',
         'seal_revision:bigint:true',
         'slice_basis_key:text:false',

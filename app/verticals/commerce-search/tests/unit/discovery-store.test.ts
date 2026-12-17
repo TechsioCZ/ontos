@@ -195,7 +195,10 @@ const fixture = (
   }).pipe(
     Effect.provideService(DiscoveryBuildSourcesService, { forDelivery: () => discoveryOwners(answer) }),
     Effect.provideService(CounterpartyDiscoverySourcesService, { forDelivery: () => companies }),
-    Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
+    Effect.provideService(DiscoveryLaneStores, {
+      forRegistration: () => Effect.die('unused'),
+      forRetirement: () => Effect.die('no retired lane is reclaimed here'),
+    }),
     Effect.provideService(GroupUnitStores, { forRegistration: () => Effect.die('no group unit is stored here') }),
     Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );

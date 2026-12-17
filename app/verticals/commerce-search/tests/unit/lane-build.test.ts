@@ -674,6 +674,7 @@ it.effect('the idle layout check compares the active Core generation with the ef
                   return Effect.succeed(state);
                 },
               }),
+            forRetirement: () => Effect.die('unused'),
           },
         },
         { deadlineMs: 60_000, runnerId: 'runner', withLease },
@@ -715,7 +716,7 @@ const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
         },
         runState: { forScope: makeRunState },
         seller: { legalEntityId: seller, tenantId },
-        stores: { forRegistration: () => Effect.die('unused') },
+        stores: { forRegistration: () => Effect.die('unused'), forRetirement: () => Effect.die('unused') },
       },
       { deadlineMs: 60_000, runnerId: 'runner', withLease },
     );
@@ -992,6 +993,7 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
                   : [];
               }),
           }),
+        forRetirement: () => Effect.die('unused'),
       },
     },
     () => Effect.void,

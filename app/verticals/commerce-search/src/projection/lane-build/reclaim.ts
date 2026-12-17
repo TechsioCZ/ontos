@@ -62,6 +62,13 @@ const readBoundSlice = Effect.fn('CommerceSearch.readRetiredLaneSlice')(function
   );
 });
 
+/** The retire slot of one runner turn: its deadline and the seller lease of the delivery's runner. */
+export interface ReclamationTurn {
+  readonly deadlineMs: number;
+  readonly runnerId: string;
+  readonly withLease: StepInput['withLease'];
+}
+
 export interface ReclamationDelivery {
   readonly context: OutboxWorkerHandlerContext;
   readonly runState: RunStateService['Service'];
@@ -86,19 +93,35 @@ const intentOf = (reclamation: Reclamation): Intent => ({
  */
 export const reclaimRetiredLanes = Effect.fn('CommerceSearch.reclaimRetiredLanes')(function* reclaimRetiredLanes(
   delivery: ReclamationDelivery,
-  { deadlineMs, runnerId, withLease }: Pick<StepInput, 'deadlineMs' | 'runnerId' | 'withLease'>,
+  { deadlineMs, runnerId, withLease }: ReclamationTurn,
 ) {
   const { context, runState, stores } = delivery;
   const lease = <A, E>(reason: string, work: (state: RunState, scope: LeaseScope) => Effect.Effect<A, E>) =>
     withLease((scope) => work(runState.forScope(scope.routineInvoker, { runnerId }), scope)).pipe(
       Effect.mapError((cause) => laneUnavailable(reason, cause)),
     );
+  /** The reclamation each lane of this pass holds now, as read and as this pass moved it. */
+  const held = new Map<string, Reclamation | null>();
+  const rows = yield* lease('The retired lanes are unavailable', (state) => state.readRetiredLanes());
+  if (rows.length === 0) {
+    return true;
+  }
+  const lanes = yield* Effect.forEach(
+    rows,
+    ({ laneId, reclamation, sliceId }) =>
+      decodeReclamation(reclamation).pipe(
+        Effect.mapError((cause) => laneUnavailable('A stored lane reclamation is malformed', cause)),
+        Effect.map((decoded): DiscoveryRetirementLane => {
+          const stored = Option.getOrNull(decoded);
+          held.set(laneId, stored);
+          return { laneId, sliceId, state: stored?.state === 'EMPTY_ACTIVE' ? 'EMPTY_ACTIVE' : 'RETIRED' };
+        }),
+      ),
+    { concurrency: 1 },
+  );
   const core = yield* stores.forRetirement(
     discoveryRetirementRegistration({ readLaneSlice: (unit, worker) => readBoundSlice(unit, worker, context) }),
   );
-  /** The reclamation each lane of this pass holds now, as read and as this pass moved it. */
-  const held = new Map<string, Reclamation | null>();
-  let batchFull = false;
   /** One compare-and-set of the lane's reclamation from what it holds; the map follows only an applied write. */
   const write = Effect.fn('CommerceSearch.writeLaneReclamation')(function* write(
     laneId: string,
@@ -162,23 +185,7 @@ export const reclaimRetiredLanes = Effect.fn('CommerceSearch.reclaimRetiredLanes
         ? intentOf(next)
         : yield* laneUnavailable('The retired lane moved before its reclamation was reserved');
     }),
-    readLanes: Effect.fn('CommerceSearch.readRetiredLanes')(function* readLanes() {
-      const rows = yield* lease('The retired lanes are unavailable', (state) => state.readRetiredLanes());
-      batchFull = rows.length >= reclamationBatch;
-      return yield* Effect.forEach(
-        rows,
-        ({ laneId, reclamation, sliceId }) =>
-          decodeReclamation(reclamation).pipe(
-            Effect.mapError((cause) => laneUnavailable('A stored lane reclamation is malformed', cause)),
-            Effect.map((decoded): DiscoveryRetirementLane => {
-              const stored = Option.getOrNull(decoded);
-              held.set(laneId, stored);
-              return { laneId, sliceId, state: stored?.state === 'EMPTY_ACTIVE' ? 'EMPTY_ACTIVE' : 'RETIRED' };
-            }),
-          ),
-        { concurrency: 1 },
-      );
-    }),
+    readLanes: () => Effect.succeed(lanes),
     // The replayed write proves, under the lease, that this exact reservation is still the lane's and its slice is
     // still retired; Core then reads that slice from the bound evidence only.
     withRetirementIntent: (worker, unit, lane, intent, work) =>
@@ -191,5 +198,6 @@ export const reclaimRetiredLanes = Effect.fn('CommerceSearch.reclaimRetiredLanes
       ),
   };
   const { pending } = yield* retireDiscoveryLanes({ context, deadlineMs }, ports);
-  return !pending && !batchFull;
+  // A full batch may have more retired lanes behind it.
+  return !pending && rows.length < reclamationBatch;
 });
