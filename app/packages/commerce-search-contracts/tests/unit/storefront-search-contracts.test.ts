@@ -151,6 +151,31 @@ it('rejects partial, misplaced or extended Retail authority under every default 
   }
 });
 
+it('carries a business buyer on the internal hop of all three reads, never beside a Retail shopper', () => {
+  const b2b = { ...retail, counterpartyId: 'ab444444-4444-4444-8444-444444444444' };
+  for (const schema of [
+    storefrontProductSearchOperation.request,
+    storefrontSearchOperation.request,
+    storefrontSearchSuggestionsOperation.request,
+  ]) {
+    expect(Schema.decodeUnknownOption(schema)({ ...request, b2b })).toEqual(Option.some({ ...request, b2b }));
+    for (const selection of [{}, { ...b2b, counterpartyId: '' }, { ...b2b, discoveryProof: 'not-a-proof' }]) {
+      expect(Schema.decodeUnknownOption(schema)({ ...request, b2b: selection })).toEqual(Option.none());
+    }
+  }
+  // One audience per listing: a buyer acting for a company is never also a Retail shopper.
+  const both = { ...request, b2b, retail };
+  expect(Schema.decodeUnknownOption(storefrontProductSearchOperation.request)(both)).toEqual(Option.none());
+  expect(Schema.encodeUnknownOption(storefrontProductSearchOperation.request)(both)).toEqual(Option.none());
+  for (const decode of [
+    strict(StorefrontListingRequestSchema),
+    strict(StorefrontFullSearchRequestSchema),
+    strict(StorefrontSuggestionsRequestSchema),
+  ]) {
+    expect(Option.isNone<unknown>(decode({ ...request, b2b }))).toBe(true);
+  }
+});
+
 it('answers only the declared result states', () => {
   const full = strict(StorefrontFullSearchResponseSchema);
   const listing = strict(StorefrontListingResponseSchema);

@@ -8,7 +8,10 @@ import {
   guestDiscoveryOwner,
   guestStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import {
+  CounterpartyStorefrontDiscoveryContextSchema,
+  signedInStorefrontDiscoveryContextOperation,
+} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontProductSearchRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import type { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
@@ -16,7 +19,7 @@ import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/st
 import type { StorefrontSearchResponseSchema } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import type { StorefrontSearchSuggestionsResponseSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
-import type { CoreSearchProjectionStoreService, CoreSearchProjectionUnit } from '@app/core-runtime';
+import type { CoreSearchProjectionStoreService, CoreSearchProjectionUnit, OperationalScope } from '@app/core-runtime';
 import {
   CoreSearchProjectionStore,
   CoreSearchProjectionUnitSchema,
@@ -34,10 +37,11 @@ import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInAnswers, ExecutionStandInStep } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { storefrontListingQueryOptions } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { runStorefrontProductSearch } from '../../src/api/storefront-product-search.read.ts';
 import { runStorefrontSearchSuggestions } from '../../src/api/storefront-search-suggestions.read.ts';
@@ -47,7 +51,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
@@ -59,9 +63,13 @@ import {
 } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
+import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
+import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { runProductListing } from '../../src/query/listing.ts';
 import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import type { CompanyAdmission } from '../../src/services/company-admission.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -76,7 +84,10 @@ const basisKey = `v1:${'a'.repeat(64)}`;
 const companyA = id(40);
 const companyB = id(41);
 const proofOf = (letter: string) => `ccc:discovery:v1:${letter.repeat(16)}.${'q'.repeat(24)}`;
-const proofs = { A: proofOf('a'), B: proofOf('b'), revoked: proofOf('r') } as const;
+/** A company whose stored id is not the canonical lowercase spelling Search keys indexes by. */
+const upperCompany = 'CCCCCCCC-0000-4000-8000-0000000000C1';
+const proofs = { A: proofOf('a'), B: proofOf('b'), revoked: proofOf('r'), upper: proofOf('u') } as const;
+const listingRequest = { facets: 'include', languageTag, pageSize: 1, query: 'table', sort: 'TITLE_ASC' } as const;
 
 const scope = trustVerifiedGatewayPrincipalContext(
   {
@@ -134,7 +145,7 @@ const audiences = {
 type Audience = keyof typeof audiences;
 const titleOf = (ref: ProductRef) => (ref.resourceId === privateProduct.resourceId ? 'Table private' : 'Table public');
 
-const activate = Effect.fnUntraced(function* activate() {
+const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
   const { options } = discoveryDefaultsV1;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
@@ -154,7 +165,9 @@ const activate = Effect.fnUntraced(function* activate() {
     readonly unit: CoreSearchProjectionUnit;
   }[] = [];
   // Core keeps one registration per lane: each audience's lane is its own in-memory projection.
-  for (const { laneId, products } of Object.values(audiences)) {
+  for (const [audience, { laneId, products: sealed }] of Object.entries(audiences)) {
+    // Without A's private Product, A's lane holds exactly what B's and the Guest's hold.
+    const products = audience === 'A' && !aPrivate ? [publicProduct] : sealed;
     const registrations = [
       {
         ...discoveryReadRegistration({
@@ -349,8 +362,24 @@ interface Scenario {
   readonly bWithoutIndex?: boolean;
   /** The seal sealed under company A's lane moved since a cursor was issued. */
   readonly movedSeal?: boolean;
+  /** The storefront configures suggestions without a Product group: only Categories and Content. */
+  readonly noProductSuggestions?: boolean;
+  /** The grant is revoked after Search's own admission: Assortment's per-page re-admission is refused. */
+  readonly revokedAfterAdmission?: boolean;
+  /** The relayed storefront client of the request; by default the one storefront every admission names. */
+  readonly scope?: OperationalScope;
   readonly seal?: SealAnswer;
 }
+
+/** The storefront options of a configuration whose suggestions carry no Product group. */
+const noProductSuggestions = {
+  lexicon: { layers: [], schemaVersion: 1 },
+  merchandising: { layers: [], schemaVersion: 1 },
+  options: {
+    layers: [{ kind: 'TENANT', options: { autocompleteLimits: { categories: 2, content: 2, products: 0 } } }],
+    schemaVersion: 1,
+  },
+} as const;
 
 const coverageAnswer = (seal: SealAnswer, at: DateTime.Utc) => {
   const validity = {
@@ -371,13 +400,13 @@ const suggestionCalls = discoveryQueryCalls('commerce.search.api.storefront-sear
 
 const callName = (step: ExecutionStandInStep) => (step.kind === 'call' ? [step.name] : []);
 
-const fixture = Effect.fnUntraced(function* fixture() {
+const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { readonly aPrivate?: boolean } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate();
+  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate);
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
-  const entryOf = (audience: Audience, movedSeal: boolean) => {
+  const entryOf = (audience: Audience, movedSeal: boolean, configurationGeneration: number) => {
     const { digest, laneId } = audiences[audience];
     const pin = pinOf(laneId);
     const lane = {
@@ -402,7 +431,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       validFrom,
       validUntil,
     };
-    return Option.some({ configurationGeneration: 0, lane, marketId, sliceState: 'ACTIVE' });
+    return Option.some({ configurationGeneration, lane, marketId, sliceState: 'ACTIVE' });
   };
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
@@ -423,36 +452,54 @@ const fixture = Effect.fnUntraced(function* fixture() {
         catalogSearchSourceAttestation,
       ),
       EffectiveConfigurationCacheLive,
+      StorefrontFastPathMemoLive,
       Layer.succeed(CoreSearchProjectionStore, projectionStore),
       Layer.succeed(CursorKeyring, {
         active: { binding: Redacted.make(binding), encryption: Redacted.make(encryption), id: 'test' },
       }),
     ),
   );
+  const memo = Context.get(services, StorefrontFastPathMemo);
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.provideService(DiscoveryReadStores, stores), Effect.provide(services));
-  return ({ bWithoutIndex = false, movedSeal = false, seal = 'CURRENT' }: Scenario = {}) => {
+  return ({
+    bWithoutIndex = false,
+    movedSeal = false,
+    noProductSuggestions: configured = false,
+    revokedAfterAdmission = false,
+    scope: relayed = scope,
+    seal = 'CURRENT',
+  }: Scenario = {}) => {
     const lookups: DiscoveryLaneKey[] = [];
-    const verified: { readonly counterpartyId: string; readonly digest: string; readonly proof: string }[] = [];
+    const fastPathReads: string[] = [];
+    const verified: {
+      readonly counterpartyId: string;
+      readonly digest: string;
+      readonly productCount: number;
+      readonly proof: string;
+    }[] = [];
+    const generation = configured ? 1 : 0;
     const transactionServices: DiscoveryQueryServices = {
       configuration: {
-        loadActive: () => Effect.succeed(Option.none()),
-        loadHead: () => Effect.succeed({ activeGeneration: 0 }),
+        loadActive: () =>
+          Effect.succeed(configured ? Option.some({ generation, revisionId: 'configured-1' }) : Option.none()),
+        loadHead: () => Effect.succeed({ activeGeneration: generation }),
         loadRetirements: () => Effect.die('Unexpected retirements'),
-        loadRevision: () => Effect.die('Unexpected revision'),
-        loadSections: () => Effect.die('Unexpected sections'),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () => Effect.succeed(noProductSuggestions),
       },
       directory: {
         lookup: (key) =>
           Effect.sync(() => {
             lookups.push(key);
             if (key.counterpartyId === undefined) {
-              return entryOf('guest', false);
+              return entryOf('guest', false, generation);
             }
-            if (key.counterpartyId === companyA) {
-              return entryOf('A', movedSeal);
+            // A lane stored under a non-canonical spelling of A's id still never reaches Assortment.
+            if (key.counterpartyId === companyA || key.counterpartyId === upperCompany) {
+              return entryOf('A', movedSeal, generation);
             }
-            return key.counterpartyId === companyB && !bWithoutIndex ? entryOf('B', false) : Option.none();
+            return key.counterpartyId === companyB && !bWithoutIndex ? entryOf('B', false, generation) : Option.none();
           }),
       },
       groups: {
@@ -461,7 +508,12 @@ const fixture = Effect.fnUntraced(function* fixture() {
       },
       storefrontFence: {
         catalogStamp: () => Effect.succeed(Option.some('categories-1')),
-        generations: () => Effect.succeed(Option.none()),
+        // Only the storefront fast path reads the owner generations; without them it takes the full path.
+        generations: () =>
+          Effect.sync(() => {
+            fastPathReads.push('generations');
+            return Option.none();
+          }),
         observe: () => Effect.die('A company is never served on the storefront fast path'),
       },
     };
@@ -471,12 +523,16 @@ const fixture = Effect.fnUntraced(function* fixture() {
           verified.push({
             counterpartyId: request.counterpartyId,
             digest: request.seal.digest,
+            productCount: request.productRefs.length,
             proof: request.discoveryProof,
           });
           if (seal === 'outage') {
             return { _tag: 'Unavailable', reason: 'Assortment is unavailable', retryable: true } as const;
           }
-          return { _tag: 'Ok', value: coverageAnswer(seal, yield* DateTime.now) } as const;
+          // Assortment re-admits the buyer through Customer Context; a grant revoked since Search's own admission
+          // makes the seal unverifiable for this buyer.
+          const answered = revokedAfterAdmission ? 'UNVERIFIABLE' : seal;
+          return { _tag: 'Ok', value: coverageAnswer(answered, yield* DateTime.now) } as const;
         }),
       coverage: () =>
         Effect.gen(function* verifyGuest() {
@@ -496,10 +552,14 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }),
       signedIn: (request) =>
         Effect.gen(function* admitBuyer() {
-          expect(request).toMatchObject({ channel: 'B2B', marketId, storefrontAppId, tenantId });
+          expect(request).toMatchObject({ channel: 'B2B', marketId });
           const at = yield* DateTime.now;
+          // Customer Context admits the proof's buyer on the storefront it was issued for, whatever relays it.
           if (request.discoveryProof === proofs.A) {
             return { _tag: 'Ok', value: companyAdmission(companyA, at) } as const;
+          }
+          if (request.discoveryProof === proofs.upper) {
+            return { _tag: 'Ok', value: companyAdmission(upperCompany, at) } as const;
           }
           if (request.discoveryProof === proofs.B) {
             return { _tag: 'Ok', value: companyAdmission(companyB, at) } as const;
@@ -520,7 +580,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       provide(
         runStorefrontProductSearch(Schema.decodeUnknownSync(StorefrontProductSearchRequestSchema)(input), {
           call: listingOwners.call,
-          scope,
+          scope: relayed,
           transaction: listingOwners.transaction,
         }),
       ).pipe(Effect.map(({ result }) => result));
@@ -528,7 +588,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       provide(
         runStorefrontSearch(Schema.decodeUnknownSync(StorefrontSearchRequestSchema)(input), {
           call: searchOwners.call,
-          scope,
+          scope: relayed,
           transaction: searchOwners.transaction,
         }),
       ).pipe(Effect.map(({ result }) => result));
@@ -536,20 +596,28 @@ const fixture = Effect.fnUntraced(function* fixture() {
       provide(
         runStorefrontSearchSuggestions(Schema.decodeUnknownSync(StorefrontSearchSuggestionsRequestSchema)(input), {
           call: suggestionOwners.call,
-          scope,
+          scope: relayed,
           transaction: suggestionOwners.transaction,
         }),
       ).pipe(Effect.map(({ result }) => result));
+    /** A listing handed an already admitted company directly, past the read's own admission. */
+    const admittedListing = (company: CompanyAdmission) =>
+      provide(
+        runProductListing(
+          listingRequest,
+          { ...storefrontListingQueryOptions(listingRequest), requestedMarketId: company.context.marketId },
+          { call: listingOwners.call, company, scope: relayed, transaction: listingOwners.transaction },
+        ),
+      );
     const ownerCalls = () =>
       [...listingOwners.steps, ...searchOwners.steps, ...suggestionOwners.steps].flatMap(callName);
-    return { listing, lookups, ownerCalls, search, suggest, verified };
+    return { admittedListing, fastPathReads, listing, lookups, memo, ownerCalls, search, suggest, verified };
   };
 });
 
 const buyer = (company: 'A' | 'B' | 'revoked') => ({
   b2b: { counterpartyId: company === 'B' ? companyB : companyA, discoveryProof: proofs[company], marketId },
 });
-const listingRequest = { facets: 'include', languageTag, pageSize: 1, query: 'table', sort: 'TITLE_ASC' } as const;
 const searchRequest = { languageTag, query: 'table' } as const;
 
 /** The continuation of a first company listing page. */
@@ -599,7 +667,7 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
     ).toBe(true);
     expect(attempt.verified.length).toBeGreaterThanOrEqual(3);
     for (const verification of attempt.verified) {
-      expect(verification).toEqual({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
+      expect(verification).toMatchObject({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
     }
     expect(attempt.ownerCalls().filter((name) => name !== 'signedIn' && name !== 'companyCoverage')).toEqual([]);
   }),
@@ -698,5 +766,184 @@ it.effect('answers unavailable, never an empty result, for a stale or unverifiab
         expect(Schema.is(ReadHandlerUnavailable)(yield* answer)).toBe(true);
       }
     }
+  }),
+);
+
+/** Customer Context's admission of a buyer of `counterpartyId`, as Search holds it once admitted. */
+const admittedCompany = (counterpartyId: string, at: DateTime.Utc): CompanyAdmission => {
+  const answer = companyAdmission(counterpartyId, at);
+  if (answer.outcome !== 'ADMITTED' || !Schema.is(CounterpartyStorefrontDiscoveryContextSchema)(answer.context)) {
+    throw new Error('Expected a company admission');
+  }
+  return { context: answer.context, counterpartyId, discoveryProof: proofs.A };
+};
+
+/** The same storefront client relayed for a second storefront of the Tenant, and for a foreign Tenant. */
+const relayedFor = (overrides: Partial<OperationalScope>) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      authBindingId: id(8),
+      authContextRef: 'unit:wholesale',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'api_key',
+      correlationId: id(9),
+      legalEntityId,
+      principalId,
+      tenantId,
+      trustedStorefrontId: storefrontAppId,
+      ...overrides,
+    },
+    'a'.repeat(64),
+    undefined,
+    { appId: 'commerce-storefront-api', buildMarker: 'company-test', principalId },
+  );
+const otherScopes = [
+  relayedFor({ trustedStorefrontId: 'wholesale-two' }),
+  relayedFor({ trustedStorefrontId: storefrontAppId, trustedStorefrontResourceId: id(5) }),
+  relayedFor({ legalEntityId: id(12) }),
+  relayedFor({ tenantId: id(13) }),
+];
+
+const allUnavailable = Effect.fnUntraced(function* allUnavailable(
+  attempt: ReturnType<Effect.Success<ReturnType<typeof fixture>>>,
+  audience: ReturnType<typeof buyer>,
+) {
+  for (const answer of [
+    Effect.flip(attempt.listing({ ...listingRequest, ...audience })),
+    Effect.flip(attempt.search({ ...searchRequest, ...audience })),
+    Effect.flip(attempt.suggest({ ...searchRequest, ...audience })),
+  ]) {
+    expect(Schema.is(ReadHandlerUnavailable)(yield* answer)).toBe(true);
+  }
+});
+
+it.effect('never serves an admission of one storefront, seller or Tenant to a request relayed for another', () =>
+  Effect.gen(function* otherStorefronts() {
+    const attempts = yield* fixture();
+    for (const relayed of otherScopes) {
+      const attempt = attempts({ scope: relayed });
+      yield* allUnavailable(attempt, buyer('A'));
+      expect(attempt.lookups).toEqual([]);
+      // Even handed an admitted company directly, Search keys no lane outside the relayed storefront.
+      const forged = yield* Effect.flip(attempt.admittedListing(admittedCompany(companyA, yield* DateTime.now)));
+      expect(Schema.is(QueryUnavailable)(forged)).toBe(true);
+      expect(attempt.lookups).toEqual([]);
+    }
+  }),
+);
+
+it.effect('serves nothing to a company whose id is not the canonical spelling, at admission or at release', () =>
+  Effect.gen(function* nonCanonical() {
+    const attempt = (yield* fixture())();
+    yield* allUnavailable(attempt, {
+      b2b: { counterpartyId: upperCompany, discoveryProof: proofs.upper, marketId },
+    });
+    expect(attempt.lookups).toEqual([]);
+    // Handed past the admission, the lane is read but its release refuses the spelling before asking Assortment.
+    const forged = yield* Effect.flip(attempt.admittedListing(admittedCompany(upperCompany, yield* DateTime.now)));
+    expect(Schema.is(QueryUnavailable)(forged)).toBe(true);
+    expect(attempt.lookups.map(({ counterpartyId }) => counterpartyId)).toContain(upperCompany);
+    expect(attempt.verified).toEqual([]);
+  }),
+);
+
+it.effect("leaves company B's and a Guest's complete answers unchanged when A's private Product is added", () =>
+  Effect.gen(function* unchangedOthers() {
+    const observe = Effect.fnUntraced(function* observe(aPrivate: boolean) {
+      const attempt = (yield* fixture({ aPrivate }))();
+      const answers: ReadResult[] = [];
+      for (const audience of [buyer('B'), {}]) {
+        answers.push(
+          yield* attempt.listing({ ...listingRequest, ...audience, pageSize: 2 }),
+          yield* attempt.search({ ...searchRequest, ...audience }),
+          yield* attempt.suggest({ ...searchRequest, ...audience }),
+        );
+      }
+      return answers;
+    });
+    const without = yield* observe(false);
+    expect(yield* observe(true)).toStrictEqual(without);
+    expect(without.flatMap(productIds)).not.toContain(privateProduct.resourceId);
+  }),
+);
+
+it.effect("answers unavailable when the grant is revoked between Search's admission and Assortment's", () =>
+  Effect.gen(function* revokedBetween() {
+    const attempt = (yield* fixture())({ revokedAfterAdmission: true });
+    yield* allUnavailable(attempt, buyer('A'));
+    expect(attempt.ownerCalls()).toEqual([
+      'signedIn',
+      'companyCoverage',
+      'signedIn',
+      'companyCoverage',
+      'signedIn',
+      'companyCoverage',
+    ]);
+  }),
+);
+
+it.effect(
+  'restarts a stored full-search cursor after a company switch or a moved seal; a stale seal is unavailable',
+  () =>
+    Effect.gen(function* fullSearchCursor() {
+      const attempts = yield* fixture();
+      const first = yield* attempts().search({ ...searchRequest, ...buyer('A'), pageSize: 1 });
+      if (first.state !== 'results' || !('next' in first.products) || first.products.next === undefined) {
+        return yield* Effect.die('Expected a continued company full search');
+      }
+      const cursor = first.products.next;
+      const switched = attempts();
+      expect(yield* switched.search({ ...searchRequest, ...buyer('B'), cursor, pageSize: 1 })).toEqual({
+        state: 'restart_required',
+      });
+      expect(switched.lookups.some(({ counterpartyId }) => counterpartyId === companyA)).toBe(false);
+      expect(yield* attempts().search({ ...searchRequest, cursor, pageSize: 1 })).toEqual({
+        state: 'restart_required',
+      });
+      expect(
+        yield* attempts({ movedSeal: true }).search({ ...searchRequest, ...buyer('A'), cursor, pageSize: 1 }),
+      ).toEqual({ state: 'restart_required' });
+      const stale = yield* Effect.flip(
+        attempts({ seal: 'STALE' }).search({ ...searchRequest, ...buyer('A'), cursor, pageSize: 1 }),
+      );
+      expect(Schema.is(ReadHandlerUnavailable)(stale)).toBe(true);
+      return yield* Effect.void;
+    }),
+);
+
+it.effect('verifies suggestions without a Product group against the company seal too', () =>
+  Effect.gen(function* groupsOnly() {
+    const attempts = yield* fixture();
+    const current = attempts({ noProductSuggestions: true });
+    const suggested = yield* current.suggest({ ...searchRequest, ...buyer('A') });
+    expect(suggested).toMatchObject({ state: 'suggestions' });
+    expect(productIds(suggested)).toEqual([]);
+    expect(current.verified).toEqual([
+      { counterpartyId: companyA, digest: audiences.A.digest, productCount: 0, proof: proofs.A },
+    ]);
+    for (const seal of ['STALE', 'UNVERIFIABLE'] as const) {
+      const refused = yield* Effect.flip(
+        attempts({ noProductSuggestions: true, seal }).suggest({ ...searchRequest, ...buyer('A') }),
+      );
+      expect(Schema.is(ReadHandlerUnavailable)(refused)).toBe(true);
+    }
+  }),
+);
+
+it.effect('still enters the storefront fast path for a Guest, and never for a company or its memo', () =>
+  Effect.gen(function* guestFastPath() {
+    const attempts = yield* fixture();
+    const guest = attempts();
+    yield* guest.listing({ ...listingRequest, pageSize: 2 });
+    yield* guest.search(searchRequest);
+    yield* guest.suggest(searchRequest);
+    expect(guest.fastPathReads).toEqual(['generations', 'generations', 'generations']);
+    const company = attempts();
+    const before = yield* Ref.get(company.memo);
+    yield* company.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 });
+    yield* company.search({ ...searchRequest, ...buyer('A') });
+    yield* company.suggest({ ...searchRequest, ...buyer('A') });
+    expect(company.fastPathReads).toEqual([]);
+    expect(yield* Ref.get(company.memo)).toBe(before);
   }),
 );
