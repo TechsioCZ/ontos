@@ -500,11 +500,12 @@ describe('Symmy group membership plan from the public customers', () => {
   );
 });
 
-const currentCustomer = (recordId: string, icoAuthority: 'ORGANIZATION' | 'PERSONAL' = 'PERSONAL') =>
+/** A source-sync item (every AKROS environment) carries no ICO classification, only its processing mode. */
+const currentCustomer = (recordId: string, kind: 'ORGANIZATION' | 'PERSONAL' | 'SOURCE_SYNC' = 'PERSONAL') =>
   Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema.members[1])({
     _tag: 'CURRENT',
     item: {
-      icoAuthority,
+      ...(kind === 'SOURCE_SYNC' ? { sourceProcessingMode: kind } : { icoAuthority: kind }),
       partyRef: { moduleId: 'party.registry', resourceId: lower, resourceType: 'party.registry.party', tenantId },
       partySourceReference: {
         occurrenceId: 'party-occurrence',
@@ -614,7 +615,7 @@ describe('Current customer membership authority independent of delivery history'
       }),
     );
   }
-  for (const kind of ['ORGANIZATION', 'PERSONAL'] as const) {
+  for (const kind of ['ORGANIZATION', 'PERSONAL', 'SOURCE_SYNC'] as const) {
     it.effect(`uses authoritative ${kind} evidence for a mixed batch after history purge`, () =>
       Effect.gen(function* currentMixed() {
         const facts = yield* readSymmyGroupMembershipFacts({
