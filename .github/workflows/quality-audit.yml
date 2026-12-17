@@ -5,9 +5,8 @@ name: Quality Audit
 # It is already inside the 10-minute target and blocks nothing.
 # It duplicates no gates work: `lint:suppressions` and `quality:audit` each appear zero times in
 # ultramodern-workspace-gates.yml and in scripts/ci-matrices.json, and both scripts exist only here.
-# Folding it in would spend its ~6 machine-minutes competing for the same 20 concurrent hosted
-# runners that set the blocking gate's wall-clock floor, and would promote audit findings into
-# "Workspace gates", the single required status check -- a merge-policy change, not a speed-up.
+# The gates budget includes this runner. Folding the audit into the required Workspace gates
+# check would change merge policy without shortening either workflow.
 #
 # No `branches:` filter on pull_request either. Measured base refs over the last 100 pull requests:
 # main 60, demo/sales-crm 25, stacked bases 15 (tax-907/* 11, codex/* 4). An allowlist of main and

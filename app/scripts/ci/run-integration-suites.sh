@@ -42,6 +42,16 @@ if [[ "${1:-}" == --execute ]]; then
     whole:storefront-acceptance)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 ;;
+    whole:storefront-price-markets|whole:storefront-price-availability|whole:storefront-price-outcomes)
+      # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by
+      # individual case names; the last partition also runs any future ungrouped cases.
+      case "$task" in
+        whole:storefront-price-markets) pattern='^[^>]+ > Market selection > ' ;;
+        whole:storefront-price-availability) pattern='^[^>]+ > Guest and unavailable prices > ' ;;
+        whole:storefront-price-outcomes) pattern='^(?![^>]+ > (Market selection|Guest and unavailable prices) > )' ;;
+      esac
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 -t "$pattern" ;;
     whole:core-media)
       exec bash scripts/ci/run-core-media-proof.sh ;;
     whole:content-acceptance)
@@ -76,7 +86,8 @@ if [[ "${1:-}" == --execute ]]; then
     if [[ "${task%#*}" == ./apps/shell-super-app ]]; then
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 \
         --shard "${task##*#}" --exclude 'tests/integration/core-media-e2e-*.test.ts' \
-        --exclude tests/integration/storefront-e0-acceptance.test.ts
+        --exclude tests/integration/storefront-e0-acceptance.test.ts \
+        --exclude tests/integration/commerce-storefront-price.test.ts
     fi
     if [[ "${task%#*}" == ./packages/core-runtime ]]; then
       exec mise exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 \

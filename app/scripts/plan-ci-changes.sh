@@ -104,8 +104,7 @@ esac
 
 # A formatter, linter or hook configuration reformats or re-lints files nobody touched: the one real
 # failure a changed-file lint would miss. Such a run, the nightly run and any run without the exact
-# changed-path list lint every tracked file. The planner reads this to keep the lint slot's successors off
-# a sweep that holds it for minutes.
+# changed-path list lint every tracked file. The planner splits that sweep across two lint rows.
 lint_sweep=changed
 changed=0
 while IFS= read -r -d '' path; do
@@ -122,16 +121,13 @@ if [[ "${GITHUB_EVENT_NAME:-}" == schedule || "$changed" -eq 0 || "$changed" -gt
   lint_sweep=all
 fi
 
-printf 'mode=%s\n' "$mode" >>"$GITHUB_OUTPUT"
-printf 'lintSweep=%s\n' "$lint_sweep" >>"$GITHUB_OUTPUT"
-printf 'reason=%s\n' "$reason" >>"$GITHUB_OUTPUT"
-printf 'base=%s\n' "$comparison_base" >>"$GITHUB_OUTPUT"
+printf 'mode=%s\nlintSweep=%s\nreason=%s\nbase=%s\n' "$mode" "$lint_sweep" "$reason" "$comparison_base" >>"$GITHUB_OUTPUT"
 if [[ "$mode" == docs || "$mode" == proven ]]; then
   jq -cn '{
     "workspace-gate":"skipped", "workspace-unit":"skipped", "static-contracts":"skipped",
     "format-and-lint":"skipped", "service-integration":"skipped",
     "node-artifact-build":"skipped"
   }' | sed 's/^/expected=/' >>"$GITHUB_OUTPUT"
-  printf 'source=[]\nunit=[]\nunitAfterLint=[]\nunitAfterStatic=[]\nunitAfterTooling=[]\nintegration=[]\nintegrationBrowser=[]\nintegrationBrowserAfterStatic=[]\nintegrationBuild=[]\nintegrationOwners=[]\nintegrationTopology=[]\nlint=[]\n' >>"$GITHUB_OUTPUT"
+  printf '%s=[]\n' source unit integration integrationBrowser integrationBuild integrationOwners integrationTopology lint >>"$GITHUB_OUTPUT"
 fi
 printf '%s\n' "$reason"
