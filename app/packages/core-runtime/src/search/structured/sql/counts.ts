@@ -54,8 +54,8 @@ import type { StructuredNumberKey } from './paths.ts';
  * facets only, joined to the requested keys and grouped by distinct entry; no logical array of a
  * level is reassembled.
  *
- * Relations: `req` (the dictionary keys of the counted facets), `lf` (per entry and own filter
- * bit, the metric folds of the lifted paths), `tv` (per key and entry, the metric folds of the
+ * Relations: `req` (the dictionary keys of the counted facets), `lf` (entry eligibility masks
+ * or per-own-bit metric folds of lifted paths), `tv` (per key and entry, the metric folds of the
  * carrying paths), `tc` (per key, the two entry counts).
  */
 
@@ -179,23 +179,29 @@ const requestedKeysSql = (plan: StructuredSqlPlan): SQL => {
   return sql`select k.key_id, f.ci, f.own_bit, k.value_key from (values ${structuredSqlList(requests)}) f(facet_key, ci, own_bit, listed) join ${searchStructuredKeys} k on ${structuredScopePredicate(plan.scope, 'k')} and k.kind = ${structuredSqlInteger(STRUCTURED_KEY_KIND_TERM)} and k.facet_key = f.facet_key and (f.listed is null or k.value_key = any(f.listed))`;
 };
 
-/** Columns: `entry_id, own_bit, k<n>, m<n>`: per entry and own bit, the folds of its lifted paths. */
-const liftedFoldsSql = (compiled: CompiledStructuredQuery): SQL => {
-  const bits = [...new Set(termsCounts(compiled).map(({ request }) => ownBit(request.filterIndex)))];
+/**
+ * Without metric filters only existence matters. A passing live path qualifies every own bit
+ * (including zero); a single failure qualifies only its own bit. Discard all other paths before
+ * OR-ing failures so a multi-failure path cannot contribute any of its bits independently.
+ */
+const liftedFoldsSql = (compiled: CompiledStructuredQuery, bits: readonly number[], entryMask: boolean): SQL => {
+  if (entryMask) {
+    const nonzero = structuredIntegerArray(bits.filter((bit) => bit !== 0));
+    return sql`select p.entry_id, bool_or(p.fails = 0) as matched, bit_or(p.fails) as lifted from paths p where p.live and (p.fails = 0 or p.fails = any(${nonzero})) group by p.entry_id`;
+  }
   return sql`select ${structuredSqlList([LIFTED_COLUMNS, ...foldColumns(compiled)])} from paths p cross join unnest(${structuredIntegerArray(bits)}) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit`;
 };
 
 /** Columns: `key_id, own_bit, entry_id, k<n>, m<n>`. */
-const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
+const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan, entryMask: boolean): SQL => {
   const facets = [...new Set(termsCounts(compiled).map(({ request }) => request.facet))];
   const productIncidences = structuredEntryTermIncidencesSql(scope, 'd', facets);
   const ownIncidences = structuredTermIncidencesSql(scope, structuredPathValues('p'), facets);
   // Expand each lifted entry or live path before joining the request dictionary. Otherwise a
   // nested loop with the dictionary outermost can repeat a physical segment probe for each key.
-  const productColumns = structuredSqlList([
-    sql`v.key_id, l.own_bit, l.entry_id`,
-    ...carriedFoldColumns(compiled, 'l'),
-  ]);
+  const productColumns = entryMask
+    ? sql`v.key_id, l.matched, l.lifted, l.entry_id`
+    : structuredSqlList([sql`v.key_id, l.own_bit, l.entry_id`, ...carriedFoldColumns(compiled, 'l')]);
   const ownColumns = structuredSqlList([sql`v.key_id, p.entry_id, p.fails`, ...pathFoldColumns(compiled)]);
   const matchedOwnColumns = structuredSqlList([
     sql`v.key_id, r.own_bit, v.entry_id`,
@@ -203,7 +209,9 @@ const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
   ]);
   const productValues = sql`select ${productColumns} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v`;
   const ownValues = sql`select ${ownColumns} from paths p cross join lateral (${ownIncidences}) v where p.live`;
-  const product = sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
+  const product = entryMask
+    ? sql`select v.key_id, r.own_bit, v.entry_id from product_values v join req r on r.key_id = v.key_id where v.matched or (v.lifted & r.own_bit) <> 0`
+    : sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
   const own = sql`select ${matchedOwnColumns} from own_values v join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0`;
   return sql`with product_values as materialized (${productValues}), own_values as materialized (${ownValues}) select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
 };
@@ -234,15 +242,20 @@ const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL =>
  */
 export const structuredTermsCountRelations = (
   plan: StructuredSqlPlan,
-): readonly { readonly body: SQL; readonly name: string }[] =>
-  termsCounts(plan.compiled).length === 0
-    ? []
-    : [
-        { body: requestedKeysSql(plan), name: 'req' },
-        { body: liftedFoldsSql(plan.compiled), name: 'lf' },
-        { body: carriedValuesSql(plan), name: 'tv' },
-        { body: termsTotalsSql(plan.compiled), name: 'tc' },
-      ];
+): readonly { readonly body: SQL; readonly name: string }[] => {
+  const counts = termsCounts(plan.compiled);
+  if (counts.length === 0) {
+    return [];
+  }
+  const bits = [...new Set(counts.map(({ request }) => ownBit(request.filterIndex)))];
+  const entryMask = bits.length > 1 && structuredMetricFilters(plan.compiled).length === 0;
+  return [
+    { body: requestedKeysSql(plan), name: 'req' },
+    { body: liftedFoldsSql(plan.compiled, bits, entryMask), name: 'lf' },
+    { body: carriedValuesSql(plan, entryMask), name: 'tv' },
+    { body: termsTotalsSql(plan.compiled), name: 'tc' },
+  ];
+};
 
 const termsCountValue = (request: TermsCount): SQL =>
   request.filterIndex === null

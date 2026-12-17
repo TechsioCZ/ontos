@@ -536,13 +536,18 @@ describe('prospective counts', () => {
       'select k.key_id, f.ci, f.own_bit, k.value_key from (values ($1::text, 0, 1, null::text[]), ($2::text, 1, 0, $3::text[])) f(facet_key, ci, own_bit, listed) join "core"."search_structured_keys" k on k.tenant_id = $4::uuid and k.scope_id = $5::bigint and k.kind = 2 and k.facet_key = f.facet_key and (f.listed is null or k.value_key = any(f.listed))',
     );
     expect(req?.query.params).toEqual(['color', 'brand', `{"O'Neil","Zara"}`, ...SCOPE_PARAMS]);
-    // The entries whose paths stay matched once each own bit is lifted, once per distinct own bit.
     expect(lf?.query).toEqual({
-      params: ['{1,0}'],
-      sql: 'select p.entry_id, b.own_bit from paths p cross join unnest($1::integer[]) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit',
+      params: ['{1}'],
+      sql: 'select p.entry_id, bool_or(p.fails = 0) as matched, bit_or(p.fails) as lifted from paths p where p.live and (p.fails = 0 or p.fails = any($1::integer[])) group by p.entry_id',
     });
-    // The entry part of the values is carried by the lifted entries, the own part by the lifted paths.
-    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = v.own_bit union all ');
+    expect(tv?.query.sql).toContain(
+      'with product_values as materialized (select v.key_id, l.matched, l.lifted, l.entry_id from lf l',
+    );
+    expect(tv?.query.sql).toContain('from lf l join doc d on d.entry_id = l.entry_id cross join lateral (');
+    expect(tv?.query.sql).toContain('own_values as materialized (');
+    expect(tv?.query.sql).toContain(
+      'select v.key_id, r.own_bit, v.entry_id from product_values v join req r on r.key_id = v.key_id where v.matched or (v.lifted & r.own_bit) <> 0 union all ',
+    );
     expect(tv?.query.sql).toContain(
       'join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
     );
@@ -551,6 +556,36 @@ describe('prospective counts', () => {
       sql: 'select tv.key_id, count(*) filter (where (true)) as hyp, count(*) filter (where tv.own_bit <> 0 and a.matched_count > 0 and true) as carried from tv join agg a on a.entry_id = tv.entry_id group by tv.key_id',
     });
     expect(structuredTermsCountRelations(planOf(browseQuery))).toEqual([]);
+  });
+
+  it('keeps the per-bit fold for a single requested own bit', () => {
+    const [, lf, tv] = structuredTermsCountRelations(planOf({ ...filtered, counts: filtered.counts.slice(0, 1) })).map(
+      ({ body }) => render(body),
+    );
+    expect(lf).toEqual({
+      params: ['{1}'],
+      sql: 'select p.entry_id, b.own_bit from paths p cross join unnest($1::integer[]) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit',
+    });
+    expect(tv?.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = v.own_bit union all ');
+  });
+
+  it('keeps the per-bit fold even when the metric filter covers all members', () => {
+    const compiled: CompiledStructuredQuery = {
+      ...filtered,
+      filters: [
+        ...filtered.filters,
+        {
+          kind: 'metric-range',
+          max: { inclusive: true, value: '500' },
+          members: 'all',
+          metric: 'price',
+          metricIndex: 0,
+        },
+      ],
+    };
+    const [, lf] = structuredTermsCountRelations(planOf(compiled)).map(({ body }) => render(body));
+    expect(lf?.params).toEqual(['{1,0}']);
+    expect(lf?.sql).toContain('from paths p cross join unnest($1::integer[]) b(own_bit)');
   });
 
   it('adds the kept members under an own filter; lists keep request order, discovery sorts by count', () => {

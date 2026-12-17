@@ -79,6 +79,8 @@ const verified = (response: CatalogSearchPricingResponse) => {
   }
   return response;
 };
+const bareId = id(20);
+const packId = id(21);
 const bareExpiry = '2026-12-01T08:05:00.000Z';
 const catalogResponse = verified(
   decodeResponse({
@@ -87,9 +89,19 @@ const catalogResponse = verified(
       {
         ...bare.handoff,
         completeness: { ...bare.handoff.completeness, nextApplicabilityBoundary: bareExpiry },
-        evidence: { ...bare.handoff.evidence, validUntil: bareExpiry },
+        evidence: {
+          ...bare.handoff.evidence,
+          membership: { ...bare.handoff.evidence.membership, attestationId: bareId },
+          validUntil: bareExpiry,
+        },
       },
-      pack.handoff,
+      {
+        ...pack.handoff,
+        evidence: {
+          ...pack.handoff.evidence,
+          membership: { ...pack.handoff.evidence.membership, attestationId: packId },
+        },
+      },
     ],
   }),
 );
@@ -159,18 +171,19 @@ const withPricing = (pricing: typeof catalogResponse) => {
     },
   };
 };
-const alternatives = catalogResponse.handoffs.map((handoff, index) => ({
+const alternatives = catalogResponse.handoffs.map((handoff) => ({
   handoff,
-  occurrenceId: `selection-${index}`,
+  occurrenceId: handoff.evidence.membership.attestationId,
 }));
-const prices = alternatives.map(({ occurrenceId }, index) => ({
+const priceFor = (occurrenceId: string, index: number, nextApplicabilityBoundary: string) => ({
   amount: index === 0 ? '12.50' : '25.75',
   currencyCode: 'CZK',
   monetaryBoundary: 'PRE_TAX',
-  nextApplicabilityBoundary: validUntil,
+  nextApplicabilityBoundary,
   observedAt: operationTime,
   occurrenceId,
-}));
+});
+const prices = alternatives.map(({ occurrenceId }, index) => priceFor(occurrenceId, index, validUntil));
 const issued = { ...scope, purchasingContext };
 const provideListingDeadline = Effect.provideService(AdmittedRouteDeadline, {
   deadlineMillis: 5000,
@@ -286,6 +299,24 @@ const run = (
     };
   });
 
+it.effect('refuses duplicate original Catalog attestations before any customer or Market delegation', () =>
+  Effect.gen(function* duplicateOriginal() {
+    const duplicate = verified(
+      decodeResponse({
+        ...catalogResponse,
+        handoffs: catalogResponse.handoffs.map((handoff) => ({
+          ...handoff,
+          evidence: { ...handoff.evidence, membership: { ...handoff.evidence.membership, attestationId: bareId } },
+        })),
+      }),
+    );
+    const { calls, grants, result } = yield* run(issued, undefined, duplicate);
+    expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    expect(grants).toEqual([]);
+    expect(calls).toEqual([]);
+  }),
+);
+
 it.effect('uses one customer context and one customer Pricing grant for the entire exact roster', () =>
   Effect.gen(function* verifyRoster() {
     const { body, calls, grants, result } = yield* run({ ...scope, purchasingContext });
@@ -399,10 +430,10 @@ it.effect('rejects omitted or substituted occurrences and expired price windows'
     for (const response of [
       prices.slice(1),
       prices.map((price, index) => (index === 0 ? { ...price, occurrenceId: '' } : price)),
-      prices.map((price) => ({ ...price, occurrenceId: 'selection-0' })),
+      prices.map((price) => ({ ...price, occurrenceId: bareId })),
       prices.map((price) => Struct.omit(price, ['nextApplicabilityBoundary'])),
       prices.map((price) => ({ ...price, nextApplicabilityBoundary: '2026-12-01T08:01:00.001Z' })),
-      prices.map((price) => (price.occurrenceId === 'selection-0' ? { ...price, occurrenceId: 'other' } : price)),
+      prices.map((price) => (price.occurrenceId === bareId ? { ...price, occurrenceId: id(999) } : price)),
       prices.map((price) => ({ ...price, nextApplicabilityBoundary: operationTime })),
     ]) {
       const { grants, result } = yield* run(issued, undefined, catalogResponse, response);
@@ -590,7 +621,7 @@ it.effect('checks each price against its own handoff, independently of response 
       .toReversed();
     const crossed = matching.map((price) => ({
       ...price,
-      nextApplicabilityBoundary: price.occurrenceId === 'selection-0' ? early : validUntil,
+      nextApplicabilityBoundary: price.occurrenceId === bareId ? early : validUntil,
     }));
     expect(Result.isFailure((yield* run(issued, undefined, response, crossed)).result)).toBe(true);
     expect(Result.isSuccess((yield* run(issued, undefined, response, matching)).result)).toBe(true);
@@ -691,10 +722,11 @@ const observedPage = (
 };
 const initialPage = observedPage(0, 25_000);
 const renewedPage = observedPage(1000, 15_000);
-const listingPrices = prices.map((price) => ({
-  ...price,
-  nextApplicabilityBoundary: initialPage.retailPricing.validUntil,
-}));
+const pricesForPage = (source: typeof initialPage) =>
+  source.retailPricing.catalog.pricing.handoffs.map(({ evidence }, index) =>
+    priceFor(evidence.membership.attestationId, index, source.retailPricing.validUntil),
+  );
+const listingPrices = pricesForPage(initialPage);
 const firstProof = 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567';
 const secondProof = 'ccc:discovery:v1:9876543210abcdef.9876543210abcdef01234567';
 const proofPath = '/commerce-customer-context-api/reads/issue-storefront-discovery-proof';
@@ -736,13 +768,17 @@ const verifyListing = (
   },
   proofAt = 1000,
   receiptAt = expire ? 2000 : proofAt,
-  rejectedPrices?: typeof listingPrices,
+  {
+    discovery = initialPage,
+    rejectedPrices,
+  }: { readonly discovery?: typeof initialPage; readonly rejectedPrices?: typeof listingPrices } = {},
 ) =>
   Effect.gen(function* verifyListingRead() {
     yield* TestClock.setTime(now);
     const grants = yield* Ref.make<readonly string[]>([]);
     const deadlines = yield* Ref.make<readonly Option.Option<number>[]>([]);
-    decodePage(mismatch?.page ?? initialPage);
+    const first = mismatch?.page ?? discovery;
+    decodePage(first);
     if (recheck !== 'denied') {
       decodePage(recheck);
     }
@@ -764,7 +800,7 @@ const verifyListing = (
     });
     const script = [
       [proofPath, proof(firstProof)],
-      [searchPath, mismatch?.page ?? initialPage],
+      [searchPath, first],
       [
         '/commerce-customer-context-api/reads/storefront-purchasing-context',
         Schema.decodeUnknownSync(StorefrontPurchasingContextViewSchema)({ ...scope, marketContextRef: 'market' }),
@@ -778,11 +814,11 @@ const verifyListing = (
         {
           kind: 'verified',
           prices: expire
-            ? prices.map((price) => ({
+            ? pricesForPage(discovery).map((price) => ({
                 ...price,
                 nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
               }))
-            : (rejectedPrices ?? listingPrices.toReversed()),
+            : (rejectedPrices ?? pricesForPage(discovery).toReversed()),
         },
       ],
       [proofPath, recheck === 'denied' ? { outcome: 'DENIED' } : proof(secondProof)],
@@ -845,11 +881,17 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       query: 'drill',
       retail: { discoveryProof, marketId, pricing: 'one_unit' },
     });
-    const purchases = initialPage.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
+    const purchases = initialPage.retailPricing.catalog.pricing.handoffs.map((catalog) => ({
       decision: {
         commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
         currencyCode: 'CZK',
-        lines: [{ catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef } }],
+        lines: [
+          {
+            catalog,
+            occurrenceId: catalog.evidence.membership.attestationId,
+            pricingBasis: { quantity: '1', unitRef },
+          },
+        ],
         monetaryBoundary: 'PRE_TAX',
         operationTime,
         purchasingContext,
@@ -879,13 +921,32 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
 
 const unavailableListing = { code: 'CUSTOMER_DATA_UNAVAILABLE' };
 
+it.effect('refuses verified prices from another simultaneous discovery but accepts reordered matching prices', () =>
+  Effect.gen(function* crossRequest() {
+    const discovery = observedPage(0, 25_000, 0, 2000);
+    const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, {
+      discovery,
+      rejectedPrices: listingPrices.toReversed(),
+    });
+    const failure = Option.getOrThrow(Result.getFailure(result));
+    expect(failure).toMatchObject(unavailableListing);
+    for (const { occurrenceId } of [...pricesForPage(discovery), ...listingPrices]) {
+      expect(JSON.stringify(failure)).not.toContain(occurrenceId);
+    }
+    const matching = Result.getOrThrow(
+      (yield* verifyListing(renewedPage, false, undefined, 1000, 1000, { discovery })).result,
+    );
+    expect(matching.pairs.map(({ price }) => price.amount)).toStrictEqual(['12.50', '25.75']);
+  }),
+);
+
 it.effect('stops before renewed discovery for malformed or unknown Pricing occurrences', () =>
   Effect.gen(function* invalidOccurrences() {
-    for (const occurrenceId of ['', 'selection-2']) {
+    for (const occurrenceId of ['', id(999)]) {
       const response = listingPrices
         .toReversed()
         .map((price, index) => (index === 0 ? { ...price, occurrenceId } : price));
-      const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, response);
+      const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, { rejectedPrices: response });
       expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
     }
   }),

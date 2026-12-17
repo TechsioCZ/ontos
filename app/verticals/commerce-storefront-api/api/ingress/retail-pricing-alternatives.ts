@@ -144,14 +144,14 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
   return yield* Schema.decodeUnknownEffect(CurrentPricingAlternativesRequestSchema)({
-    purchases: handoffs.map((handoff, index) => ({
+    purchases: handoffs.map((handoff) => ({
       decision: {
         commercialScope: { channelId: view.channelId, marketId, sellingLegalEntityId: view.sellingLegalEntityId },
         currencyCode,
         lines: [
           {
             catalog: handoff,
-            occurrenceId: `selection-${index}`,
+            occurrenceId: handoff.evidence.membership.attestationId,
             pricingBasis: { quantity: STOREFRONT_DISPLAY_PRICE_REQUEST.pricingBasisQuantity, unitRef: handoff.unitRef },
           },
         ],
@@ -308,10 +308,12 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
   const { retailPricing } = listing;
   const { catalog, context: discovery, validUntil } = retailPricing;
   const cutoff = DateTime.min(deadline.value, validUntil);
+  const { handoffs } = catalog.pricing;
   if (
     !matchesDiscovery(discovery, channel, retail, languageTag) ||
     DateTime.isGreaterThan(discovery.evaluatedAt, start) ||
-    catalog.pricing.handoffs.length === 0 ||
+    handoffs.length === 0 ||
+    new Set(handoffs.map(({ evidence }) => evidence.membership.attestationId)).size !== handoffs.length ||
     !catalogRetailSearchPricingCurrent(catalog, start)
   ) {
     return yield* unavailable();

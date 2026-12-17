@@ -130,7 +130,8 @@ const acquireFixture = (language: 'cs' | 'en' = 'cs') => {
   );
 };
 const acquire = (language?: 'cs' | 'en') => installSearchTestAuthority().pipe(Effect.andThen(acquireFixture(language)));
-const prepareGeneration = (fixture: StructuredFixture, facts: readonly BusinessFact[], replace = false) =>
+type StagedFact = BusinessFact & { readonly productFacets?: readonly ReturnType<typeof facet>[] };
+const prepareGeneration = (fixture: StructuredFixture, facts: readonly StagedFact[], replace = false) =>
   Effect.gen(function* stageFacts() {
     const {
       context,
@@ -147,6 +148,7 @@ const prepareGeneration = (fixture: StructuredFixture, facts: readonly BusinessF
       fixture.product(fact.id, fact.title, {
         codes: fact.codes ?? [],
         facets: [
+          ...(fact.productFacets ?? []),
           ...(fact.categories === undefined ? [] : [facet(category, fact.categories)]),
           ...(fact.members?.some((member) => member.available) === true
             ? [facet('product-availability', [available])]
@@ -194,7 +196,7 @@ const prepareGeneration = (fixture: StructuredFixture, facts: readonly BusinessF
     return { activate: final === undefined ? Effect.void : ops.activate(final).pipe(Effect.asVoid) };
   });
 
-const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[]) =>
+const stage = (fixture: StructuredFixture, facts: readonly StagedFact[]) =>
   Effect.gen(function* stageAndActivate() {
     const { activate } = yield* prepareGeneration(fixture, facts);
     yield* activate;
@@ -483,6 +485,90 @@ const checkCombination = (
   });
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL business cases', (suite) => {
+  suite.effect('D26: distinct prospective counts keep failures on separate member paths across pages', () =>
+    Effect.gen(function* distinctTermCounts() {
+      const fixture = yield* acquire();
+      const green = 'green';
+      const small = 's';
+      yield* stage(fixture, [
+        ...matrixFacts,
+        {
+          categories: [fit],
+          id: 'another-match',
+          members: [variant('first', red, medium, 100), variant('second', red, medium, 200)],
+          title: 'D',
+        },
+        {
+          categories: [metricGroup],
+          id: 'shared-alternatives',
+          members: [variant('rl', red, large, 100), variant('bm', blue, medium, 200)],
+          productFacets: [facet(color, [green]), facet(size, [small])],
+          title: 'F',
+        },
+        {
+          categories: [metricGroup],
+          id: 'fails-both',
+          members: [variant('gs', green, small, 100), variant('ym', 'yellow', medium, 200)],
+          productFacets: [facet(size, [small])],
+          title: 'E',
+        },
+      ]);
+      const request = fixture.requestOf({
+        counts: [
+          { facet: category, kind: 'terms', limit: 2, values: [fit, metricGroup] },
+          { facet: color, kind: 'terms', limit: 3, values: [red, blue, green] },
+          { facet: size, kind: 'terms', limit: 3, values: [medium, large, small] },
+        ],
+        filters: [...terms(color, [red]), ...terms(size, [medium])],
+        pageSize: 1,
+      });
+      const first = yield* fixture.postgres.structuredStore.queryPage(request, fixture.scope);
+      if (first.next === undefined) {
+        throw new Error('Expected a second matching product');
+      }
+      const second = yield* fixture.postgres.structuredStore.queryPage(
+        { ...request, after: first.next },
+        fixture.scope,
+      );
+      assertPageRefs(fixture, [...first.hits, ...second.hits], [{ id: 'm-red' }, { id: 'another-match' }], 'red M');
+      // Two-selections (red L, blue M) joins either expansion, never the base category count.
+      // Shared-alternatives also joins blue and L. Its product green needs the blue M path,
+      // and its product S needs the red L path: retaining only one failure bit loses a count.
+      // Yellow M keeps fails-both eligible only for color. Green S fails both filters,
+      // so its size bit must not make product S count; yellow is not a requested choice.
+      for (const page of [first, second]) {
+        expect(page.total).toBe(2);
+        expect(page.counts).toEqual([
+          {
+            facet: category,
+            kind: 'terms',
+            values: [
+              { count: 2, value: fit },
+              { count: 0, value: metricGroup },
+            ],
+          },
+          {
+            facet: color,
+            kind: 'terms',
+            values: [
+              { count: 2, value: red },
+              { count: 5, value: blue },
+              { count: 3, value: green },
+            ],
+          },
+          {
+            facet: size,
+            kind: 'terms',
+            values: [
+              { count: 2, value: medium },
+              { count: 5, value: large },
+              { count: 3, value: small },
+            ],
+          },
+        ]);
+      }
+    }),
+  );
   suite.effect('H3-05/06 and H5-R06: add a choice, not a histogram; require one coherent member', () =>
     Effect.gen(function* prospective() {
       const fixture = yield* acquire();
