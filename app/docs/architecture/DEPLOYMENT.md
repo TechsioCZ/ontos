@@ -1113,7 +1113,7 @@ A delivery that has already been tried and waits out its retry backoff (or waits
 
 **The invariant it rests on** (`releaseCarryOverInvariant`, same file): a payload schema change requires a new topic version, and every Outbox handler is idempotent under redelivery (OUTBOX_WORKERS.md, "Worker execution is at-least-once"). Running the next attempt on the next release is the same redelivery a lease expiry already causes; the retiring release is not running it because it is unclaimed, and from the promote on its hosts can no longer claim at all (their worker admission names the retired revision). A promote or seal re-checks the predicate under the exclusive authority lock, and re-drains if a retiring host claimed the row in the meantime.
 
-The schema-migration path (`runApplicationCompositionMigration`) is not given the release's composition, so it proves carry-over against Core's own subscriptions only; tenant-module idle work blocks its seal exactly as before. The publication path every app-host deploy takes carries it over.
+Every path that ends the retiring release asks the same rule against the subscriptions of the release that replaces it: the publication (`publishApplicationCompositionAuthoritySnapshot`, which derives them from the snapshot it publishes) and the schema migration (`runApplicationCompositionMigration`, whose caller passes `releaseOutboxSubscriptions` of its own snapshot).
 
 A `dead` delivery still blocks, at the boot gate and in the pre-flight: only an operator decides between `redrive` and `release`. A `redrive` that fails again goes back to backing off and then carries over to the next release instead of blocking it, so a redrive is enough to unblock a deploy whose fix is in that deploy.
 

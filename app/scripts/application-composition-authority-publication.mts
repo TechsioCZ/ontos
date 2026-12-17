@@ -56,7 +56,6 @@ import type {
   UndrainableOutboxDelivery,
   UndrainableOutboxWorkInput,
 } from '../packages/core-runtime/src/outbox/undrainable-work.ts';
-import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 import type { OutboxWorkerSubscription } from '../packages/core-runtime/src/outbox/definition.ts';
 import type { OutboxConsumerKey } from '../packages/core-runtime/src/outbox/repository.ts';
 import {
@@ -1329,6 +1328,11 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
   function* runApplicationCompositionMigration<Value, Failure, Requirements, InitialFailure, InitialRequirements>(
     migration: Effect.Effect<Value, Failure, Requirements>,
     verifyInitialCutover: Effect.Effect<void, InitialFailure, InitialRequirements>,
+    /**
+     * The Outbox subscriptions of the release that runs this migration (`releaseOutboxSubscriptions` of its
+     * snapshot): the drain, the seal and the completion prove carry-over against exactly these, as a publication does.
+     */
+    successor: readonly OutboxWorkerSubscription[],
     budgets: ApplicationCompositionMigrationBudgets = {},
     resumeMigratedRevision?: string,
   ) {
@@ -1347,10 +1351,6 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
         'Publication budgets must be positive millisecond integers within the existing twenty-minute ceiling',
       );
     }
-    // This path is not given the release's composition, so it proves carry-over against Core's own subscriptions
-    // only: tenant-module work blocks its seal exactly as before. The publication path (which has the composition)
-    // carries tenant-module idle work over; see `releaseCarryOverSets`.
-    const successor = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS;
     const startedAt = yield* Clock.currentTimeMillis;
     const deadline = startedAt + totalMs;
     const state: PublicationState = {

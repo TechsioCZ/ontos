@@ -18,6 +18,7 @@ import { makeIsolatedNativeDatabaseFixture } from '../../packages/core-runtime/s
 import { makeApplicationCompositionSnapshotFixture } from '../../packages/core-runtime/src/testing/module-contract.ts';
 import { runApplicationCompositionMigration } from '../application-composition-authority-publication.mts';
 import { MIGRATION_EQUIVALENCES } from '../migration-equivalence.mts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -152,6 +153,7 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
             yield* f.isolated.migrateCoreSchema();
           }),
           Effect.void,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
         ).pipe(Effect.provide(f.layer));
         expect((yield* f.database.executor.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
         expect(f.observations).toHaveLength(2);
@@ -186,7 +188,9 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
         select outbox_message_id,'fixture.consumer','fixture.worker','done' from messages`,
         'objects',
       );
-      yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(Effect.provide(f.layer));
+      yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
+        Effect.provide(f.layer),
+      );
       expect(f.observations).toHaveLength(2);
       for (const observation of f.observations) {
         expect(observation.messages).toHaveLength(10_001);

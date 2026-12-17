@@ -1,3 +1,4 @@
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import {
@@ -1156,7 +1157,7 @@ const runObservedOperatorPublication = Effect.fn('PrivacyCompletionTest.nativeOp
       withLease: (use) => privacyLegacyCompletionOwner.withLease((lease) => onLease.pipe(Effect.andThen(use(lease)))),
     };
     const conclusions: string[] = [];
-    yield* runApplicationCompositionMigration(Effect.void, observeBeforeFence).pipe(
+    yield* runApplicationCompositionMigration(Effect.void, observeBeforeFence, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
       Effect.provideService(CoreDatabase, { executor }),
       Effect.provideService(LegacyCompletionPublication, {
         owners: [owner],

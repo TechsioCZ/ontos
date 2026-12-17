@@ -1225,6 +1225,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           }),
         ),
         Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
       ).pipe(Effect.provide(f.layer), expectRefused);
       expect(reasonOf(failure)).toContain('the schema migration failed');
       // Sealed stays sealed: no abandonment was recorded and none can be.

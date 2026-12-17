@@ -36,6 +36,7 @@ import {
   runApplicationCompositionMigration,
 } from '../application-composition-authority-publication.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const nativeLegacyOwners = Layer.unwrap(
   Effect.gen(function* nativeLegacyPublicationEvidence() {
@@ -104,9 +105,11 @@ it.live('lane15 preserves the fence across cancellation, seal failure, retry and
       yield* track(workId, true);
       const migrationCalls = yield* Ref.make(0);
       const migration = Ref.update(migrationCalls, (calls) => calls + 1);
-      const blocked = yield* runApplicationCompositionMigration(migration, retiredExecutablesAbsent).pipe(
-        Effect.forkChild,
-      );
+      const blocked = yield* runApplicationCompositionMigration(
+        migration,
+        retiredExecutablesAbsent,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ).pipe(Effect.forkChild);
       yield* authority.pipe(
         Effect.repeat({
           schedule: Schedule.spaced('10 millis'),
@@ -146,6 +149,7 @@ it.live('lane15 preserves the fence across cancellation, seal failure, retry and
       const interrupted = yield* runApplicationCompositionMigration(
         Deferred.succeed(enteredAfterSeal, true).pipe(Effect.andThen(Effect.never)),
         retiredExecutablesAbsent,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
       ).pipe(Effect.forkChild);
       yield* Deferred.await(enteredAfterSeal).pipe(Effect.timeout('5 seconds'));
       expect((yield* authority)[0]).toMatchObject({
@@ -160,18 +164,28 @@ it.live('lane15 preserves the fence across cancellation, seal failure, retry and
         reason: 'lane15 failure after seal before completion',
       });
       expect(
-        yield* runApplicationCompositionMigration(Effect.fail(injectedFailure), retiredExecutablesAbsent).pipe(
-          Effect.flip,
-        ),
+        yield* runApplicationCompositionMigration(
+          Effect.fail(injectedFailure),
+          retiredExecutablesAbsent,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+        ).pipe(Effect.flip),
       ).toBe(injectedFailure);
       expect((yield* authority)[0]?.phase).toBe('sealed');
       // This retry also proves both interrupted invocations released the publication lock.
-      yield* runApplicationCompositionMigration(migration, retiredExecutablesAbsent).pipe(Effect.timeout('5 seconds'));
+      yield* runApplicationCompositionMigration(
+        migration,
+        retiredExecutablesAbsent,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ).pipe(Effect.timeout('5 seconds'));
       expect(yield* Ref.get(migrationCalls)).toBe(1);
       expect((yield* authority)[0]).toMatchObject({ durableWorkAdmission: 'closed', phase: 'migrated' });
       expect(
         Exit.isFailure(
-          yield* runApplicationCompositionMigration(migration, retiredExecutablesAbsent).pipe(Effect.exit),
+          yield* runApplicationCompositionMigration(
+            migration,
+            retiredExecutablesAbsent,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+          ).pipe(Effect.exit),
         ),
       ).toBe(true);
       expect(yield* Ref.get(migrationCalls)).toBe(1);

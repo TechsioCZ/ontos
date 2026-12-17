@@ -43,6 +43,7 @@ import {
   makeModuleContractFixture,
 } from '../../packages/core-runtime/src/testing/module-contract.ts';
 import { runApplicationCompositionMigration } from '../application-composition-authority-publication.mts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -271,10 +272,11 @@ it.layer(services, { excludeTestServices: true })('composition drain with a dead
         yield* f.admin.executor
           .update(applicationCompositionAuthority)
           .set({ validUntil: sql`clock_timestamp() + interval '85 seconds'` });
-        const failure = yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(
-          Effect.provide(f.layer),
-          Effect.flip,
-        );
+        const failure = yield* runApplicationCompositionMigration(
+          Effect.void,
+          Effect.void,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+        ).pipe(Effect.provide(f.layer), Effect.flip);
         expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
         const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
         // The pre-flight now refuses before durable admission closes, so the old release never stops serving.
@@ -303,7 +305,9 @@ it.layer(services, { excludeTestServices: true })('composition drain with a dead
             workerKey: f.workerKey,
           }),
         );
-        yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(Effect.provide(f.layer));
+        yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
+          Effect.provide(f.layer),
+        );
         expect((yield* f.runtime.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
       }),
   );
