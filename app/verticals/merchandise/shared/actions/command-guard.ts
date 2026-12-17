@@ -53,14 +53,28 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
   'AiDecideChanges',
   'AiRevertBatch',
 ]);
+/**
+ * Commands only the storefront relay sends (its BFF through the edge, a non-human principal): settling a storefront
+ * submission fences an id a shopper's browser holds, so no staff session may send it.
+ */
+const storefrontRelayCommands: ReadonlySet<string> = new Set(['AbandonStorefrontSubmission']);
+
 /** Commands only the source-catalog import Action runs; they write server-owned provenance, so no person sends them. */
 const forbidsCommand = (commandTag: string): boolean => nonHumanForbiddenCommands.has(commandTag);
 
 export const assertCommandAllowed = (
   principalKind: PrincipalKind,
   commandTag: string,
-): Effect.Effect<void, MerchandisePermissionDenied> =>
-  principalKind === 'human' || !forbidsCommand(commandTag)
+): Effect.Effect<void, MerchandisePermissionDenied> => {
+  if (principalKind === 'human' && storefrontRelayCommands.has(commandTag)) {
+    return Effect.fail(
+      new MerchandisePermissionDenied({
+        code: 'merchandise_permission_denied',
+        reason: `Merchandise command ${commandTag} is reserved for the storefront relay`,
+      }),
+    );
+  }
+  return principalKind === 'human' || !forbidsCommand(commandTag)
     ? Effect.void
     : Effect.fail(
         new MerchandisePermissionDenied({
@@ -68,6 +82,7 @@ export const assertCommandAllowed = (
           reason: `Merchandise command ${commandTag} is reserved for human users`,
         }),
       );
+};
 
 /** The e-shop demo company (Kavárna Doma). Its non-human principal is the storefront BFF key. */
 export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';

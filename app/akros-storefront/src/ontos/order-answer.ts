@@ -14,6 +14,7 @@ const confirmedOrderSchema = Schema.Struct({
       status: Schema.optionalKey(Schema.String),
     }),
   ),
+  status: Schema.optionalKey(Schema.String),
   totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   totalVatMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
@@ -21,15 +22,21 @@ export const isConfirmedOrder = Schema.is(confirmedOrderSchema);
 export type ConfirmedOrder = typeof confirmedOrderSchema.Type;
 
 /**
- * Where an unpaid online-payment order continues: the signed mock hosted payment page, whether the order was just
- * placed or answered again (a lost answer, a settled submission). Undefined for any other or a paid order.
+ * Where an online-payment order that still waits for payment continues: the signed mock hosted payment page, whether
+ * the order was just placed or answered again (a lost answer, a settled submission). Undefined for any other order,
+ * a cancelled one, or a payment already paid or cancelled.
  */
 export const onlinePaymentRedirectUrl = (
   request: Request,
   order: ConfirmedOrder,
   market: { readonly currency: "CZK" | "EUR" | "PLN" },
 ): string | undefined => {
-  if (order.payment?.method !== "ONLINE_GATEWAY" || order.payment.status === "PAID") {
+  if (
+    order.payment?.method !== "ONLINE_GATEWAY" ||
+    order.status === "CANCELLED" ||
+    order.payment.status === "PAID" ||
+    order.payment.status === "CANCELLED"
+  ) {
     return undefined;
   }
   const rawLocale = request.headers.get(MARKET_LOCALE_HEADER) ?? "cs";

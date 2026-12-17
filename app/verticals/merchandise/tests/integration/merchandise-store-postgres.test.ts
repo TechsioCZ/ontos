@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { asc } from 'drizzle-orm';
-import { Array as Arr, DateTime, Effect, Match, Order, Predicate, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Exit, Match, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -656,8 +656,12 @@ it.live('a settled submission is stored as a fence that refuses its late send, a
   withMerchandise(catalogState, (fixture) =>
     Effect.gen(function* settledSubmission() {
       const settle = { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'lost-answer' } as const;
+      const revision = yield* headRevision(fixture);
       const settled = yield* runCommand(fixture, settle);
       expect(settled.change.storefrontOrder).toMatchObject({ outcome: 'ABANDONED' });
+      // A fence is no catalog change: every answer cached on the catalog revision stays valid.
+      expect(settled.revision).toBe(revision);
+      expect(yield* headRevision(fixture)).toBe(revision);
       const before = yield* rowsOf(fixture);
       const late = yield* runCommand(fixture, checkout('lost-answer', 1), 'late-order').pipe(Effect.flip);
       expect(Schema.is(MerchandiseLifecycleConflict)(late)).toBe(true);
@@ -665,6 +669,39 @@ it.live('a settled submission is stored as a fence that refuses its late send, a
       // A submission that was placed is answered with its order and fences nothing.
       const placed = yield* runCommand(fixture, { ...settle, clientRequestId: 'secret-request-1' });
       expect(placed.change.storefrontOrder).toMatchObject({ orderId: 'o1', outcome: 'REPLAYED' });
+    }),
+  ),
+);
+
+it.live('a concurrent settle and placement of one submission end in exactly one of: its order, or its fence', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* settleRacesPlacement() {
+      for (const settleFirst of [true, false]) {
+        const clientRequestId = `race-${String(settleFirst)}`;
+        const settle = runCommand(fixture, { _tag: 'AbandonStorefrontSubmission', clientRequestId });
+        const place = runCommand(fixture, checkout(clientRequestId, 1), `race-order-${String(settleFirst)}`);
+        // Two transactions on two connections: the later one waits on the company head-row lock of the earlier.
+        const [first, second] = settleFirst ? [settle, place] : [place, settle];
+        const [firstExit, secondExit] = yield* Effect.all(
+          [Effect.exit(first), Effect.exit(Effect.yieldNow.pipe(Effect.andThen(second)))],
+          { concurrency: 2 },
+        );
+        const [settleExit, placeExit] = settleFirst ? [firstExit, secondExit] : [secondExit, firstExit];
+        expect(Exit.isSuccess(settleExit)).toBe(true);
+        const settled = Exit.isSuccess(settleExit) ? settleExit.value.change.storefrontOrder?.outcome : undefined;
+        // Asked again afterwards, OntOS states what the race left: exactly one order, or exactly one fence.
+        const after = yield* runCommand(fixture, { _tag: 'AbandonStorefrontSubmission', clientRequestId });
+        if (Exit.isSuccess(placeExit)) {
+          expect(placeExit.value.change.storefrontOrder?.outcome).toBe('PLACED');
+          expect(settled).toBe('REPLAYED');
+          expect(after.change.storefrontOrder?.outcome).toBe('REPLAYED');
+        } else {
+          expect(settled).toBe('ABANDONED');
+          expect(after.change.storefrontOrder?.outcome).toBe('ABANDONED');
+          const retry = yield* runCommand(fixture, checkout(clientRequestId, 1)).pipe(Effect.flip);
+          expect(Schema.is(MerchandiseLifecycleConflict)(retry)).toBe(true);
+        }
+      }
     }),
   ),
 );

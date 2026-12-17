@@ -12,6 +12,13 @@ export const dynamic = "force-dynamic";
 const outcomeDecoder = Schema.decodeUnknownOption(Schema.Literals(["PAID", "FAILED", "CANCELLED"]));
 const tokenDecoder = Schema.decodeUnknownOption(Schema.String.check(Schema.isMinLength(1)));
 
+const isNotPayable = Schema.is(
+  Schema.Struct({
+    issues: Schema.Array(Schema.Struct({ code: Schema.Literal("ORDER_NOT_PAYABLE") })),
+    outcome: Schema.Literal("REJECTED"),
+  }),
+);
+
 const textResponse = (message: string, status: number) =>
   new Response(message, { headers: { "content-type": "text/plain; charset=utf-8" }, status });
 
@@ -29,7 +36,7 @@ export const POST = async (request: Request) => {
   const { invocationKey, providerRef } = mockPaymentReference(token, outcome.value);
   try {
     const revision = await readMockPaymentRevision();
-    await storefrontAction(
+    const answer = await storefrontAction(
       "/orders",
       {
         command: {
@@ -42,6 +49,13 @@ export const POST = async (request: Request) => {
       },
       invocationKey,
     );
+    if (isNotPayable(answer)) {
+      // OntOS recorded nothing: the order no longer waits for payment (staff cancelled it).
+      return textResponse(
+        "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
+        409,
+      );
+    }
     const target = `/${session.locale}/potvrzeni-objednavky?order=${encodeURIComponent(session.orderId)}`;
     return new Response(null, { headers: { location: target }, status: 303 });
   } catch {
