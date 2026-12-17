@@ -117,6 +117,35 @@ export const tokenizeLexicalText = (text: string): readonly LexicalToken[] => {
   return tokens;
 };
 
+/**
+ * The words of a connector-joined token (`Mikiny/svetry` gives `Mikiny` and `svetry`), each with its own folding and
+ * expandability; empty for a single word and for a URL, which stays one token. A token starts a URL exactly when its
+ * surface holds a scheme separator or starts with `www.`: a connector join never produces either.
+ */
+export const lexicalConnectorWords = (token: LexicalToken): readonly LexicalToken[] => {
+  if (token.expandable || token.surface.includes('://') || /^www\./iu.test(token.surface)) {
+    return [];
+  }
+  const words = [...token.surface.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+  if (words.length < 2) {
+    return [];
+  }
+  return words.flatMap((word) => {
+    const normalized = normalizeLexicalText(word[0]);
+    return normalized.length === 0
+      ? []
+      : [
+          {
+            end: token.start + word.index + word[0].length,
+            expandable: /^[\p{L}\p{M}]+$/u.test(word[0]),
+            normalized,
+            start: token.start + word.index,
+            surface: word[0],
+          },
+        ];
+  });
+};
+
 /** The code points of a text, in order. */
 export const lexicalCodePoints = (text: string): readonly string[] => text.match(/./gsu) ?? [];
 

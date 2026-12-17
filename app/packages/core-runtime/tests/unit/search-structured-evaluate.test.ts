@@ -2054,3 +2054,99 @@ describe('lexical parity through the production compiler and index builder', () 
     }),
   );
 });
+
+const hitIds = (hits: readonly { readonly id: string }[]) => hits.map(({ id }) => id);
+
+describe('connector words of a role', () => {
+  const connectorProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+    analyzer: { identity: identityInput, kind: 'morphology' },
+    exactTitle: true,
+    formatVersion: 2,
+    language: 'cs',
+    metrics: ['price'],
+    roles: [
+      { connectorWords: true, key: 'title', typo: true, weightClass: 'A' },
+      { key: 'brand', typo: true, weightClass: 'B' },
+      { key: 'variant-label', typo: false, weightClass: 'C' },
+      { key: 'description', typo: false, weightClass: 'D' },
+    ],
+  });
+  const labels = [
+    'Mikiny/svetry',
+    'Hi-Fi',
+    'Papíry A4/A5',
+    'Routery 4G/LTE',
+    'Pneumatiky 205/55 R16',
+    'Viz https://example.com/svetry-a-mikiny',
+    'Držák/stěnu',
+  ] as const;
+  const exact = { prefix: false };
+
+  it.effect('finds every word of a non-URL connector-joined label, digits included', () =>
+    Effect.gen(function* connectorWords() {
+      const categories = builtSnapshotWithProfile(connectorProfile, ...labels);
+      expect(hitIds(yield* lexicalHits(categories, 'svetry', exact))).toEqual(['d1']);
+      expect(yield* lexicalHits(categories, 'mikiny svetry', exact)).toEqual([
+        {
+          id: 'd1',
+          slots: [
+            { mechanism: 'direct', roles: ['title'] },
+            { mechanism: 'direct', roles: ['title'] },
+          ],
+          tier: 'direct',
+        },
+      ]);
+      expect((yield* lexicalHits(categories, 'mikiny/svetry', exact)).map(({ id, tier }) => [id, tier])).toEqual([
+        ['d1', 'exact_title'],
+      ]);
+      expect(hitIds(yield* lexicalHits(categories, 'fi', exact))).toEqual(['d2']);
+      expect(hitIds(yield* lexicalHits(categories, 'a5', exact))).toEqual(['d3']);
+      expect(hitIds(yield* lexicalHits(categories, 'lte', exact))).toEqual(['d4']);
+      expect(hitIds(yield* lexicalHits(categories, '55', exact))).toEqual(['d5']);
+      // A URL stays one token: none of its words is found on its own.
+      expect(hitIds(yield* lexicalHits(categories, 'mikiny', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'example', exact))).toEqual([]);
+    }),
+  );
+
+  it.effect('gives a letter word its word forms and typo vocabulary, and keeps a query connector token whole', () =>
+    Effect.gen(function* connectorExpansion() {
+      const categories = builtSnapshotWithProfile(connectorProfile, ...labels);
+      expect(yield* lexicalHits(categories, 'stena', { morphology: true, prefix: false })).toEqual([
+        { id: 'd7', slots: [{ mechanism: 'morphology', roles: ['title'] }], tier: 'morphology' },
+      ]);
+      expect(yield* lexicalHits(categories, 'svetyr', { prefix: false, typo: true })).toEqual([
+        { id: 'd1', slots: [{ mechanism: 'typo', roles: ['title'] }], tier: 'typo' },
+      ]);
+      // A query token joined by a connector is one slot and finds only the same joined token.
+      expect(hitIds(yield* lexicalHits(categories, 'svetry/mikiny', exact))).toEqual([]);
+    }),
+  );
+
+  it.effect('indexes connector tokens whole without the flag', () =>
+    Effect.gen(function* withoutFlag() {
+      const categories = builtSnapshot(...labels);
+      expect(hitIds(yield* lexicalHits(categories, 'svetry', exact))).toEqual([]);
+      expect(hitIds(yield* lexicalHits(categories, 'lte', exact))).toEqual([]);
+      expect(hitIds(yield* lexicalHits(categories, 'mikiny/svetry', exact))).toEqual(['d1']);
+    }),
+  );
+
+  it('leaves a label without connector tokens exactly as the flagless build indexes it', () => {
+    const titles = ['Barové židle', 'Držák na stěnu'];
+    const flagged = builtSnapshotWithProfile(connectorProfile, ...titles).documents;
+    const plain = builtSnapshot(...titles).documents;
+    expect(flagged.map(({ full, roleSpans, short, typoTerms }) => ({ full, roleSpans, short, typoTerms }))).toEqual(
+      plain.map(({ full, roleSpans, short, typoTerms }) => ({ full, roleSpans, short, typoTerms })),
+    );
+    // The flag has one spelling, so a flagless profile keeps its fingerprint.
+    expect(
+      Result.isFailure(
+        Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema)({
+          ...morphologyProfile,
+          roles: [{ connectorWords: false, key: 'title', typo: true, weightClass: 'A' }],
+        }),
+      ),
+    ).toBe(true);
+  });
+});

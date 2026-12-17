@@ -63,7 +63,6 @@ const profileInput = {
   ],
 } as const;
 const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
-const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
 
 const sofa = 'sofa';
 const couch = 'couch';
@@ -73,6 +72,8 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
   id: `slot-${index}`,
 });
 interface FixtureConstructors {
+  /** Index each word of a connector-joined title token too (`connectorWords` on the title role). */
+  readonly connectorWords?: boolean | undefined;
   readonly facetDictionaryBinding?: string | undefined;
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
@@ -86,6 +87,7 @@ interface FixtureConstructors {
 }
 
 export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(function* makeStructuredFixture({
+  connectorWords,
   facetDictionaryBinding,
   makeCoreSearchProjectionStoreLive,
   makeCoreSearchStructuredStoreLive,
@@ -152,7 +154,14 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     const storefrontId = switched ? 'store-two' : lexicalScopeInput.storefrontId;
     lexicalScope = Schema.decodeSync(LexicalScopeSchema)({ ...lexicalScopeInput, storefrontId });
   };
-  const slice = { lexicalScope: () => lexicalScope, profile: () => profile };
+  const fixtureProfile =
+    connectorWords === true
+      ? yield* Schema.decodeEffect(CoreSearchStructuredProfileSchema)({
+          ...profileInput,
+          roles: [{ ...profileInput.roles[0], connectorWords: true }, profileInput.roles[1]],
+        })
+      : profile;
+  const slice = { lexicalScope: () => lexicalScope, profile: () => fixtureProfile };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
@@ -265,7 +274,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     include: { matchedMembers: 5, total: true },
     order: { kind: 'name' },
     pageSize: 20,
-    profileFingerprint,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(fixtureProfile),
     unit,
     ...overrides,
   });

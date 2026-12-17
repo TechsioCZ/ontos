@@ -116,10 +116,11 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
   });
 
 const entry = (term: string) => ({ facet: color, payload: `catalog:${term}`, term });
-const fixtureEffect = (facetDictionaryBinding?: string) =>
+const fixtureEffect = (facetDictionaryBinding?: string, connectorWords = false) =>
   installSearchTestAuthority().pipe(
     Effect.andThen(
       structuredFixture({
+        connectorWords,
         facetDictionaryBinding,
         makeCoreSearchProjectionStoreLive,
         makeCoreSearchStructuredStoreLive,
@@ -147,6 +148,41 @@ const colorMember = (key: string) =>
   }) as const;
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
+  suite.effect('matches every word of a connector-joined title the same way in both stores', () =>
+    Effect.gen(function* connectorWords() {
+      const fixture = yield* fixtureEffect(undefined, true);
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('c1', 'Mikiny/svetry'),
+        product('c2', 'Hi-Fi'),
+        product('c3', 'Papíry A4/A5'),
+        product('c4', 'Routery 4G/LTE'),
+        product('c5', 'Pneumatiky 205/55 R16'),
+        product('c6', 'Viz https://example.com/svetry-a-mikiny'),
+        product('c7', 'Držák/stěnu'),
+      ]);
+      const cases = [
+        ['svetry', {}, ['c1']],
+        ['mikiny svetry', {}, ['c1']],
+        ['mikiny/svetry', {}, ['c1']],
+        ['svetry/mikiny', {}, []],
+        ['fi', {}, ['c2']],
+        ['a5', {}, ['c3']],
+        ['lte', {}, ['c4']],
+        ['55', {}, ['c5']],
+        ['example', {}, []],
+        ['stena', { morphology: true }, ['c7']],
+        ['svetyr', { typo: true }, ['c1']],
+      ] as const;
+      for (const [query, options, expected] of cases) {
+        const request = requestOf({ lexical: lexicalOf(query, { ...options, prefix: false }), order: relevance });
+        const actual = yield* postgres.structuredStore.queryPage(request, scope);
+        expect(comparable(actual), query).toEqual(comparable(yield* memory.structuredStore.queryPage(request, scope)));
+        expect(ids(actual), query).toEqual(expected);
+      }
+    }),
+  );
+
   suite.effect('checks sibling text beyond the returned member cap even when Product text wins the first slot', () =>
     Effect.gen(function* siblingEvidence() {
       const fixture = yield* fixtureEffect();

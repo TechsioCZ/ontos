@@ -326,6 +326,14 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
   roles: Schema.NonEmptyArray(
     Schema.Struct({
+      /**
+       * Each word of a connector-joined token of this role (`Mikiny/svetry`, `Hi-Fi`, `A4/A5`) is
+       * also indexed on its own, at the joined token's position: a letter word with its word forms
+       * and typo vocabulary, any other word as an exact-only surface. A URL stays one token. Absent
+       * (the only other spelling) indexes connector tokens whole, so existing profiles keep their
+       * fingerprints and vectors.
+       */
+      connectorWords: Schema.optionalKey(Schema.Literal(true)),
       key: roleKey,
       /** Tokens of this role enter the slice typo vocabulary. */
       typo: Schema.Boolean,

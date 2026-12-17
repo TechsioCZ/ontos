@@ -1,6 +1,6 @@
 import { Result } from 'effect';
 
-import { tokenizeLexicalText } from '../lexical/text.ts';
+import { lexicalConnectorWords, tokenizeLexicalText } from '../lexical/text.ts';
 import type { LexicalToken } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type {
@@ -130,6 +130,31 @@ interface IndexedText {
 const surfaceLexeme = (token: LexicalToken): string =>
   `${token.expandable ? STRUCTURED_LEXEME_SURFACE : STRUCTURED_LEXEME_EXACT_SURFACE}${token.normalized}`;
 
+interface TokenSink {
+  readonly morphology: MorphologyLookup;
+  readonly typo: boolean;
+  readonly typoTerms: Set<string>;
+  readonly vector: MutableVector;
+}
+
+/** A lexeme at a position it already has (two equal words of one joined token) is indexed once. */
+const addDistinctPosition = (vector: MutableVector, lexeme: string, entry: LexemePosition): void => {
+  if (vector.get(lexeme)?.at(-1)?.position !== entry.position) {
+    addPosition(vector, lexeme, entry);
+  }
+};
+
+/** The surface lexeme, the word-form lexemes and the typo term of one token at one position. */
+const indexToken = (token: LexicalToken, entry: LexemePosition, sink: TokenSink): void => {
+  addDistinctPosition(sink.vector, surfaceLexeme(token), entry);
+  for (const lexemeId of new Set(sink.morphology(token))) {
+    addDistinctPosition(sink.vector, `${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(lexemeId)}`, entry);
+  }
+  if (sink.typo && isTypoVocabularyToken(token)) {
+    sink.typoTerms.add(token.normalized);
+  }
+};
+
 const LEXEME = 'lexeme';
 const lexemeNode = (text: string, prefix: boolean): TsQueryNode => ({ kind: LEXEME, prefix, text });
 const prefixLexeme = (text: string): TsQueryLexemeNode => ({ kind: LEXEME, prefix: true, text });
@@ -168,6 +193,8 @@ const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight)
  * no phrase crosses values, fields or roles. The axis is not cut: every position of every token is
  * indexed, and storage splits the vector into segments (`segmentCoreSearchVector`). A token longer
  * than the lexeme bound keeps its position (a phrase never closes over it) but is not indexed.
+ * Under a role's `connectorWords`, each word of an indexed connector-joined token is indexed too, at
+ * the joined token's position, so the layout and the role spans stay those of the joined token.
  */
 const indexFields = (
   fields: StructuredFields,
@@ -189,12 +216,9 @@ const indexFields = (
         last = position;
         if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
           const entry: LexemePosition = { position, weight: role.weightClass };
-          addPosition(vector, surfaceLexeme(token), entry);
-          for (const lexemeId of new Set(morphology(token))) {
-            addPosition(vector, `${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(lexemeId)}`, entry);
-          }
-          if (role.typo && isTypoVocabularyToken(token)) {
-            typoTerms.add(token.normalized);
+          const words = role.connectorWords === true ? lexicalConnectorWords(token) : [];
+          for (const indexed of [token, ...words]) {
+            indexToken(indexed, entry, { morphology, typo: role.typo, typoTerms, vector });
           }
           from = from === 0 ? position : from;
           to = position;
