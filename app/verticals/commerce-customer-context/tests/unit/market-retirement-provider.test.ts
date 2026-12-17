@@ -214,7 +214,10 @@ const reservationOperations = (calls: string[]) =>
 const assessmentServices = (
   repository: MarketAffectedUseAssessmentRepositoryContract,
   deploymentState: MarketReferenceOwnerDeploymentStateAuthority,
-) => makeMarketAffectedUseAssessmentServices(repository.assess, deploymentState.proveReferenceOwnerStates);
+) =>
+  makeMarketAffectedUseAssessmentServices(repository.assess, (input) =>
+    deploymentState.proveReferenceOwnerStates(input, scope),
+  );
 
 it.effect('publishes the Market affected-use provider through the owner module contract', () =>
   Effect.gen(function* publishedProvider() {
@@ -260,7 +263,7 @@ it.effect('returns owner-classified live and retained references with authoritat
     const cartProof = decodedSourceEvidence('application-composition:commerce.cart:UNIMPLEMENTED', 'composition-19');
     const orderProof = decodedSourceEvidence('application-composition:commerce.order:UNIMPLEMENTED', 'composition-19');
     const services = assessmentServices(repository, {
-      proveReferenceOwnerStates: () => Effect.succeed({ sourceEvidence: [cartProof, orderProof] }),
+      proveReferenceOwnerStates: () => Effect.succeed({ liveOwnerUses: [], sourceEvidence: [cartProof, orderProof] }),
     });
 
     const result = yield* services.assess(request);
@@ -333,7 +336,7 @@ it.effect('preserves typed rejected, unavailable, and stale owner outcomes witho
             {
               proveReferenceOwnerStates: () => {
                 deploymentStateCalls += 1;
-                return Effect.succeed({ sourceEvidence: [] });
+                return Effect.succeed({ liveOwnerUses: [], sourceEvidence: [] });
               },
             },
           );
