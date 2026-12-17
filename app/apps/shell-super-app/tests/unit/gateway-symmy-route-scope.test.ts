@@ -1759,6 +1759,7 @@ it.effect(
         'demoMedia',
         'demoOrder',
         'demoOrderErpImport',
+        'demoOrderErpState',
         'demoOrders',
       ];
       const current = yield* fixture({});
@@ -1795,6 +1796,7 @@ it.effect(
         demoMedia: 'admit',
         demoOrder: 'read',
         demoOrderErpImport: 'admit',
+        demoOrderErpState: 'admit',
         demoOrders: 'read',
       });
       expect(current.purposes).toHaveLength(routes.length);

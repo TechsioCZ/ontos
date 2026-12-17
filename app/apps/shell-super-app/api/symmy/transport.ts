@@ -115,6 +115,12 @@ import {
 } from './demo-orders-contract.ts';
 import { readSymmyDemoOrder, readSymmyDemoOrders } from './demo-orders.ts';
 import { executeSymmyDemoOrderErpImport } from './demo-order-erp-import.ts';
+import { executeSymmyDemoOrderErpState } from './demo-order-erp-state.ts';
+import {
+  SymmyDemoOrderErpStateErrors,
+  SymmyDemoOrderErpStateRequestSchema,
+  SymmyDemoOrderErpStateResponseSchema,
+} from './demo-order-erp-state-contract.ts';
 import {
   SymmyDemoCatalogBatchResponseSchema,
   SymmyDemoCatalogRevisionResponseSchema,
@@ -544,6 +550,7 @@ const demoReadProblems = Schema.Union(symmyReadOptions.error);
 const demoOrderProblems = Schema.Union([...symmyReadOptions.error, SymmyDemoOrderNotFoundProblemSchema]);
 const demoCatalogProblems = Schema.Union([...symmyWriteOptions.error, ...importSourceCatalogActionErrors]);
 const demoOrderErpImportProblems = Schema.Union(SymmyDemoOrderErpImportErrors);
+const demoOrderErpStateProblems = Schema.Union(SymmyDemoOrderErpStateErrors);
 const demoRevisionPayload = Schema.Struct({});
 const demoOrderParams = Schema.Struct({ id: SymmyDemoOrderIdSchema });
 interface DemoExchangeContext {
@@ -879,6 +886,19 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         routeKey: 'productsBatch',
         run: (context: SymmyDemoCatalogContext) => executeSymmyDemoOrderErpImport(context, params.id, payload),
         success: SymmyDemoOrderErpImportResponseSchema,
+      }),
+    )
+    .handle('demoOrderErpState', ({ headers, params, payload, request }) =>
+      handleDemoExchange({
+        idempotencyKey: headers['idempotency-key'],
+        mode: 'write',
+        payload,
+        payloadSchema: SymmyDemoOrderErpStateRequestSchema,
+        problems: demoOrderErpStateProblems,
+        request,
+        routeKey: 'productsBatch',
+        run: (context: SymmyDemoCatalogContext) => executeSymmyDemoOrderErpState(context, params.id, payload),
+        success: SymmyDemoOrderErpStateResponseSchema,
       }),
     )
     .handle('demoCategories', ({ headers, payload, request }) =>

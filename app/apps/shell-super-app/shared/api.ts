@@ -48,6 +48,11 @@ import {
   SymmyDemoOrdersUrlQuerySchema,
 } from '../api/symmy/demo-orders-contract.ts';
 import {
+  SymmyDemoOrderErpStateErrors,
+  SymmyDemoOrderErpStateRequestSchema,
+  SymmyDemoOrderErpStateResponseSchema,
+} from '../api/symmy/demo-order-erp-state-contract.ts';
+import {
   SymmyDemoCatalogBatchResponseSchema,
   SymmyDemoCatalogRevisionResponseSchema,
   SymmyDemoCategoriesBatchRequestSchema,
@@ -145,6 +150,13 @@ const demoOrderErpImportEndpoint = HttpApiEndpoint.post('demoOrderErpImport', '/
   payload: SymmyDemoOrderErpImportRequestSchema,
   success: SymmyDemoOrderErpImportResponseSchema,
 });
+const demoOrderErpStateEndpoint = HttpApiEndpoint.post('demoOrderErpState', '/api/symmy/v1/orders/:id/erp-state', {
+  ...symmyWriteOptions,
+  error: SymmyDemoOrderErpStateErrors,
+  params: Schema.Struct({ id: SymmyDemoOrderIdSchema }),
+  payload: SymmyDemoOrderErpStateRequestSchema,
+  success: SymmyDemoOrderErpStateResponseSchema,
+});
 const demoCategoriesEndpoint = HttpApiEndpoint.post('demoCategories', '/api/symmy/v1/categories/batch', {
   ...symmyWriteOptions,
   error: SymmyDemoCatalogWriteErrors,
@@ -193,6 +205,7 @@ type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
     | typeof demoOrdersEndpoint
     | typeof demoOrderEndpoint
     | typeof demoOrderErpImportEndpoint
+    | typeof demoOrderErpStateEndpoint
     | typeof demoCategoriesEndpoint
     | typeof demoCatalogProductsEndpoint
     | typeof demoCatalogRevisionEndpoint
@@ -232,6 +245,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
     demoOrdersEndpoint,
     demoOrderEndpoint,
     demoOrderErpImportEndpoint,
+    demoOrderErpStateEndpoint,
     demoCategoriesEndpoint,
     demoCatalogProductsEndpoint,
     demoCatalogRevisionEndpoint,
