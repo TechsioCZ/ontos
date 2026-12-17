@@ -14,8 +14,8 @@
  */
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
+import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
+import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { PgClient } from '@effect/sql-pg';
@@ -105,6 +105,25 @@ const executorWorkloads = [
   'pricing.price-group-catalog.source-read',
 ] as const;
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
+/** The organization-customer reads of the AKROS operator role (the organization customer conformance fixture's). */
+const organizationCustomerCapabilities = [
+  'privacy.core.privacy-applicability.record',
+  'privacy.core.organization-business-applicability.read',
+  'integration.symmy.symmy-source-organization-facts.read',
+  'commerce.customer-context.customer-profile-organization-ico-facts.read',
+  'party.registry.organization-record-facts.read',
+  'party.registry.counterparty-organization-ico-facts.read',
+  'privacy.core.organization-ico-applicability.read',
+  'privacy.core.organization-profile-ico-applicability.read',
+  'party.registry.legacy-ico-inventory.read',
+  'party.registry.legacy-ico-authority.fence',
+  'party.registry.organization-ico-facts.read',
+  'party.registry.organization-business-name-export.read',
+  'commerce.customer-context.organization-customer-profile-ico.read',
+  'commerce.customer-context.organization-customer-profile-ico.change',
+  'commerce.customer-context.organization-customer-profile-ico.migrate',
+  'commerce.customer-context.organization-customer-profile-ico-migration.read',
+];
 
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
 const person = { customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' } as const;
@@ -236,7 +255,6 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     mode: 'schema-only',
     purpose: 'implementation-1096-registered-workload-gateway',
   });
-  const runtime = yield* PgClient.make({ url: Redacted.make(isolated.connections.runtime.connectionString) });
   const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
   const shell = yield* makeApiKeyGatewayNativeFixture({
     additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),
@@ -263,12 +281,15 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   }
   yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
     values(${tenantId},'core.identity','active') on conflict do nothing`;
-  yield* testCoreDatabase.pipe(
-    Effect.provideService(PgClient.PgClient, runtime),
-    Effect.flatMap((core) =>
-      writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId: governanceId, tenantId }),
-    ),
-  );
+  // The operator who issued the integration's key holds the company's organization-customer reads, as the AKROS
+  // operator does; the organization customers' owner reads run with that delegated authority.
+  yield* grantTestTenantRoleAccess({
+    holders: [{ capabilityKeys: organizationCustomerCapabilities, principalId: integration.issuerPrincipalId }],
+    legalEntityIds: [legalEntityId],
+    spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
+    tenantId,
+    writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+  });
   const [tenantScope] = yield* admin<{ scopeId: string }>`select scope_id as "scopeId" from core.access_scopes
     where tenant_id=${tenantId} and legal_entity_id is null limit 1`;
   assert.isDefined(tenantScope);
@@ -416,7 +437,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     const effects = yield* admin`select e.effect_key as "effectKey", e.state, e.outcome->>'status' as outcome,
         e.effect #>> '{ref,operation,entrypointKey}' as operation
       from symmy_integration.job_effects e where e.tenant_id=${tenantId} order by e.job_id, e.effect_key`;
-    return `owners: ${owners}; gateway: ${gateway}; worker: ${fixtureDiagnosticTail(yield* worker.diagnostic)}; effects: ${JSON.stringify(effects)}`;
+    return `effects: ${JSON.stringify(effects)}; worker: ${fixtureDiagnosticTail(yield* worker.diagnostic)}; gateway: ${gateway}; owners: ${owners}`;
   });
   const submit = (path: string, idempotencyKey: string, body: SymmyPublicBody) =>
     Effect.gen(function* submitPublicBody() {
