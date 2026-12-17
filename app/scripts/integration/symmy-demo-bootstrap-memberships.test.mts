@@ -118,7 +118,11 @@ const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
 const person = { customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' } as const;
 const otherPerson = { customerId: 'ABRA-PERSON-2', firstName: 'Petr', kind: 'PERSON', lastName: 'Dvořák' } as const;
-const organization = { businessName: 'Stavebniny Novák s.r.o.', customerId: 'ABRA-ORG-1', kind: 'ORGANIZATION' } as const;
+const organization = {
+  businessName: 'Stavebniny Novák s.r.o.',
+  customerId: 'ABRA-ORG-1',
+  kind: 'ORGANIZATION',
+} as const;
 const group = (code: string, businessCode: string, name: string) => ({
   businessCode,
   code,

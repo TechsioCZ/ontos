@@ -435,7 +435,9 @@ export const checkSymmyDemoCustomerImportReadiness = Effect.fn('SymmyDemoCustome
         target: { kind },
       };
       if (sourceProcessingGrantFor(authorization, memberRead, principal) === undefined) {
-        missing.push(`privacy_authority_not_current: the authorization grants the ${kind} member read to no ${identity}`);
+        missing.push(
+          `privacy_authority_not_current: the authorization grants the ${kind} member read to no ${identity}`,
+        );
       }
     }
   }
