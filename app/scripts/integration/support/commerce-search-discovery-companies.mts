@@ -9,6 +9,7 @@ import { CreateCounterpartyPurchasingProfileResultSchema } from '../../../vertic
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/create-counterparty-purchasing-profile-action-client.ts';
 import { counterpartyCreateWithAuthorization, createPartyWithAuthorization } from '@app/party-registry/api/client';
+import { partySubjectKeyFromString } from '../../../verticals/party-registry/shared/domain/identity-contracts.ts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 /**
@@ -19,6 +20,7 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
  */
 const customerContext = 'commerce-customer-context';
 const partyRegistry = 'party-registry';
+const evidenceDocument = 'document:d26-business-buyer';
 const reason = 'D26 business buyer discovery';
 
 export interface DiscoveryCompanyAccess {
@@ -101,10 +103,21 @@ const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(ac
     {
       candidate: {
         businessName: `Ratanová dílna ${randomUUID()}`,
-        evidenceRefs: ['document:d26-business-buyer'],
+        evidenceRefs: [evidenceDocument],
         officialIdentifiers: [],
         partyType: 'ORGANIZATION',
         provenance: { method: 'DOCUMENT', source: 'operator' },
+        // Party Registry admits a Party only for evidence of one concrete subject of the stated type.
+        subjectEvidence: [
+          {
+            basis: 'REVIEWED_DOCUMENT',
+            evidenceRef: evidenceDocument,
+            kind: 'ACTOR_ATTESTATION',
+            observedSubject: 'ORGANIZATION',
+            statement: 'Staff reviewed the registration document of this organization',
+            subjectKey: partySubjectKeyFromString(randomUUID()),
+          },
+        ],
         validFrom: yield* DateTime.now,
       },
     },
@@ -117,7 +130,7 @@ const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(ac
     {
       partyRef: party.partyRef,
       provenance: {
-        evidenceReference: 'document:d26-business-buyer',
+        evidenceReference: evidenceDocument,
         method: 'SIGNED_CONTRACT',
         reason,
         source: 'operator',
