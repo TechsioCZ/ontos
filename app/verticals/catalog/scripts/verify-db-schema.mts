@@ -225,8 +225,8 @@ export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategory
               where a.grantee = 0) then ' public' else '' end
             order by p.proname), '{}')
             = array[
-              'public_category_changes(p_after_epoch bigint, p_edges_after timestamp with time zone, p_limit integer) invoker stable pinned runtime',
-              'public_category_documents(p_locale text, p_after uuid, p_ids uuid[], p_limit integer) invoker stable pinned runtime',
+              'public_category_changes(p_tenant_id uuid, p_after_epoch bigint, p_edges_after timestamp with time zone, p_limit integer) invoker stable pinned runtime',
+              'public_category_documents(p_tenant_id uuid, p_locale text, p_after uuid, p_ids uuid[], p_limit integer) invoker stable pinned runtime',
               'public_category_hits(p_locale text, p_ids uuid[], p_label_revisions integer[], p_covered_epoch bigint) invoker stable pinned runtime'
             ] as valid,
           exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid

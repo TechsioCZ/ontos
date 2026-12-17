@@ -291,13 +291,13 @@ describe('the statements of the published reads', () => {
           read(
             Schema.Array(PublishedSearchDocumentRowSchema),
             sql`select coalesce(jsonb_agg(to_jsonb(d) order by d."useKey" collate "C"), '[]'::jsonb) as value
-              from content.published_search_documents('cs', ${after}::text,
+              from content.published_search_documents(${model.tenantId}::uuid, 'cs', ${after}::text,
                 ${textArray(useKeys)}, ${limit}::integer) d`,
           );
         const changesSince = (position: string, limit = 1000) =>
           read(
             PublishedSearchChangesRowSchema,
-            sql`select content.published_search_changes(${position}::bigint, ${limit}::integer) as value`,
+            sql`select content.published_search_changes(${model.tenantId}::uuid, ${position}::bigint, ${limit}::integer) as value`,
           );
         const hitsOf = (
           presented: readonly { readonly revisionId: string; readonly useKey: string; readonly variantId: string }[],
@@ -433,9 +433,11 @@ describe('the statements of the published reads', () => {
                 ${uuidArray(pages.map(({ variantId }) => variantId))},
                 ${uuidArray(pages.map(({ revisionId }) => revisionId))}, 0::bigint)`),
               keyed: yield* fetchedBy(
-                sql`select * from content.published_search_documents('cs', null, ${textArray(['page-b'])}, 100)`,
+                sql`select * from content.published_search_documents(${model.tenantId}::uuid, 'cs', null, ${textArray(['page-b'])}, 100)`,
               ),
-              page: yield* fetchedBy(sql`select * from content.published_search_documents('cs', 'page-a', null, 1)`),
+              page: yield* fetchedBy(
+                sql`select * from content.published_search_documents(${model.tenantId}::uuid, 'cs', 'page-a', null, 1)`,
+              ),
             };
           }),
         );

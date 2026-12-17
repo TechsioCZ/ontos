@@ -886,12 +886,12 @@ it.live(
         read(
           Schema.Array(PublicCategoryDocumentRowSchema),
           sql`select coalesce(jsonb_agg(to_jsonb(d) order by d."categoryId"), '[]'::jsonb) as value
-            from catalog.public_category_documents(${locale}, ${after}::uuid, ${uuidArray(ids)}, ${limit}::integer) d`,
+            from catalog.public_category_documents(${tenant}::uuid, ${locale}, ${after}::uuid, ${uuidArray(ids)}, ${limit}::integer) d`,
         );
       const changesSince = (epoch: string, edgesAfter: string | null, limit = 1000) =>
         read(
           PublicCategoryChangesRowSchema,
-          sql`select catalog.public_category_changes(${epoch}::bigint, ${edgesAfter}::timestamptz, ${limit}::integer) as value`,
+          sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint, ${edgesAfter}::timestamptz, ${limit}::integer) as value`,
         );
       const hitsOf = (presented: readonly (readonly [string, number])[], covered: string) =>
         read(
@@ -937,7 +937,12 @@ it.live(
       // Every keyed Category change since the start epoch, with the epoch the answer covers.
       const seeded = [...hidden, retiredLabel, relabelled, shown].toSorted();
       const changed = yield* changesSince(start, null);
-      expect(changed).toMatchObject({ categoryIds: seeded, more: false, nextEdge: Option.none(), restart: false });
+      expect(changed).toMatchObject({ categoryIds: seeded, more: false, restart: false });
+      // The next edge is answered whether or not this read covers edges: a rebuild starts from such a read and wakes at
+      // it. Here it is the future MATCH grant of a hidden Category.
+      expect(changed.nextEdge.pipe(Option.map((edge) => DateTime.formatIso(edge)))).toEqual(
+        Option.some('2099-01-01T00:00:00.000Z'),
+      );
       expect(changed.watermark).toBe(changed.sourceEpoch);
       expect((yield* changesSince(start, null, 1)).more).toBe(true);
       expect((yield* changesSince(`${BigInt(changed.sourceEpoch) + 5n}`, null)).restart).toBe(true);
@@ -1031,7 +1036,7 @@ it.live(
           runtime,
           scope,
           ['catalog.discovery_field_grants', 'catalog.discovery_field_grant_revisions'],
-          sql`select catalog.public_category_changes(${epoch}::bigint, null::timestamptz, ${limit}::integer) as value`,
+          sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint, null::timestamptz, ${limit}::integer) as value`,
         );
 
       const categories = yield* Effect.forEach(

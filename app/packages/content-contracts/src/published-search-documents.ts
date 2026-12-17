@@ -1,3 +1,4 @@
+import { defineScopedRoutine } from '@app/core-runtime';
 import { Schema } from 'effect';
 
 import { ContentIdSchema } from './domain/identity.ts';
@@ -10,14 +11,16 @@ import { UseKeySchema } from './domain/use.ts';
  * only. Content keeps the rule of what a visitor may read: a Tenant-wide use determination in the exact language that
  * selects a VARIANT, PUBLISHED in the current document format, of a searchable page kind. Its public search text is
  * the published revision's title and its seo `summary` and `description` entries; the body is never handed over.
+ * The two runner reads are scoped routines: Core passes the verified Tenant as their first argument through the
+ * runner's routine invoker, and they answer only when it is the session Tenant. The fence's keyed hit read is called
+ * inside Search's own statement and reads the Tenant from the session.
  */
 
 /**
- * `content.published_search_documents(p_language text, p_after_use_key text, p_use_keys text[], p_limit integer)`: one
- * inventory page by use key, or a keyed re-read that leaves out the uses no longer published. At most `p_limit` rows,
- * never more than `PUBLISHED_SEARCH_KEY_LIMIT`.
+ * `content.published_search_documents(p_tenant_id uuid, p_language text, p_after_use_key text, p_use_keys text[],
+ * p_limit integer)`: one inventory page by use key, or a keyed re-read that leaves out the uses no longer published. At
+ * most `p_limit` rows, never more than `PUBLISHED_SEARCH_KEY_LIMIT`.
  */
-export const CONTENT_PUBLISHED_SEARCH_DOCUMENTS_FUNCTION = '"content"."published_search_documents"';
 /** Rows one inventory page of the projection runner reads. */
 export const PUBLISHED_SEARCH_DOCUMENT_PAGE = 100;
 /** Most uses one keyed re-read names, and most changes one change read covers; more means a rebuild. */
@@ -35,11 +38,37 @@ export const PublishedSearchDocumentRowSchema = Schema.Struct({
 export type PublishedSearchDocumentRow = typeof PublishedSearchDocumentRowSchema.Type;
 
 /**
- * `content.published_search_changes(p_after_position bigint, p_limit integer) RETURNS jsonb`: the Tenant-wide uses (per
- * language) whose published page may have changed since Search covered `p_after_position`: selection changes, and the
- * current determinations of a variant whose publication or reference binding changed.
+ * The runner's inventory page or keyed re-read. Rows come back undecoded: the reader decodes each one with
+ * `PublishedSearchDocumentRowSchema` on its own, so one bad row is skipped alone.
  */
-export const CONTENT_PUBLISHED_SEARCH_CHANGES_FUNCTION = '"content"."published_search_changes"';
+export const publishedSearchDocumentsRoutine = defineScopedRoutine({
+  name: 'published_search_documents',
+  ownerModuleKey: 'commerce.content',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text[]' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({
+    contentId: Schema.Unknown,
+    revisionId: Schema.Unknown,
+    texts: Schema.Unknown,
+    title: Schema.Unknown,
+    useKey: Schema.Unknown,
+    variantId: Schema.Unknown,
+  }),
+  routineKey: 'commerce.content.published-search-documents',
+  schema: 'content',
+});
+
+/**
+ * `content.published_search_changes(p_tenant_id uuid, p_after_position bigint, p_limit integer) RETURNS jsonb`: the
+ * Tenant-wide uses (per language) whose published page may have changed since Search covered `p_after_position`:
+ * selection changes, and the current determinations of a variant whose publication or reference binding changed.
+ * Its `position` is the committed change position a rebuild starts from.
+ */
 
 const PositionSchema = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u));
 
@@ -56,6 +85,20 @@ export const PublishedSearchChangesRowSchema = Schema.Struct({
   watermark: PositionSchema,
 });
 export type PublishedSearchChangesRow = typeof PublishedSearchChangesRowSchema.Type;
+
+/** The runner's change read: one row whose `published_search_changes` is the jsonb answer, decoded by the caller. */
+export const publishedSearchChangesRoutine = defineScopedRoutine({
+  name: 'published_search_changes',
+  ownerModuleKey: 'commerce.content',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'bigint' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({ published_search_changes: Schema.Unknown }),
+  routineKey: 'commerce.content.published-search-changes',
+  schema: 'content',
+});
 
 /**
  * `content.published_page_hits(p_language text, p_use_keys text[], p_variant_ids uuid[], p_revision_ids uuid[],

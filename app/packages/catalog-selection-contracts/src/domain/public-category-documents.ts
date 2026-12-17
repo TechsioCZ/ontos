@@ -1,3 +1,4 @@
+import { defineScopedRoutine } from '@app/core-runtime';
 import { Schema } from 'effect';
 
 import { ProductCategoryRefSchema } from '../resources/product-category.ts';
@@ -6,17 +7,18 @@ import { CatalogSearchEpochSchema, CatalogSearchIncarnationSchema } from './cata
 /*
  * Catalog's owner-published SQL reads for Search's Category projection (DATABASE_TRUST_BOUNDARIES, "Owner-published
  * read functions"). Each is STABLE, invoker rights, executable by `ontos_runtime` only and answers the session Tenant
- * only. Catalog keeps the rule of what a visitor may see: a Category is public while it is ACTIVE and its identity
+ * only. The two runner reads are scoped routines: Core passes the verified Tenant as their first argument through the
+ * runner's routine invoker, and they answer only when it is the session Tenant. The fence's keyed hit read is called
+ * inside Search's own statement and reads the Tenant from the session. Catalog keeps the rule of what a visitor may see: a Category is public while it is ACTIVE and its identity
  * (DISPLAY) and its label in the exact locale (DISPLAY and MATCH) are granted for B2C guest discovery now; its
  * document is the whole current APPROVED label. Search projects what these reads return and nothing else.
  */
 
 /**
- * `catalog.public_category_documents(p_locale text, p_after uuid, p_ids uuid[], p_limit integer)`: one inventory page by
- * Category id after `p_after`, or a keyed re-read of `p_ids` that leaves out the Categories no longer public. At most
- * `p_limit` rows, never more than `PUBLIC_CATEGORY_DOCUMENT_KEY_LIMIT`.
+ * `catalog.public_category_documents(p_tenant_id uuid, p_locale text, p_after uuid, p_ids uuid[], p_limit integer)`:
+ * one inventory page by Category id after `p_after`, or a keyed re-read of `p_ids` that leaves out the Categories no
+ * longer public. At most `p_limit` rows, never more than `PUBLIC_CATEGORY_DOCUMENT_KEY_LIMIT`.
  */
-export const CATALOG_PUBLIC_CATEGORY_DOCUMENTS_FUNCTION = '"catalog"."public_category_documents"';
 /** Rows one inventory page of the projection runner reads. */
 export const PUBLIC_CATEGORY_DOCUMENT_PAGE = 500;
 /** Most Categories one change read or one keyed re-read names; more means a rebuild. */
@@ -34,12 +36,31 @@ export const PublicCategoryDocumentRowSchema = Schema.Struct({
 export type PublicCategoryDocumentRow = typeof PublicCategoryDocumentRowSchema.Type;
 
 /**
- * `catalog.public_category_changes(p_after_epoch bigint, p_edges_after timestamptz, p_limit integer) RETURNS jsonb`:
- * the Categories whose public document may have changed since Search covered `p_after_epoch` (keyed source impacts)
- * and the edges up to `p_edges_after` (grant revisions that took or lost effect since), with the epoch and the
- * instant the answer covers, the next future edge and whether the history can be followed at all.
+ * The runner's inventory page or keyed re-read. Rows come back undecoded: the reader decodes each one with
+ * `PublicCategoryDocumentRowSchema` on its own, so one bad row is skipped alone.
  */
-export const CATALOG_PUBLIC_CATEGORY_CHANGES_FUNCTION = '"catalog"."public_category_changes"';
+export const publicCategoryDocumentsRoutine = defineScopedRoutine({
+  name: 'public_category_documents',
+  ownerModuleKey: 'commerce.catalog',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'uuid' },
+    { nullable: true, source: 'input', type: 'uuid[]' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({ categoryId: Schema.Unknown, label: Schema.Unknown, labelRevision: Schema.Unknown }),
+  routineKey: 'commerce.catalog.public-category-documents',
+  schema: 'catalog',
+});
+
+/**
+ * `catalog.public_category_changes(p_tenant_id uuid, p_after_epoch bigint, p_edges_after timestamptz, p_limit integer)
+ * RETURNS jsonb`: the Categories whose public document may have changed since Search covered `p_after_epoch` (keyed
+ * source impacts) and the edges up to `p_edges_after` (grant revisions that took or lost effect since), with the epoch
+ * and the instant the answer covers, the next future edge and whether the history can be followed at all. With a limit
+ * of 0 and no edges it reads no history: it is the position probe a rebuild starts from.
+ */
 
 /** The jsonb object of `public_category_changes`; the function returns null when the session names no Tenant. */
 export const PublicCategoryChangesRowSchema = Schema.Struct({
@@ -61,6 +82,21 @@ export const PublicCategoryChangesRowSchema = Schema.Struct({
   watermark: Schema.String.check(Schema.isPattern(/^-?\d+$/u)),
 });
 export type PublicCategoryChangesRow = typeof PublicCategoryChangesRowSchema.Type;
+
+/** The runner's change read: one row whose `public_category_changes` is the jsonb answer, decoded by the caller. */
+export const publicCategoryChangesRoutine = defineScopedRoutine({
+  name: 'public_category_changes',
+  ownerModuleKey: 'commerce.catalog',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'bigint' },
+    { nullable: true, source: 'input', type: 'timestamptz' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({ public_category_changes: Schema.Unknown }),
+  routineKey: 'commerce.catalog.public-category-changes',
+  schema: 'catalog',
+});
 
 /**
  * `catalog.public_category_hits(p_locale text, p_ids uuid[], p_label_revisions integer[], p_covered_epoch bigint)

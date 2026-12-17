@@ -217,20 +217,22 @@ scoped transaction instead of calling the owner over HTTP. Rules:
 | `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the removed `published-content-search` read |
 
 Search's Category and Content projection (D26, Category and Content results from the Core index) reads three
-session-scoped functions of each owner (`@app/catalog-selection-contracts/public-category-documents`,
+functions of each owner (`@app/catalog-selection-contracts/public-category-documents`,
 `@app/content-contracts/published-search-documents`), all invoker rights and keyed or paged, never a whole-population
-read per request. Content's document read chooses its rows from keys and states first and then takes the title and
+read per request. The two runner reads of each owner are scoped routines (the Tenant first, injected by Core through
+the runner's routine invoker, and checked against the session Tenant), because a worker's seller scope runs scoped
+routines only; the storefront fence's keyed hit read stays session-scoped inside Search's own statement. Content's document read chooses its rows from keys and states first and then takes the title and
 seo entries out of each chosen document once (`jsonb_to_record`); its keyed hit check never reads a document.
 Catalog's change read probes each epoch once and reads only CATEGORY-keyed impacts through their partial index, so
 Product impacts never make it restart:
 
 | Function                                                                                       | Called by                      | Publishes                                                                                                                                                 |
 | ---------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog.public_category_documents(locale, after, ids, limit)`                                 | the projection runner          | one inventory page (by Category id, at most 1,000) or a keyed re-read of the public Categories and labels                                                 |
-| `catalog.public_category_changes(after_epoch, edges_after, limit)`                             | the projection runner          | Category ids of keyed source impacts and of grant edges since Search's position, with `restart`                                                           |
+| `catalog.public_category_documents(tenant, locale, after, ids, limit)`                         | the projection runner          | one inventory page (by Category id, at most 1,000) or a keyed re-read of the public Categories and labels                                                 |
+| `catalog.public_category_changes(tenant, after_epoch, edges_after, limit)`                     | the projection runner          | Category ids of keyed source impacts and of grant edges since Search's position, with `restart`                                                           |
 | `catalog.public_category_hits(locale, ids, label_revisions, covered_epoch)`                    | the storefront fence statement | which presented Categories are public now with the indexed label revision, and the oldest unapplied change                                                |
-| `content.published_search_documents(language, after_use_key, use_keys, limit)`                 | the projection runner          | one inventory page (by use key, at most 1,000) or a keyed re-read of the published Tenant-wide page uses with their title and seo summary and description |
-| `content.published_search_changes(after_position, limit)`                                      | the projection runner          | the Tenant-wide uses per language whose selection, or whose selected variant's publication, changed since Search's position, with `restart`               |
+| `content.published_search_documents(tenant, language, after_use_key, use_keys, limit)`         | the projection runner          | one inventory page (by use key, at most 1,000) or a keyed re-read of the published Tenant-wide page uses with their title and seo summary and description |
+| `content.published_search_changes(tenant, after_position, limit)`                              | the projection runner          | the Tenant-wide uses per language whose selection, or whose selected variant's publication, changed since Search's position, with `restart`               |
 | `content.published_page_hits(language, use_keys, variant_ids, revision_ids, covered_position)` | the storefront fence statement | which presented uses are still published with the indexed variant and revision, and the oldest unapplied change                                           |
 
 The storefront fence statement (search `OVERVIEW.md`, "Release protocol") calls five session-scoped functions in one
