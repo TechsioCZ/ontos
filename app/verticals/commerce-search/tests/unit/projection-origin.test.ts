@@ -25,6 +25,7 @@ import {
   requestSearchProjectionWorkAction,
 } from '../../src/actions/request-search-projection-work.action.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { GroupUnitStores } from '../../src/projection/groups/runner.ts';
 import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
 import { DiscoveryBuildSourcesLive } from '../../src/projection/owner-sources/clients.ts';
 import { CounterpartyDiscoverySourcesLive } from '../../src/projection/owner-sources/counterparty.ts';
@@ -50,6 +51,9 @@ const discoveryProjectionStoreLive = Layer.mergeAll(
   CounterpartyDiscoverySourcesLive,
   Layer.succeed(DiscoveryLaneStores, {
     forRegistration: () => Effect.die('a projection origin test opens no lane-local Core store'),
+  }),
+  Layer.succeed(GroupUnitStores, {
+    forRegistration: () => Effect.die('a projection origin test opens no group unit Core store'),
   }),
   commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates),
 );

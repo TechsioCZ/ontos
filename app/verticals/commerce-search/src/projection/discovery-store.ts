@@ -8,6 +8,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../capabilities/registry.ts';
+import { groupBuildStep, groupCatchUpStep, GroupUnitStores, GroupUnitStoresLive } from './groups/runner.ts';
 import { buildRequestedLanes } from './lane-build/build.ts';
 import { DiscoveryLaneStores, DiscoveryLaneStoresLive } from './lane-build/core-store.ts';
 import { deliveryLaneBuildPorts } from './lane-build/live.ts';
@@ -216,6 +217,7 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
   const companySources = yield* CounterpartyDiscoverySourcesService;
   const stores = yield* DiscoveryLaneStores;
   const capabilities = yield* CommerceSearchCapabilities;
+  const groupStores = yield* GroupUnitStores;
   return (seller: SellerIdentity): RunnerSteps<StepFailure> => {
     const owners = sources.forDelivery({ context, legalEntityId: seller.legalEntityId });
     const companies = companySources.forDelivery({ context, legalEntityId: seller.legalEntityId });
@@ -229,9 +231,16 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
       seller,
       stores,
     };
+    const groups = { capabilities, context, runState, seller, stores: groupStores };
+    const buildGroups = groupBuildStep(groups);
+    const catchUpGroups = groupCatchUpStep(groups);
     return {
-      buildRequestedLanes: (input) => buildRequestedLanes(deliveryLaneBuildPorts(delivery, input), input),
-      catchUp: catchUpStep(owners),
+      // The group units build after the Product lanes and catch up after them, in the same slots.
+      buildRequestedLanes: (input) =>
+        buildRequestedLanes(deliveryLaneBuildPorts(delivery, input), input).pipe(
+          Effect.flatMap((lanes) => buildGroups(input, lanes)),
+        ),
+      catchUp: (input) => catchUpStep(owners)(input).pipe(Effect.flatMap((lanes) => catchUpGroups(input, lanes))),
       plan: planStep(runState, owners, companies, seller),
       reconcile: reconcileStep(delivery, maintainCompanies(runState, companies, seller)),
       recover: recoverStep(runState),
@@ -250,5 +259,6 @@ export const discoveryProjectionStoreLive = Layer.mergeAll(
   DiscoveryBuildSourcesLive,
   CounterpartyDiscoverySourcesLive,
   DiscoveryLaneStoresLive,
+  GroupUnitStoresLive,
   commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates),
 );

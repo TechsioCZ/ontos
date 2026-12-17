@@ -25,6 +25,7 @@ import {
 } from '../../shared/actions/request-search-projection-work.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
+import { GroupUnitStores } from '../../src/projection/groups/runner.ts';
 import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
 import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources/clients.ts';
 import {
@@ -195,6 +196,7 @@ const fixture = (
     Effect.provideService(DiscoveryBuildSourcesService, { forDelivery: () => discoveryOwners(answer) }),
     Effect.provideService(CounterpartyDiscoverySourcesService, { forDelivery: () => companies }),
     Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
+    Effect.provideService(GroupUnitStores, { forRegistration: () => Effect.die('no group unit is stored here') }),
     Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );
   return { completed, input, recorded, steps, writes };
