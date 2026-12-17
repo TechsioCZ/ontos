@@ -101,7 +101,7 @@ export const decodeLaneWork = (work: Schema.Json) =>
 const emptyOptionsSection = { layers: [], schemaVersion: 1 } as const;
 
 /** The active options of the Tenant, the pinned defaults before the first activation; as the query reads them. */
-const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')(function* effectiveOptions(
+export const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')(function* effectiveOptions(
   work: LaneWork,
   scope: { readonly languageTag: string; readonly storefrontAppId: string; readonly tenantId: string },
 ) {

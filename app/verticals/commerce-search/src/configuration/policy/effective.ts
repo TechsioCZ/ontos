@@ -276,6 +276,10 @@ export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
 
 /** A Category or Content group in use whose owner has no enabled field to match: it could only ever answer empty. */
 const groupTitles = { [CATEGORIES]: 'CATEGORY_TITLE', [CONTENT]: 'CONTENT_TITLE' } as const;
+
+/** Whether a storefront answers an owner group at all: in Full Search, or in suggestions with a positive limit. */
+export const discoveryGroupActive = (options: SearchOptions, group: typeof CATEGORIES | typeof CONTENT): boolean =>
+  options.fullSearch[group] || (options.autocompleteEnabled && options.autocompleteLimits[group] > 0);
 const UnmatchableGroupProblemSchema = Schema.Struct({
   code: Schema.Literal('UNMATCHABLE_GROUP'),
   path: Schema.Tuple([Schema.Literals([FULL_SEARCH, AUTOCOMPLETE_LIMITS]), Schema.Literals([CATEGORIES, CONTENT])]),
@@ -351,16 +355,14 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
     }
   }
   for (const group of [CATEGORIES, CONTENT] as const) {
-    const [search, suggestions] = [
-      options.fullSearch[group],
-      options.autocompleteEnabled && options.autocompleteLimits[group] > 0,
-    ];
+    const search = options.fullSearch[group];
+    const suggestions = options.autocompleteEnabled && options.autocompleteLimits[group] > 0;
     const [searchGroup, capability] =
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
     const matchable = options.fields.some(({ enabled, key }) => enabled && key.kind === groupTitles[group]);
-    if (search || suggestions) {
+    if (discoveryGroupActive(options, group)) {
       activeGroups.push(searchGroup);
     }
     if (search) {
