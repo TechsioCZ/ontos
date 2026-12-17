@@ -316,7 +316,9 @@ export const storefrontAddressRevisions = storefrontRegistrySchema.table.withRLS
     index('storefront_address_scope_idx').on(table.tenantId, table.storefrontApplicationId, table.revision),
     index('storefront_address_canonical_target_idx')
       .on(table.tenantId, table.storefrontApplicationId, table.language, table.target)
-      .where(sql`${table.disposition} = 'CANONICAL' and ${table.target}->>'kind' in ('PRODUCT', 'PRODUCT_CATEGORY')`),
+      .where(
+        sql`${table.disposition} = 'CANONICAL' and ${table.target}->>'kind' in ('PRODUCT', 'PRODUCT_CATEGORY', 'CONTENT')`,
+      ),
     index('storefront_address_invocation_idx').on(table.tenantId, table.actionInvocationId),
     check('storefront_address_revision_ck', sql`${table.revision} > 0`),
     check(

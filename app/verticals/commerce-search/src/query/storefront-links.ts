@@ -10,6 +10,7 @@ import { Duration, Effect, Match, Option, Ref } from 'effect';
 
 import {
   linkTargetOfCategory,
+  linkTargetOfContent,
   linkTargetOfProduct,
   linkTargetOfVariant,
   TEMPORARILY_UNAVAILABLE,
@@ -73,16 +74,19 @@ const linkOf = (links: Links, target: Option.Option<LinkTarget>): StorefrontSear
 /** The three kinds of hit of an answered page, each as the contract types it. */
 interface PageHits {
   readonly categories: readonly CommerceSearchCategoryHit[];
+  readonly content: readonly CommerceSearchContentHit[];
   readonly products: readonly DiscoveryProductHit[];
 }
 
 const suggestedHits = ({ groups }: Suggestions): PageHits => ({
   categories: groups.flatMap((group) => (group.group === 'CATEGORIES' ? group.hits : [])),
+  content: groups.flatMap((group) => (group.group === 'CONTENT' ? group.hits : [])),
   products: groups.flatMap((group) => (group.group === 'PRODUCTS' ? group.hits : [])),
 });
 
 const resultHits = (response: Results): PageHits => ({
   categories: 'categories' in response && response.categories.state === 'ready' ? response.categories.hits : [],
+  content: 'content' in response && response.content.state === 'ready' ? response.content.hits : [],
   products: response.products.hits,
 });
 
@@ -90,21 +94,18 @@ const pageHitsOf = (response: DiscoveryResponse): PageHits =>
   Match.value(response).pipe(
     Match.when({ state: 'suggestions' }, suggestedHits),
     Match.when({ state: 'results' }, resultHits),
-    Match.orElse(() => ({ categories: [], products: [] })),
+    Match.orElse(() => ({ categories: [], content: [], products: [] })),
   );
 
-/** How each hit of a page takes its link. Content is never asked: its hit does not name the page use and scope. */
 interface Linkers {
   readonly category: (hit: CommerceSearchCategoryHit) => CommerceSearchCategoryHit;
   readonly content: (hit: CommerceSearchContentHit) => CommerceSearchContentHit;
   readonly product: (hit: DiscoveryProductHit) => DiscoveryProductHit;
 }
 
-// A Content address is kept per page use and Content scope, and a Content hit carries neither, so no address target can
-// be formed and none is asked (#2233 R3-11): a Tenant text never stands in for a Storefront or Channel use.
-const linkersOf = (tenantId: string, links: Links): Linkers => ({
+const linkersOf = (tenantId: string, language: string | undefined, links: Links): Linkers => ({
   category: (hit) => ({ ...hit, link: linkOf(links, categoryTarget(tenantId, hit)) }),
-  content: (hit) => ({ ...hit, link: TEMPORARILY_UNAVAILABLE }),
+  content: (hit) => ({ ...hit, link: linkOf(links, linkTargetOfContent(tenantId, language, hit)) }),
   product: (hit) => ({ ...hit, link: linkOf(links, productTarget(tenantId, hit)) }),
 });
 
@@ -144,8 +145,13 @@ const linkedResults = (linkers: Linkers, response: Results): Results => {
   };
 };
 
-const linkedResponse = (tenantId: string, links: Links, response: DiscoveryResponse): DiscoveryResponse => {
-  const linkers = linkersOf(tenantId, links);
+const linkedResponse = (
+  tenantId: string,
+  language: string | undefined,
+  links: Links,
+  response: DiscoveryResponse,
+): DiscoveryResponse => {
+  const linkers = linkersOf(tenantId, language, links);
   return Match.value(response).pipe(
     Match.when({ state: 'suggestions' }, (suggestions) => linkedSuggestions(linkers, suggestions)),
     Match.when({ state: 'results' }, (results) => linkedResults(linkers, results)),
@@ -158,23 +164,24 @@ const confirmPage = <E>(
   guards: { readonly afterLookup: Effect.Effect<void, E>; readonly local: Effect.Effect<void, E> },
 ) =>
   Effect.fn('StorefrontLinks.confirmPage')(function* confirmed(response: DiscoveryResponse) {
-    const { categories, products } = pageHitsOf(response);
+    // Registry requires the canonical spelling used to select the admitted lane, not the visitor's casing.
+    const language = canonicalLanguage(page.languageTag);
+    const { categories, content, products } = pageHitsOf(response);
     const targets = [
       ...products.flatMap((hit) => Option.toArray(productTarget(page.tenantId, hit))),
       ...categories.flatMap((hit) => Option.toArray(categoryTarget(page.tenantId, hit))),
+      ...content.flatMap((hit) => Option.toArray(linkTargetOfContent(page.tenantId, language, hit))),
     ];
     if (targets.length === 0) {
-      return linkedResponse(page.tenantId, new Map(), response);
+      return linkedResponse(page.tenantId, language, new Map(), response);
     }
     const service = yield* Effect.serviceOption(StorefrontAddressesLookupService);
     if (Option.isNone(service)) {
-      return linkedResponse(page.tenantId, new Map(), response);
+      return linkedResponse(page.tenantId, language, new Map(), response);
     }
-    // Registry requires the canonical spelling used to select the admitted lane, not the visitor's casing.
-    const language = canonicalLanguage(page.languageTag);
     if (language === undefined) {
       yield* guards.local;
-      return linkedResponse(page.tenantId, new Map(), response);
+      return linkedResponse(page.tenantId, language, new Map(), response);
     }
     const request = {
       deadline: page.deadline,
@@ -187,15 +194,15 @@ const confirmPage = <E>(
     };
     if (service.value.isLocal?.(request, yield* StorefrontLinkComposition, yield* StorefrontLinkCorrelation) === true) {
       yield* guards.local;
-      return linkedResponse(page.tenantId, new Map(), response);
+      return linkedResponse(page.tenantId, language, new Map(), response);
     }
     const links = yield* service.value.confirm(request).pipe(timeGuestPhase('links'));
     yield* guards.afterLookup.pipe(timeGuestPhase('recheck'));
-    return linkedResponse(page.tenantId, links, response);
+    return linkedResponse(page.tenantId, language, links, response);
   });
 
 /**
- * Gives each Product and Category hit of an answered page the public address of the application that owns it, or the typed
+ * Gives each eligible hit of an answered page the public address of the application that owns it, or the typed
  * reason there is none, confirmed now with one call for the page. Search keeps and composes no address: a hit whose address
  * could not be confirmed (no service installed, a foreign Tenant, a refusal, the deadline) says so and carries no earlier link.
  * Nothing here decides which hits are served: the page is already the verified one.
@@ -238,7 +245,7 @@ const linkedRead = Effect.fn('StorefrontLinks.withRelayedStorefrontLinks')(funct
   // CURRENT coverage can admit the page without a separate Guest read. Only Shell's
   // signed registration may select a storefront for the subsequent Registry read.
   if (scope.trustedStorefrontResourceId === undefined) {
-    return linkedResponse(scope.tenantId, new Map(), response);
+    return linkedResponse(scope.tenantId, undefined, new Map(), response);
   }
   const marketId = Option.getOrUndefined(yield* Ref.get(servedMarket));
   return yield* confirmPage(

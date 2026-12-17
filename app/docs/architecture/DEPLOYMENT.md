@@ -393,6 +393,13 @@ on existing accounts. `search.full` and `search.suggestions` need at least 2 eac
 (Registry, Search). Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
 before their holders can use signed-in discovery.
 
+For the Search `LINKS` reader only, opt in per language route in Storefront Registry. A path reservation
+never implies either capability. Set `servesTenantContent` only when the storefront serves and renders the
+subjectless `TENANT` pages the live Content owner selects for that use and language. Set
+`servesProductCategories` only when the storefront
+has both a public category reader and a renderer for that language. If an opt-in is removed or the required
+lookup fails, Search withholds the corresponding URL. Neither flag proves the storefront is deployed.
+
 **Isolated MAIN demo (`zerops-demo.yml`).** Before running `scripts/deploy-demo.sh`, check the target
 `topology/application-release-intent.json` and set these runtime variables directly on Zerops service `app`,
 not in the build archive or on a separate migrator. Use independent, stable secrets (each 32 random bytes in

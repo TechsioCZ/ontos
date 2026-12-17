@@ -4,9 +4,9 @@ import { GatewayContextRequestSchema } from '@app/shared-contracts';
 import { applicationIdentityEquivalence, CanonicalPublicUrlSchema } from '@app/storefront-url-contracts';
 import {
   StorefrontAddressesRequestSchema,
+  StorefrontAddressesResponseSchema,
   verifiedVariantUrl,
 } from '@app/storefront-url-contracts/storefront-addresses';
-import type { StorefrontAddressesResponseSchema } from '@app/storefront-url-contracts/storefront-addresses';
 import type { Duration } from 'effect';
 import { Context, Effect, Layer, Option, Predicate, Ref, Schema } from 'effect';
 import { checkedLink, NO_ROUTE, TEMPORARILY_UNAVAILABLE } from './link-mapping.ts';
@@ -79,25 +79,77 @@ type LinksAnswer = Extract<
   typeof StorefrontAddressesResponseSchema.Type,
   { readonly _tag: 'LINKS' | 'CATEGORY_LINKS' }
 >;
-interface Batch {
-  readonly expected: LinksAnswer['_tag'];
-  readonly ids: readonly string[];
-}
+type ContentUse = Pick<Extract<LinkTarget['target'], { kind: 'CONTENT' }>, 'contentId' | 'useKey'>;
+const tenantUse = (target: LinkTarget['target']): ContentUse | undefined =>
+  target.kind === 'CONTENT' && target.scope?.kind === 'TENANT' && target.subject === undefined
+    ? { contentId: target.contentId, useKey: target.useKey }
+    : undefined;
+const contentKey = ({ contentId, useKey }: ContentUse) => `${contentId}/${useKey}`;
+type Batch =
+  | { readonly contentUses: readonly ContentUse[]; readonly expected: 'CONTENT_LINKS' }
+  | {
+      readonly expected: LinksAnswer['_tag'];
+      readonly ids: readonly string[];
+    };
 
 const isCanonical = Schema.is(CanonicalPublicUrlSchema);
+const settleContent =
+  (
+    request: ConfirmLinksRequest,
+    uses: readonly ContentUse[],
+    answer: Extract<typeof StorefrontAddressesResponseSchema.Type, { _tag: 'CONTENT_LINKS' }>,
+  ) =>
+  (previous: ReadonlyMap<string, StorefrontSearchLink>) => {
+    const asked = new Set(uses.map(contentKey));
+    const urls = new Map<string, StorefrontSearchLink>();
+    for (const link of answer.links) {
+      const id = contentKey(link);
+      if ('productId' in link || 'categoryId' in link || !asked.has(id) || urls.has(id) || !isCanonical(link.url)) {
+        return previous;
+      }
+      urls.set(id, checkedLink({ state: 'available', url: link.url }));
+    }
+    const next = new Map(previous);
+    for (const { reference, target } of request.targets) {
+      const use = tenantUse(target);
+      if (use === undefined) {
+        continue;
+      }
+      const id = contentKey(use);
+      if (asked.has(id)) {
+        next.set(reference, urls.get(id) ?? NO_ROUTE);
+      }
+    }
+    return next;
+  };
+const catalogUrls = (asked: ReadonlySet<string>, answer: LinksAnswer) => {
+  const urls = new Map<string, LinksAnswer['links'][number]['url']>();
+  for (const link of answer.links) {
+    const id = Predicate.isTagged(answer, 'LINKS') ? link.productId : link.categoryId;
+    if (
+      'contentId' in link ||
+      'useKey' in link ||
+      (Predicate.isTagged(answer, 'LINKS') ? 'categoryId' in link : 'productId' in link) ||
+      id === undefined ||
+      !asked.has(id) ||
+      urls.has(id) ||
+      !isCanonical(link.url)
+    ) {
+      return null;
+    }
+    urls.set(id, link.url);
+  }
+
+  return urls;
+};
 const settle =
   (request: ConfirmLinksRequest, ids: readonly string[], answer: LinksAnswer) =>
   (previous: ReadonlyMap<string, StorefrontSearchLink>) => {
     const asked = new Set(ids);
-    const urls = new Map<string, LinksAnswer['links'][number]['url']>();
-    for (const link of answer.links) {
-      const id = Predicate.isTagged(answer, 'LINKS') ? link.productId : link.categoryId;
-      if (id === undefined || !asked.has(id) || urls.has(id) || !isCanonical(link.url)) {
-        return previous;
-      }
-      urls.set(id, link.url);
+    const urls = catalogUrls(asked, answer);
+    if (urls === null) {
+      return previous;
     }
-
     const next = new Map(previous);
     for (const { hint, reference, target } of request.targets) {
       if (Predicate.isTagged(answer, 'CATEGORY_LINKS')) {
@@ -132,17 +184,33 @@ const settle =
 const validComposition = Schema.is(GatewayContextRequestSchema.fields.compositionRevision);
 const validCorrelation = Schema.is(Schema.String.check(Schema.isUUID()));
 const validRequest = Schema.is(StorefrontAddressesRequestSchema);
+const validAnswer = Schema.is(StorefrontAddressesResponseSchema);
+const batchTargets = (batch: Batch) => {
+  if (batch.expected === 'CONTENT_LINKS') {
+    return { contentUses: batch.contentUses };
+  }
+  return batch.expected === 'CATEGORY_LINKS' ? { categoryIds: batch.ids } : { productIds: batch.ids };
+};
 const payloadOf = (
   { language, storefrontAppId, storefrontApplicationId, tenantId }: ConfirmLinksRequest,
-  { expected, ids }: Batch,
+  batch: Batch,
 ) => ({
   application: { storefrontAppId, storefrontApplicationId, tenantId },
-  query: { _tag: 'LINKS', language, ...(expected === 'CATEGORY_LINKS' ? { categoryIds: ids } : { productIds: ids }) },
+  query: {
+    _tag: 'LINKS',
+    language,
+    ...batchTargets(batch),
+  },
 });
 const batchesOf = (targets: readonly LinkTarget[]): Batch[] => {
   const products = new Set<string>();
   const categories = new Set<string>();
+  const content = new Map<string, ContentUse>();
   for (const { target } of targets) {
+    const use = tenantUse(target);
+    if (use !== undefined) {
+      content.set(contentKey(use), use);
+    }
     if (target.kind === 'PRODUCT' || target.kind === 'VARIANT') {
       products.add(target.productId);
     }
@@ -159,6 +227,10 @@ const batchesOf = (targets: readonly LinkTarget[]): Batch[] => {
     for (let start = 0; start < ids.length; start += 100) {
       batches.push({ expected, ids: ids.slice(start, start + 100) });
     }
+  }
+  const uses = [...content.values()];
+  for (let start = 0; start < uses.length; start += 100) {
+    batches.push({ contentUses: uses.slice(start, start + 100), expected: 'CONTENT_LINKS' });
   }
   return batches;
 };
@@ -194,13 +266,18 @@ const lookup = Effect.gen(function* install() {
             );
             const answer = yield* registry.read({ compositionRevision, payload, requestCorrelation });
             if (
+              !validAnswer(answer) ||
               !Predicate.isTagged(answer, batch.expected) ||
               !applicationIdentityEquivalence(payload.application, answer.application) ||
               answer.language !== request.language
             ) {
               return;
             }
-            yield* Ref.update(results, settle(request, batch.ids, answer));
+            if (batch.expected === 'CONTENT_LINKS' && Predicate.isTagged(answer, 'CONTENT_LINKS')) {
+              yield* Ref.update(results, settleContent(request, batch.contentUses, answer));
+            } else if (batch.expected !== 'CONTENT_LINKS' && !Predicate.isTagged(answer, 'CONTENT_LINKS')) {
+              yield* Ref.update(results, settle(request, batch.ids, answer));
+            }
           },
           Effect.catch((error) =>
             Effect.logWarning('Search could not confirm a Registry batch', { reason: error._tag }),

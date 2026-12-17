@@ -39,12 +39,17 @@ const contentHit = (n: number) => ({
     contentRef: { moduleId: 'commerce.content', resourceId: id(n), resourceType: 'commerce.content.content', tenantId },
     kind: 'content' as const,
     language: 'cs-CZ',
-    pageUse: 'page.main',
+    pageUse: 'about-us',
     publicationRevision: 'r1',
     representationId: 'v1',
   },
   title: `Obsah ${n}`,
 });
+const tenantContent = (language = 'cs-CZ') => ({
+  ...contentHit(50),
+  identity: { ...contentHit(50).identity, language, publicationScope: 'TENANT' },
+});
+const contentReference = `content:${id(50)}/about-us/tenant`;
 const url = (n: number) => `https://shop.example.test/p-${n}`;
 const available = (n: number): StorefrontSearchLink => ({ state: 'available', url: url(n) });
 const unavailable: StorefrontSearchLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
@@ -80,12 +85,12 @@ const suggestionsOf = Schema.decodeUnknownSync(StorefrontSuggestionsResponseSche
 const results = (): DiscoveryResponse =>
   fullOf({
     categories: { hits: [categoryHit(40)], state: 'ready' },
-    content: { hits: [contentHit(50)], state: 'ready' },
+    content: { hits: [tenantContent(), contentHit(50), tenantContent('en')], state: 'ready' },
     products: { hits: [productHit(10), productHit(11)], state: 'ready' },
     state: 'results',
   });
 
-it.effect('puts the confirmed link on every Product and Category hit in one call, and never asks for Content', () =>
+it.effect('confirms eligible hits together without sharing a Content link across languages or unverified scopes', () =>
   Effect.gen(function* attach() {
     const service = scripted(
       () =>
@@ -93,6 +98,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
           [`product:${id(10)}`, available(10)],
           [`product:${id(11)}`, { reason: 'NO_ROUTE', state: 'unavailable' }],
           [`category:${id(40)}`, available(40)],
+          [contentReference, available(50)],
         ]),
     );
     const response = yield* run(results(), service);
@@ -102,6 +108,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
       `product:${id(10)}`,
       `product:${id(11)}`,
       `category:${id(40)}`,
+      contentReference,
     ]);
     if (
       response.state !== 'results' ||
@@ -116,8 +123,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
       { reason: 'NO_ROUTE', state: 'unavailable' },
     ]);
     expect(response.categories.hits[0]?.link).toStrictEqual(available(40));
-    // Content has no scoped read yet: a Tenant text never stands in, so its address is not asked and is not a "no route"
-    expect(response.content.hits[0]?.link).toStrictEqual(unavailable);
+    expect(response.content.hits.map(({ link }) => link)).toStrictEqual([available(50), unavailable, unavailable]);
   }),
 );
 
@@ -227,13 +233,19 @@ it.effect('sends the Market the page was verified for, and the correlation id, w
 
 it.effect('links the suggestion groups and leaves a disabled group, an empty query and a restart as they are', () =>
   Effect.gen(function* suggestions() {
-    const service = scripted(() => new Map([[`product:${id(10)}`, available(10)]]));
+    const service = scripted(
+      () =>
+        new Map([
+          [`product:${id(10)}`, available(10)],
+          [contentReference, available(50)],
+        ]),
+    );
     const response = yield* run(
       suggestionsOf({
         groups: [
           { group: 'PRODUCTS', hits: [productHit(10)] },
           { group: 'CATEGORIES', hits: [] },
-          { group: 'CONTENT', hits: [contentHit(50)] },
+          { group: 'CONTENT', hits: [tenantContent(), contentHit(50), tenantContent('en')] },
         ],
         state: 'suggestions',
       }),
@@ -244,7 +256,11 @@ it.effect('links the suggestion groups and leaves a disabled group, an empty que
     }
     const [products, , content] = response.groups;
     expect(products?.hits[0]).toMatchObject({ link: available(10) });
-    expect(content?.hits[0]).toMatchObject({ link: unavailable });
+    expect(service.asked[0]?.targets.map(({ reference }) => reference)).toStrictEqual([
+      `product:${id(10)}`,
+      contentReference,
+    ]);
+    expect(content?.hits.map(({ link }) => link)).toStrictEqual([available(50), unavailable, unavailable]);
     for (const same of [{ state: 'empty_query' }, { state: 'restart_required' }, { state: 'disabled' }] as const) {
       const quiet = scripted(() => new Map());
       expect(yield* run(same, quiet)).toStrictEqual(same);

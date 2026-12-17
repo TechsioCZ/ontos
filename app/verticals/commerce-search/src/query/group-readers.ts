@@ -108,6 +108,7 @@ export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionE
                 language,
                 pageUse: useKey,
                 publicationRevision: revisionId,
+                publicationScope: 'TENANT',
                 representationId: variantId,
               },
               title,

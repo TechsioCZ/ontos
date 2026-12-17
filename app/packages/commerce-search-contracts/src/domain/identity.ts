@@ -25,18 +25,15 @@ export const CommerceSearchCategoryIdentitySchema = Schema.Struct({
 });
 export type CommerceSearchCategoryIdentity = typeof CommerceSearchCategoryIdentitySchema.Type;
 
-/**
- * Content has no published owner identity/selection schema in this checkout. Retain its complete
- * owner-qualified reference instead of inventing a Content module ID. This is a consumer handoff
- * shape only: a Content adapter must establish the actual owner, Current publication and exact
- * language/use selection. Decoding it proves none of those facts.
- */
+/** The Content reader establishes the publication and language; decoding a reference alone proves neither. */
 export const CommerceSearchContentIdentitySchema = Schema.Struct({
   contentRef: CoreSearchResourceRefSchema,
   kind: Schema.Literal('content'),
   language: CommerceSearchLanguageSchema,
   pageUse: nonemptyText,
   publicationRevision: nonemptyText,
+  /** Explicit subjectless Tenant selection. Absence establishes no scope. */
+  publicationScope: Schema.optionalKey(Schema.Literal('TENANT')),
   representationId: CommerceSearchContentRepresentationIdSchema,
 });
 export type CommerceSearchContentIdentity = typeof CommerceSearchContentIdentitySchema.Type;

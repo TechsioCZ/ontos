@@ -290,6 +290,7 @@ interface CatalogState {
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
   categoryDelayMs?: number;
   categoryReads: number;
+  content?: readonly (typeof CommerceSearchContentHitSchema.Type)[];
   contentReads: number;
   oldestImpactAt?: number;
   withdrawDuringGroupRead?: boolean;
@@ -906,7 +907,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         content: () =>
           Effect.sync(() => {
             catalogState.contentReads += 1;
-            return [];
+            return catalogState.content ?? [];
           }),
       },
       storefrontFence: {
@@ -3410,6 +3411,85 @@ describe('storefront fast path', () => {
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
       expect(selected.events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
       expect(confirmations).toEqual([false, false, true]);
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('withholds warm Content-only suggestions when the publication changes during link confirmation', () =>
+    Effect.gen(function* republishDuringConfirmation() {
+      const selected = yield* fixture({
+        catchUp: [id('5')],
+        patch: { autocompleteLimits: { categories: 0, products: 0 } },
+        states: groupStates,
+      });
+      const { catalogState, events, options } = selected;
+      const contentId = id('3');
+      const publication = (publicationRevision: string) =>
+        Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+          identity: {
+            contentRef: {
+              moduleId: 'commerce.content',
+              resourceId: contentId,
+              resourceType: 'commerce.content.content',
+              tenantId,
+            },
+            kind: 'content',
+            language: languageTag,
+            pageUse: 'about',
+            publicationRevision,
+            publicationScope: 'TENANT',
+            representationId: 'page',
+          },
+          title: 'Table guide',
+        });
+      const hit = publication('1');
+      catalogState.content = [hit];
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      yield* yield* answer(
+        selected,
+        () => runSuggestions(query, options, context, storefrontGroupReaders(context)),
+        memo,
+      );
+      const reference = `content:${contentId}/about/tenant`;
+      const link = { state: 'available', url: 'https://shop.example.test/about' } as const;
+      const read = (republish: boolean) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.suggestions,
+            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+          memo,
+        ).pipe(
+          Effect.provideService(StorefrontAddressesLookupService, {
+            confirm: ({ targets }) =>
+              Effect.sync(() => {
+                expect(targets).toEqual([
+                  { reference, target: { contentId, kind: 'CONTENT', scope: { kind: 'TENANT' }, useKey: 'about' } },
+                ]);
+                events.push('confirmed');
+                if (republish) {
+                  catalogState.content = [publication('2')];
+                }
+                return new Map([[reference, link]]);
+              }),
+          }),
+        );
+      const start = events.length;
+      const reads = catalogState.contentReads;
+      expect(yield* yield* read(false)).toMatchObject({
+        groups: [{ group: 'CONTENT', hits: [{ ...hit, link }] }],
+        state: 'suggestions',
+      });
+      expect(events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(catalogState.contentReads - reads).toBe(2);
+      const next = events.length;
+      const result = yield* read(true);
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(events.slice(next)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(catalogState.contentReads - reads).toBe(4);
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
   );

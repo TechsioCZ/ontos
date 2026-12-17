@@ -2,6 +2,7 @@ import { StorefrontSuggestionsResponseSchema } from '@app/commerce-search-contra
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { StorefrontApplicationIdentitySchema } from '@app/storefront-url-contracts';
+import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import { StorefrontAddressesResponseSchema } from '@app/storefront-url-contracts/storefront-addresses';
 import type { StorefrontAddressesRequest } from '@app/storefront-url-contracts/storefront-addresses';
 import { Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
@@ -265,6 +266,56 @@ it.effect('keeps wrong-kind, mismatched and malformed Category replies temporary
       { links: [{ categoryId: id(3), url: `${categoryUrl}/` }] },
     ]) {
       const links = yield* confirm([{ ...categoryAnswer, ...variation }], [], targets);
+      for (const { reference } of targets) {
+        expect(links.get(reference)).toEqual(TEMPORARILY_UNAVAILABLE);
+      }
+    }
+  }),
+);
+
+const contentTarget = (useKey: string, scopeText = 'tenant', contentId = id(3)) => {
+  const reference = `content:${contentId}/${useKey}/${scopeText}`;
+  return { reference, target: Option.getOrThrow(decodeTargetReference(reference)) };
+};
+const mainUse = { contentId: id(3), useKey: 'about-us' };
+const otherUse = { ...mainUse, useKey: 'contact' };
+const contentLink = { ...mainUse, url: 'https://shop.example.test/cs/o-nas' };
+const contentAnswer = { ...answer, _tag: 'CONTENT_LINKS', links: [contentLink] };
+
+it.effect('deduplicates Tenant Content by use without lending its URL to scoped or subject-bound pages', () =>
+  Effect.gen(function* contentUses() {
+    const main = contentTarget(mainUse.useKey);
+    const other = contentTarget(otherUse.useKey);
+    const alternative = { ...mainUse, contentId: id(5) };
+    const adjacent = contentTarget(alternative.useKey, 'tenant', alternative.contentId);
+    const scoped = contentTarget(mainUse.useKey, 'channel:B2B');
+    const subject = contentTarget(mainUse.useKey, `tenant/product:${id(4)}`);
+    const seen: StorefrontAddressesRequest[] = [];
+    yield* confirm([], seen, [scoped, subject]);
+    expect(seen).toEqual([]);
+    const links = yield* confirm([contentAnswer], seen, [main, scoped, main, other, subject, adjacent]);
+    expect(seen).toEqual([
+      { application, query: { _tag: 'LINKS', contentUses: [mainUse, otherUse, alternative], language: 'cs' } },
+    ]);
+    expect(links.get(main.reference)).toEqual({ state: 'available', url: contentLink.url });
+    expect(links.get(other.reference)).toEqual(NO_ROUTE);
+    expect(links.get(adjacent.reference)).toEqual(NO_ROUTE);
+    for (const { reference } of [scoped, subject]) {
+      expect(links.get(reference)).toEqual(TEMPORARILY_UNAVAILABLE);
+    }
+  }),
+);
+
+it.effect('refuses the whole Content batch on wrong-kind, foreign-use, duplicate or noncanonical replies', () =>
+  Effect.gen(function* invalidContent() {
+    const targets = [contentTarget(mainUse.useKey), contentTarget(otherUse.useKey)];
+    for (const response of [
+      { ...answer, links: [] },
+      { ...contentAnswer, links: [contentLink, { ...contentLink, useKey: 'shipping' }] },
+      { ...contentAnswer, links: [contentLink, contentLink] },
+      { ...contentAnswer, links: [{ ...contentLink, url: `${contentLink.url}?preview=1` }] },
+    ]) {
+      const links = yield* confirm([response], [], targets);
       for (const { reference } of targets) {
         expect(links.get(reference)).toEqual(TEMPORARILY_UNAVAILABLE);
       }

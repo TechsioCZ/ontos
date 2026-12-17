@@ -1078,17 +1078,40 @@ const categoryHit = {
 };
 const contentHit = {
   identity: {
-    contentRef: { moduleId: 'content', resourceId: contentId, resourceType: 'content.page', tenantId },
+    contentRef: {
+      moduleId: 'commerce.content',
+      resourceId: contentId,
+      resourceType: 'commerce.content.content',
+      tenantId,
+    },
     kind: 'content',
     language: locale,
     pageUse: 'buying-guide',
     publicationRevision: 'publication-revision-9',
+    publicationScope: 'TENANT',
     representationId: 'representation-3',
   },
   title: 'Choosing a drill',
 };
+const guideLink = { state: 'available', url: 'https://shop.example.test/guides/choosing-a-drill' };
+const linkedGuide = {
+  ...contentHit,
+  identity: { ...contentHit.identity, pageUse: 'tool-guide' },
+  link: guideLink,
+};
+const unroutedGuide = {
+  ...contentHit,
+  identity: { ...contentHit.identity, pageUse: 'user-guide' },
+  link: { reason: 'NO_ROUTE', state: 'unavailable' },
+};
 const publicCategory = { categoryId, name: 'Drills' };
 const publicContent = { contentId, language: locale, name: 'Choosing a drill', useKey: 'buying-guide' };
+const publicGuide = { ...publicContent, link: guideLink, useKey: 'tool-guide' };
+const publicUnroutedGuide = {
+  ...publicContent,
+  link: { reason: 'NO_ROUTE', state: 'unavailable' },
+  useKey: 'user-guide',
+};
 /** Owner identities and revisions that never reach the public answer. */
 const ownerOnly = [
   tenantId,
@@ -1097,6 +1120,15 @@ const ownerOnly = [
   'publication-revision-9',
   'representation-3',
   'commerce.catalog',
+];
+
+const contentOwnerOnly = [
+  ...ownerOnly,
+  'commerce.content',
+  'publicationScope',
+  'TENANT',
+  'representationId',
+  'publicationRevision',
 ];
 
 const signedHeaders = { ...callerTraces[0], 'ontos-customer-session': sessionCookie, 'x-correlation-id': canary };
@@ -2094,7 +2126,7 @@ describe('Commerce Search routes: the answer', () => {
       const edge = yield* makeEdge();
       edge.owners.answers.search = searchAnswer({
         categories: { hits: [categoryHit], state: 'ready' },
-        content: { hits: [contentHit], state: 'ready' },
+        content: { hits: [contentHit, linkedGuide, unroutedGuide], state: 'ready' },
         products: { hits: [productHit], next: 'products-2', state: 'ready', total: { kind: 'exact', value: 1 } },
         state: 'results',
       });
@@ -2102,11 +2134,11 @@ describe('Commerce Search routes: the answer', () => {
       expect(answered.status).toBe(200);
       expect(JSON.parse(answered.text)).toEqual({
         categories: { items: [publicCategory], state: 'ready' },
-        content: { items: [publicContent], state: 'ready' },
+        content: { items: [publicContent, publicGuide, publicUnroutedGuide], state: 'ready' },
         products: { items: [publicProduct], nextCursor: 'products-2', total: 1 },
         state: 'results',
       });
-      for (const owned of ownerOnly) {
+      for (const owned of contentOwnerOnly) {
         expect(answered.text).not.toContain(owned);
       }
     }),
@@ -2119,7 +2151,7 @@ describe('Commerce Search routes: the answer', () => {
         groups: [
           { group: 'PRODUCTS', hits: [productHit] },
           { group: 'CATEGORIES', hits: [categoryHit] },
-          { group: 'CONTENT', hits: [contentHit] },
+          { group: 'CONTENT', hits: [contentHit, linkedGuide, unroutedGuide] },
         ],
         state: 'suggestions',
       });
@@ -2129,11 +2161,11 @@ describe('Commerce Search routes: the answer', () => {
         groups: [
           { group: 'PRODUCTS', items: [publicProduct] },
           { group: 'CATEGORIES', items: [publicCategory] },
-          { group: 'CONTENT', items: [publicContent] },
+          { group: 'CONTENT', items: [publicContent, publicGuide, publicUnroutedGuide] },
         ],
         state: 'suggestions',
       });
-      for (const owned of ownerOnly) {
+      for (const owned of contentOwnerOnly) {
         expect(answered.text).not.toContain(owned);
       }
     }),

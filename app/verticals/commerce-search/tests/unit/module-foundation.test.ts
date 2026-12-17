@@ -2169,7 +2169,7 @@ const linkedReads = [
 ] as const;
 
 /**
- * The three storefront reads give each Product and Category hit the address the owning application confirmed: the real
+ * The three storefront reads give each eligible hit the address the owning application confirmed: the real
  * `run*` functions, over the real pipeline, with only the application scripted.
  */
 describe('storefront reads and the confirmed address of their hits', () => {
@@ -2211,7 +2211,27 @@ describe('storefront reads and the confirmed address of their hits', () => {
         });
         const references = application.asked[0]?.request.targets.map(({ reference }) => reference) ?? [];
         expect(references).toContain(`product:${pipelineId('4')}`);
-        expect(references.every((reference) => /^(?:product|category):/u.test(reference))).toBe(true);
+        const content = `content:${pipelineId('7')}/table-care/tenant`;
+        expect(references.filter((reference) => reference.startsWith('content:'))).toEqual(
+          route === 'listing' ? [] : [content],
+        );
+        if (route !== 'listing') {
+          expect(references).toContain(`category:${pipelineId('2')}`);
+          const hits = [
+            expect.objectContaining({
+              identity: expect.objectContaining({ pageUse: 'table-care' }),
+              link: {
+                state: 'available',
+                url: `https://shop.example.test/content/${pipelineId('7')}/table-care/tenant`,
+              },
+            }),
+          ];
+          expect(JSON.parse(result)).toMatchObject(
+            route === 'full'
+              ? { content: { hits } }
+              : { groups: expect.arrayContaining([expect.objectContaining({ group: 'CONTENT', hits })]) },
+          );
+        }
         expect(result).toContain(`"url":"https://shop.example.test/product/${pipelineId('4')}"`);
       }),
   );

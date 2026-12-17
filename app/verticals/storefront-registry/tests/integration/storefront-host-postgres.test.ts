@@ -885,6 +885,108 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
             profileRevision: 19,
             revision: 14,
           });
+
+          const tenantScope = { kind: 'TENANT' };
+          const changeContent = (
+            expectedRevision: number,
+            path: string,
+            pageUse: RoutinePayload,
+            scope: RoutinePayload = tenantScope,
+            disposition: 'CANONICAL' | 'GONE' = 'CANONICAL',
+          ) =>
+            call(runtime, tenantId, 'change_storefront_address', {
+              ...context(810 + expectedRevision),
+              application,
+              disposition,
+              expectedRevision,
+              host: otherHost,
+              language: 'cs',
+              path,
+              reason: 'Change a content address.',
+              target: {
+                contentRef: {
+                  moduleId: 'commerce.content',
+                  resourceId: entityId,
+                  resourceType: 'commerce.content.content',
+                  tenantId,
+                },
+                kind: 'CONTENT',
+                pageUse,
+                scope,
+              },
+            });
+          const welcome = { useKey: 'welcome' };
+          const about = { useKey: 'about' };
+          const welcomeUse = { contentId: entityId, ...welcome };
+          const aboutUse = { contentId: entityId, ...about };
+          const contentLinks = { _tag: 'LINKS', contentUses: [welcomeUse], language: 'cs' };
+          const prepareContent = (revision: number, serving: boolean) =>
+            revisionCommand(revision, {
+              ...create,
+              languages: [
+                serving ? { ...currentCzech, servesTenantContent: true } : currentCzech,
+                { ...slovak, enabled: true },
+              ],
+              operation: 'PREPARE',
+            });
+          expect(yield* changeContent(14, '/clanky/vitejte', welcome)).toMatchObject({ revision: 15 });
+          expect(yield* scopedRead(clientId, contentLinks)).toEqual({ outcome: 'UNAVAILABLE' });
+          expect(yield* prepareContent(19, true)).toMatchObject({ revision: 20 });
+          expect(yield* scopedRead(entityId, contentLinks)).toEqual({ outcome: 'DENIED' });
+          expect(yield* scopedRead(clientId, { ...contentLinks, language: 'sk' })).toEqual({ outcome: 'UNAVAILABLE' });
+          for (const query of [
+            { ...contentLinks, productIds: [entityId] },
+            { ...contentLinks, categoryIds: [entityId] },
+            { ...contentLinks, contentUses: [] },
+            { ...contentLinks, contentUses: [{ contentId: entityId }] },
+            { ...contentLinks, contentUses: [{ ...welcomeUse, useKey: '' }] },
+            { ...contentLinks, contentUses: [{ ...welcomeUse, scope: tenantScope }] },
+            { ...contentLinks, contentUses: [{ ...welcomeUse, subject: null }] },
+            { ...contentLinks, scope: tenantScope },
+          ]) {
+            expect(yield* scopedRead(clientId, query)).toEqual({ outcome: 'DENIED' });
+          }
+          expect(yield* changeContent(15, '/clanky/o-nas', about)).toMatchObject({ revision: 16 });
+          expect(yield* changeContent(16, '/clanky/kanal', welcome, { channel: 'B2C', kind: 'CHANNEL' })).toMatchObject(
+            { revision: 17 },
+          );
+          const subject = {
+            moduleId: 'commerce.catalog',
+            resourceId: entityId,
+            resourceType: 'commerce.catalog.product',
+            tenantId,
+          };
+          expect(yield* changeContent(17, '/clanky/produkt', { ...welcome, subject })).toMatchObject({ revision: 18 });
+          const contentReply = { application, language: 'cs', outcome: 'CONTENT_LINKS', profileRevision: 20 };
+          expect(yield* scopedRead(clientId, contentLinks)).toEqual({
+            ...contentReply,
+            links: [{ ...welcomeUse, url: `https://${otherHost}/clanky/vitejte` }],
+            revision: 18,
+          });
+          expect(
+            yield* scopedRead(clientId, {
+              ...contentLinks,
+              contentUses: [aboutUse, { ...welcomeUse, contentId: otherClientId }],
+            }),
+          ).toEqual({
+            ...contentReply,
+            links: [{ ...aboutUse, url: `https://${otherHost}/clanky/o-nas` }],
+            revision: 18,
+          });
+          expect(yield* changeContent(18, '/clanky/uvod', welcome)).toMatchObject({ revision: 19 });
+          expect(yield* scopedRead(clientId, contentLinks)).toEqual({
+            ...contentReply,
+            links: [{ ...welcomeUse, url: `https://${otherHost}/clanky/uvod` }],
+            revision: 19,
+          });
+          expect(yield* changeContent(19, '/clanky/uvod', welcome, { kind: 'TENANT' }, 'GONE')).toMatchObject({
+            revision: 20,
+          });
+          expect(yield* scopedRead(clientId, contentLinks)).toEqual({ ...contentReply, links: [], revision: 20 });
+          expect(yield* prepareContent(20, false)).toMatchObject({ revision: 21 });
+          expect(yield* scopedRead(clientId, { ...contentLinks, contentUses: [aboutUse] })).toEqual({
+            outcome: 'UNAVAILABLE',
+          });
         }),
       ),
       Effect.scoped,

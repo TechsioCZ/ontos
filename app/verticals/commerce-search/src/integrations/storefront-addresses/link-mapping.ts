@@ -1,7 +1,11 @@
 import type { DiscoveryProductHit } from '@app/commerce-search-contracts/domain/discovery-result';
-import type { CommerceSearchCategoryHit } from '@app/commerce-search-contracts/domain/identity';
+import type {
+  CommerceSearchCategoryHit,
+  CommerceSearchContentHit,
+} from '@app/commerce-search-contracts/domain/identity';
 import type { StorefrontSearchLink } from '@app/commerce-search-contracts/domain/storefront-link';
 import { StorefrontSearchLinkSchema } from '@app/commerce-search-contracts/domain/storefront-link';
+import { ContentLanguageSchema } from '@app/content-contracts/language';
 import { ConsumerTargetSchema, encodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import type { ConsumerLookupResult, ConsumerTarget } from '@app/storefront-url-contracts/consumer';
 import { Match, Option, Schema } from 'effect';
@@ -66,6 +70,33 @@ export const linkTargetOfCategory = (
   return decodeTarget({ categoryId: categoryRef.resourceId, kind: 'PRODUCT_CATEGORY' }).pipe(
     Option.map((target) => ({ reference: encodeTargetReference(target), target })),
   );
+};
+
+const isCanonicalLanguage = Schema.is(ContentLanguageSchema);
+
+export const linkTargetOfContent = (
+  tenantId: string,
+  language: string | undefined,
+  { identity }: CommerceSearchContentHit,
+): Option.Option<LinkTarget> => {
+  const { contentRef, pageUse, publicationScope } = identity;
+  if (
+    publicationScope !== 'TENANT' ||
+    'subject' in identity ||
+    contentRef.moduleId !== 'commerce.content' ||
+    contentRef.resourceType !== 'commerce.content.content' ||
+    contentRef.tenantId !== tenantId ||
+    identity.language !== language ||
+    !isCanonicalLanguage(language)
+  ) {
+    return Option.none();
+  }
+  return decodeTarget({
+    contentId: contentRef.resourceId,
+    kind: 'CONTENT',
+    scope: { kind: publicationScope },
+    useKey: pageUse,
+  }).pipe(Option.map((target) => ({ reference: encodeTargetReference(target), target })));
 };
 
 const isForTarget = (

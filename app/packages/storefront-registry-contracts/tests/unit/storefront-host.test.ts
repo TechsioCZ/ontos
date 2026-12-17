@@ -51,6 +51,26 @@ it('keeps public Category support explicit and independent per language', () => 
   }
 });
 
+it('keeps Tenant Content support independent of language defaults and Category support', () => {
+  const languages = [
+    { ...route, servesTenantContent: true },
+    { ...route, catalogLocale: 'sk-SK', language: 'sk', servesProductCategories: true, urlSegment: 'sk' },
+    {
+      ...route,
+      catalogLocale: 'en-GB',
+      language: 'en',
+      servesProductCategories: true,
+      servesTenantContent: false,
+      urlSegment: 'en',
+    },
+  ];
+  const routing = { defaultLanguage: 'cs', indexable: true, languages };
+  expect(Schema.decodeUnknownSync(StorefrontRoutingSchema)(routing)).toStrictEqual(routing);
+  for (const servesTenantContent of ['true', 'false', 1, 0, null, undefined]) {
+    expect(accepts([{ ...route, servesTenantContent }])).toBe(false);
+  }
+});
+
 it('reserves prepared routes even while they are disabled and rejects ambiguous defaults', () => {
   const second = { ...route, catalogLocale: 'sk-SK', enabled: false, language: 'sk', urlSegment: 'sk' };
   expect(accepts([second, route])).toBe(true);

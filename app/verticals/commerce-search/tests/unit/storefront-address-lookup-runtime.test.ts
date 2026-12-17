@@ -1,3 +1,4 @@
+import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import type { Schema } from 'effect';
 import { ConfigProvider, Duration, Effect, Layer, Logger, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -185,6 +186,53 @@ it.effect('reauthenticates each Category read and drops the canonical URL when R
         });
       }
     }
+  }),
+);
+
+it.effect('reads Content through the governed client without losing Product links on a Content outage', () =>
+  Effect.gen(function* contentIsolation() {
+    const use = { contentId: productId, useKey: 'about-us' };
+    const reference = `content:${productId}/${use.useKey}/tenant`;
+    const content = { reference, target: Option.getOrThrow(decodeTargetReference(reference)) };
+    const url = 'https://shop.example.test/cs/o-nas';
+    const metadata = { application, language: 'cs-CZ', profileRevision: 2, revision: 1 };
+    const reply = { ...metadata, _tag: 'CONTENT_LINKS', links: [{ ...use, url }] };
+    const replies = [
+      json(200, reply),
+      json(503, {}),
+      json(200, { ...reply, links: [{ ...use, subject: { id: productId, kind: 'PRODUCT' }, url }] }),
+    ];
+    const wire = registryNetwork([
+      [isToken, (_, attempt) => gatewayContext(`assertion-${attempt}`)],
+      [(request) => isBatch(request) && request.body.includes('"contentUses"'), () => replies.shift() ?? json(500, {})],
+      [
+        (request) => isBatch(request) && request.body.includes('"productIds"'),
+        json(200, { ...metadata, _tag: 'LINKS', links: [{ productId, url: canonical }] }),
+      ],
+    ]);
+    const [first, second, malformed] = yield* withInstalled(wire, listing(key()), [], (installed) => {
+      const service = Option.getOrThrow(installed);
+      return Effect.all(
+        [confirm([content], service), confirm([product, content], service), confirm([content], service)],
+        { concurrency: 1 },
+      );
+    });
+    expect(first.get(reference)).toStrictEqual({ state: 'available', url });
+    expect(second.get(reference)).toStrictEqual({ reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' });
+    expect(second.get(product.reference)).toStrictEqual({ state: 'available', url: canonical });
+    expect(malformed.get(reference)).toStrictEqual({ reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' });
+    expect(wire.seen.filter(isToken)).toHaveLength(4);
+    expect(
+      wire.seen
+        .filter(isBatch)
+        .filter(({ body }) => body.includes('"contentUses"'))
+        .map(({ body }) => JSON.parse(body)),
+    ).toEqual(
+      Array.from({ length: 3 }, () => ({
+        application,
+        query: { _tag: 'LINKS', contentUses: [use], language: 'cs-CZ' },
+      })),
+    );
   }),
 );
 

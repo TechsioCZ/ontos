@@ -1,3 +1,4 @@
+import { CommerceSearchContentHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import { Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ConsumerLookupResultSchema } from '@app/storefront-url-contracts/consumer';
@@ -6,6 +7,7 @@ import {
   checkedLink,
   linkOfLookup,
   linkTargetOfCategory,
+  linkTargetOfContent,
   linkTargetOfProduct,
   linkTargetOfVariant,
 } from '../../src/integrations/storefront-addresses/link-mapping.ts';
@@ -208,4 +210,62 @@ it('builds the targets of a Product and a Category', () => {
     reference: 'category:0198c000-0000-7000-8000-0000000000cc',
     target: { categoryId: '0198c000-0000-7000-8000-0000000000cc', kind: 'PRODUCT_CATEGORY' },
   });
+});
+
+it('only identifies a verified subjectless Tenant page for the exact owner and canonical language', () => {
+  const decodeHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema);
+  const hit = decodeHit({
+    identity: {
+      contentRef: {
+        moduleId: 'commerce.content',
+        resourceId: productId,
+        resourceType: 'commerce.content.content',
+        tenantId,
+      },
+      kind: 'content',
+      language: 'cs-CZ',
+      pageUse: 'about-us',
+      publicationRevision: 'r1',
+      publicationScope: 'TENANT',
+      representationId: 'v1',
+    },
+    title: 'O nás',
+  });
+  const { identity } = hit;
+  expect(Option.getOrThrow(linkTargetOfContent(tenantId, 'cs-CZ', hit))).toStrictEqual({
+    reference: `content:${productId}/about-us/tenant`,
+    target: { contentId: productId, kind: 'CONTENT', scope: { kind: 'TENANT' }, useKey: 'about-us' },
+  });
+  for (const change of [
+    { tenantId: variantId },
+    { moduleId: 'commerce.catalog' },
+    { resourceType: 'commerce.content.other' },
+    { resourceId: 'bad' },
+  ]) {
+    expect(
+      Option.isNone(
+        linkTargetOfContent(
+          tenantId,
+          'cs-CZ',
+          decodeHit({
+            ...hit,
+            identity: { ...identity, contentRef: { ...identity.contentRef, ...change } },
+          }),
+        ),
+      ),
+    ).toBe(true);
+  }
+  for (const other of [
+    { ...identity, pageUse: 'bad/key' },
+    { ...identity, subject: { id: productId, kind: 'PRODUCT' } },
+    { ...identity, language: 'en' },
+  ]) {
+    expect(Option.isNone(linkTargetOfContent(tenantId, 'cs-CZ', { ...hit, identity: other }))).toBe(true);
+  }
+  expect(
+    Option.isNone(linkTargetOfContent(tenantId, 'cs-cz', { ...hit, identity: { ...identity, language: 'cs-cz' } })),
+  ).toBe(true);
+  expect(
+    Schema.is(CommerceSearchContentHitSchema)({ ...hit, identity: { ...identity, publicationScope: 'CHANNEL' } }),
+  ).toBe(false);
 });
