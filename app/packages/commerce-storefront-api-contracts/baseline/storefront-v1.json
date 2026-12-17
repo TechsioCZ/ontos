@@ -308,6 +308,7 @@
           "enum": [
             "FOUND",
             "GONE",
+            "REDIRECT",
             "UNKNOWN"
           ],
           "required": true,
@@ -842,6 +843,7 @@
           "enum": [
             "FOUND",
             "GONE",
+            "REDIRECT",
             "UNKNOWN"
           ],
           "required": true,
@@ -5161,6 +5163,7 @@
           "enum": [
             "FOUND",
             "GONE",
+            "REDIRECT",
             "UNKNOWN"
           ],
           "required": true,

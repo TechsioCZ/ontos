@@ -1338,7 +1338,8 @@ A B2C backend authenticates with OAuth 2.0 Client Credentials. Select the operat
 | Published article | `GET /storefront/v1/articles?host=obchod.example.cz&path=%2Fclanky%2Fo-nas`           |
 | Homepage          | `GET /storefront/v1/homepage?host=obchod.example.cz&path=%2F`                         |
 
-Each operation accepts its own selectors and returns only its declared resource type. A path for a different type yields `UNKNOWN`.
+Each operation accepts its own selectors and returns only its declared resource type. A canonical path for a different type yields `UNKNOWN`.
+A verified alias outside the resource namespace returns only a `REDIRECT` with its approved destination, disposition, language and revision.
 
 The application operation in `api/application/read-page.ts` checks the current binding, selects the
 language from Registry configuration and resolves market, disclosure and translations under one deadline.

@@ -11,7 +11,7 @@ import type { StorefrontDeploymentProfile } from '../host/profile.ts';
 /** Select the presentation template. Only the API decides what this address actually serves. */
 export const resourceOperation = (profile: StorefrontDeploymentProfile, path: string) => {
   const [, first, second] = path.split('/');
-  const prefixed = profile.languages.find(({ urlSegment }) => urlSegment === first);
+  const prefixed = profile.languages.find(({ language, urlSegment }) => (urlSegment ?? language) === first);
   const namespace = prefixed === undefined ? first : second;
   const routes = prefixed === undefined ? profile.languages : [prefixed];
   if (routes.some((route) => route.namespaces.product === namespace)) {
