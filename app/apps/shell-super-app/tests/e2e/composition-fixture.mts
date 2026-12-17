@@ -20,6 +20,7 @@ import {
   isApplicationCompositionWorkDrained,
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
+  releaseOutboxSubscriptions,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { isLoopbackHostname } from '../../../../packages/core-runtime/src/modules/application-composition-backend.ts';
 import {
@@ -304,9 +305,10 @@ const browserCompositionFixture = Effect.gen(function* serveBrowserComposition()
             drainApplicationCompositionAuthority(transaction, approved.composition.revision),
           );
         }
+        const successor = yield* releaseOutboxSubscriptions(next);
         if (
           !(yield* database.transaction((transaction) =>
-            isApplicationCompositionWorkDrained(transaction, approved.composition.revision),
+            isApplicationCompositionWorkDrained(transaction, approved.composition.revision, successor),
           ))
         ) {
           return yield* fail('Existing Outbox work must finish before the browser Composition can be replaced');

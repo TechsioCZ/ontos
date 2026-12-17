@@ -28,7 +28,8 @@ import { TrustedOperationTimeSchema, trustedStatementTimeColumn } from '../opera
 import { isCoreSystemOutboxSubscription, validateOutboxWorkerSubscriptions } from '../outbox/definition.ts';
 import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../outbox/core-system-subscriptions.ts';
-import { carriesOverToNextRelease } from '../outbox/carry-over.ts';
+import { carriesOverToNextRelease, isVersionedOutboxTopic } from '../outbox/carry-over.ts';
+import type { ReleaseCarryOverKeys } from '../outbox/carry-over.ts';
 import type { OutboxConsumerKey } from '../outbox/repository.ts';
 import type { ActiveApplicationCompositionSnapshot } from './active-application-composition.ts';
 import { buildApplicationCompositionCatalog } from './application-composition-catalog.ts';
@@ -410,30 +411,67 @@ const decodeSubscriptionAuthority = Schema.decodeUnknownEffect(Schema.Array(Outb
 });
 
 /**
- * This release's own core-system subscriptions, in the shape the authority stores them, by worker key. Decoding
- * them through the same schema as the stored set is what makes the two comparable at all.
+ * The Outbox subscriptions a release publishes as its authority's `subscriptions_json`: its composition's tenant
+ * module subscriptions and Core's own. The publication writes exactly this, and the drain of the release it replaces
+ * proves carry-over identity against exactly this, so the two cannot disagree.
  */
-const shippedCoreSystemSubscriptions = decodeSubscriptionAuthority(CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
-  Effect.map(
-    (subscriptions) => new Map(subscriptions.map((subscription) => [subscription.workerKey, subscription] as const)),
-  ),
-  Effect.orElseSucceed(() => new Map<string, typeof OutboxSubscriptionAuthoritySchema.Type>()),
+export const releaseOutboxSubscriptions = Effect.fn('ApplicationCompositionAuthority.releaseOutboxSubscriptions')(
+  function* releaseOutboxSubscriptionsEffect(snapshot: ActiveApplicationCompositionSnapshot) {
+    const catalog = yield* buildApplicationCompositionCatalog(snapshot.composition).pipe(
+      Effect.mapError((cause) => unavailable('The complete Application Composition is invalid', cause)),
+    );
+    return yield* Effect.try({
+      catch: (cause) => unavailable('The Application Composition Outbox subscriptions are invalid', cause),
+      try: (): readonly OutboxWorkerSubscription[] =>
+        validateOutboxWorkerSubscriptions([...catalog.outboxSubscriptions, ...CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS]),
+    });
+  },
 );
 
+type StoredSubscription = typeof OutboxSubscriptionAuthoritySchema.Type;
+
 /**
- * The worker keys whose outstanding work may cross the release boundary instead of blocking the drain.
+ * Which worker keys carry their work over to the next release: the keys whose descriptor the retiring authority
+ * approved byte-for-byte as the next release ships it. Pure, so the rule is unit-tested on its own.
  *
- * Core's own system work is not old-release work in flight: its handler is a whole-tenant reconcile owned by Core,
- * idempotent, and identical in both releases, so running it after the promotion reaches the same state. A key
- * qualifies only when the subscription the OLD authority approved is byte-for-byte the subscription this release
- * ships under that key — identity is proven here, never assumed, so a descriptor that changed between releases
- * keeps blocking and is drained by the release that approved it.
+ * - `carriedOverWorkerKeys`: identical core-system keys (their untouched work crosses).
+ * - `idleCarriedOverWorkerKeys`: every identical key whose topic is versioned (its idle work crosses); see
+ *   {@link releaseCarryOverInvariant} for why the topic version is required.
  *
- * Everything else still blocks exactly as before: a tenant module's delivery, anything claimed or already
- * attempted, an unmatched message, a dead row and tracked completion debt.
+ * A descriptor that changed between releases keeps blocking and is drained by the release that approved it.
  */
-export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationCompositionAuthority.carriedOverWorkerKeys')(
-  function* carriedOverCoreSystemWorkerKeysEffect(transaction: Pick<CoreTransaction, 'select'>) {
+export const releaseCarryOverKeys = (
+  approved: readonly StoredSubscription[],
+  successor: readonly StoredSubscription[],
+): ReleaseCarryOverKeys => {
+  const next = new Map(successor.map((subscription) => [subscription.workerKey, subscription] as const));
+  const identical = approved.filter((subscription) => {
+    const own = next.get(subscription.workerKey);
+    return own !== undefined && subscriptionAuthorityEquivalence(subscription, own);
+  });
+  return {
+    carriedOverWorkerKeys: identical.flatMap((subscription) =>
+      isCoreSystemOutboxSubscription(subscription) ? [subscription.workerKey] : [],
+    ),
+    idleCarriedOverWorkerKeys: identical.flatMap(({ topic, workerKey }) =>
+      isVersionedOutboxTopic(topic) ? [workerKey] : [],
+    ),
+  };
+};
+
+/**
+ * The worker keys whose outstanding work may cross the release boundary instead of blocking the drain, against
+ * the retiring authority as it stands and the `successor` subscriptions of the release that replaces it
+ * ({@link releaseOutboxSubscriptions}). Identity is proven here, never assumed.
+ *
+ * Everything else still blocks exactly as before: a delivery that is claimed or due, a dead row, an unmatched
+ * message, tracked completion debt, and any delivery under a key whose descriptor changed.
+ */
+export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.releaseCarryOverSets')(
+  function* releaseCarryOverSetsEffect(
+    transaction: Pick<CoreTransaction, 'select'>,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
     const [authority] = yield* transaction
       .select({ subscriptionsJson: applicationCompositionAuthority.subscriptionsJson })
       .from(applicationCompositionAuthority)
@@ -446,23 +484,23 @@ export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationComposition
         carriedOverWorkerKeys: none,
         // SAFETY: an empty literal has no element to widen; the annotation only names the element contract.
         coreSystemConsumers: [] as readonly OutboxConsumerKey[],
+        idleCarriedOverWorkerKeys: none,
         // SAFETY: as above, an empty literal.
         liveCoreSystemConsumers: [] as readonly OutboxConsumerKey[],
       };
     }
-    const [approved, shipped] = yield* Effect.all(
+    const [approved, next] = yield* Effect.all(
       [
         decodeSubscriptionAuthority(authority.subscriptionsJson).pipe(
-          Effect.orElseSucceed((): readonly (typeof OutboxSubscriptionAuthoritySchema.Type)[] => []),
+          Effect.orElseSucceed((): readonly StoredSubscription[] => []),
         ),
-        shippedCoreSystemSubscriptions,
+        decodeSubscriptionAuthority(successor).pipe(
+          Effect.mapError((cause) => unavailable('The next release Outbox subscriptions do not decode', cause)),
+        ),
       ],
       { concurrency: 1 },
     );
-    const carriedOverWorkerKeys = approved.flatMap((subscription) => {
-      const own = shipped.get(subscription.workerKey);
-      return own !== undefined && subscriptionAuthorityEquivalence(subscription, own) ? [subscription.workerKey] : [];
-    });
+    const keys = releaseCarryOverKeys(approved, next);
     // Every core-system key the retiring authority approved, identical or not.
     const coreSystemConsumers: readonly OutboxConsumerKey[] = approved.flatMap((subscription) =>
       isCoreSystemOutboxSubscription(subscription)
@@ -474,7 +512,7 @@ export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationComposition
       approvedCoreSystemWorkerKeys,
       /** Every worker key the retiring authority approved: a delivery under any other key has no consumer at all. */
       approvedWorkerKeys: approved.map(({ workerKey }) => workerKey),
-      carriedOverWorkerKeys,
+      ...keys,
       coreSystemConsumers,
       /**
        * The core-system subscriptions this release may count on a live consumer for, in the retiring release or
@@ -483,10 +521,12 @@ export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationComposition
        * `3327256a0`) never claims core-system work at all, and nothing in the authority row says which release
        * carries the fix. So a pending core-system row that does not carry over is treated as having no live
        * consumer and refuses the drain instead of stalling it. On a retiring release that does carry the fix this
-       * is a transient false refusal — its host finishes the row and the next attempt proceeds — which is the
+       * is a transient false refusal: its host finishes the row and the next attempt proceeds, which is the
        * price of never waiting on a consumer that may not exist.
        */
-      liveCoreSystemConsumers: coreSystemConsumers.filter(({ workerKey }) => carriedOverWorkerKeys.includes(workerKey)),
+      liveCoreSystemConsumers: coreSystemConsumers.filter(({ workerKey }) =>
+        keys.carriedOverWorkerKeys.includes(workerKey),
+      ),
     };
   },
 );
@@ -496,17 +536,17 @@ export const carriedOverCoreSystemWorkerKeys = Effect.fn('ApplicationComposition
  * to the next release ({@link carriesOverToNextRelease}). The drain poll, every promote and seal, and the operator
  * command's verdict for a migrated authority all ask exactly this.
  */
-const blockingDelivery = (carriedOverWorkerKeys: readonly string[]) => {
-  // Due, running or dead work blocks a promotion, and so does pending work this release already attempted: a
-  // retry backing off or an owner's deferral is half-done here. Only an untouched future-scheduled wake does not
-  // (D-1): nothing has run it, so the next release's worker claims it when it falls due.
+const blockingDelivery = (keys: ReleaseCarryOverKeys) => {
+  // Due, running or dead work blocks a promotion, and so does pending work this release already attempted, unless it
+  // carries over. An untouched future-scheduled wake does not (D-1): nothing has run it, so the next release's worker
+  // claims it when it falls due.
   const unfinished = sql`(${outboxDeliveries.status} in ('processing', 'dead') or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.availableAt} <= clock_timestamp()) or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.attemptsCount} > 0))`;
-  const carriesOver = carriesOverToNextRelease(carriedOverWorkerKeys);
+  const carriesOver = carriesOverToNextRelease(keys);
   return carriesOver === undefined ? unfinished : sql`${unfinished} and not ${carriesOver}`;
 };
 
-const blockingOutboxWork = (carriedOverWorkerKeys: readonly string[]) =>
-  sql`exists (select 1 from ${outboxDeliveries} where ${blockingDelivery(carriedOverWorkerKeys)})`;
+const blockingOutboxWork = (keys: ReleaseCarryOverKeys) =>
+  sql`exists (select 1 from ${outboxDeliveries} where ${blockingDelivery(keys)})`;
 
 /**
  * What a promote or seal of the retiring revision would block on right now, counted with the very predicates
@@ -514,8 +554,8 @@ const blockingOutboxWork = (carriedOverWorkerKeys: readonly string[]) =>
  * Read-only and lock-free, for the operator command's verdict; the transitions themselves re-ask under the lock.
  */
 export const countDrainBlockers = Effect.fn('ApplicationCompositionAuthority.countDrainBlockers')(
-  function* countDrainBlockersEffect(transaction: CoreTransaction) {
-    const { carriedOverWorkerKeys } = yield* carriedOverCoreSystemWorkerKeys(transaction);
+  function* countDrainBlockersEffect(transaction: CoreTransaction, successor: readonly OutboxWorkerSubscription[]) {
+    const keys = yield* releaseCarryOverSets(transaction, successor);
     const [counts] = yield* transaction.execute<{
       readonly deliveries: number;
       readonly durable: number;
@@ -524,7 +564,7 @@ export const countDrainBlockers = Effect.fn('ApplicationCompositionAuthority.cou
       sql`select
         (select count(*)::int from ${applicationCompositionDurableWork}) as durable,
         (select count(*)::int from ${outboxMessages} where ${outboxMessages.matchedAt} is null) as unmatched,
-        (select count(*)::int from ${outboxDeliveries} where ${blockingDelivery(carriedOverWorkerKeys)}) as deliveries`,
+        (select count(*)::int from ${outboxDeliveries} where ${blockingDelivery(keys)}) as deliveries`,
       'objects',
     );
     if (counts === undefined) {
@@ -724,11 +764,11 @@ export const drainApplicationCompositionAuthority = Effect.fn('ApplicationCompos
 );
 
 const requireDrainedWork = Effect.fn('ApplicationCompositionAuthority.requireDrainedWork')(
-  function* requireDrainedWorkEffect(transaction: CoreTransaction) {
+  function* requireDrainedWorkEffect(transaction: CoreTransaction, successor: readonly OutboxWorkerSubscription[]) {
     yield* requireNoPendingDurableWork(transaction);
-    const { carriedOverWorkerKeys } = yield* carriedOverCoreSystemWorkerKeys(transaction);
+    const keys = yield* releaseCarryOverSets(transaction, successor);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(carriedOverWorkerKeys)} as blocked`,
+      sql`select exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(keys)} as blocked`,
       'objects',
     );
     if (work?.blocked !== false) {
@@ -740,7 +780,11 @@ const requireDrainedWork = Effect.fn('ApplicationCompositionAuthority.requireDra
 
 /** Polls committed drain progress without admitting any operation on the retired release. */
 export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationCompositionAuthority.isWorkDrained')(
-  function* isApplicationCompositionWorkDrainedEffect(transaction: CoreTransaction, expectedRevision: string) {
+  function* isApplicationCompositionWorkDrainedEffect(
+    transaction: CoreTransaction,
+    expectedRevision: string,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
     yield* lockApplicationCompositionPublication(transaction);
     const [authority] = yield* transaction
       .select({ phase: applicationCompositionAuthority.phase, revision: applicationCompositionAuthority.revision })
@@ -749,9 +793,9 @@ export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationComposi
     if (authority?.revision !== expectedRevision || (authority.phase !== 'draining' && authority.phase !== 'sealed')) {
       return yield* unavailable('Only the exact draining or sealed Application Composition can report drain progress');
     }
-    const { carriedOverWorkerKeys } = yield* carriedOverCoreSystemWorkerKeys(transaction);
+    const keys = yield* releaseCarryOverSets(transaction, successor);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(carriedOverWorkerKeys)} as blocked`,
+      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(keys)} as blocked`,
       'objects',
     );
     if (work === undefined) {
@@ -763,9 +807,13 @@ export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationComposi
 
 /** Retires every old-release admission before schema migration, after old work has fully finished. */
 export const sealApplicationCompositionAuthority = Effect.fn('ApplicationCompositionAuthority.seal')(
-  function* sealApplicationCompositionAuthorityEffect(transaction: CoreTransaction, expectedRevision: string) {
+  function* sealApplicationCompositionAuthorityEffect(
+    transaction: CoreTransaction,
+    expectedRevision: string,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
     yield* lockApplicationCompositionPublication(transaction);
-    yield* requireDrainedWork(transaction);
+    yield* requireDrainedWork(transaction, successor);
     const changed = yield* transaction
       .update(applicationCompositionAuthority)
       .set({ phase: 'sealed', updatedAt: sql`clock_timestamp()` })
@@ -788,9 +836,13 @@ export const sealApplicationCompositionAuthority = Effect.fn('ApplicationComposi
 /** Starts another migration pass without reopening any admission on the retired release. */
 export const resealMigratedApplicationCompositionAuthority = Effect.fn(
   'ApplicationCompositionAuthority.resealMigrated',
-)(function* resealMigratedAuthority(transaction: CoreTransaction, expectedRevision: string) {
+)(function* resealMigratedAuthority(
+  transaction: CoreTransaction,
+  expectedRevision: string,
+  successor: readonly OutboxWorkerSubscription[],
+) {
   yield* lockApplicationCompositionPublication(transaction);
-  yield* requireDrainedWork(transaction);
+  yield* requireDrainedWork(transaction, successor);
   const changed = yield* transaction
     .update(applicationCompositionAuthority)
     .set({ phase: 'sealed', updatedAt: sql`clock_timestamp()` })
@@ -812,9 +864,13 @@ export const resealMigratedApplicationCompositionAuthority = Effect.fn(
 
 /** Records verified native migration completion; the publisher holds its session lock throughout migration. */
 export const markApplicationCompositionMigrationComplete = Effect.fn('ApplicationCompositionAuthority.markMigrated')(
-  function* markApplicationCompositionMigrationCompleteEffect(transaction: CoreTransaction, expectedRevision: string) {
+  function* markApplicationCompositionMigrationCompleteEffect(
+    transaction: CoreTransaction,
+    expectedRevision: string,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
     yield* lockApplicationCompositionPublication(transaction);
-    yield* requireDrainedWork(transaction);
+    yield* requireDrainedWork(transaction, successor);
     const changed = yield* transaction
       .update(applicationCompositionAuthority)
       .set({ phase: 'migrated', updatedAt: sql`clock_timestamp()` })
@@ -893,9 +949,8 @@ export const publishApplicationCompositionAuthority = Effect.fn('ApplicationComp
     transaction: CoreTransaction,
     snapshot: ActiveApplicationCompositionSnapshot,
   ) {
-    const catalog = yield* buildApplicationCompositionCatalog(snapshot.composition).pipe(
-      Effect.mapError((cause) => unavailable('The complete Application Composition is invalid', cause)),
-    );
+    // Exactly what this publication writes is what the retiring release's carry-over is proven against.
+    const subscriptionsJson = yield* releaseOutboxSubscriptions(snapshot);
     yield* lockApplicationCompositionPublication(transaction);
     const [validity] = yield* transaction.execute<{ readonly unexpired: boolean }>(
       sql`select ${DateTime.toDateUtc(snapshot.validUntil)}::timestamptz > clock_timestamp() as unexpired`,
@@ -909,7 +964,7 @@ export const publishApplicationCompositionAuthority = Effect.fn('ApplicationComp
       .from(applicationCompositionAuthority)
       .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
     if (current === undefined) {
-      yield* requireDrainedWork(transaction);
+      yield* requireDrainedWork(transaction, subscriptionsJson);
     }
     if (current !== undefined && current.revision !== snapshot.composition.revision) {
       if (current.phase !== 'draining' && current.phase !== 'migrated') {
@@ -917,15 +972,11 @@ export const publishApplicationCompositionAuthority = Effect.fn('ApplicationComp
           'The old Application Composition must be drained or successfully migrated before replacement',
         );
       }
-      yield* requireDrainedWork(transaction);
+      yield* requireDrainedWork(transaction, subscriptionsJson);
     }
     if (current !== undefined && DateTime.toEpochMillis(snapshot.validUntil) < current.validUntil.getTime()) {
       return yield* unavailable('Application Composition freshness cannot regress');
     }
-    const subscriptionsJson: readonly OutboxWorkerSubscription[] = validateOutboxWorkerSubscriptions([
-      ...catalog.outboxSubscriptions,
-      ...CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ]);
     const upsert = applicationCompositionAuthorityUpsert(current, snapshot, subscriptionsJson);
     const [written] = yield* transaction
       .insert(applicationCompositionAuthority)

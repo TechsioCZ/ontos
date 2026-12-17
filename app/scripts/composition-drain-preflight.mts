@@ -3,8 +3,9 @@
  * Read-only answer to one question before a deploy: would a publication of this release start its Outbox drain,
  * or would it refuse because something can never finish?
  *
- * It runs the publisher's own pre-flight and carry-over classification against the authority row as it stands,
- * writes nothing, and takes no advisory lock, so it can never stall a running publisher or a release. The verdict
+ * It runs the publisher's own pre-flight and carry-over classification against the authority row as it stands and
+ * the Outbox subscriptions of THIS checkout's built release (its built artifacts, as `derive-built-application-
+ * composition` reads them), so it must run from a built checkout of the release about to deploy. It writes nothing, and takes no advisory lock, so it can never stall a running publisher or a release. The verdict
  * is advisory for exactly that reason: a publisher re-asks under its own publication lock before it acts.
  *
  * It prints identifiers, worker keys, statuses and times only — never a message payload or personal data.
@@ -17,8 +18,9 @@ import { Command, Flag } from 'effect/cli';
 import { CoreDatabase } from '../packages/core-runtime/src/db/client.ts';
 import { applicationCompositionAuthority } from '../packages/core-runtime/src/db/schema.ts';
 import {
-  carriedOverCoreSystemWorkerKeys,
   countDrainBlockers,
+  releaseCarryOverSets,
+  releaseOutboxSubscriptions,
 } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   classifyDrainWork,
@@ -38,6 +40,7 @@ import {
   APPLICATION_COMPOSITION_PUBLICATION_BUDGETS,
   ApplicationCompositionAuthorityAdminDatabaseLive,
 } from './application-composition-authority-publication.mts';
+import { deriveBuiltSnapshot } from './derive-built-application-composition.mts';
 
 export class CompositionDrainPreflightError extends Schema.TaggedError<CompositionDrainPreflightError>()(
   'CompositionDrainPreflightError',
@@ -67,8 +70,10 @@ const preflight = (budgetMs: number, limit: number) =>
         `revision=${authority.revision} validUntil=${instant(authority.validUntil)}`,
     );
 
+    // The subscriptions this release would publish: carry-over identity is proven against exactly these.
+    const successor = yield* releaseOutboxSubscriptions(yield* deriveBuiltSnapshot(yield* DateTime.now));
     // No lock: a plain read of the same row the publisher reads, so this command never blocks a publication.
-    const sets = yield* database.executor.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+    const sets = yield* database.executor.transaction((transaction) => releaseCarryOverSets(transaction, successor));
     const [counts, unmatched, trackedDebt, rows] = yield* Effect.all(
       [
         countDrainWork(database.executor),
@@ -78,6 +83,7 @@ const preflight = (budgetMs: number, limit: number) =>
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           limit,
         }),
       ],
@@ -114,13 +120,14 @@ const preflight = (budgetMs: number, limit: number) =>
       budgetMs,
       carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
       coreSystemConsumers: sets.liveCoreSystemConsumers,
+      idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
     });
     const described = describeUndrainableOutboxWork(undrainable.filter((delivery) => delivery.reason !== 'dead'));
     // Each phase takes a different publication path; the verdict asks what that path itself checks.
     const verdict = publicationVerdict({
       deliveriesRefused: undrainable.length,
       // The migrated promotion's own `requireDrainedWork` count, not a re-derivation of it.
-      drainBlockers: yield* database.executor.transaction((transaction) => countDrainBlockers(transaction)),
+      drainBlockers: yield* database.executor.transaction((transaction) => countDrainBlockers(transaction, successor)),
       phase: authority.phase,
       stalledMessages: yield* countStalledUnmatchedMessages(database.executor, budgetMs),
       unmatched,

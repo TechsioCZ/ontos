@@ -11,6 +11,7 @@ import {
 import { makeTestDatabase } from '../support/database.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../src/outbox/core-system-subscriptions.ts';
 
 const scope = {
   ...Schema.decodeSync(TrustedPrincipalContextSchema)({
@@ -242,7 +243,9 @@ it.effect('sealing waits only for Outbox deliveries that are due, running, or de
       }
       return Effect.succeed(statement.startsWith('update') ? [{ revision }] : []);
     });
-    yield* database.transaction((transaction) => sealApplicationCompositionAuthority(transaction, revision));
+    yield* database.transaction((transaction) =>
+      sealApplicationCompositionAuthority(transaction, revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+    );
     const outboxDrain = statements.find((statement) => statement.includes('"outbox_deliveries"'));
     expect(outboxDrain).toContain(`"status" in ('processing', 'dead')`);
     expect(outboxDrain).toContain(

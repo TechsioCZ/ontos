@@ -11,6 +11,7 @@ import { Duration, Effect, Schema } from 'effect';
 import { outboxDeliveries, outboxMessages } from '../db/schema.ts';
 import type { CoreDbExecutor } from '../db/types.ts';
 import { carriesOverToNextRelease } from './carry-over.ts';
+import type { ReleaseCarryOverKeys } from './carry-over.ts';
 import { stalledLongerThanBudget } from './undrainable-work.ts';
 import { activeMessageTenant, backgroundEligibleConsumer } from './repository.ts';
 import type { OutboxConsumerKey } from './repository.ts';
@@ -19,7 +20,8 @@ import type { OutboxConsumerKey } from './repository.ts';
  * How one outstanding delivery meets the next release's drain.
  *
  * - `drain`: a live consumer can claim it, so the retiring release finishes it inside the drain.
- * - `carry-over`: Core's own untouched work under a proven-identical descriptor; it crosses the boundary.
+ * - `carry-over`: Core's own untouched work, or any unclaimed work already tried or scheduled for later, under a
+ *   proven-identical descriptor; it crosses the boundary and the next release's host runs it.
  * - `block`: neither, so the drain would wait for it and never get it.
  */
 export const DrainWorkOutcomeSchema = Schema.Literals(['drain', 'carry-over', 'block']);
@@ -41,6 +43,8 @@ export interface DrainWorkRow {
   readonly trackedRevision: string | null;
   /** Nothing has picked it up for longer than a whole drain budget. */
   readonly unclaimedTooLong: boolean;
+  /** Its next attempt is still in the future. */
+  readonly waiting: boolean;
   readonly workerKey: string;
 }
 
@@ -52,9 +56,8 @@ export const DRAIN_PREFLIGHT_ROW_LIMIT = 200;
  */
 export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDrainWork(
   executor: CoreDbExecutor,
-  input: {
+  input: ReleaseCarryOverKeys & {
     readonly budgetMs: number;
-    readonly carriedOverWorkerKeys: readonly string[];
     readonly coreSystemConsumers: readonly OutboxConsumerKey[];
     readonly limit?: number;
   },
@@ -62,7 +65,7 @@ export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDra
   const budgetSeconds = Duration.toSeconds(Duration.millis(input.budgetMs));
   const deadline = sql`clock_timestamp() + make_interval(secs => ${budgetSeconds})`;
   const budgetAgo = sql`clock_timestamp() - make_interval(secs => ${budgetSeconds})`;
-  const carriesOver = carriesOverToNextRelease(input.carriedOverWorkerKeys);
+  const carriesOver = carriesOverToNextRelease(input);
   return yield* executor
     .select({
       attemptsCount: outboxDeliveries.attemptsCount,
@@ -78,6 +81,7 @@ export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDra
       tenantId: outboxMessages.tenantId,
       trackedRevision: outboxMessages.completionOriginalRevision,
       unclaimedTooLong: sql<boolean>`coalesce(${stalledLongerThanBudget(budgetAgo)}, false)`,
+      waiting: sql<boolean>`${outboxDeliveries.availableAt} > clock_timestamp()`,
       workerKey: outboxDeliveries.workerKey,
     })
     .from(outboxDeliveries)
@@ -123,7 +127,13 @@ export interface DrainWorkVerdict {
 
 export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
   if (row.carriesOver) {
-    return { outcome: 'carry-over', why: "Core's own untouched work under a proven-identical descriptor" };
+    return {
+      outcome: 'carry-over',
+      why:
+        row.attemptsCount === 0 && !row.waiting
+          ? "Core's own untouched work under a proven-identical descriptor"
+          : 'tried or scheduled and not running, under a proven-identical descriptor; the next release runs its next attempt',
+    };
   }
   if (row.status === 'dead') {
     return { outcome: 'block', why: 'dead; only an operator redrive or release moves it' };
@@ -149,19 +159,14 @@ export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
 /** Whether the retiring authority approved this delivery's worker key, and whether this release matches it. */
 export const describeWorkerKeyIdentity = (
   workerKey: string,
-  sets: {
-    readonly approvedCoreSystemWorkerKeys: readonly string[];
+  sets: ReleaseCarryOverKeys & {
     readonly approvedWorkerKeys: readonly string[];
-    readonly carriedOverWorkerKeys: readonly string[];
   },
 ): string => {
-  if (sets.carriedOverWorkerKeys.includes(workerKey)) {
+  if (sets.carriedOverWorkerKeys.includes(workerKey) || sets.idleCarriedOverWorkerKeys.includes(workerKey)) {
     return 'identical';
   }
-  if (sets.approvedCoreSystemWorkerKeys.includes(workerKey)) {
-    return 'differs';
-  }
-  return sets.approvedWorkerKeys.includes(workerKey) ? 'not-core-system' : 'absent';
+  return sets.approvedWorkerKeys.includes(workerKey) ? 'differs-or-unversioned' : 'absent';
 };
 
 /** Deliveries whose message carries completion debt of the given revision; they stay with that revision. */

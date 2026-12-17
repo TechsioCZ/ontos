@@ -56,11 +56,14 @@ import type {
   UndrainableOutboxDelivery,
   UndrainableOutboxWorkInput,
 } from '../packages/core-runtime/src/outbox/undrainable-work.ts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
+import type { OutboxWorkerSubscription } from '../packages/core-runtime/src/outbox/definition.ts';
 import type { OutboxConsumerKey } from '../packages/core-runtime/src/outbox/repository.ts';
 import {
   abandonApplicationCompositionDrain,
   ApplicationCompositionAuthorityError,
-  carriedOverCoreSystemWorkerKeys,
+  releaseCarryOverSets,
+  releaseOutboxSubscriptions,
   closeApplicationCompositionDurableAdmission,
   drainApplicationCompositionAuthority,
   isApplicationCompositionDurableWorkDrained,
@@ -551,10 +554,11 @@ export const drainWindow = (input: {
 /** What is left of `window` at `nowMs`, never below zero. */
 export const remainingInDrainWindow = (window: DrainWindow, nowMs: number) => Math.max(0, window.deadlineMs - nowMs);
 
-/** Which core-system worker keys a drain may count on a consumer for, from `carriedOverCoreSystemWorkerKeys`. */
+/** What crosses the release boundary and which core-system keys a drain may count on, from `releaseCarryOverSets`. */
 export interface DrainConsumerSets {
   readonly carriedOverWorkerKeys: readonly string[];
   readonly coreSystemConsumers: readonly OutboxConsumerKey[];
+  readonly idleCarriedOverWorkerKeys: readonly string[];
   readonly liveCoreSystemConsumers: readonly OutboxConsumerKey[];
 }
 
@@ -576,6 +580,7 @@ export const undrainableCheckInput = (
   budgetMs: window.stalledAfterMs,
   carriedOverWorkerKeys: check.sets.carriedOverWorkerKeys,
   coreSystemConsumers: check.running ? check.sets.coreSystemConsumers : check.sets.liveCoreSystemConsumers,
+  idleCarriedOverWorkerKeys: check.sets.idleCarriedOverWorkerKeys,
   remainingMs: remainingInDrainWindow(window, check.nowMs),
 });
 
@@ -596,8 +601,9 @@ export const stopsRunningDrain = (delivery: UndrainableOutboxDelivery) =>
 const assessDrainStart = Effect.fn('ApplicationCompositionAuthority.assessDrainStart')(function* assessDrainStart(
   transaction: CoreTransaction,
   window: DrainWindow,
+  successor: readonly OutboxWorkerSubscription[],
 ) {
-  const sets = yield* carriedOverCoreSystemWorkerKeys(transaction);
+  const sets = yield* releaseCarryOverSets(transaction, successor);
   const nowMs = yield* Clock.currentTimeMillis;
   const undrainable = yield* listUndrainableOutboxWork(
     transaction,
@@ -617,8 +623,9 @@ type DrainStartAssessment = Effect.Success<ReturnType<typeof assessDrainStart>>;
 const assessRunningDrain = Effect.fn('ApplicationCompositionAuthority.assessRunningDrain')(function* assessRunningDrain(
   transaction: CoreTransaction,
   window: DrainWindow,
+  successor: readonly OutboxWorkerSubscription[],
 ) {
-  const sets = yield* carriedOverCoreSystemWorkerKeys(transaction);
+  const sets = yield* releaseCarryOverSets(transaction, successor);
   const nowMs = yield* Clock.currentTimeMillis;
   const undrainable = yield* listUndrainableOutboxWork(
     transaction,
@@ -665,13 +672,13 @@ const drainStartRefusals = Effect.fn('ApplicationCompositionAuthority.drainStart
  * release keeps serving reads and writes. Work that is merely in flight still drains.
  */
 const refuseUndrainableWork = Effect.fn('ApplicationCompositionAuthority.refuseUndrainableWork')(
-  function* refuseUndrainableWorkEffect(window: DrainWindow) {
+  function* refuseUndrainableWorkEffect(window: DrainWindow, successor: readonly OutboxWorkerSubscription[]) {
     const database = yield* CoreDatabase;
     const unreadable = unavailable(
       `${DRAIN_NOT_STARTED}: its pre-flight could not read the outstanding Outbox work. Durable admission is unchanged and the authority stays active, so the running release keeps serving.`,
     );
     const assessment = yield* database.executor
-      .transaction((transaction) => assessDrainStart(transaction, window))
+      .transaction((transaction) => assessDrainStart(transaction, window, successor))
       .pipe(
         Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(unreadable) : Effect.die(defect))),
         Effect.mapError(() => unreadable),
@@ -752,8 +759,13 @@ const FENCE_ATTEMPTS = 5;
  * traffic committed while the lock waited, so it fails with `UNMATCHED_AT_FENCE` and the caller tries again.
  */
 const enterDrainingIfDrainable = Effect.fn('ApplicationCompositionAuthority.enterDrainingIfDrainable')(
-  function* enterDrainingIfDrainable(transaction: CoreTransaction, revision: string, window: DrainWindow) {
-    const assessment = yield* assessDrainStart(transaction, window);
+  function* enterDrainingIfDrainable(
+    transaction: CoreTransaction,
+    revision: string,
+    window: DrainWindow,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
+    const assessment = yield* assessDrainStart(transaction, window, successor);
     const refusals = yield* drainStartRefusals(assessment);
     if (refusals.length > 0) {
       return yield* unavailable([`${DRAIN_NOT_STARTED}:`, ...refusals].join(' '));
@@ -1044,7 +1056,11 @@ const unreadableCheckKind = <Failure,>(failure: Failure) =>
  * once for each kind of failure. A failure of the drained check itself still fails the drain, as it always did.
  */
 const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.waitForOutboxWork')(
-  function* waitForOutboxPublicationWork(revision: string, window: DrainWindow) {
+  function* waitForOutboxPublicationWork(
+    revision: string,
+    window: DrainWindow,
+    successor: readonly OutboxWorkerSubscription[],
+  ) {
     const database = yield* CoreDatabase;
     const logged = yield* Ref.make<ReadonlySet<string>>(new Set());
     const keepWaiting = <Failure,>(failure: Failure) =>
@@ -1059,7 +1075,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
         return yield* Effect.succeed<readonly string[]>([]);
       });
     const refusals = database.executor
-      .transaction((transaction) => assessRunningDrain(transaction, window))
+      .transaction((transaction) => assessRunningDrain(transaction, window, successor))
       .pipe(
         Effect.flatMap(drainStartRefusals),
         Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
@@ -1069,7 +1085,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
       Effect.gen(function* pollOutboxDrain() {
         if (
           yield* database.executor.transaction((transaction) =>
-            isApplicationCompositionWorkDrained(transaction, revision),
+            isApplicationCompositionWorkDrained(transaction, revision, successor),
           )
         ) {
           return { drained: true, refusals: [] } satisfies DrainPoll;
@@ -1084,6 +1100,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
   function* prepareApplicationCompositionDrain<Failure, Requirements>(
     current: CurrentApplicationCompositionAuthority,
     verifyLegacyQuiescence: Effect.Effect<void, Failure, Requirements>,
+    successor: readonly OutboxWorkerSubscription[],
     budgetMs: number = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
     state?: PublicationState,
   ) {
@@ -1135,7 +1152,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           // the authority active, so the old release keeps serving. (Earlier boot steps — the migrator, workload
           // registration, credential provisioning and the expand-only completion-schema expansion — have already
           // run and stay applied; they are safe under the old release.)
-          yield* refuseUndrainableWork(window);
+          yield* refuseUndrainableWork(window, successor);
           progressState.phase = 'close-admission';
           yield* withApplicationCompositionPublicationProgress(
             'close durable admission (authority fence)',
@@ -1169,7 +1186,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
               withBoundedFenceLock(
                 withVerifiedLegacyTransition(
                   current.revision,
-                  (transaction) => enterDrainingIfDrainable(transaction, current.revision, window),
+                  (transaction) => enterDrainingIfDrainable(transaction, current.revision, window, successor),
                   true,
                 ),
               ),
@@ -1190,7 +1207,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
         progressState.phase = 'outbox-drain';
         yield* withApplicationCompositionPublicationProgress(
           'drain unmatched messages and unfinished deliveries',
-          waitForOutboxPublicationWork(current.revision, window),
+          waitForOutboxPublicationWork(current.revision, window, successor),
           logApplicationCompositionDrainBlockers,
         );
       }).pipe(
@@ -1250,6 +1267,7 @@ export const abandonedTransitionMessage = (startedFrom: CurrentApplicationCompos
 const withDrainedCompositionTransition = Effect.fn('ApplicationCompositionAuthority.drainedTransition')(
   function* withDrainedCompositionTransition<Value, Failure, Requirements>(
     current: CurrentApplicationCompositionAuthority,
+    successor: readonly OutboxWorkerSubscription[],
     transition: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
   ) {
     const failures = yield* Ref.make(0);
@@ -1265,7 +1283,7 @@ const withDrainedCompositionTransition = Effect.fn('ApplicationCompositionAuthor
       const remaining = remainingInDrainWindow(redrainWindow, yield* Clock.currentTimeMillis);
       // The original refusal is the operator's evidence: a wait that cannot finish must never replace it. Work that
       // can never finish is better evidence still, and ends the transition at once.
-      yield* boundedRedrain(waitForOutboxPublicationWork(current.revision, redrainWindow), remaining);
+      yield* boundedRedrain(waitForOutboxPublicationWork(current.revision, redrainWindow, successor), remaining);
     });
     return yield* withVerifiedLegacyTransition(current.revision, transition).pipe(
       Effect.tapError((error) =>
@@ -1329,6 +1347,10 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
         'Publication budgets must be positive millisecond integers within the existing twenty-minute ceiling',
       );
     }
+    // This path is not given the release's composition, so it proves carry-over against Core's own subscriptions
+    // only: tenant-module work blocks its seal exactly as before. The publication path (which has the composition)
+    // carries tenant-module idle work over; see `releaseCarryOverSets`.
+    const successor = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS;
     const startedAt = yield* Clock.currentTimeMillis;
     const deadline = startedAt + totalMs;
     const state: PublicationState = {
@@ -1379,7 +1401,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           yield* verifyInitialCutover;
           yield* requireNoLegacyRuntimeTransactions();
           yield* withVerifiedLegacyTransition(resumeMigratedRevision, (transaction) =>
-            resealMigratedApplicationCompositionAuthority(transaction, resumeMigratedRevision),
+            resealMigratedApplicationCompositionAuthority(transaction, resumeMigratedRevision, successor),
           );
           state.authorityPhase = 'sealed';
         } else if (current === undefined) {
@@ -1394,12 +1416,18 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           // From closing admission to the seal's commit, any early end returns this revision to active.
           yield* Effect.gen(function* drainAndSeal() {
             state.phase = DURABLE_DRAIN;
-            yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, remainingDrainMs, state);
+            yield* prepareApplicationCompositionDrain(
+              current,
+              verifyInitialCutover,
+              successor,
+              remainingDrainMs,
+              state,
+            );
             state.phase = 'seal';
             yield* verifyInitialCutover;
             yield* requireNoLegacyRuntimeTransactions();
-            yield* withDrainedCompositionTransition(current, (transaction) =>
-              sealApplicationCompositionAuthority(transaction, current.revision),
+            yield* withDrainedCompositionTransition(current, successor, (transaction) =>
+              sealApplicationCompositionAuthority(transaction, current.revision, successor),
             );
           }).pipe(restoringAuthorityOnFailure(current.revision));
           state.authorityPhase = 'sealed';
@@ -1446,7 +1474,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           // migration, and `admitAuthority` refuses a sealed revision for every operation including `worker`, so
           // no claim can have created fresh Outbox work after the seal.
           yield* database.executor.transaction((transaction) =>
-            markApplicationCompositionMigrationComplete(transaction, current.revision),
+            markApplicationCompositionMigrationComplete(transaction, current.revision, successor),
           );
           state.authorityPhase = 'migrated';
         }
@@ -1563,6 +1591,8 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
     if (current.phase === 'sealed') {
       return yield* unavailable('A sealed Application Composition requires a successfully completed migration');
     }
+    // What this publication will write: the retiring release's work carries over only under these exact descriptors.
+    const successor = yield* releaseOutboxSubscriptions(approved);
     // From closing admission to the promote's commit — the drain, the legacy observation after it and the promote
     // itself — any early end returns this revision to active. From the enter-draining commit on Core refuses the
     // running release's reads and writes, so nothing here waits for the rest of the database to fall quiet: the
@@ -1570,13 +1600,13 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
     return yield* Effect.gen(function* drainAndPromote() {
       if (current.phase !== 'migrated') {
         yield* installApplicationCompositionCompletionSchema();
-        yield* prepareApplicationCompositionDrain(current, verifyInitialCutover);
+        yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor);
       }
       // A recovered row is not proof that this deployment observed legacy absence.
       yield* verifyInitialCutover;
       return yield* withApplicationCompositionPublicationProgress(
         'promote native authority and publish provider pointer',
-        withDrainedCompositionTransition(current, promoteAndPublish),
+        withDrainedCompositionTransition(current, successor, promoteAndPublish),
       );
     }).pipe(restoringAuthorityOnFailure(current.revision));
   });

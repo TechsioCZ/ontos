@@ -5,7 +5,7 @@
  * question, so what the pre-flight exempts is precisely what the drain carries over. It lives in its own leaf
  * module for that reason: the authority module and the Outbox repository both depend on it, neither on the other.
  *
- * Safety does not rest on this predicate alone — see `coreSystemCarryOverRule` below.
+ * Safety does not rest on this predicate alone: see `releaseCarryOverInvariant` below.
  */
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -13,57 +13,97 @@ import type { SQL } from 'drizzle-orm';
 import { outboxDeliveries, outboxDeliveryResolutions, outboxMessages } from '../db/schema.ts';
 
 /**
- * What the carry-over of Core's own work depends on, beyond the proven-identical descriptor:
+ * The invariant every carry-over rests on, beyond the proven-identical descriptor.
  *
- * - The handler is a whole-tenant reconcile that projects authorization from PostgreSQL intent and **ignores its
- *   message payload** (`core-system-worker-entry.ts`: `reconcileTenantFromClaim` takes `_payload`), so the next
- *   release reaching the same state does not depend on the payload it was written with.
- * - It is idempotent: a tenant that already carries the intent projects nothing.
- * - Topics are versioned (`core.identity.principal-lifecycle-changed.v1`). **The rule the carry-over depends on:
- *   a change to a core-system payload schema requires a new topic version.** A reused topic with a changed schema
- *   would hand the next release a message its handler decodes differently, which the descriptor equivalence
- *   cannot see — the descriptor pins the topic and the entrypoint, not the schema or the handler body.
+ * The descriptor equivalence proves the worker key, its consumer and entrypoint, its producer and its topic. It does
+ * not prove the payload schema or the handler body. Two rules cover those:
  *
- * `scripts/tests/core-system-carry-over.test.mts` pins each core-system worker key to its versioned topic, so
- * reusing a topic for a changed shape has to be an explicit, reviewed edit.
+ * - **A payload schema change requires a new topic version.** Only a worker key whose topic ends in `.v<N>` carries
+ *   over, so the next release decodes the message with the schema it was written with. A reused topic with a changed
+ *   shape would hand the next release a message its handler decodes differently, which the descriptor cannot see.
+ *   `scripts/tests/core-system-carry-over.test.mts` pins each core-system key to its topic.
+ * - **Every Outbox handler is idempotent under redelivery** (docs/architecture/OUTBOX_WORKERS.md, "Worker execution
+ *   is at-least-once"): a delivery whose lease expires is re-run by whichever host claims it next, so a handler
+ *   already resumes from the effects it stored. Running the next attempt of an idle delivery on the next release is
+ *   that same redelivery; nothing of the retiring release is still running it, because it is unclaimed.
+ *
+ * What never carries over, because the retiring release owns it: a claimed or due delivery (in flight: it drains),
+ * a dead one (only an operator moves it), an unmatched message (only the retiring authority's subscriptions decide its
+ * deliveries), and a message carrying completion debt (`completion_original_revision`: the revision that accepted it
+ * settles it).
  */
-export const coreSystemCarryOverRule =
-  'A core-system payload schema change requires a new topic version; the carry-over proves the descriptor, not the schema.';
+export const releaseCarryOverInvariant =
+  'A payload schema change requires a new topic version, and every Outbox handler is idempotent under redelivery; the carry-over proves the descriptor, not the schema or the handler.';
 
-/**
- * Work the retiring revision hands to the next one: Core's own untouched delivery under a proven-identical
- * descriptor, whose message is matched and carries no completion debt of the retiring revision, and which no
- * operator has resolved.
- *
- * Every condition is load-bearing:
- * - `pending`, `attempts_count = 0`, `claimed_by is null`: nothing has run it, so nothing is half-done.
- * - matched: an unmatched message still owes deliveries, which only the retiring authority's subscriptions decide.
- * - no `completion_original_revision`: tracked completion debt belongs to the revision that accepted it.
- * - no `core.outbox_delivery_resolutions` row: a redriven delivery is also pending with zero attempts and no
- *   claim, but an operator chose to run it on *this* release, so this release drains it.
- */
-export const carriesOverToNextRelease = (carriedOverWorkerKeys: readonly string[]): SQL | undefined => {
-  if (carriedOverWorkerKeys.length === 0) {
-    return undefined;
-  }
-  const keys = sql.join(
-    carriedOverWorkerKeys.map((workerKey) => sql`${workerKey}`),
+/** A topic the carry-over accepts: one that names its payload schema version. */
+export const isVersionedOutboxTopic = (topic: string): boolean => /\.v\d+$/u.test(topic);
+
+/** The worker keys whose descriptor the retiring authority approved exactly as the next release ships it. */
+export interface ReleaseCarryOverKeys {
+  /** Core-system keys with an identical descriptor: their untouched work carries over, due or not. */
+  readonly carriedOverWorkerKeys: readonly string[];
+  /** Every key, Core or tenant module, with an identical descriptor and a versioned topic: its idle work carries over. */
+  readonly idleCarriedOverWorkerKeys: readonly string[];
+}
+
+const keyList = (workerKeys: readonly string[]) =>
+  sql.join(
+    workerKeys.map((workerKey) => sql`${workerKey}`),
     sql`, `,
   );
+
+/**
+ * Work the retiring revision hands to the next one. Common to both kinds: the delivery is `pending` and unclaimed,
+ * and its message is matched and carries no completion debt of the retiring revision. Then either:
+ *
+ * - **Untouched core-system work**: a carried-over core-system key, zero attempts, and no
+ *   `core.outbox_delivery_resolutions` row (a redriven delivery is also pending with zero attempts and no claim, but
+ *   an operator chose to run it on *this* release, so this release drains it). Core's handler is a whole-tenant
+ *   reconcile that ignores its payload, so the next release reaching the same state does not depend on it.
+ * - **Idle work**: an idle-carried-over key, and the delivery has already been tried (a retry backing off, due or
+ *   not) or waits for a future wake (an owner's deferral, a scheduled message). It is unclaimed, so nothing of the
+ *   retiring release is running it; the next release's host claims it at `available_at` and runs its next attempt
+ *   under the same attempt count. Whether it is due does not matter, so the answer cannot change while a sealed
+ *   authority admits no worker: a row that carried over at the seal still carries over when the migration ends.
+ *
+ * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
+ * still owes deliveries; completion debt belongs to its revision; an untouched, due tenant-module row is ordinary
+ * traffic the retiring release drains in moments.
+ */
+export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+  const untouched =
+    keys.carriedOverWorkerKeys.length === 0
+      ? undefined
+      : sql`(
+        ${outboxDeliveries.attemptsCount} = 0
+        and ${outboxDeliveries.workerKey} in (${keyList(keys.carriedOverWorkerKeys)})
+        and not exists (
+          select 1 from ${outboxDeliveryResolutions}
+          where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
+        )
+      )`;
+  const idle =
+    keys.idleCarriedOverWorkerKeys.length === 0
+      ? undefined
+      : sql`(
+        (${outboxDeliveries.attemptsCount} > 0 or ${outboxDeliveries.availableAt} > clock_timestamp())
+        and ${outboxDeliveries.workerKey} in (${keyList(keys.idleCarriedOverWorkerKeys)})
+      )`;
+  const clauses = [untouched, idle].filter((clause) => clause !== undefined);
+  if (clauses.length === 0) {
+    return undefined;
+  }
+  const or = sql` or `;
+  const either = sql`(${sql.join(clauses, or)})`;
   return sql`(
     ${outboxDeliveries.status} = 'pending'
-    and ${outboxDeliveries.attemptsCount} = 0
     and ${outboxDeliveries.claimedBy} is null
-    and ${outboxDeliveries.workerKey} in (${keys})
     and exists (
       select 1 from ${outboxMessages}
       where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.matchedAt} is not null
         and ${outboxMessages.completionOriginalRevision} is null
     )
-    and not exists (
-      select 1 from ${outboxDeliveryResolutions}
-      where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
-    )
+    and ${either}
   )`;
 };

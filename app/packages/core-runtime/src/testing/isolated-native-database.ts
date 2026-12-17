@@ -35,6 +35,7 @@ import {
   publishApplicationCompositionAuthority,
   sealApplicationCompositionAuthority,
 } from '../modules/application-composition-authority.ts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../outbox/core-system-subscriptions.ts';
 import { attachOwnedNativeFixtureLease, verifyOwnedNativeFixtureLease } from './owned-native-fixture-lease.ts';
 import type { OwnedNativeDatabaseFixtureIdentity } from './owned-native-fixture-lease.ts';
 
@@ -120,6 +121,8 @@ const assortmentAuthorizationPurpose = 'implementation-1290-assortment-authoriza
 const retainedPrivacyPurpose = 'stabilization-1258-privacy-drain';
 /** The core-system Outbox claim and publication-drain suite (`scripts/integration/core-system-outbox-drain`). */
 const coreSystemDrainPurpose = 'publication-drain-core-system';
+/** Idle Outbox work crossing a release boundary (`scripts/integration/outbox-release-carry-over`). */
+const releaseCarryOverPurpose = 'publication-release-carry-over';
 const symmyDemoSourcePolicyPurpose = 'demo-symmy-source-policy-bootstrap';
 const preproposalSourcePurpose = 'implementation-1290-preproposal-native-source';
 type IsolatedNativeDatabaseInput = (
@@ -216,6 +219,7 @@ type IsolatedNativeDatabaseInput = (
         | 'finance-won-opportunity-settlement'
         | 'github-325-portal-permission-backfill'
         | typeof coreSystemDrainPurpose
+        | typeof releaseCarryOverPurpose
         | typeof exactDeadlinePurpose;
     }
 ) & {
@@ -319,6 +323,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1237-protection-intent',
         'stabilization-1260-privacy-legacy',
         coreSystemDrainPurpose,
+        releaseCarryOverPurpose,
         'stabilization-1264-terminal-protection-health',
         retainedPrivacyPurpose,
         'stabilization-1257-approval-fresh-proof',
@@ -1216,7 +1221,11 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       observeRetainedOriginal,
       publishReplacement,
       renewObservation,
-      seal: () => runCompositionOperation(sealApplicationCompositionAuthority),
+      // A test database's next release ships Core's own workers only.
+      seal: () =>
+        runCompositionOperation((transaction, revision) =>
+          sealApplicationCompositionAuthority(transaction, revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+        ),
     });
     const restoreCoreMigrationJournal = Effect.fn('IsolatedNativeDatabase.restoreCoreMigrationJournal')(
       function* restoreCoreMigrationJournal() {

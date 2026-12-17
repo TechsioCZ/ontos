@@ -32,7 +32,7 @@ import {
 } from '../../packages/core-runtime/src/db/schema.ts';
 import {
   ApplicationCompositionAuthorityError,
-  carriedOverCoreSystemWorkerKeys,
+  releaseCarryOverSets,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   classifyDrainWork,
@@ -52,7 +52,10 @@ import {
   LegacyCompletionPublication,
   LegacyCompletionTransactionIdSchema,
 } from '../../packages/core-runtime/src/modules/legacy-completion-publication.ts';
-import { corePrincipalLifecycleSubscription } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
+import {
+  CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+  corePrincipalLifecycleSubscription,
+} from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 import {
   corePeopleSearchOutboxWorkers,
   coreSystemOutboxWorkers,
@@ -589,7 +592,9 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
   suite.effect('the operator pre-flight reports carry-over, and blocks on a module with no consumer', () =>
     Effect.gen(function* reportsPreflight() {
       const f = yield* fixture();
-      const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      const sets = yield* f.runtime.transaction((transaction) =>
+        releaseCarryOverSets(transaction, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+      );
       expect(sets.carriedOverWorkerKeys).toContain(corePrincipalLifecycleSubscription.workerKey);
 
       const budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs;
@@ -597,6 +602,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       });
       // Two core-system subscriptions consume `principal-lifecycle-changed.v1`: the authorization reconcile and
       // the People search projection. Both are Core's own untouched work, so both carry over.
@@ -615,6 +621,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         }),
       ).toHaveLength(0);
 
@@ -627,6 +634,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       });
       const blockedRow = blocked.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY);
       if (blockedRow === undefined) {
@@ -639,6 +647,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         }),
       ).toHaveLength(1);
 
@@ -653,6 +662,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       });
       expect(aged.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY)?.reason).toBe('no-eligible-consumer');
       return yield* Effect.void;
@@ -806,11 +816,14 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         tenantId: f.tenantId,
         workerKey: corePrincipalLifecycleSubscription.workerKey,
       });
-      const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      const sets = yield* f.runtime.transaction((transaction) =>
+        releaseCarryOverSets(transaction, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+      );
       const rows = yield* listDrainWork(f.runtime, {
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       });
       const redriven = rows.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey);
       if (redriven === undefined) {
@@ -830,6 +843,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       });
       expect(undrainable.map(({ workerKey }) => workerKey)).toContain(corePrincipalLifecycleSubscription.workerKey);
       expect(undrainable.map(({ reason }) => reason)).toContain('unclaimed-longer-than-budget');
@@ -1055,22 +1069,33 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
     Effect.gen(function* reportsScheduledAndExpiredClaims() {
       const f = yield* fixture();
       const budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs;
-      const reasonFor = Effect.gen(function* reasonForLifecycleRow() {
-        const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      // The next release ships the lifecycle worker under a new topic version: its descriptor changed.
+      const changed = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS.map((subscription) =>
+        subscription.workerKey === corePrincipalLifecycleSubscription.workerKey
+          ? { ...subscription, topic: 'core.identity.principal-lifecycle-changed.v2' }
+          : subscription,
+      );
+      const reasonFor = Effect.fn(function* reasonForLifecycleRow(
+        successor: typeof CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ) {
+        const sets = yield* f.runtime.transaction((transaction) => releaseCarryOverSets(transaction, successor));
         const undrainable = yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         });
         return undrainable.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey)?.reason;
       });
-      // Attempted once, so it no longer carries over, and its next attempt is a day away.
+      // Attempted once and backing off for a day: idle under an identical descriptor, so the next release runs it.
       yield* f.admin.executor.execute(
         sql`update ${outboxDeliveries} set attempts_count = 1, available_at = clock_timestamp() + interval '1 day'
             where ${outboxDeliveries.workerKey} = ${corePrincipalLifecycleSubscription.workerKey}`,
         'objects',
       );
-      expect(yield* reasonFor).toBe('scheduled-beyond-budget');
+      expect(yield* reasonFor()).toBeUndefined();
+      // The same row under a descriptor the next release changed must finish here, and it cannot inside the budget.
+      expect(yield* reasonFor(changed)).toBe('scheduled-beyond-budget');
       // Claimed by a host that vanished: its lease expired two hours ago and no live host has taken it back.
       yield* f.admin.executor.execute(
         sql`update ${outboxDeliveries}
@@ -1079,7 +1104,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
             where ${outboxDeliveries.workerKey} = ${corePrincipalLifecycleSubscription.workerKey}`,
         'objects',
       );
-      expect(yield* reasonFor).toBe('unclaimed-longer-than-budget');
+      expect(yield* reasonFor()).toBe('unclaimed-longer-than-budget');
       return yield* Effect.void;
     }),
   );
