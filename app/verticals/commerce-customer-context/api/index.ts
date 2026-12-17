@@ -234,7 +234,10 @@ import { assignConsentPortalRolesActionApiLive } from './assign-consent-portal-r
 import { assignCounterpartyPriceGroupActionApiLive } from './assign-counterparty-price-group-action-server.ts';
 import { assignCustomerGroupActionApiLive } from './assign-customer-group-action-server.ts';
 import { assignCustomerPriceGroupActionApiLive } from './assign-customer-price-group-action-server.ts';
+import { assortmentRetailProfileCurrentReadApiLive } from './assortment-retail-profile-current-read-server.ts';
 import { attributeGuestRetailCustomerActionApiLive } from './attribute-guest-retail-customer-action-server.ts';
+import { b2bDiscoveryCounterpartiesReadApiLive } from './b2b-discovery-counterparties-read-server.ts';
+import { b2bDiscoverySliceBasisReadApiLive } from './b2b-discovery-slice-basis-read-server.ts';
 import { bindRetailPortalProfileActionApiLive } from './bind-retail-portal-profile-action-server.ts';
 import { bootstrapCounterpartyAccessAdministratorActionApiLive } from './bootstrap-counterparty-access-administrator-action-server.ts';
 import { changeCounterpartyPurchaseLimitActionApiLive } from './change-counterparty-purchase-limit-action-server.ts';
@@ -303,14 +306,12 @@ import { executePrivacyMeasureActionApiLive } from './execute-privacy-measure-ac
 import { grantCounterpartyCommerceAccessActionApiLive } from './grant-counterparty-commerce-access-action-server.ts';
 import { grantRetailPortalPermissionActionApiLive } from './grant-retail-portal-permission-action-server.ts';
 import { guestAttributionStatusReadApiLive } from './guest-attribution-status-read-server.ts';
-import { assortmentRetailProfileCurrentReadApiLive } from './assortment-retail-profile-current-read-server.ts';
 import { guestDiscoverySliceBasisReadApiLive } from './guest-discovery-slice-basis-read-server.ts';
 import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-resolution-read-server.ts';
 import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-discovery-context-read-server.ts';
-import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
-import { signedInStorefrontDiscoveryContextReadApiLive } from './signed-in-storefront-discovery-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { issueGuestSessionActionApiLive } from './issue-guest-session-action-server.ts';
+import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
 import { marketBootstrapPolicyCurrentReadApiLive } from './market-bootstrap-policy-current-read-server.ts';
 import { marketBootstrapResolutionReadApiLive } from './market-bootstrap-resolution-read-server.ts';
@@ -385,6 +386,7 @@ import { savedAddressListReadApiLive } from './saved-address-list-read-server.ts
 import { savedAddressSourceReceiptReadApiLive } from './saved-address-source-receipt-read-server.ts';
 import { setDefaultBillingAddressActionApiLive } from './set-default-billing-address-action-server.ts';
 import { setDefaultDeliveryDestinationActionApiLive } from './set-default-delivery-destination-action-server.ts';
+import { signedInStorefrontDiscoveryContextReadApiLive } from './signed-in-storefront-discovery-context-read-server.ts';
 import { sourceProfileSubjectReadApiLive } from './source-profile-subject-read-server.ts';
 import { startPortalEnrollmentActionApiLive } from './start-portal-enrollment-action-server.ts';
 import { storefrontPurchasingContextReadApiLive } from './storefront-purchasing-context-read-server.ts';
@@ -1450,7 +1452,10 @@ export const makeCommerceCustomerContextApiRuntime = (
     assignCounterpartyPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    assortmentRetailProfileCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     attributeGuestRetailCustomerActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    b2bDiscoveryCounterpartiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    b2bDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     bindRetailPortalProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     bootstrapCounterpartyAccessAdministratorActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     changeCounterpartyPurchaseLimitActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1519,14 +1524,12 @@ export const makeCommerceCustomerContextApiRuntime = (
     grantCounterpartyCommerceAccessActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     grantRetailPortalPermissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     guestAttributionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    assortmentRetailProfileCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestPaymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    signedInStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issueGuestSessionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1601,6 +1604,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     savedAddressSourceReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setDefaultBillingAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setDefaultDeliveryDestinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    signedInStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileSubjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     startPortalEnrollmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontPurchasingContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

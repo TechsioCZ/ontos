@@ -76,6 +76,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'issue_guest_session',
   'list_access_grants',
   'list_active_retail_portal_bindings',
+  'list_b2b_discovery_counterparties',
   'list_counterparty_portal_principal_subjects',
   'list_due_portal_enrollment_attempts',
   'list_profile_reconciliation_blockers',

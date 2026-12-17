@@ -42,7 +42,13 @@ import { assignConsentPortalRolesAction } from './src/actions/assign-consent-por
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { attributeGuestRetailCustomerAction } from './src/actions/attribute-guest-retail-customer.action.ts';
+import { B2bDiscoveryCounterpartiesApi } from '@app/commerce-customer-context-contracts/b2b-discovery-counterparties';
+import { b2bDiscoveryCounterpartiesRead } from './src/api/b2b-discovery-counterparties.read.ts';
+import { B2bDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import { b2bDiscoverySliceBasisRead } from './src/api/b2b-discovery-slice-basis.read.ts';
 import { bindRetailPortalProfileAction } from './src/actions/bind-retail-portal-profile.action.ts';
 import { bootstrapCounterpartyAccessAdministratorAction } from './src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { changeCounterpartyPurchaseLimitAction } from './src/actions/change-counterparty-purchase-limit.action.ts';
@@ -140,21 +146,17 @@ import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measu
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
-import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
-import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
-import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
-import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
-import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { MarketBootstrapPolicyCurrentApi } from './shared/apis/market-bootstrap-policy-current.ts';
@@ -261,6 +263,8 @@ import { SavedAddressSourceReceiptApi } from './shared/apis/saved-address-source
 import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-receipt.read.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
@@ -276,7 +280,10 @@ import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/ve
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
-import { guestProjectionOperationRequirements } from './src/integrations/guest-projection-requirements.ts';
+import {
+  b2bProjectionOperationRequirements,
+  guestProjectionOperationRequirements,
+} from './src/integrations/guest-projection-requirements.ts';
 import {
   INVITATION_BIND_REQUIREMENT,
   INVITATION_CONTACT_LINK_REQUIREMENTS,
@@ -474,6 +481,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'assign-counterparty-price-group-action': AssignCounterpartyPriceGroupActionApi,
       'assign-customer-price-group-action': AssignCustomerPriceGroupActionApi,
       'assortment-retail-profile-current': AssortmentRetailProfileCurrentApi,
+      'b2b-discovery-counterparties': B2bDiscoveryCounterpartiesApi,
+      'b2b-discovery-slice-basis': B2bDiscoverySliceBasisApi,
       'change-customer-profile-ico-action': ChangeCustomerProfileIcoActionApi,
       'change-organization-customer-profile-ico-action': ChangeOrganizationCustomerProfileIcoActionApi,
       'commerce-quantity-policy-current': CommerceQuantityPolicyCurrentApi,
@@ -610,6 +619,21 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: assignCustomerPriceGroupAction,
       },
       {
+        apiKey: 'assortment-retail-profile-current',
+        operationKey: 'assortmentRetailProfileCurrent.execute',
+        registration: assortmentRetailProfileCurrentRead,
+      },
+      {
+        apiKey: 'b2b-discovery-counterparties',
+        operationKey: 'b2bDiscoveryCounterparties.execute',
+        registration: b2bDiscoveryCounterpartiesRead,
+      },
+      {
+        apiKey: 'b2b-discovery-slice-basis',
+        operationKey: 'b2bDiscoverySliceBasis.execute',
+        registration: b2bDiscoverySliceBasisRead,
+      },
+      {
         apiKey: 'change-customer-profile-ico-action',
         operationKey: 'changeCustomerProfileIcoAction.execute',
         registration: changeCustomerProfileIcoAction,
@@ -725,11 +749,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: ensureRetailCustomerProfileAction,
       },
       {
-        apiKey: 'assortment-retail-profile-current',
-        operationKey: 'assortmentRetailProfileCurrent.execute',
-        registration: assortmentRetailProfileCurrentRead,
-      },
-      {
         apiKey: 'guest-discovery-slice-basis',
         operationKey: 'guestDiscoverySliceBasis.execute',
         registration: guestDiscoverySliceBasisRead,
@@ -748,11 +767,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'issue-storefront-discovery-proof',
         operationKey: 'issueStorefrontDiscoveryProof.execute',
         registration: issueStorefrontDiscoveryProofRead,
-      },
-      {
-        apiKey: 'signed-in-storefront-discovery-context',
-        operationKey: 'signedInStorefrontDiscoveryContext.execute',
-        registration: signedInStorefrontDiscoveryContextRead,
       },
       {
         apiKey: 'market-affected-use-assessment',
@@ -863,6 +877,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'saved-address-source-receipt',
         operationKey: 'savedAddressSourceReceipt.execute',
         registration: savedAddressSourceReceiptRead,
+      },
+      {
+        apiKey: 'signed-in-storefront-discovery-context',
+        operationKey: 'signedInStorefrontDiscoveryContext.execute',
+        registration: signedInStorefrontDiscoveryContextRead,
       },
       {
         apiKey: 'source-profile-subject',
@@ -991,6 +1010,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey,
       })),
       ...guestProjectionOperationRequirements,
+      ...b2bProjectionOperationRequirements,
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,

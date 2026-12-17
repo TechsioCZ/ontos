@@ -54,3 +54,33 @@ export const guestProjectionOperationRequirements = calls.map((call) => ({
   key: call.operationRequirementKey,
   provider: call.provider,
 })) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
+export const b2bProjectionBasisEntrypoint = 'commerce.customer-context.api.b2b-discovery-slice-basis';
+
+/**
+ * The B2B basis asks the Storefront Registry under its own requirement: the same registered workload call as the Guest
+ * basis, answered for the B2B Channel. Market Catalog publishes no B2B projection tuple read yet, so no Market call
+ * is declared for B2B: an enrolled B2B storefront stays UNAVAILABLE until it does.
+ */
+export const b2bProjectionRegistryCall = {
+  ...guestProjectionRegistryCall,
+  operationRequirementKey: 'commerce.customer-context.requirement.b2b-projection-storefront',
+} as const;
+
+export const b2bProjectionOperationRequirements = [
+  {
+    callers: [
+      {
+        declarationKey: b2bProjectionRegistryCall.declarationKey,
+        kind: 'registered',
+        legalEntityScope: 'subject',
+        pinPrincipal: false,
+      },
+    ],
+    condition: 'commerce.customer-context.condition.b2b-discovery-slice-basis-required',
+    entrypointKey: b2bProjectionBasisEntrypoint,
+    evidence: [b2bProjectionRegistryCall.evidence],
+    key: b2bProjectionRegistryCall.operationRequirementKey,
+    provider: b2bProjectionRegistryCall.provider,
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];

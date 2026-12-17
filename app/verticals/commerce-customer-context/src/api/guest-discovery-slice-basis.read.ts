@@ -6,57 +6,21 @@ import {
 } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import {
-  readVerifiedGatewayCompositionRevision,
-  readVerifiedGatewayWorkload,
-} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
+import { verifiedDiscoveryBuildSeller } from '../integrations/discovery-build-workload.ts';
 import { readGuestProjectionOwnerFacts } from '../integrations/guest-projection-owner-calls.ts';
-import { guestProjectionJobKey } from '../integrations/guest-projection-requirements.ts';
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 
 const declarationKey = 'commerce.customer-context.guest-discovery-slice-basis.read';
 const { entrypointKey, schemaVersion } = guestDiscoverySliceBasisOperation.provider;
-const searchApp = 'commerce-search';
-const assortmentApp = 'assortment';
-const searchBuildWorkload = 'commerce.search.discovery-projection';
-const assortmentBuildWorkload = 'commerce.assortment.discovery-build-facts';
-
-const verifiedBuildWorkload = (
-  scope: OperationalScope,
-): { readonly sellingLegalEntityId: string; readonly tenantId: string } | null => {
-  const workload = readVerifiedGatewayWorkload(scope);
-  if (
-    scope.authMethod !== 'system' ||
-    workload === undefined ||
-    readVerifiedGatewayCompositionRevision(scope) === undefined ||
-    workload.declarationKey !== declarationKey ||
-    workload.entrypointKey !== entrypointKey ||
-    workload.jobKey !== guestProjectionJobKey ||
-    workload.legalEntityId === undefined ||
-    workload.legalEntityId !== scope.legalEntityId ||
-    workload.legalEntityScope !== 'required' ||
-    workload.recovery !== undefined ||
-    workload.schemaVersion !== schemaVersion ||
-    workload.sourceMode !== 'worker' ||
-    workload.workerKey !== guestProjectionJobKey ||
-    !(
-      (workload.sourceAppId === searchApp && workload.workloadKey === searchBuildWorkload) ||
-      (workload.sourceAppId === assortmentApp && workload.workloadKey === assortmentBuildWorkload)
-    )
-  ) {
-    return null;
-  }
-  return { sellingLegalEntityId: workload.legalEntityId, tenantId: scope.tenantId };
-};
 
 export const runGuestDiscoverySliceBasis = Effect.fn('GuestDiscoverySliceBasis.run')(function* run(
   input: typeof GuestDiscoverySliceBasisRequestSchema.Type,
   { scope }: { readonly scope: OperationalScope },
   readOwnerFacts: typeof readGuestProjectionOwnerFacts = readGuestProjectionOwnerFacts,
 ) {
-  const sellerScope = verifiedBuildWorkload(scope);
+  const sellerScope = verifiedDiscoveryBuildSeller(scope, { declarationKey, entrypointKey, schemaVersion });
   if (sellerScope === null) {
     return yield* new ReadPermissionDenied({
       code: 'read_permission_denied',
@@ -99,7 +63,7 @@ export const guestDiscoverySliceBasisRead = defineRead(
     accessKind: 'detail',
     accessWorkload: {
       reason: 'Verifies the enrolled Guest discovery tuple for projection builders',
-      workloads: [searchBuildWorkload, assortmentBuildWorkload],
+      workloads: ['commerce.search.discovery-projection', 'commerce.assortment.discovery-build-facts'],
     },
     entrypoint: guestDiscoverySliceBasisEntrypoint,
     evidencePolicy: {

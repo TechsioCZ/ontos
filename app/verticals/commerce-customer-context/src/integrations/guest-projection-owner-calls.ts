@@ -56,13 +56,18 @@ const notApplicable = { kind: 'NOT_APPLICABLE' } as const;
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
-const ownerPorts = {
+export const ownerPorts = {
   acquire: acquireDelegatedGatewayContext,
   market: executeGuestProjectionMarketTupleWithAuthorization,
   registry: executeCurrentStorefrontApplicationWithAuthorization,
 };
 
-const verifySource = (scope: OperationalScope, request: GuestProjectionRequestedTuple) => {
+/** The seller-scoped build worker that called exactly `entrypointKey` for the requested Tenant and seller. */
+export const verifyProjectionSource = (
+  scope: OperationalScope,
+  request: Pick<GuestProjectionRequestedTuple, 'sellingLegalEntityId' | 'tenantId'>,
+  entrypointKey: string,
+) => {
   const workload = readVerifiedGatewayWorkload(scope);
   const compositionRevision = readVerifiedGatewayCompositionRevision(scope);
   const { legalEntityId, tenantId } = scope;
@@ -70,7 +75,7 @@ const verifySource = (scope: OperationalScope, request: GuestProjectionRequested
     scope.authMethod !== 'system' ||
     workload === undefined ||
     compositionRevision === undefined ||
-    workload.entrypointKey !== guestProjectionBasisEntrypoint ||
+    workload.entrypointKey !== entrypointKey ||
     workload.jobKey !== guestProjectionJobKey ||
     workload.sourceMode !== 'worker' ||
     workload.recovery !== undefined ||
@@ -212,12 +217,108 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
   return { evaluatedAt: effectiveAt, market: marketFact, registry, tuple } satisfies GuestProjectionBasisFacts;
 });
 
+/** A registered owner call of a discovery build read: which owner, under which declaration and requirement. */
+export interface ProjectionOwnerCall {
+  readonly audience: string;
+  readonly declarationKey: string;
+  readonly operationRequirementKey: string;
+}
+
+/** Issues the registered owner assertion of one call, current under the caller's own composition. */
+export const ownerCredential = (
+  scope: OperationalScope,
+  compositionRevision: string,
+  acquire: (typeof ownerPorts)['acquire'],
+) =>
+  Effect.fn('GuestProjectionOwnerFacts.issue')(function* issueCredential(call: ProjectionOwnerCall) {
+    const authority = yield* acquire(
+      {
+        audience: call.audience,
+        legalEntityScope: 'subject',
+        requestCorrelation: scope.correlationId,
+        subject: {
+          _tag: 'RegisteredAssertion',
+          declarationKey: call.declarationKey,
+          operationRequirementKey: call.operationRequirementKey,
+          scope,
+        },
+      },
+      crypto,
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GuestProjectionOwnerFactsUnavailable({
+            cause,
+            reason: 'Could not acquire the registered owner assertion',
+          }),
+      ),
+    );
+    const now = yield* DateTime.now;
+    if (
+      authority.compositionRevision !== compositionRevision ||
+      authority.expiresAt * 1000 <= DateTime.toEpochMillis(now)
+    ) {
+      return yield* unavailable('The owner assertion is not current');
+    }
+    return [
+      authority.authorization,
+      scope.correlationId,
+      {
+        baseUrl: authority.apiBaseUrl,
+        compositionRevision: authority.compositionRevision,
+      },
+    ] as const;
+  });
+
+/** Reads the Storefront Registry for the exact storefront and Channel at one instant, under one registered call. */
+export const registryReader = (
+  issue: ReturnType<typeof ownerCredential>,
+  registryPort: (typeof ownerPorts)['registry'],
+  call: ProjectionOwnerCall,
+  storefront: { readonly channel: 'B2B' | 'B2C'; readonly storefrontAppId: string; readonly tenantId: string },
+) =>
+  Effect.fn('GuestProjectionOwnerFacts.registry')(function* readRegistryAt(at: DateTime.Utc) {
+    const payload = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)(
+      {
+        effectiveAt: DateTime.formatIso(at),
+        requestedChannel: storefront.channel,
+        storefrontAppId: storefront.storefrontAppId,
+        tenantId: storefront.tenantId,
+      },
+      strict,
+    ).pipe(
+      Effect.mapError(
+        (cause) => new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Invalid Registry projection request' }),
+      ),
+    );
+    const authorization = yield* issue(call);
+    const registry = yield* registryPort(payload, ...authorization).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Registry projection facts' }),
+      ),
+    );
+    if (
+      registry.effectiveAt !== payload.effectiveAt ||
+      registry.requestedChannel !== payload.requestedChannel ||
+      registry.storefrontAppId !== payload.storefrontAppId ||
+      registry.tenantId !== payload.tenantId
+    ) {
+      return yield* unavailable('Registry did not answer the exact projection request');
+    }
+    return registry;
+  });
+
 export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.read')(function* readFacts(
   scope: OperationalScope,
   request: GuestProjectionRequestedTuple,
   ports: typeof ownerPorts = ownerPorts,
 ) {
-  const { compositionRevision, legalEntityId, tenantId } = yield* verifySource(scope, request);
+  const { compositionRevision, legalEntityId, tenantId } = yield* verifyProjectionSource(
+    scope,
+    request,
+    guestProjectionBasisEntrypoint,
+  );
   const tuple = yield* Schema.decodeUnknownEffect(GuestProjectionTupleSchema)(request, strict).pipe(
     Effect.mapError(
       (cause) => new GuestProjectionInvalidTuple({ cause, reason: 'Invalid Guest projection tuple', retryable: false }),
@@ -247,81 +348,11 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
         new GuestProjectionInvalidTuple({ cause, reason: 'Invalid Market projection request', retryable: false }),
     ),
   );
-  const issue = Effect.fn('GuestProjectionOwnerFacts.issue')(function* issueCredential(
-    call: typeof guestProjectionRegistryCall | typeof guestProjectionMarketCall,
-  ) {
-    const authority = yield* ports
-      .acquire(
-        {
-          audience: call.audience,
-          legalEntityScope: 'subject',
-          requestCorrelation: scope.correlationId,
-          subject: {
-            _tag: 'RegisteredAssertion',
-            declarationKey: call.declarationKey,
-            operationRequirementKey: call.operationRequirementKey,
-            scope,
-          },
-        },
-        crypto,
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new GuestProjectionOwnerFactsUnavailable({
-              cause,
-              reason: 'Could not acquire the registered owner assertion',
-            }),
-        ),
-      );
-    const now = yield* DateTime.now;
-    if (
-      authority.compositionRevision !== compositionRevision ||
-      authority.expiresAt * 1000 <= DateTime.toEpochMillis(now)
-    ) {
-      return yield* unavailable('The owner assertion is not current');
-    }
-    return [
-      authority.authorization,
-      scope.correlationId,
-      {
-        baseUrl: authority.apiBaseUrl,
-        compositionRevision: authority.compositionRevision,
-      },
-    ] as const;
-  });
-  const readRegistry = Effect.fn('GuestProjectionOwnerFacts.registry')(function* readRegistryAt(at: DateTime.Utc) {
-    const payload = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)(
-      {
-        effectiveAt: DateTime.formatIso(at),
-        requestedChannel: tuple.channel,
-        storefrontAppId: tuple.storefrontAppId,
-        tenantId,
-      },
-      strict,
-    ).pipe(
-      Effect.mapError(
-        (cause) => new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Invalid Registry projection request' }),
-      ),
-    );
-    const authorization = yield* issue(guestProjectionRegistryCall);
-    const registry = yield* ports
-      .registry(payload, ...authorization)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Registry projection facts' }),
-        ),
-      );
-    if (
-      registry.effectiveAt !== payload.effectiveAt ||
-      registry.requestedChannel !== payload.requestedChannel ||
-      registry.storefrontAppId !== payload.storefrontAppId ||
-      registry.tenantId !== payload.tenantId
-    ) {
-      return yield* unavailable('Registry did not answer the exact projection request');
-    }
-    return registry;
+  const issue = ownerCredential(scope, compositionRevision, ports.acquire);
+  const readRegistry = registryReader(issue, ports.registry, guestProjectionRegistryCall, {
+    channel: tuple.channel,
+    storefrontAppId: tuple.storefrontAppId,
+    tenantId,
   });
 
   const startedAt = yield* DateTime.now;
