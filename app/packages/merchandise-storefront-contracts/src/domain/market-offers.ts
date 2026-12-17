@@ -1,7 +1,8 @@
 // Per-market product offer and price list of the demo catalog (DESIGN 3.2). Merchandise stores only the opaque
 // commerce market reference (`marketId`) and a code snapshot; the market itself is owned by commerce.market-catalog.
-// Prices are a conversion of the CZK gross price: round_half_up(grossCZK × rate / rounding) × rounding, computed
-// with exact decimal arithmetic in the market currency's minor units.
+// Prices are net first: a market charges the market net of the CZK net (`marketNetMinor`), and shows that net plus VAT.
+// Every conversion is exact decimal arithmetic in the market currency's minor units.
+import { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 import { Option, Schema } from 'effect';
 
 /** Opaque reference to a `commerce.market-catalog.market` resource of the same tenant. Never joined here. */
@@ -36,7 +37,10 @@ export const ExchangeRateSchema = Schema.Trim.check(
   ),
 );
 
-/** Rounding step in minor units of the market currency (10 = 0.10 €). */
+/**
+ * The price step of the market, in minor units of its currency (staff settings: „Zaokrouhlení cen“, „100 = na celé
+ * koruny, 10 = na 0,10 €“): the step of the unit price WITH VAT a shopper reads and pays. See {@link marketNetMinor}.
+ */
 export const RoundingMinorSchema = Schema.Int.check(Schema.isBetween({ maximum: 100_000, minimum: 1 }));
 
 export const MarketExceptionCountsSchema = Schema.Struct({
@@ -133,6 +137,59 @@ export const convertGrossMinor = (grossCzkMinor: number, pricing: Omit<MarketPri
   // round_half_up(scaled / unit) = floor((2 × scaled + unit) / (2 × unit))
   const steps = floorDiv(2n * scaled + unit, 2n * unit);
   return Number(steps * step);
+};
+
+/**
+ * The net a market charges per unit for a CZK net unit price, the one meaning of `roundingMinor` under net first:
+ *
+ * 1. the CZK net converted at the rate, plus VAT, is rounded half-up to the step (`roundingMinor`), never below one
+ *    step, so no priced unit ever sells at zero;
+ * 2. the market net is the whole-minor net whose gross (net + VAT, `grossUnitPriceMinor`) is exactly that step price;
+ *    where no whole-minor net gives it, the net whose gross is nearest to it (the higher one on a tie).
+ *
+ * The gross a shopper sees is `grossUnitPriceMinor(marketNetMinor(…), vatRate)`, the price the order charges. A zero or
+ * negative net (no price) stays as it is. CZK at rate 1 and step 1 is the identity.
+ *
+ * Examples at 21 % VAT: ŠroubShop EUR (rate 0.04, step 10): 1,20 Kč → net 0,08 € (gross 0,10 €); 100 Kč → net 3,97 €
+ * (gross 4,80 €). AKROS EUR (rate 0.04, step 1): 100 Kč → net 4,00 € (gross 4,84 €).
+ */
+export const marketNetMinor = (
+  netCzkMinor: number,
+  pricing: Omit<MarketPricing, 'currency'>,
+  vatRate: number,
+): number => {
+  if (netCzkMinor <= 0) {
+    return netCzkMinor;
+  }
+  const { denominator, numerator } = rateParts(pricing.exchangeRate);
+  const step = BigInt(pricing.roundingMinor);
+  // VAT in hundredths of a percent, so the exact gross stays an integer ratio.
+  const vat = BigInt(Math.round(vatRate * 100));
+  const scaled = BigInt(netCzkMinor) * numerator * (10_000n + vat);
+  const unit = denominator * 10_000n * step;
+  const steps = floorDiv(2n * scaled + unit, 2n * unit);
+  const target = Number((steps < 1n ? 1n : steps) * step);
+  // The net whose gross is the target: around target / (1 + rate); the gross grows by at least 1 per net minor.
+  const around = Math.floor((target * 100) / (100 + vatRate));
+  const distance = (net: number) => Math.abs(grossUnitPriceMinor(net, vatRate) - target);
+  let best = Math.max(around - 1, 1);
+  for (const net of [around, around + 1, around + 2]) {
+    const nearer = distance(net) - distance(best);
+    if (net >= 1 && (nearer < 0 || (nearer === 0 && net > best))) {
+      best = net;
+    }
+  }
+  return best;
+};
+
+/** The gross a market shows and charges per unit for a CZK net unit price: its market net plus VAT. */
+export const marketGrossMinor = (
+  netCzkMinor: number,
+  pricing: Omit<MarketPricing, 'currency'>,
+  vatRate: number,
+): number => {
+  const net = marketNetMinor(netCzkMinor, pricing, vatRate);
+  return net <= 0 ? net : grossUnitPriceMinor(net, vatRate);
 };
 
 /** Storefront price filter bounds in minor units (`minMinor`/`maxMinor` of the storefront catalog query). */

@@ -7,7 +7,7 @@ import { expect, it } from 'effect-rstest';
 
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { OrderMarketSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { OrderMarketSchema, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import { ProductIdSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { draftOf, editCommandOf } from '../../src/routes/[lang]/prodej/objednavky/order-edit-draft.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
@@ -261,7 +261,7 @@ it.effect('a market order prices an added line in its own currency, as the edito
       ...state,
       orders: state.orders.map((order) => ({ ...order, market: orderMarket })),
     };
-    const offered = convertGrossMinor(12_397, orderMarket);
+    const offered = marketNetMinor(12_397, orderMarket, 21);
     const edited = yield* editOf(
       inEuro,
       [existingLine, { offeredUnitPriceMinor: offered, productId: 'p2', quantity: 1 }],

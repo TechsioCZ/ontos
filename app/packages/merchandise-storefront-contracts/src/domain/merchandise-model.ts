@@ -423,7 +423,13 @@ export const VariantSummarySchema = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The smallest first orderable quantity among the variants (minimum rounded up to whole packages); null without any. */
   firstOrderableQuantity: Schema.OptionFromNullOr(Schema.Finite),
+  /** The lowest CZK gross of the orderable variants at their first orderable quantity (the CZK „from“ price). */
   minGrossPriceMinor: Schema.OptionFromNullOr(MinorAmountSchema),
+  /**
+   * The lowest CZK net of the orderable variants at their first orderable quantity (the net of the quantity break it
+   * reaches, else the variant's net): a market's „from“ price is this net in the market plus VAT (`marketGrossMinor`).
+   */
+  minNetPriceMinor: Schema.optionalKey(Schema.OptionFromNullOr(MinorAmountSchema)),
   stockOnHand: Schema.Finite,
   units: Schema.Array(Schema.String),
 });
