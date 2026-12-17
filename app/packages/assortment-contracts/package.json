@@ -30,6 +30,8 @@
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
     "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
     "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
+    "./verify-counterparty-discovery-coverage": "./src/apis/verify-counterparty-discovery-coverage.ts",
+    "./verify-counterparty-discovery-coverage/client": "./src/api/verify-counterparty-discovery-coverage-client.ts",
     "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
     "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
   },
@@ -47,6 +49,7 @@
       "discovery-disclosure",
       "seal-counterparty-discovery-coverage",
       "seal-guest-discovery-coverage",
+      "verify-counterparty-discovery-coverage",
       "verify-guest-discovery-coverage"
     ],
     "moduleId": "commerce.assortment",

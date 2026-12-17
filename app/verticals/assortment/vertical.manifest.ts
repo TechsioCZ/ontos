@@ -68,12 +68,16 @@ import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contr
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
+import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
+import { verifyCounterpartyDiscoveryCoverageRead } from './src/api/verify-counterparty-discovery-coverage.read.ts';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
+import { counterpartyClassificationFenceOperation } from '@app/catalog-selection-contracts/counterparty-classification-fence';
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
 import {
@@ -105,6 +109,28 @@ const ownerRequirements = {
   condition: 'commerce.assortment.condition.guest-coverage-verification',
   entrypointKey: 'commerce.assortment.api.verify-guest-discovery-coverage',
 } as const;
+
+const counterpartyVerification = {
+  callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+  condition: 'commerce.assortment.condition.counterparty-coverage-verification',
+  entrypointKey: 'commerce.assortment.api.verify-counterparty-discovery-coverage',
+} as const;
+
+/** A company set is verified against the buyer Customer Context admits now and the Catalog fence of its seal. */
+const counterpartyCoverageVerificationRequirements = [
+  {
+    ...counterpartyVerification,
+    evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
+    key: 'commerce.assortment.requirement.counterparty-coverage-classification-fence',
+    provider: counterpartyClassificationFenceOperation.provider,
+  },
+  {
+    ...counterpartyVerification,
+    evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
+    key: 'commerce.assortment.requirement.counterparty-coverage-admission',
+    provider: signedInStorefrontDiscoveryContextOperation.provider,
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
 
 const guestCoverageVerificationRequirements = [
   {
@@ -250,6 +276,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
       'storefront-purchase-eligibility': StorefrontPurchaseEligibilityApi,
+      'verify-counterparty-discovery-coverage': VerifyCounterpartyDiscoveryCoverageApi,
       'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
@@ -330,6 +357,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'storefront-purchase-eligibility',
         operationKey: 'storefrontPurchaseEligibility.execute',
         registration: storefrontPurchaseEligibilityRead,
+      },
+      {
+        apiKey: 'verify-counterparty-discovery-coverage',
+        operationKey: 'verifyCounterpartyDiscoveryCoverage.execute',
+        registration: verifyCounterpartyDiscoveryCoverageRead,
       },
       {
         apiKey: 'verify-guest-discovery-coverage',
@@ -414,6 +446,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ...guestBuildOperationRequirements,
       ...counterpartyBuildOperationRequirements,
       ...guestCoverageVerificationRequirements,
+      ...counterpartyCoverageVerificationRequirements,
       ...assortmentProposedOwnerRequirements,
     ],
     schemaVersion: '1',

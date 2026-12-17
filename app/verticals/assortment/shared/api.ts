@@ -33,6 +33,7 @@ import { StableRuleDetailApi } from './apis/stable-rule-detail.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { VisibilityApi } from './apis/visibility.ts';
 // </generated-governed-http-api-imports>
@@ -88,6 +89,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(StorefrontProductListingApi)
   .addHttpApi(StorefrontProductVisibilityApi)
   .addHttpApi(StorefrontPurchaseEligibilityApi)
+  .addHttpApi(VerifyCounterpartyDiscoveryCoverageApi)
   .addHttpApi(VerifyGuestDiscoveryCoverageApi)
   .addHttpApi(VisibilityApi)
   // </generated-governed-http-api-additions>

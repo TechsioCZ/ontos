@@ -126,6 +126,7 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     'storefront-product-visibility': OntosMcpHidden,
     'storefront-purchase-eligibility': OntosMcpHidden,
     // Storefront Guest verification of a sealed discovery coverage set; never an agent tool.
+    'verify-counterparty-discovery-coverage': OntosMcpHidden,
     'verify-guest-discovery-coverage': OntosMcpHidden,
     // Search's live Guest policy decision for a page of a resealing lane; never an agent tool.
     'decide-guest-discovery-now': OntosMcpHidden,

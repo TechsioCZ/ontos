@@ -142,6 +142,10 @@ const verificationTables = sql.join(
   GUEST_COVERAGE_VERIFICATION_TABLES.map((name) => sql`${name}`),
   sql`, `,
 );
+/** The exact definition PostgreSQL stores for the audience check of a coverage build. */
+const guestCoverageAudienceCheck =
+  "CHECK ((((channel = 'B2C'::text) AND (counterparty_id IS NULL)) OR ((channel = 'B2B'::text) AND (counterparty_id IS NOT NULL))))";
+
 const coverageChecks = [
   'table_count',
   'forced_rls',
@@ -156,6 +160,7 @@ const coverageChecks = [
   'page_key',
   'one_seal_per_build',
   'previous_seal_scope',
+  'coverage_audience',
   'storefront_application_id',
 ] as const;
 
@@ -215,6 +220,19 @@ const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage()
         exists(select from pg_catalog.pg_constraint as key
           where key.conrelid = 'assortment.guest_coverage_builds'::regclass and key.contype = 'f'
             and pg_catalog.pg_get_constraintdef(key.oid) = 'FOREIGN KEY (tenant_id, legal_entity_id, previous_set_id, previous_digest) REFERENCES assortment.guest_coverage_seals(tenant_id, legal_entity_id, set_id, digest) ON DELETE RESTRICT') as previous_seal_scope,
+        -- A B2C build is the public Guest and names no company; a B2B build names exactly one company.
+        (exists(select from pg_catalog.pg_constraint as audience
+            where audience.conrelid = 'assortment.guest_coverage_builds'::regclass and audience.contype = 'c'
+              and audience.conname = 'guest_coverage_builds_audience_ck' and audience.convalidated
+              and pg_catalog.pg_get_constraintdef(audience.oid) = ${guestCoverageAudienceCheck})
+          and not exists(select from pg_catalog.pg_constraint as channel
+            where channel.conrelid = 'assortment.guest_coverage_builds'::regclass
+              and channel.conname = 'guest_coverage_builds_channel_ck')
+          and exists(select from pg_catalog.pg_attribute as attribute
+            where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
+              and attribute.attname = 'counterparty_id' and not attribute.attisdropped
+              and attribute.atttypid = 'uuid'::regtype and not attribute.attnotnull
+              and not attribute.atthasdef)) as coverage_audience,
         exists(select from pg_catalog.pg_attribute as attribute
           where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
             and attribute.attname = 'storefront_application_id' and not attribute.attisdropped

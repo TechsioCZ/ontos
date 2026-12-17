@@ -189,6 +189,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'catalog-search-pricing',
         'catalog-search-selections',
         'catalog-search-source',
+        'counterparty-classification-fence',
         'discovery-classifications',
         'govern-discovery-authority-recovery',
         'guest-product-classification',

@@ -55,6 +55,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'correct-gtin-recovery': () => import('./src/api/correct-gtin-recovery-client.ts'),
       'correct-product-recovery': () => import('./src/api/correct-product-recovery-client.ts'),
       'correct-sku-recovery': () => import('./src/api/correct-sku-recovery-client.ts'),
+      'counterparty-classification-fence': () =>
+        import('@app/catalog-selection-contracts/counterparty-classification-fence/client'),
       'create-attribute-definition-recovery': () => import('./src/api/create-attribute-definition-recovery-client.ts'),
       'create-brand-recovery': () => import('./src/api/create-brand-recovery-client.ts'),
       'create-configuration-unit-recovery': () => import('./src/api/create-configuration-unit-recovery-client.ts'),

@@ -630,6 +630,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
     // Owner-to-owner build/verifier read; never a general agent tool.
+    'counterparty-classification-fence': 'hidden',
     'discovery-classifications': OntosMcpHidden,
     'effective-attribute-values-current': {
       title: {

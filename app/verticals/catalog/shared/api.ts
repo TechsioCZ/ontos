@@ -106,6 +106,7 @@ import { GovernVariantAxesActionApi } from './apis/govern-variant-axes-action.ts
 import { GovernVariantAxesRecoveryApi } from './apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './apis/gtin-current.ts';
 import { GtinHistoryApi } from './apis/gtin-history.ts';
+import { CounterpartyClassificationFenceApi } from '@app/catalog-selection-contracts/counterparty-classification-fence';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
@@ -363,6 +364,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof GovernVariantAxesRecoveryApi
   | typeof GtinCurrentApi
   | typeof GtinHistoryApi
+  | typeof CounterpartyClassificationFenceApi
   | typeof GuestProductClassificationApi
   | typeof ImportSourceAssertionActionApi
   | typeof ImportSourceAssertionRecoveryApi
@@ -601,6 +603,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GovernVariantAxesRecoveryApi)
   .addHttpApi(GtinCurrentApi)
   .addHttpApi(GtinHistoryApi)
+  .addHttpApi(CounterpartyClassificationFenceApi)
   .addHttpApi(GuestProductClassificationApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
@@ -1129,6 +1132,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'variant',
     permission: 'commerce.catalog.read.correct-sku-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.counterparty-classification-fence': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.counterparty-classification-fence',
     scope: 'tenant',
     version: '1',
   },
@@ -2778,6 +2789,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.color-history',
     'commerce.catalog.read.gtin-current',
     'commerce.catalog.read.gtin-history',
+    'commerce.catalog.read.counterparty-classification-fence',
     'commerce.catalog.read.guest-product-classification',
     'commerce.catalog.read.media',
     'commerce.catalog.read.manufacturer-relation-current',

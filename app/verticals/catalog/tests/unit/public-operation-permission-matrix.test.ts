@@ -101,6 +101,7 @@ import { catalogSearchPricingRead } from '../../src/api/catalog-search-pricing.r
 import { catalogSearchSelectionsRead } from '../../src/api/catalog-search-selections.read.ts';
 import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
 import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import { counterpartyClassificationFenceRead } from '../../src/api/counterparty-classification-fence.read.ts';
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
@@ -249,6 +250,7 @@ const reads = [
   catalogSearchSelectionsRead,
   catalogSearchSourceRead,
   discoveryClassificationsRead,
+  counterpartyClassificationFenceRead,
   guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
