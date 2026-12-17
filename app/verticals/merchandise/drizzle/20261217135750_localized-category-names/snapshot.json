@@ -1,14 +1,20 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "27819bc0-b8a4-4ff5-8442-582f08982997",
+  "id": "95a5e354-bd74-4030-a69f-110f955c313c",
   "prevIds": [
-    "0f1b435f-276a-4af5-bc6c-11a6e4fa2ee2"
+    "0fb78375-c124-4754-bd94-91c40cd72f31"
   ],
   "ddl": [
     {
       "name": "demo_merchandise",
       "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "abandoned_submissions",
+      "entityType": "tables",
+      "schema": "demo_merchandise"
     },
     {
       "isRlsEnabled": true,
@@ -75,6 +81,58 @@
       "name": "tax_classification_live",
       "entityType": "tables",
       "schema": "demo_merchandise"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "abandoned_at",
+      "entityType": "columns",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "client_request_id",
+      "entityType": "columns",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
     },
     {
       "type": "uuid",
@@ -2524,6 +2582,18 @@
     {
       "columns": [
         "tenant_id",
+        "legal_entity_id",
+        "client_request_id"
+      ],
+      "nameExplicit": false,
+      "name": "abandoned_submissions_pkey",
+      "entityType": "pks",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "columns": [
+        "tenant_id",
         "legal_entity_id"
       ],
       "nameExplicit": false,
@@ -2730,6 +2800,58 @@
       "entityType": "checks",
       "schema": "demo_merchandise",
       "table": "tax_classification_live"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"demo_merchandise\".\"abandoned_submissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"demo_merchandise\".\"abandoned_submissions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "demo_merchandise_abandoned_submission_scope_select",
+      "entityType": "policies",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"demo_merchandise\".\"abandoned_submissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"demo_merchandise\".\"abandoned_submissions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "demo_merchandise_abandoned_submission_scope_insert",
+      "entityType": "policies",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"demo_merchandise\".\"abandoned_submissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"demo_merchandise\".\"abandoned_submissions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"demo_merchandise\".\"abandoned_submissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"demo_merchandise\".\"abandoned_submissions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "demo_merchandise_abandoned_submission_scope_update",
+      "entityType": "policies",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"demo_merchandise\".\"abandoned_submissions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"demo_merchandise\".\"abandoned_submissions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "demo_merchandise_abandoned_submission_scope_delete",
+      "entityType": "policies",
+      "schema": "demo_merchandise",
+      "table": "abandoned_submissions"
     },
     {
       "as": "PERMISSIVE",
