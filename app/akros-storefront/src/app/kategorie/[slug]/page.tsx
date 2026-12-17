@@ -16,6 +16,9 @@ import type { CatalogQuery } from "@/ontos/catalog-server";
 
 import { catalogPageNumber } from "@/lib/catalog-pagination";
 import { categoryDescription } from "@/lib/category-presentation";
+import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
+
+const categoryPath = (slug: string) => `/kategorie/${slug}`;
 
 interface CategoryPageProps {
   params: Promise<{ slug: string }>;
@@ -28,8 +31,14 @@ export const generateMetadata = async ({ params }: CategoryPageProps): Promise<M
   const { slug } = await params;
   const [catalog, cs] = await Promise.all([getCatalog(slug), getDictionary()]);
   const category = catalog.getCategoryBySlug(slug);
-
-  return { title: category?.name ?? cs.catalog.title };
+  if (category === undefined) {
+    return { title: cs.catalog.title };
+  }
+  const alternates =
+    category.alternateSlugs === undefined
+      ? undefined
+      : await localizedAlternates(categoryPath, category.alternateSlugs);
+  return alternates === undefined ? { title: category.name } : { alternates, title: category.name };
 };
 
 const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery => {
@@ -66,6 +75,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   if (!category) {
     notFound();
   }
+  await redirectToShownSlug(slug, category.slug, categoryPath, searchOf(query));
   const description = categoryDescription(category.description);
   // The staff-edited page heading and long text; the name stays the navigation label.
   const heading = category.heading?.trim() ?? "";

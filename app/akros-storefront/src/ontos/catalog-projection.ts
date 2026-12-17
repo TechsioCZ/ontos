@@ -3,6 +3,15 @@ import {
   MarketCurrencySchema,
 } from "@app/merchandise-storefront-contracts/market-offers";
 import { ProfileCuttingSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import {
+  displayNameOf,
+  isTranslatedLocale,
+  LocalizedNamesSchema,
+  LocalizedVariantNamesSchema,
+  slugOf,
+  TRANSLATED_LOCALES,
+} from "@app/merchandise-storefront-contracts/localized-names";
+import type { LocalizedNames } from "@app/merchandise-storefront-contracts/localized-names";
 import { Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { flow, identity } from "effect/Function";
 import { priceUnavailableCode } from "@/lib/format";
@@ -25,6 +34,7 @@ import type {
   CatalogPurchaseVariant,
   CatalogSearchMatch,
   CatalogSearchVariantOffer,
+  LocaleSlugs,
 } from "@/ontos/catalog-types";
 
 const parseNumber = flow(Schema.decodeUnknownOption(Schema.Finite), Option.getOrUndefined);
@@ -140,6 +150,7 @@ const sourceSchema = Schema.Struct({
   label: Schema.optionalKey(parsedText),
   labels: Schema.optionalKey(Schema.Unknown),
   lengthMm: Schema.optionalKey(parsedNumber),
+  localized: Schema.optionalKey(Schema.Unknown),
   longDescription: Schema.optionalKey(parsedText),
   market: Schema.optionalKey(Schema.Unknown),
   marketCode: Schema.optionalKey(parsedText),
@@ -230,6 +241,35 @@ const rows = flow(
     values.flatMap((value) => (Predicate.isObjectOrArray(value) ? [recordOf(value)] : [])),
 );
 const text = (value: string | undefined, fallback = ""): string => value ?? fallback;
+
+// Other-language names: a malformed set is read as none, so the Czech name shows (never a broken row).
+const localizedNamesOf = flow(
+  Schema.decodeUnknownOption(LocalizedNamesSchema),
+  Option.getOrUndefined,
+);
+const localizedVariantNamesOf = flow(
+  Schema.decodeUnknownOption(LocalizedVariantNamesSchema),
+  Option.getOrUndefined,
+);
+/**
+ * The name of a product, variant or category in the request language. A record without its own name in that language
+ * shows its Czech name: the honest fallback for a name the ERP does not hold, never a translation.
+ */
+const nameIn = (record: CatalogSource, fallback: string, locale: string | undefined): string =>
+  displayNameOf(
+    { localized: localizedVariantNamesOf(record.localized), name: text(record.name, fallback) },
+    locale,
+  );
+/** Whether the record has its own name in the request language (then its alt text and heading follow it). */
+const hasOwnName = (localized: LocalizedNames | undefined, locale: string | undefined) =>
+  isTranslatedLocale(locale) && localized?.[locale] !== undefined;
+/** Every shop language's slug; a language without the record's own name keeps the Czech slug. */
+const alternateSlugsOf = (slug: string, localized: LocalizedNames | undefined): LocaleSlugs => ({
+  cs: slug,
+  ...Object.fromEntries(
+    TRANSLATED_LOCALES.map((locale) => [locale, slugOf({ localized, slug }, locale)] as const),
+  ),
+});
 const strings = flow(
   Schema.decodeUnknownOption(Schema.Array(Schema.Unknown)),
   Option.getOrElse(() => []),
@@ -404,6 +444,7 @@ const searchOfferSchema = Schema.Struct({
   grossPriceMinor: searchMinorSchema,
   id: Schema.String.check(Schema.makeFilter((id) => id.trim() !== "")),
   imageSrc: Schema.optional(Schema.String),
+  localized: Schema.optional(Schema.Unknown),
   minimumQuantity: Schema.optional(Schema.Finite),
   name: Schema.String,
   orderQuantityMode: Schema.optional(Schema.Literals(["MINIMUM_MULTIPLE", "LEGACY_PACKAGES"])),
@@ -451,6 +492,7 @@ const searchOfferOf = (
   raw: typeof searchOfferSchema.Type,
   product: CatalogSource,
   money: MoneyFormat,
+  locale: string | undefined,
 ): CatalogSearchVariantOffer => {
   if (raw.currency !== money.currency) {
     return invalidSearchMatch();
@@ -467,7 +509,10 @@ const searchOfferOf = (
     currency: raw.currency,
     id: raw.id,
     imageSrc: productMediaPath(text(product.id), raw.imageSrc ?? "") ?? safeImage(raw.imageSrc),
-    label: raw.name,
+    label: displayNameOf(
+      { localized: localizedVariantNamesOf(raw.localized), name: raw.name },
+      locale,
+    ),
     packageQuantity,
     priceMinor: priceIssue === undefined ? raw.grossPriceMinor : 0,
     sku: raw.sku,
@@ -516,6 +561,7 @@ const searchMatchOf = (
   product: CatalogSource,
   money: MoneyFormat,
   count: number,
+  locale: string | undefined,
 ): CatalogSearchMatch => {
   if (!Number.isSafeInteger(count) || count < 0) {
     return invalidSearchMatch();
@@ -527,7 +573,7 @@ const searchMatchOf = (
       }
       return {
         kind: "single",
-        variant: searchOfferOf(readSearchOffer(raw.variant), product, money),
+        variant: searchOfferOf(readSearchOffer(raw.variant), product, money, locale),
       };
     }
     case "multiple": {
@@ -548,7 +594,7 @@ const searchMatchOf = (
       validateProductMatch(raw, count);
       const match: CatalogSearchMatch = { kind: raw.kind };
       if (raw.onlyVariant !== undefined) {
-        match.onlyVariant = searchOfferOf(readSearchOffer(raw.onlyVariant), product, money);
+        match.onlyVariant = searchOfferOf(readSearchOffer(raw.onlyVariant), product, money, locale);
       }
       return match;
     }
@@ -636,6 +682,7 @@ const variantOf = (
   p: CatalogSource,
   money: MoneyFormat,
   singleVariantProductWeight: number | undefined,
+  locale: string | undefined,
 ): CatalogProductVariant | null => {
   if (v.active === false || !text(v.id)) {
     return null;
@@ -652,7 +699,7 @@ const variantOf = (
     cutting: Option.getOrUndefined(Schema.decodeUnknownOption(ProfileCuttingSchema)(v.cutting)),
     id: text(v.id),
     imageSrc: productMediaPath(text(p.id), text(v.imageSrc)) ?? safeImage(v.imageSrc),
-    label: text(v.name, text(v.label, text(v.sku))),
+    label: nameIn(v, text(v.label, text(v.sku)), locale),
     packageQuantity,
     parameters: parameters(rows(v.parameters)),
     priceMinor: price.issue === undefined ? price.gross : 0,
@@ -757,6 +804,7 @@ const productSearchMatchOf = (
   market: CatalogMarket | undefined,
   money: MoneyFormat,
   count: number,
+  locale: string | undefined,
 ): CatalogSearchMatch | undefined => {
   if (p.searchMatch === undefined) {
     return undefined;
@@ -764,7 +812,7 @@ const productSearchMatchOf = (
   if (market?.configured === false) {
     return invalidSearchMatch();
   }
-  return searchMatchOf(readSearchMatch(p.searchMatch), p, money, count);
+  return searchMatchOf(readSearchMatch(p.searchMatch), p, money, count, locale);
 };
 const addProductText = (product: CatalogProduct, p: CatalogSource): void => {
   const catalogProductId = filled(p.catalogProductId);
@@ -798,6 +846,7 @@ const productContentOf = (
   p: CatalogSource,
   variants: CatalogProductVariant[],
   priceTiers: CatalogPriceTier[],
+  locale: string | undefined,
 ) => {
   // Staff's ordered gallery owns the main image; imageSrc is only the import-time copy.
   const gallery = strings(p.gallery).flatMap(
@@ -816,7 +865,10 @@ const productContentOf = (
       priceTiers,
       variants,
     },
-    imageAlt: text(p.imageAlt, text(p.name)),
+    // The alt text is Czech copy; a product named in the request language is described by that name.
+    imageAlt: hasOwnName(localizedNamesOf(p.localized), locale)
+      ? nameIn(p, "", locale)
+      : text(p.imageAlt, text(p.name)),
     imageSrc: primaryImage,
     secondaryImageSrc: gallery.find((src) => src !== primaryImage),
     unit,
@@ -849,6 +901,7 @@ const productOf = (
   p: CatalogSource,
   market: CatalogMarket | undefined,
   money: MoneyFormat,
+  locale: string | undefined,
 ): CatalogProduct | null => {
   if (!isPublishedProduct(p)) {
     return null;
@@ -856,14 +909,15 @@ const productOf = (
   const records = rows(p.variantRecords);
   const singleWeight = records.length === 1 ? p.weightGrams : undefined;
   const variants = records.flatMap((record) => {
-    const variant = variantOf(record, p, money, singleWeight);
+    const variant = variantOf(record, p, money, singleWeight, locale);
     return variant === null ? [] : [variant];
   });
   if (records.length > 0 && variants.length === 0) {
     return null;
   }
   const summary = variantSummaryOf(recordOf(p.variantSummary));
-  const searchMatch = productSearchMatchOf(p, market, money, summary.count);
+  const searchMatch = productSearchMatchOf(p, market, money, summary.count, locale);
+  const localized = localizedNamesOf(p.localized);
   const isGroup = summary.count > 0;
   const groupPrice = summary.minGrossPriceMinor ?? undefined;
   const price = priceOf(
@@ -881,20 +935,21 @@ const productOf = (
     first ? first.orderQuantityMode : p.orderQuantityMode,
   );
   const product: CatalogProduct = {
+    alternateSlugs: alternateSlugsOf(text(p.slug), localized),
     categoryId: text(p.categoryId),
     currency: money.currency,
     documents: documentsOf(rows(p.documents)),
     featuredPosition: p.featuredPosition ?? null,
     id: text(p.id),
-    name: text(p.name),
+    name: nameIn(p, "", locale),
     packageQuantity,
     priceMinor: price.issue === undefined ? price.gross : 0,
     relatedProductIds: strings(p.relatedProductIds).filter((id) => id.trim() !== ""),
     sku: text(p.sku),
-    slug: text(p.slug),
+    slug: slugOf({ localized, slug: text(p.slug) }, locale),
     variantSummary: summary,
     vatRate: p.vatRate,
-    ...productContentOf(p, variants, first?.priceTiers ?? productTiers),
+    ...productContentOf(p, variants, first?.priceTiers ?? productTiers, locale),
     ...productInventoryOf(p, summary, productPackage),
     ...purchaseConstraints(first?.minimumQuantity ?? minimum, packageQuantity, orderQuantityMode),
     ...flags(p),
@@ -910,8 +965,11 @@ const productOf = (
   return product;
 };
 
-/** Project only owner data; listing cards carry the owner's aggregate, never sampled variants. */
-export const projectProducts = (input: CatalogInput): ProductPage => {
+/**
+ * Project only owner data; listing cards carry the owner's aggregate, never sampled variants. Names and slugs are those
+ * of `locale` (the request's path language), Czech where a record has none in it.
+ */
+export const projectProducts = (input: CatalogInput, locale?: string): ProductPage => {
   const market = marketOf(input.market);
   const body = recordOf(input);
   if (input.market !== undefined && market === undefined) {
@@ -922,7 +980,7 @@ export const projectProducts = (input: CatalogInput): ProductPage => {
   }
   const money: MoneyFormat = { currency: currencyOf(market), locale: "cs-CZ" };
   const products = rows(body.products).flatMap((record) => {
-    const product = productOf(record, market, money);
+    const product = productOf(record, market, money, locale);
     return product === null ? [] : [product];
   });
   const homepageFeaturedProductIds = Array.isArray(body.homepageFeaturedProductIds)
@@ -951,26 +1009,31 @@ export const projectProducts = (input: CatalogInput): ProductPage => {
 
 /**
  * Project the owner's navigation tree. Content fields (heading, descriptions, image) are present only for
- * root categories and for the category a read asks about in detail plus its direct children.
+ * root categories and for the category a read asks about in detail plus its direct children. Names and slugs are those
+ * of `locale`; a category named in that language also heads its page and describes its image with that name.
  */
-export const projectCategories = (input: CatalogInput): CatalogCategory[] => {
+export const projectCategories = (input: CatalogInput, locale?: string): CatalogCategory[] => {
   const categories: CatalogCategory[] = rows(input.categories).flatMap((c) => {
     if (!text(c.id) || !text(c.slug) || c.published === false) {
       return [];
     }
+    const localized = localizedNamesOf(c.localized);
+    const own = hasOwnName(localized, locale);
+    const name = nameIn(c, "", locale);
     return [
       {
+        alternateSlugs: alternateSlugsOf(text(c.slug), localized),
         description: text(c.description) || undefined,
         hasChildren: false,
-        heading: text(c.heading) || undefined,
+        heading: own && c.heading !== undefined ? name : text(c.heading) || undefined,
         id: text(c.id),
-        imageAlt: text(c.imageAlt, text(c.name)),
+        imageAlt: own ? name : text(c.imageAlt, text(c.name)),
         imageSrc: safeImage(c.imageSrc),
         longDescription: text(c.longDescription) || undefined,
-        name: text(c.name),
+        name,
         parentId: text(c.parentId) || null,
         position: c.position ?? 0,
-        slug: text(c.slug),
+        slug: slugOf({ localized, slug: text(c.slug) }, locale),
       },
     ];
   });

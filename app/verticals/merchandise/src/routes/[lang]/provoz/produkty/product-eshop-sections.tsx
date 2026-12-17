@@ -30,12 +30,15 @@ interface PublicationSectionProps {
   readonly canWrite: boolean;
   /** The slug as the form has it. */
   readonly slug: string;
+  /** The English and Slovak addresses as the form has them. */
+  readonly slugEn: string;
+  readonly slugSk: string;
   /** The slug the server refused because another product uses it. */
   readonly takenSlug: string | null;
 }
 
 /** Publication, slug and how availability is reported. Editing changes the tab's draft only. */
-export const PublicationSection = ({ canWrite, slug, takenSlug }: PublicationSectionProps) => {
+export const PublicationSection = ({ canWrite, slug, slugEn, slugSk, takenSlug }: PublicationSectionProps) => {
   const { t } = useModernI18n();
   const slugTakenNow = takenSlug !== null && takenSlug === slug.trim();
   return (
@@ -47,6 +50,26 @@ export const PublicationSection = ({ canWrite, slug, takenSlug }: PublicationSec
           label={t('merchandise.ui.productSlug')}
           name="slug"
           {...slugVerdict(slugInvalidOf(slug), slugTakenNow)}
+        />
+        <p className="text-fg-secondary text-sm">
+          Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
+          český název. Prázdnou adresu odvodíme z názvu.
+        </p>
+        <eshopFields.nameEn disabled={!canWrite} id="eshop-name-en" label="Název (angličtina)" name="nameEn" />
+        <eshopFields.slugEn
+          disabled={!canWrite}
+          id="eshop-slug-en"
+          label="Adresa v e-shopu (angličtina)"
+          name="slugEn"
+          {...slugVerdict(slugInvalidOf(slugEn), takenSlug !== null && takenSlug === slugEn.trim())}
+        />
+        <eshopFields.nameSk disabled={!canWrite} id="eshop-name-sk" label="Název (slovenština)" name="nameSk" />
+        <eshopFields.slugSk
+          disabled={!canWrite}
+          id="eshop-slug-sk"
+          label="Adresa v e-shopu (slovenština)"
+          name="slugSk"
+          {...slugVerdict(slugInvalidOf(slugSk), takenSlug !== null && takenSlug === slugSk.trim())}
         />
         <eshopFields.published disabled={!canWrite} name="published">
           Zveřejnit v e-shopu

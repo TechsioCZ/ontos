@@ -189,7 +189,16 @@ import {
   variantStockOf,
 } from './stock-levels.ts';
 import type { StockLevels } from './stock-levels.ts';
-import { normalizeSearchText } from './storefront-catalog.ts';
+import {
+  firstFreeSlug,
+  localizedSlugPrefixes,
+  slugHeldByOther,
+  slugsTakenBy,
+  slugText,
+  withLocalizedSlugs,
+} from './localized-slugs.ts';
+import { displayNameOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
 import {
   isMediaImageReference,
@@ -617,34 +626,57 @@ const repriced = Effect.fn('Merchandise.repriced')(function* repricedProduct(
   return priceTiers === undefined ? updated : { ...updated, priceTiers };
 });
 
-/** The storefront finds a product by slug, so two products with one slug would hide one of them. */
-const slugTaken = (products: readonly Product[], slug: string, exceptId: string) => {
-  const key = slug.trim().toLowerCase();
-  return products.some((entry) => entry.id !== exceptId && entry.slug?.trim().toLowerCase() === key);
-};
+const SLUG_TAKEN_REASON = 'Another product already uses this storefront slug';
+
+/**
+ * The storefront finds a product by any of its slugs (Czech or another language), so two products answering to one
+ * slug would hide one of them.
+ */
+const slugTaken = (products: readonly Product[], slug: string, exceptId: string) =>
+  slugHeldByOther(products, exceptId, [slug]) !== undefined;
 
 /** Mint the public URL on creation, not as an undisclosed extra publication step. Never change it on rename. */
 /** URL base of a new product's slug; the working set loads every product whose slug starts with it. */
-const slugText = (value: string) =>
-  normalizeSearchText(value)
-    .replaceAll(/[^a-z0-9]+/gu, '-')
-    .replaceAll(/^-|-$/gu, '');
 export const productSlugBase = (name: string, sku: string) =>
   (slugText(name) || slugText(sku) || 'produkt').slice(0, 110).replace(/-$/u, '');
 
-const newProductSlug = (products: readonly Product[], name: string, sku: string) => {
-  const base = productSlugBase(name, sku);
-  const taken = new Set(
-    products.flatMap((product) => (product.slug === undefined ? [] : [product.slug.trim().toLowerCase()])),
-  );
-  let slug = base;
-  let suffix = 2;
-  while (taken.has(slug)) {
-    slug = `${base}-${suffix}`;
-    suffix += 1;
+const newProductSlug = (products: readonly Product[], name: string, sku: string) =>
+  firstFreeSlug(productSlugBase(name, sku), slugsTakenBy(products, ''));
+
+/**
+ * The product's other-language names with their slugs (see withLocalizedSlugs). A slug the write names that another
+ * product answers to is refused, like a taken Czech slug.
+ */
+const localizedProductNames = Effect.fn('Merchandise.localizedProductNames')(function* localizedProductNames(
+  products: readonly Product[],
+  product: Pick<Product, 'id' | 'localized' | 'slug'>,
+  next: LocalizedNames,
+) {
+  const given = TRANSLATED_LOCALES.flatMap((locale) => next[locale]?.slug ?? []);
+  if (slugHeldByOther(products, product.id, given) !== undefined) {
+    return yield* conflict(SLUG_TAKEN_REASON);
   }
-  return slug;
+  return withLocalizedSlugs(next, product.localized, slugsTakenBy(products, product.id), product.slug ?? '');
+});
+
+/** `product` with these other-language names, or with none when the write names none. */
+const withLocalizedNames = (product: Product, localized: LocalizedNames): Product => {
+  const { localized: _previous, ...rest } = product;
+  return TRANSLATED_LOCALES.some((locale) => localized[locale] !== undefined) ? { ...rest, localized } : rest;
 };
+
+/** `product` with the other-language names an edit sets (its Czech slug as `patch` leaves it), else unchanged. */
+const renamedProduct = Effect.fn('Merchandise.renamedProduct')(function* renamedProduct(
+  products: readonly Product[],
+  product: Product,
+  patch: Partial<Pick<Product, 'slug'>>,
+  localized: LocalizedNames | undefined,
+) {
+  if (localized === undefined) {
+    return product;
+  }
+  return withLocalizedNames(product, yield* localizedProductNames(products, { ...product, ...patch }, localized));
+});
 
 /**
  * Gives every priced variant a stable identity and keeps per-variant price history: an existing variant keeps
@@ -808,13 +840,13 @@ const addProduct = Effect.fn('Merchandise.addProduct')(function* addProduct(
     return yield* conflict('A product with this SKU already exists');
   }
   if (value.slug !== undefined && slugTaken(state.products, value.slug, id)) {
-    return yield* conflict('Another product already uses this storefront slug');
+    return yield* conflict(SLUG_TAKEN_REASON);
   }
   // categoryPathIds is server-derived from categoryId and the stored category tree, never taken from the request.
   const { _tag, additionalCategoryIds, categoryPathIds: _clientPath, priceMinor, variants, ...fields } = value;
   // A product priced through its variants stores no gross of its own; each priced variant stores its gross.
   const pricedByVariants = variants?.some((variant) => variant.priceMinor !== undefined) === true;
-  const base: Product = {
+  const slugged: Product = {
     ...fields,
     createdAt: input.now,
     currentPriceMinor: priceMinor,
@@ -823,6 +855,10 @@ const addProduct = Effect.fn('Merchandise.addProduct')(function* addProduct(
     slug: value.slug ?? newProductSlug(state.products, value.name, value.sku),
     updatedAt: input.now,
   };
+  const base: Product =
+    value.localized === undefined
+      ? slugged
+      : withLocalizedNames(slugged, yield* localizedProductNames(state.products, slugged, value.localized));
   const priced: Product = pricedByVariants ? base : withEnteredGross(base, priceMinor, enteredRateOf(input.tax, base));
   if (additionalCategoryIds !== undefined && value.categoryId === undefined) {
     return yield* conflict(missingPrimaryCategoryReason);
@@ -909,6 +945,7 @@ const sourceOwnedKey = (product: Product) =>
     product.demoArchive !== undefined,
     product.published,
     product.name,
+    product.localized,
     product.category,
     product.description,
     product.unit,
@@ -926,6 +963,7 @@ const sourceOwnedKey = (product: Product) =>
       variant.id,
       variant.sku,
       variant.name,
+      variant.localized,
       variant.unit,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
@@ -1110,7 +1148,10 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
         sku: variant.sku,
       };
       const fields = variant.unit === undefined ? sourceFields : { ...sourceFields, unit: variant.unit };
-      const base: ProductVariant = before === undefined ? { attributes: '', ...fields } : { ...before, ...fields };
+      // The source owns the variant's names: a language it no longer names is dropped.
+      const { localized: _storedNames, ...kept } = before ?? { attributes: '' };
+      const named = variant.localized === undefined ? fields : { ...fields, localized: variant.localized };
+      const base: ProductVariant = { ...kept, ...named };
       const sourced: ProductVariant = priceMinor === undefined ? base : { ...base, priceMinor };
       return sourced;
     }),
@@ -1475,7 +1516,12 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
         )
       : [{ source: single }];
   const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
-  const withSource = sourceProductPresentation(stocked, value, input, single, variants, priced);
+  const presented = sourceProductPresentation(stocked, value, input, single, variants, priced);
+  // The source owns the product's names in every language: a language it no longer names is dropped.
+  const withSource = withLocalizedNames(
+    presented,
+    yield* localizedProductNames(state.products, presented, value.localized ?? {}),
+  );
   if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
     return {
       entityIds: [entity],
@@ -1497,12 +1543,27 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
 const skuTakenByOther = (products: readonly Product[], sku: string | undefined, id: string): boolean =>
   sku !== undefined && products.some((entry) => entry.id !== id && sameSku(entry.sku, sku));
 
-/** The unique product keys an UpdateProduct must load to check a changed SKU or slug. */
-const updateProductKeysOf = (sku: string | undefined, slug: string | undefined) => {
-  if (sku === undefined) {
-    return slug === undefined ? undefined : { slug };
+type ProductKeys = NonNullable<WorkingSetRequest['productKeys']>;
+type ProductKeysDraft = { -readonly [Key in keyof ProductKeys]: ProductKeys[Key] };
+
+/** The unique product keys an UpdateProduct must load to check a changed SKU, slug or other-language slug. */
+const updateProductKeysOf = (
+  sku: string | undefined,
+  slug: string | undefined,
+  localized: LocalizedNames | undefined,
+) => {
+  const slugPrefixes = localizedSlugPrefixes(localized);
+  const keys: ProductKeysDraft = {};
+  if (sku !== undefined) {
+    keys.sku = sku;
   }
-  return slug === undefined ? { sku } : { sku, slug };
+  if (slug !== undefined) {
+    keys.slug = slug;
+  }
+  if (slugPrefixes.length > 0) {
+    keys.slugPrefixes = slugPrefixes;
+  }
+  return Object.keys(keys).length === 0 ? undefined : keys;
 };
 
 const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updateProduct(
@@ -1522,7 +1583,7 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
     return yield* conflict('Nahrané obrázky se mění v galerii produktu');
   }
   if (value.patch.slug !== undefined && slugTaken(state.products, value.patch.slug, product.id)) {
-    return yield* conflict('Another product already uses this storefront slug');
+    return yield* conflict(SLUG_TAKEN_REASON);
   }
   if (skuTakenByOther(state.products, value.patch.sku, product.id)) {
     return yield* conflict('A product with this SKU already exists');
@@ -1537,7 +1598,9 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   } = value.patch;
   const variants =
     patchVariants === undefined ? product.variants : yield* reconciledVariants(state, product, patchVariants, input);
-  const patched = { ...product, ...patch, updatedAt: input.now } satisfies Product;
+  const { localized: patchLocalized, ...plainPatch } = patch;
+  const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
+  const patched = { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product;
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;
   if (patchAdditionalCategoryIds !== undefined) {
@@ -3237,9 +3300,11 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         return;
       }
       const { cut, product, tax, unit, wholeBarLedger } = resolved;
+      // The line keeps the names the shopper's language showed; Czech where the product has none in it.
+      const variantNames = product.variants?.find((variant) => variant.id === unit.variantId)?.localized;
       const pricing = {
         productId: product.id,
-        productName: product.name,
+        productName: displayNameOf(product, value.locale),
         quantity: normalizeQuantity(line.quantity),
         sku: unit.sku,
         unit: unit.unitLabel,
@@ -3252,7 +3317,14 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         unit.variantId === undefined
           ? priced
           : { ...priced, variantId: yield* mintId(VariantIdSchema, unit.variantId) };
-      lines.push(unit.variantName === undefined ? withVariant : { ...withVariant, variantName: unit.variantName });
+      lines.push(
+        unit.variantName === undefined
+          ? withVariant
+          : {
+              ...withVariant,
+              variantName: displayNameOf({ localized: variantNames, name: unit.variantName }, value.locale),
+            },
+      );
       debits.push({
         ...wholeBarLedger,
         delta: -orderDebitQuantity(withVariant.quantity, withVariant.cut),
@@ -4067,6 +4139,7 @@ export const workingSetRequestOf = (
           onSome: (parentId) => [value.id, parentId],
         }),
         categorySlug: value.slug,
+        categorySlugPrefixes: localizedSlugPrefixes(value.localized),
       }),
       CreateOrder: (value): WorkingSetRequest => ({
         lastOrderNumber: true,
@@ -4082,6 +4155,7 @@ export const workingSetRequestOf = (
             ...(value.slug === undefined
               ? { slugPrefix: productSlugBase(value.name, value.sku) }
               : { slug: value.slug }),
+            slugPrefixes: localizedSlugPrefixes(value.localized),
           },
         } satisfies WorkingSetRequest;
         return value.categoryId === undefined && value.additionalCategoryIds === undefined
@@ -4102,6 +4176,7 @@ export const workingSetRequestOf = (
           // The code too: a Symmy product of one variant links the shop variant holding its code as SKU.
           skus: [value.erpCode, ...value.variants.map((variant) => variant.sku)],
           slugPrefix: productSlugBase(value.name, value.erpCode),
+          slugPrefixes: localizedSlugPrefixes(value.localized),
         },
       }),
       // The category, its ancestors, and any subcategory or live product that still holds it.
@@ -4137,14 +4212,15 @@ export const workingSetRequestOf = (
         const request = {
           categoryIds: parentId === null ? [value.id] : [value.id, parentId],
         } satisfies WorkingSetRequest;
-        return value.patch.slug === undefined ? request : { ...request, categorySlug: value.patch.slug };
+        const prefixed = { ...request, categorySlugPrefixes: localizedSlugPrefixes(value.patch.localized) };
+        return value.patch.slug === undefined ? prefixed : { ...prefixed, categorySlug: value.patch.slug };
       },
       UpdateProduct: (value): WorkingSetRequest => {
         const request = {
           movements: value.patch.variants !== undefined,
           productIds: [value.id],
         } satisfies WorkingSetRequest;
-        const productKeys = updateProductKeysOf(value.patch.sku, value.patch.slug);
+        const productKeys = updateProductKeysOf(value.patch.sku, value.patch.slug, value.patch.localized);
         const keyed = productKeys === undefined ? request : { ...request, productKeys };
         return value.patch.categoryId === undefined && value.patch.additionalCategoryIds === undefined
           ? keyed

@@ -73,6 +73,7 @@ describe("describeOfferPrice", () => {
 
 describe("toRemoteSuggestion", () => {
   const product: CatalogProduct = {
+    alternateSlugs: { cs: "sroub" },
     categoryId: "fasteners",
     currency: "CZK",
     description: "",

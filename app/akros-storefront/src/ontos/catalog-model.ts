@@ -22,6 +22,20 @@ interface CategoryIndex {
   /** Every category by position, then Czech name. */
   sorted: CatalogCategory[];
 }
+/**
+ * Records by the slug the request language shows and by their slug in every other shop language, so a link in another
+ * language still finds its page (which then redirects to `slug`). The shown slug wins.
+ */
+const bySlugIn = <A extends { alternateSlugs?: Readonly<Record<string, string>>; slug: string }>(
+  records: readonly A[],
+): Map<string, A> =>
+  new Map([
+    ...records.flatMap((record) =>
+      Object.values(record.alternateSlugs ?? {}).map((slug) => [slug, record] as const),
+    ),
+    ...records.map((record) => [record.slug, record] as const),
+  ]);
+
 // The navigation tree is one array shared by every visit while it is cached (catalog-server.ts): validate, index and
 // sort it once per array instead of on every catalogue model of every render.
 const categoryIndexes = new WeakMap<readonly CatalogCategory[], CategoryIndex>();
@@ -43,7 +57,7 @@ const indexCategories = (categories: readonly CatalogCategory[]): CategoryIndex 
   }
   const index: CategoryIndex = {
     byId: new Map(categories.map((category) => [category.id, category] as const)),
-    bySlug: new Map(categories.map((category) => [category.slug, category] as const)),
+    bySlug: bySlugIn(categories),
     children,
     sorted,
   };
@@ -86,9 +100,7 @@ export const createCatalog = (catalogData: CatalogData, categoryData: CategoryDa
   const productsById = new Map(
     catalogData.products.map((product) => [product.id, product] as const),
   );
-  const productsBySlug = new Map(
-    catalogData.products.map((product) => [product.slug, product] as const),
-  );
+  const productsBySlug = bySlugIn(catalogData.products);
 
   const getCategories = (): CatalogCategory[] => [...sortedCategories];
 

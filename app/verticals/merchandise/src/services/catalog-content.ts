@@ -3,6 +3,9 @@ import { Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 import { MerchandiseLifecycleConflict, MerchandiseNotFound } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
+import { slugHeldByOther, slugsTakenBy, withLocalizedSlugs } from './localized-slugs.ts';
 import {
   CatalogCategoryIdSchema,
   CatalogParameterSchema,
@@ -223,10 +226,41 @@ export const assignCategory = (
   });
 };
 
+/** A storefront read finds a category by any of its slugs (Czech or another language), so each is the company's own. */
 const slugTaken = (categories: readonly CatalogCategory[], current: CatalogCategory, slug: string | undefined) =>
-  slug !== undefined &&
-  slug !== current.slug &&
-  categories.some((category) => category.id !== current.id && category.slug === slug);
+  slug !== undefined && slug !== current.slug && slugHeldByOther(categories, current.id, [slug]) !== undefined;
+
+const slugTakenReason = 'Kategorie s touto adresou už existuje';
+
+/** The category's other-language names with their slugs; a named slug another category answers to is refused. */
+const localizedCategoryNames = Effect.fn('Merchandise.localizedCategoryNames')(function* localizedCategoryNames(
+  categories: readonly CatalogCategory[],
+  category: Pick<CatalogCategory, 'id' | 'localized' | 'slug'>,
+  next: LocalizedNames,
+): Effect.fn.Return<LocalizedNames | undefined, MerchandiseCommandError> {
+  const given = TRANSLATED_LOCALES.flatMap((locale) => next[locale]?.slug ?? []);
+  if (slugHeldByOther(categories, category.id, given) !== undefined) {
+    return yield* new MerchandiseLifecycleConflict({
+      code: 'merchandise_category_slug_taken',
+      reason: slugTakenReason,
+    });
+  }
+  const named = withLocalizedSlugs(next, category.localized, slugsTakenBy(categories, category.id), category.slug);
+  return TRANSLATED_LOCALES.some((locale) => named[locale] !== undefined) ? named : undefined;
+});
+
+/** `category` with these other-language names (none when `localized` is undefined). */
+const withCategoryNames = (category: CatalogCategory, localized: LocalizedNames | undefined): CatalogCategory => {
+  const { localized: _previous, ...rest } = category;
+  return localized === undefined ? rest : { ...rest, localized };
+};
+
+/** History summary of the other-language names: `en: Screws, sk: Skrutky`. */
+const localizedSummary = (localized: LocalizedNames | undefined) =>
+  TRANSLATED_LOCALES.flatMap((locale) => {
+    const entry = localized?.[locale];
+    return entry === undefined ? [] : [`${locale}: ${entry.name} (${entry.slug ?? ''})`];
+  }).join(', ') || '—';
 
 /** Where UpdateCategory puts the category: refuses a missing parent and a move under itself or its descendant. */
 const categoryMoveOf = Effect.fn('Merchandise.categoryMoveOf')(function* categoryMoveOf(
@@ -271,11 +305,11 @@ export const updateCategoryCommand = Effect.fn('Merchandise.updateCategoryComman
     return yield* new MerchandiseNotFound({ code: 'merchandise_not_found', reason: 'Kategorie neexistuje' });
   }
   const entity = yield* Schema.decodeEffect(EntityIdSchema)(current.id).pipe(Effect.orDie);
-  const { parentId: patchParentId, slug: patchSlug, ...contentPatch } = value.patch;
+  const { localized: patchLocalized, parentId: patchParentId, slug: patchSlug, ...contentPatch } = value.patch;
   if (slugTaken(categories, current, patchSlug)) {
     return yield* new MerchandiseLifecycleConflict({
       code: 'merchandise_category_slug_taken',
-      reason: 'Kategorie s touto adresou už existuje',
+      reason: slugTakenReason,
     });
   }
   const { currentParentId, moved, newParent, nextParentId, parentId } = yield* categoryMoveOf(
@@ -283,13 +317,23 @@ export const updateCategoryCommand = Effect.fn('Merchandise.updateCategoryComman
     current,
     patchParentId,
   );
-  const next: CatalogCategory = { ...current, ...contentPatch, parentId, slug: patchSlug ?? current.slug };
+  const content: CatalogCategory = { ...current, ...contentPatch, parentId, slug: patchSlug ?? current.slug };
+  const next =
+    patchLocalized === undefined
+      ? content
+      : withCategoryNames(content, yield* localizedCategoryNames(categories, content, patchLocalized));
   const changed = categoryFieldEntries.filter(([field]) => current[field] !== next[field]);
+  const renamedElsewhere = localizedSummary(current.localized) !== localizedSummary(next.localized);
   const parentLabel = (id: string | null) =>
     id === null ? 'kořen' : (categories.find((category) => category.id === id)?.name ?? id);
   const before = changed.map(([field, label]) => `${label}: ${summarizeContentValue(current[field])}`);
   const after = changed.map(([field, label]) => `${label}: ${summarizeContentValue(next[field])}`);
   const fields: string[] = changed.map(([, label]) => label);
+  if (renamedElsewhere) {
+    before.push(`Název v dalších jazycích: ${localizedSummary(current.localized)}`);
+    after.push(`Název v dalších jazycích: ${localizedSummary(next.localized)}`);
+    fields.push('Název v dalších jazycích');
+  }
   if (moved) {
     before.push(`Nadřazená kategorie: ${parentLabel(currentParentId)}`);
     after.push(`Nadřazená kategorie: ${parentLabel(nextParentId)}`);
@@ -351,7 +395,7 @@ export const createCategoryCommand = Effect.fn('Merchandise.createCategoryComman
       reason: 'Kategorie s tímto identifikátorem už existuje',
     });
   }
-  if (categories.some((category) => category.slug === value.slug)) {
+  if (slugHeldByOther(categories, value.id, [value.slug]) !== undefined) {
     return yield* new MerchandiseLifecycleConflict({
       code: 'merchandise_category_slug_taken',
       reason: 'Tuto adresu v e-shopu už používá jiná kategorie. Zvolte jinou adresu.',
@@ -363,7 +407,7 @@ export const createCategoryCommand = Effect.fn('Merchandise.createCategoryComman
     return yield* new MerchandiseNotFound({ code: 'merchandise_not_found', reason: MISSING_PARENT_REASON });
   }
   const siblings = categories.filter((category) => Option.getOrNull(category.parentId) === parentId);
-  const created: CatalogCategory = {
+  const unnamed: CatalogCategory = {
     description: '',
     hasChildren: false,
     heading: value.heading ?? value.name,
@@ -377,6 +421,10 @@ export const createCategoryCommand = Effect.fn('Merchandise.createCategoryComman
     published: value.published ?? true,
     slug: value.slug,
   };
+  const created =
+    value.localized === undefined
+      ? unnamed
+      : withCategoryNames(unnamed, yield* localizedCategoryNames(categories, unnamed, value.localized));
   const entity = yield* Schema.decodeEffect(EntityIdSchema)(created.id).pipe(Effect.orDie);
   const parentUpdated = parent !== undefined && !parent.hasChildren ? { ...parent, hasChildren: true } : undefined;
   const parentEntity =

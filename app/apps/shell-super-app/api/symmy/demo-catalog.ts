@@ -160,7 +160,8 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
       const id = yield* symmyDemoCategoryId(context.scope, category.code);
       const parentId =
         category.parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, category.parentCode);
-      const command = { _tag: 'CreateCategory' as const, id, name: category.name, parentId, slug: category.slug };
+      const base = { _tag: 'CreateCategory' as const, id, name: category.name, parentId, slug: category.slug };
+      const command = category.localized === undefined ? base : { ...base, localized: category.localized };
       const payload = yield* decodeCommand(
         category.published === undefined ? command : { ...command, published: category.published },
         state.revision,

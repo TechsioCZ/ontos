@@ -35,6 +35,9 @@ import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
+import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
+
+const productUrlPath = (slug: string) => `/produkt/${slug}`;
 
 interface ProductPageProps {
   params: Promise<{ slug: string }>;
@@ -77,9 +80,21 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
     [product.seoDescription, product.detail.descriptionParagraphs[0]].find(
       (text) => text !== undefined && text !== "",
     ) ?? product.description;
-  const canonical = absolute(await marketHref(`/produkt/${slug}`));
+  const canonical = absolute(await marketHref(productUrlPath(product.slug)));
+  const alternates = await localizedAlternates(productUrlPath, product.alternateSlugs);
   return {
-    alternates: { canonical },
+    alternates:
+      alternates === undefined
+        ? { canonical }
+        : {
+            canonical,
+            languages: Object.fromEntries(
+              Object.entries(alternates.languages).map(([locale, href]) => [
+                locale,
+                absolute(href),
+              ]),
+            ),
+          },
     description,
     openGraph: {
       description,
@@ -298,6 +313,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   if (!product) {
     notFound();
   }
+  await redirectToShownSlug(slug, product.slug, productUrlPath, searchOf(search));
 
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];

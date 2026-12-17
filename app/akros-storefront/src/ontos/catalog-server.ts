@@ -133,10 +133,13 @@ const readCatalog = async (
   );
   return await storefrontRuntime.runPromise(operation.run(parseCatalogBody(body)));
 };
-/** The request's market (resolved from the path locale; see active-market.ts). */
-const marketIdOf = async (operation: Operation) => {
+/**
+ * The request's market (resolved from the path locale; see active-market.ts) and its path language, which names and
+ * slugs are projected in.
+ */
+const marketOf = async (operation: Operation) => {
   const market = await getActiveMarket(marketReadsFor(operation));
-  return market.marketId;
+  return { locale: market.locale, marketId: market.marketId };
 };
 
 // Merchandise advances the company's catalogue revision with every write (product, category, listing policy, stock).
@@ -207,21 +210,29 @@ const compact = (query: CatalogQuery): CatalogQuery =>
     ),
   );
 
-const productKey = (marketId: string | undefined, query: CatalogQuery, fields: CatalogFields) =>
+const productKey = (
+  { locale, marketId }: { locale: string; marketId: string | undefined },
+  query: CatalogQuery,
+  fields: CatalogFields,
+) =>
   JSON.stringify({
     ...Object.fromEntries(
       Object.entries(compact(query)).toSorted(([left], [right]) => left.localeCompare(right)),
     ),
     fields,
     includeCategories: false,
+    locale,
     marketId,
   });
 
+const parseProductKeyLocale = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ locale: Schema.String })),
+);
 const loadProducts = (key: string, operation: Operation) => async () => {
-  const { marketId, ...query } = await storefrontRuntime.runPromise(
-    operation.run(parseProductKey(key)),
+  const [{ marketId, ...query }, { locale }] = await storefrontRuntime.runPromise(
+    operation.run(Effect.all([parseProductKey(key), parseProductKeyLocale(key)])),
   );
-  return projectProducts(await readCatalog(marketId, query, operation));
+  return projectProducts(await readCatalog(marketId, query, operation), locale);
 };
 
 /**
@@ -243,11 +254,11 @@ export const readProducts = async (
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     // A fresh read needs no revision: it is the owner's current state.
-    const [marketId, revision] = await Promise.all([
-      marketIdOf(operation),
+    const [market, revision] = await Promise.all([
+      marketOf(operation),
       fresh ? undefined : catalogRevision(operation),
     ]);
-    const key = productKey(marketId, query, fields);
+    const key = productKey(market, query, fields);
     const page = fresh
       ? await loadProducts(key, operation)()
       : await sharedProducts(
@@ -274,10 +285,13 @@ export const readCartProducts = async (
   );
 };
 
-const loadRootTree = (marketId: string | undefined, operation: Operation) => async () =>
-  projectCategories(
-    await readCatalog(marketId, { includeCategories: true, mode: "categories" }, operation),
-  );
+const loadRootTree =
+  ({ locale, marketId }: Awaited<ReturnType<typeof marketOf>>, operation: Operation) =>
+  async () =>
+    projectCategories(
+      await readCatalog(marketId, { includeCategories: true, mode: "categories" }, operation),
+      locale,
+    );
 /** The first listing page of a category, sorted by name and unfiltered, as the category page reads it. */
 const firstCategoryPage = (categorySlug: string) => ({
   categorySlug,
@@ -287,7 +301,11 @@ const firstCategoryPage = (categorySlug: string) => ({
   sort: "name" as const,
 });
 const loadCategoryPage =
-  (marketId: string | undefined, categorySlug: string, operation: Operation) =>
+  (
+    { locale, marketId }: Awaited<ReturnType<typeof marketOf>>,
+    categorySlug: string,
+    operation: Operation,
+  ) =>
   async (): Promise<CategoryPage> => {
     const body = await readCatalog(
       marketId,
@@ -298,7 +316,10 @@ const loadCategoryPage =
       },
       operation,
     );
-    return { categories: projectCategories(body), page: projectProducts(body) };
+    return {
+      categories: projectCategories(body, locale),
+      page: projectProducts(body, locale),
+    };
   };
 
 /** The root tree with one category's own content and its children's content. */
@@ -314,14 +335,11 @@ const withCategoryContent = (tree: CatalogCategory[], content: CatalogCategory[]
 };
 const cachedCategoryPage = cache(
   async (operation: Operation, categorySlug: string): Promise<CategoryPage> => {
-    const [marketId, revision] = await Promise.all([
-      marketIdOf(operation),
-      catalogRevision(operation),
-    ]);
+    const [market, revision] = await Promise.all([marketOf(operation), catalogRevision(operation)]);
     return await sharedCategoryPage(
-      `catpage:${marketId ?? ""}:${categorySlug}`,
+      `catpage:${market.marketId ?? ""}:${market.locale}:${categorySlug}`,
       CATALOG_TTL_MS,
-      async (detached) => await loadCategoryPage(marketId, categorySlug, detached)(),
+      async (detached) => await loadCategoryPage(market, categorySlug, detached)(),
       { caller: operation, generation: revision, stale: true, waitMs: waitMsOf(operation) },
     );
   },
@@ -330,14 +348,11 @@ const cachedCategoryPage = cache(
 // background refresh runs.
 const TREE_TTL_MS = 60_000;
 const rootTree = cache(async (operation: Operation) => {
-  const [marketId, revision] = await Promise.all([
-    marketIdOf(operation),
-    catalogRevision(operation),
-  ]);
+  const [market, revision] = await Promise.all([marketOf(operation), catalogRevision(operation)]);
   return await sharedRootTree(
-    `tree:${marketId ?? ""}`,
+    `tree:${market.marketId ?? ""}:${market.locale}`,
     TREE_TTL_MS,
-    async (detached) => await loadRootTree(marketId, detached)(),
+    async (detached) => await loadRootTree(market, detached)(),
     { caller: operation, generation: revision, stale: true, waitMs: OWNER_WAIT_MS },
   );
 });

@@ -58,6 +58,8 @@ import { ProductSearchCombobox } from './product-search.tsx';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 
 /** An uploaded photo's admin preview: the governed media read, since the shell has no /obrazky route. */
+/** What a storefront address may contain. */
+const SLUG_RULE = 'Jen malá písmena bez diakritiky, číslice a pomlčky';
 const PickerThumbnail = ({ image, productId }: { readonly image: string; readonly productId: ProductId }) => {
   const source = useImageSource(productId, image, 'thumbnail');
   return source.status === 'ready' ? <img alt="" className="h-full w-full object-cover" src={source.src} /> : null;
@@ -162,10 +164,14 @@ const categoryForm = FormReact.make(
     .addField('imageSrc', Schema.String)
     .addField('longDescription', Schema.String)
     .addField('name', Schema.String)
+    .addField('nameEn', Schema.String)
+    .addField('nameSk', Schema.String)
     .addField('parent', CategoryParentSchema)
     .addField('positionText', Schema.String)
     .addField('published', Schema.Boolean)
-    .addField('slug', Schema.String),
+    .addField('slug', Schema.String)
+    .addField('slugEn', Schema.String)
+    .addField('slugSk', Schema.String),
   {
     fields: {
       description: TextAreaField,
@@ -174,10 +180,14 @@ const categoryForm = FormReact.make(
       imageSrc: TextField,
       longDescription: TextAreaField,
       name: TextField,
+      nameEn: TextField,
+      nameSk: TextField,
       parent: unrenderedField<CategoryDraft['parent']>(),
       positionText: TextField,
       published: SwitchField,
       slug: TextField,
+      slugEn: TextField,
+      slugSk: TextField,
     },
     onSubmit: () => Effect.void,
     runtime: browserAtomRuntime,
@@ -332,7 +342,8 @@ const CategoryEditor = ({
   const setParent = useAtomSet(categoryParentField.setValue);
   const setPosition = useAtomSet(categoryPositionField.setValue);
   const setImageSrc = useAtomSet(categoryImageField.setValue);
-  const { name: nameError, position: positionError, slug: slugError } = categoryDraftErrors(draft);
+  const errors = categoryDraftErrors(draft);
+  const { name: nameError, position: positionError, slug: slugError } = errors;
   const siblingNames = siblings
     .slice(0, 6)
     .map((c) => `${c.name} (${c.position})`)
@@ -364,7 +375,27 @@ const CategoryEditor = ({
         label={t('merchandise.ui.categorySlug')}
         maxLength={200}
         name="slug"
-        {...fieldVerdict(slugError !== undefined, 'Jen malá písmena bez diakritiky, číslice a pomlčky')}
+        {...fieldVerdict(slugError !== undefined, SLUG_RULE)}
+      />
+      <p className="text-fg-secondary text-sm">
+        Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
+        český název. Prázdnou adresu odvodíme z názvu.
+      </p>
+      <categoryForm.nameEn id="category-name-en" label="Název (angličtina)" maxLength={200} name="nameEn" />
+      <categoryForm.slugEn
+        id="category-slug-en"
+        label="Adresa v e-shopu (angličtina)"
+        maxLength={120}
+        name="slugEn"
+        {...fieldVerdict(errors.slugEn !== undefined, SLUG_RULE)}
+      />
+      <categoryForm.nameSk id="category-name-sk" label="Název (slovenština)" maxLength={200} name="nameSk" />
+      <categoryForm.slugSk
+        id="category-slug-sk"
+        label="Adresa v e-shopu (slovenština)"
+        maxLength={120}
+        name="slugSk"
+        {...fieldVerdict(errors.slugSk !== undefined, SLUG_RULE)}
       />
       <CategorySearchCombobox
         allLabel="Kořen (hlavní kategorie)"
@@ -564,7 +595,7 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
         label={t('merchandise.ui.categorySlug')}
         maxLength={200}
         name="newCategorySlug"
-        {...fieldVerdict(!categorySlugValid(slug), 'Jen malá písmena bez diakritiky, číslice a pomlčky')}
+        {...fieldVerdict(!categorySlugValid(slug), SLUG_RULE)}
       />
       <CategorySearchCombobox
         errorMessage="Kategorie se nepodařilo načíst."

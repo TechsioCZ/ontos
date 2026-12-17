@@ -5,6 +5,7 @@
   "description": "Demo divergence (demo/sales-crm only): Merchandise's storefront-facing domain values (products, orders, markets, quantities, images, visibility), shared by Merchandise, the Storefront API edge's demo routes and the demo storefronts.",
   "type": "module",
   "exports": {
+    "./localized-names": "./src/domain/localized-names.ts",
     "./market-offers": "./src/domain/market-offers.ts",
     "./merchandise-model": "./src/domain/merchandise-model.ts",
     "./order-quantity": "./src/domain/order-quantity.ts",

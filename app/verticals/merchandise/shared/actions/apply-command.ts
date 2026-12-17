@@ -55,6 +55,10 @@ import {
   WholeBarCountSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  LocalizedNamesSchema,
+  LocalizedVariantNamesSchema,
+} from '@app/merchandise-storefront-contracts/localized-names';
+import {
   ExchangeRateSchema,
   MarketCodeSchema,
   MarketCurrencySchema,
@@ -113,6 +117,8 @@ export const CategoryPatchSchema = Schema.Struct({
   heading: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(300))),
   imageAlt: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(300))),
   imageSrc: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(500))),
+  /** Replaces the whole set of other-language names; a name without a slug gets one derived from it. */
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(50_000))),
   name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   parentId: Schema.optionalKey(Schema.OptionFromNullOr(CatalogCategoryIdSchema)),
@@ -283,6 +289,7 @@ const ApplyUpdateCategoryCommandSchema = Schema.TaggedStruct('UpdateCategory', {
 export const ApplyCreateCategoryCommandSchema = Schema.TaggedStruct('CreateCategory', {
   heading: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(300))),
   id: CatalogCategoryIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -472,6 +479,11 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   imageUrl: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'RETIRED']),
+  /**
+   * The product's names in the other shop languages, as main Catalog holds them; replaces the stored set (a language
+   * the source no longer names is dropped). Slugs are derived here, never sent.
+   */
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
     Schema.brand('SourceRecordId'),
@@ -484,6 +496,7 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   variants: Schema.Array(
     Schema.Struct({
       catalogVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
+      localized: Schema.optionalKey(LocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
