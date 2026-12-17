@@ -275,7 +275,16 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       const secondInventory = yield* inventoryBoot;
       expect(secondInventory.outcome).toBe('ALREADY_ENROLLED');
       expect(secondInventory.bindingId).toBe(firstInventory.bindingId);
-      expect(yield* customerBoot).toEqual(firstCustomer);
+      // The owner-decided Privacy authorization of the customers route is written once and verified afterwards.
+      expect(firstCustomer.privacyAuthority.outcome).toBe('created');
+      expect(
+        yield* admin`select lifecycle, source_route_ref as "routeRef" from privacy.source_processing_authorizations
+          where tenant_id=${tenantId}`,
+      ).toEqual([{ lifecycle: 'ACTIVE', routeRef: SYMMY_DEMO_CUSTOMERS_ROUTE }]);
+      expect(yield* customerBoot).toEqual({
+        ...firstCustomer,
+        privacyAuthority: { ...firstCustomer.privacyAuthority, outcome: 'verified' },
+      });
       const secondExchange = yield* exchangeBoot;
       expect(secondExchange.grants).toEqual(firstExchange.grants);
       expect(secondExchange.routes.map(({ outcome }) => outcome)).toEqual(['verified', 'verified']);
