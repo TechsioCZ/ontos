@@ -215,7 +215,7 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
 export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategoryDocumentReads')(
   function* verifyPublicCategoryDocumentReads(client: PgClient.PgClient) {
     const [reads] = yield* client
-      .unsafe<{ valid: boolean }>(
+      .unsafe<{ index_valid: boolean; valid: boolean }>(
         `select coalesce(array_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
             || case when p.prosecdef then ' definer' else ' invoker' end
             || case when p.provolatile = 's' then ' stable' else '' end
@@ -228,7 +228,18 @@ export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategory
               'public_category_changes(p_after_epoch bigint, p_edges_after timestamp with time zone, p_limit integer) invoker stable pinned runtime',
               'public_category_documents(p_locale text, p_after uuid, p_ids uuid[], p_limit integer) invoker stable pinned runtime',
               'public_category_hits(p_locale text, p_ids uuid[], p_label_revisions integer[], p_covered_epoch bigint) invoker stable pinned runtime'
-            ] as valid
+            ] as valid,
+          exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+            join pg_am am on am.oid = c.relam
+            where i.indrelid = 'catalog.search_source_impacts'::regclass
+              and c.relname = 'catalog_search_source_impacts_category_epoch_idx'
+              and am.amname = 'btree' and i.indnkeyatts = 3 and i.indnatts = 3
+              and i.indisvalid and not i.indisunique and i.indexprs is null
+              and pg_get_expr(i.indpred, i.indrelid) = '(shared_kind = ''CATEGORY''::text)'
+              and (select array_agg(a.attname::text order by key.ordinality)
+                from unnest(i.indkey::int2[]) with ordinality as key(attnum, ordinality)
+                join pg_attribute a on a.attrelid = i.indrelid and a.attnum = key.attnum)
+                = array['tenant_id', 'epoch', 'impact_seq']::text[]) as index_valid
           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
           where n.nspname = 'catalog'
             and p.proname in ('public_category_changes', 'public_category_documents', 'public_category_hits')`,
@@ -242,6 +253,9 @@ export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategory
       yield* new CatalogSchemaVerificationError({
         reason: 'Catalog public Category reads differ in signature, rights, volatility, search path or grants',
       });
+    }
+    if (reads?.index_valid !== true) {
+      yield* new CatalogSchemaVerificationError({ reason: 'Catalog Category impact epoch index mismatch' });
     }
   },
 );
@@ -488,8 +502,8 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       and (select array_agg(c.relname::text order by c.relname)
         from pg_index i join pg_class c on c.oid=i.indexrelid
         where i.indrelid='catalog.search_source_impacts'::regclass and i.indisvalid and not i.indisprimary)
-        = array['catalog_search_source_impacts_epoch_idx','catalog_search_source_impacts_pending_idx',
-          'catalog_search_source_impacts_statement_idx']::text[]
+        = array['catalog_search_source_impacts_category_epoch_idx','catalog_search_source_impacts_epoch_idx',
+          'catalog_search_source_impacts_pending_idx','catalog_search_source_impacts_statement_idx']::text[]
       and (select a.attidentity='a' and a.atttypid='bigint'::regtype from pg_attribute a
         where a.attrelid='catalog.search_source_impacts'::regclass and a.attname='impact_seq')
       and (select a.attnotnull and not a.atthasdef and a.atttypid='bigint'::regtype from pg_attribute a

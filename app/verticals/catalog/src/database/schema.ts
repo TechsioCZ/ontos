@@ -4433,6 +4433,11 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
       .where(sql`${table.epoch} is null`),
     // Catch-up reads settled rows of one tenant above an epoch in ledger order.
     index('catalog_search_source_impacts_epoch_idx').on(table.tenantId, table.epoch, table.impactSeq),
+    // Category catch-up (`public_category_changes`) reads only the CATEGORY-keyed rows above an epoch, however many
+    // Product rows one epoch holds.
+    index('catalog_search_source_impacts_category_epoch_idx')
+      .on(table.tenantId, table.epoch, table.impactSeq)
+      .where(sql`${table.sharedKind} = 'CATEGORY'`),
     check('catalog_search_source_impacts_epoch_ck', sql`${table.epoch} is null or ${table.epoch} > 0`),
     check('catalog_search_source_impacts_family_ck', sql`${table.family} ~ '^[A-Z][A-Z_]{0,63}$'`),
     check(

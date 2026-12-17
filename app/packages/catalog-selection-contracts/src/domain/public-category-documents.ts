@@ -47,9 +47,12 @@ export const PublicCategoryChangesRowSchema = Schema.Struct({
   /** The statement instant the edges are covered to (microseconds in the row; a caller keeps milliseconds). */
   edgesAt: Schema.DateTimeUtcFromString,
   incarnation: CatalogSearchIncarnationSchema,
-  /** The impacts after `watermark` were not read: call again from it. */
+  /** The epochs after `watermark` were not read: call again from it. */
   more: Schema.Boolean,
-  /** The nearest later edge, or null. */
+  /**
+   * The nearest later effective edge of any discovery grant revision of the Tenant, or null: no Category edge comes
+   * earlier, and an edge that changes no Category names none when it is read.
+   */
   nextEdge: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
   /** The history cannot be followed: the caller rebuilds from the inventory. */
   restart: Schema.Boolean,

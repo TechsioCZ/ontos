@@ -972,6 +972,115 @@ it.live(
   heavy,
 );
 
+/** Tuples one transaction has read so far from `relations` and their indexes, from its own statistics counters. */
+const tuplesReadFrom = (relations: readonly string[]) => {
+  const named = relations.map((relation) => `'${relation}'`).join(', ');
+  return sql.raw(`select coalesce(sum(pg_stat_get_xact_tuples_returned(r.oid)), 0)::integer as value
+    from (select c.oid from pg_class c where c.oid = any(array[${named}]::regclass[])
+      union all select i.indexrelid from pg_index i where i.indrelid = any(array[${named}]::regclass[])) r`);
+};
+
+/**
+ * The one-column answer of `statement`, run as the runtime role of `scope`, and the tuples it read from `relations`.
+ * Index reads joined by nested loops, as a large Tenant's are planned: the tiny tables of a test would otherwise be
+ * scanned or hashed whole whatever the function asks for.
+ */
+const readsOf = (
+  runtime: Runtime,
+  scope: OperationalScope,
+  relations: readonly string[],
+  statement: ReturnType<typeof sql>,
+) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* measuredRead() {
+      yield* installOperationalScope(transaction, scope);
+      for (const setting of ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin']) {
+        yield* transaction.execute(sql.raw(`set local ${setting} = off`), 'objects');
+      }
+      const tuplesSoFar = transaction.execute<{ value: number }>(tuplesReadFrom(relations), 'objects');
+      const [before] = yield* tuplesSoFar;
+      const [row] = yield* transaction.execute<{ value: unknown }>(statement, 'objects');
+      const [after] = yield* tuplesSoFar;
+      return { tuples: (after?.value ?? Number.NaN) - (before?.value ?? Number.NaN), value: row?.value };
+    }),
+  );
+
+it.live(
+  'Category reads grow with presented ids and Category changes, never with the Category population or Products',
+  () =>
+    Effect.gen(function* categoryReadBounds() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const epochNow = readsOf(
+        runtime,
+        scope,
+        [],
+        sql`select epoch::text as value from catalog.search_source_basis()`,
+      ).pipe(Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)));
+      const changesSince = (epoch: string, limit: number) =>
+        readsOf(
+          runtime,
+          scope,
+          ['catalog.discovery_field_grants', 'catalog.discovery_field_grant_revisions'],
+          sql`select catalog.public_category_changes(${epoch}::bigint, null::timestamptz, ${limit}::integer) as value`,
+        );
+
+      const categories = yield* Effect.forEach(
+        [1, 2, 3, 4, 5, 6],
+        () => seedPublicCategory(admin, tenant, 'Židle', 'none'),
+        oneByOne,
+      );
+      const [presented = ''] = categories;
+      // A keyed hit probes the presented Category only, however many Categories the Tenant has.
+      const hits = yield* readsOf(
+        runtime,
+        scope,
+        ['catalog.product_categories'],
+        sql`select catalog.public_category_hits(${locale}, array[${presented}::uuid], array[1]::integer[], 0::bigint)
+          as value`,
+      );
+      expect(hits.value).toMatchObject({ hits: [{ categoryId: presented, label: 'Židle' }] });
+      expect(hits.tuples).toBeLessThanOrEqual(1);
+
+      // Future Product grant edges are not read one by one: the next edge is two index probes, and no Category edge
+      // comes before it.
+      const beforeEdges = yield* epochNow;
+      const granted = yield* Effect.forEach(
+        Array.from({ length: 30 }, (_ignored, index) => index),
+        () => uuid,
+        oneByOne,
+      );
+      yield* Effect.forEach(
+        granted,
+        (resourceId) =>
+          addGrant(
+            admin,
+            tenant,
+            { field: 'PRODUCT_TITLE', memberVariantId: null, resourceId, resourceType: productType, use: display },
+            '2098-06-01T00:00:00Z',
+          ),
+        inOrder,
+      );
+      const edges = yield* changesSince(beforeEdges, 1000);
+      expect(edges.value).toMatchObject({ categoryIds: [], nextEdge: '2098-06-01T00:00:00.000000Z', restart: false });
+      expect(edges.tuples).toBeLessThan(10);
+
+      // One statement with more Product impacts than the limit changes no Category: no restart, nothing to apply.
+      const products = yield* Effect.forEach([1, 2, 3], () => uuid, oneByOne);
+      yield* Effect.forEach(products, (product) => addProduct(admin, tenant, product, 'DRAFT'), inOrder);
+      const beforeBulk = yield* epochNow;
+      yield* admin.unsafe(`update catalog.products set name = 'Renamed in bulk' where tenant_id = $1`, [tenant]);
+      const bulk = yield* changesSince(beforeBulk, 2).pipe(
+        Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(PublicCategoryChangesRowSchema)(value)),
+      );
+      expect(bulk).toMatchObject({ categoryIds: [], more: false, restart: false });
+      expect(BigInt(bulk.watermark)).toBe(BigInt(beforeBulk) + 1n);
+      expect(bulk.watermark).toBe(bulk.sourceEpoch);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
 const familyOf = ({ sql: text }: RecordedStatement) =>
   /\/\* catalog-search-source (?<family>[a-zA-Z.]+) \*\//u.exec(text)?.groups?.['family'] ?? 'owner';
 

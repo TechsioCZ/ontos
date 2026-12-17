@@ -62,15 +62,21 @@ REVOKE ALL ON FUNCTION "catalog"."public_category_documents"(text, uuid, uuid[],
 GRANT EXECUTE ON FUNCTION "catalog"."public_category_documents"(text, uuid, uuid[], integer) TO ontos_runtime;
 --> statement-breakpoint
 -- Owner-published read function for Search's Category projection runner: which Categories may have changed for a
--- visitor since Search covered `p_after_epoch` and the effective edges up to `p_edges_after`. Bounded: it reads at most
--- `p_limit` + 1 settled impacts after the epoch and at most `p_limit` + 1 edge Categories.
+-- visitor since Search covered `p_after_epoch` and the effective edges up to `p_edges_after`. Bounded by changes, never
+-- by the population: one index probe per epoch for at most `p_limit` epochs, at most `p_limit` + 1 CATEGORY-keyed
+-- impacts through their own partial index (however many Product impacts an epoch holds), at most `p_limit` + 1 edge
+-- Categories, and two index probes for the next edge.
 -- - `categoryIds`: the Categories of CATEGORY-keyed impacts with an epoch in (p_after_epoch, watermark], plus the
 --   Categories whose identity or label grant revision for B2C guest discovery takes or loses effect in
 --   (p_edges_after, edgesAt]; no edges when `p_edges_after` is null (a rebuild covers them).
--- - `watermark`: the epoch the answer covers completely (the current epoch, or the last whole epoch read when `more`).
--- - `edgesAt`: the statement instant the edges are covered to; `nextEdge`: the nearest later edge, or null.
+-- - `watermark`: the epoch the answer covers completely: the current epoch, or, when `more`, the last of the `p_limit`
+--   epochs read, or the last epoch before the one where more than `p_limit` CATEGORY-keyed impacts were cut.
+-- - `edgesAt`: the statement instant the edges are covered to. `nextEdge`: the nearest later effective edge of any
+--   discovery grant revision of the Tenant, or null; no Category edge comes earlier, and a turn at an edge that
+--   changes no Category finds none.
 -- - `restart`: the history cannot be followed (an epoch above the current one, a missing epoch, one epoch with more
---   impacts than `p_limit`, or more edge Categories than `p_limit`); the caller rebuilds. Compare `incarnation` too.
+--   CATEGORY-keyed impacts than `p_limit`, or more edge Categories than `p_limit`); the caller rebuilds. Compare
+--   `incarnation` too.
 -- Null when the session names no Tenant. Invoker rights under tenant RLS, as `search_source_basis`.
 CREATE FUNCTION "catalog"."public_category_changes"(p_after_epoch bigint, p_edges_after timestamptz, p_limit integer)
 RETURNS jsonb
@@ -83,17 +89,27 @@ AS $function$
     SELECT nullif(current_setting('ontos.tenant_id', true), '')::uuid AS "tenant_id", statement_timestamp() AS "at"
   ),
   basis AS (SELECT b."incarnation", b."epoch" FROM "catalog"."search_source_basis"() AS b),
+  span AS (SELECT least(basis."epoch", p_after_epoch + greatest(p_limit, 0)) AS "last" FROM basis),
+  present AS (
+    SELECT count(*) AS "epochs"
+    FROM session CROSS JOIN span
+    CROSS JOIN LATERAL generate_series(p_after_epoch + 1, span."last") AS settled("epoch")
+    WHERE EXISTS (
+      SELECT 1 FROM "catalog"."search_source_impacts" AS i
+      WHERE i."tenant_id" = session."tenant_id" AND i."epoch" = settled."epoch"
+    )
+  ),
   scanned AS (
-    SELECT i."epoch", i."shared_kind", i."shared_id"
-    FROM session
+    SELECT i."epoch", i."shared_id"
+    FROM session CROSS JOIN span
     JOIN "catalog"."search_source_impacts" AS i ON i."tenant_id" = session."tenant_id"
-    WHERE i."epoch" > p_after_epoch
+    WHERE i."shared_kind" = 'CATEGORY' AND i."epoch" > p_after_epoch AND i."epoch" <= span."last"
     ORDER BY i."epoch", i."impact_seq"
     LIMIT greatest(p_limit, 0) + 1
   ),
   cut AS (
-    SELECT count(*) > p_limit AS "more",
-      CASE WHEN count(*) > p_limit THEN max(s."epoch") - 1 ELSE (SELECT basis."epoch" FROM basis) END AS "watermark"
+    SELECT count(*) > p_limit AS "full",
+      CASE WHEN count(*) > p_limit THEN max(s."epoch") - 1 ELSE (SELECT span."last" FROM span) END AS "watermark"
     FROM scanned AS s
   ),
   edges AS (
@@ -112,52 +128,35 @@ AS $function$
     LIMIT greatest(p_limit, 0) + 1
   ),
   next_edge AS (
-    SELECT min(future."edge") AS "at"
-    FROM (
-      SELECT r."effective_from" AS "edge"
-      FROM session
-      JOIN "catalog"."discovery_field_grant_revisions" AS r ON r."tenant_id" = session."tenant_id"
-      JOIN "catalog"."discovery_field_grants" AS g
-      ON (g."tenant_id", g."grant_id", g."current_revision") = (r."tenant_id", r."grant_id", r."revision")
-      WHERE r."effective_from" > session."at" AND g."resource_type" = 'commerce.catalog.product-category' AND g."scope" = 'B2C_GUEST_DISCOVERY'
-      AND g."attribute_definition_id" IS NULL AND g."member_variant_id" IS NULL
-      AND ((g."field" = 'CATEGORY_IDENTITY' AND g."use" = 'DISPLAY' AND g."language" IS NULL)
-        OR (g."field" = 'CATEGORY_LABEL' AND g."use" IN ('DISPLAY', 'MATCH') AND g."language" IS NOT NULL))
-      UNION ALL
-      SELECT r."effective_to"
-      FROM session
-      JOIN "catalog"."discovery_field_grant_revisions" AS r ON r."tenant_id" = session."tenant_id"
-      JOIN "catalog"."discovery_field_grants" AS g
-      ON (g."tenant_id", g."grant_id", g."current_revision") = (r."tenant_id", r."grant_id", r."revision")
-      WHERE r."effective_to" > session."at" AND g."resource_type" = 'commerce.catalog.product-category' AND g."scope" = 'B2C_GUEST_DISCOVERY'
-      AND g."attribute_definition_id" IS NULL AND g."member_variant_id" IS NULL
-      AND ((g."field" = 'CATEGORY_IDENTITY' AND g."use" = 'DISPLAY' AND g."language" IS NULL)
-        OR (g."field" = 'CATEGORY_LABEL' AND g."use" IN ('DISPLAY', 'MATCH') AND g."language" IS NOT NULL))
-    ) AS future
+    SELECT least(
+      (SELECT min(r."effective_from") FROM "catalog"."discovery_field_grant_revisions" AS r
+        WHERE r."tenant_id" = session."tenant_id" AND r."effective_from" > session."at"),
+      (SELECT min(r."effective_to") FROM "catalog"."discovery_field_grant_revisions" AS r
+        WHERE r."tenant_id" = session."tenant_id" AND r."effective_to" > session."at")
+    ) AS "at"
+    FROM session
   )
   SELECT jsonb_build_object(
     'incarnation', basis."incarnation"::text,
     'sourceEpoch', basis."epoch"::text,
     'watermark', cut."watermark"::text,
-    'more', cut."more",
+    'more', cut."watermark" < basis."epoch",
     'edgesAt', to_char(session."at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
     'nextEdge', to_char(next_edge."at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
     'categoryIds', (
       SELECT coalesce(jsonb_agg(changed."category_id" ORDER BY changed."category_id"), '[]'::jsonb)
       FROM (
-        SELECT s."shared_id" AS "category_id" FROM scanned AS s
-        WHERE s."epoch" <= cut."watermark" AND s."shared_kind" = 'CATEGORY'
+        SELECT s."shared_id" AS "category_id" FROM scanned AS s WHERE s."epoch" <= cut."watermark"
         UNION
         SELECT e."category_id" FROM edges AS e
       ) AS changed
     ),
     'restart', p_after_epoch > basis."epoch"
-      OR (cut."more" AND cut."watermark" <= p_after_epoch)
+      OR (cut."full" AND cut."watermark" <= p_after_epoch)
       OR (SELECT count(*) FROM edges) > p_limit
-      OR (SELECT count(DISTINCT s."epoch") FROM scanned AS s WHERE s."epoch" <= cut."watermark")
-        <> cut."watermark" - p_after_epoch
+      OR present."epochs" <> span."last" - p_after_epoch
   )
-  FROM session CROSS JOIN basis CROSS JOIN cut CROSS JOIN next_edge
+  FROM session CROSS JOIN basis CROSS JOIN span CROSS JOIN present CROSS JOIN cut CROSS JOIN next_edge
   WHERE session."tenant_id" IS NOT NULL
 $function$;
 --> statement-breakpoint

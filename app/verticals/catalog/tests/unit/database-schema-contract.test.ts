@@ -1214,6 +1214,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     'catalog_search_source_impacts_statement_idx',
     'catalog_search_source_impacts_pending_idx',
     'catalog_search_source_impacts_epoch_idx',
+    'catalog_search_source_impacts_category_epoch_idx',
   ]);
   // Catch-up reads settled rows of one tenant above an epoch in ledger order.
   const epochIndex = impacts.indexes.find((item) => item.config.name === 'catalog_search_source_impacts_epoch_idx');

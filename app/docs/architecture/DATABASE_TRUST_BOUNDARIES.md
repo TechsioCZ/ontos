@@ -219,8 +219,10 @@ scoped transaction instead of calling the owner over HTTP. Rules:
 Search's Category and Content projection (D26, Category and Content results from the Core index) reads three
 session-scoped functions of each owner (`@app/catalog-selection-contracts/public-category-documents`,
 `@app/content-contracts/published-search-documents`), all invoker rights and keyed or paged, never a whole-population
-read per request. Content's document read takes the title and seo entries out of each document once
-(`jsonb_to_record`); its keyed hit check never reads a document:
+read per request. Content's document read chooses its rows from keys and states first and then takes the title and
+seo entries out of each chosen document once (`jsonb_to_record`); its keyed hit check never reads a document.
+Catalog's change read probes each epoch once and reads only CATEGORY-keyed impacts through their partial index, so
+Product impacts never make it restart:
 
 | Function                                                                                       | Called by                      | Publishes                                                                                                                                                 |
 | ---------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
