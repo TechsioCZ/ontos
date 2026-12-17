@@ -590,8 +590,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   );
 });
 
-export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
-  const host = yield* startDiscoveryHost();
+const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host: Host) {
   const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
   const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host, randomUUID());
@@ -1250,4 +1249,10 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     tenants,
     tenantsProof,
   };
+});
+
+export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
+  const host = yield* startDiscoveryHost();
+  // An owner answers a refusal with a code; its reason is in its own log, printed here on any failure.
+  return yield* runDiscoveryJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });
