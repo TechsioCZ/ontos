@@ -1,5 +1,5 @@
 import { resourceAnswer } from './page-answer.ts';
-import { Effect, Match, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { StorefrontAddressesResponseSchema } from '../../../../../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
 import { commandScopeOf } from '../addresses.ts';
 import { registryRead } from '../consumers.ts';
@@ -16,19 +16,6 @@ export interface Lookup {
   readonly url?: string;
 }
 
-const targetOf = (route: string, query: Readonly<Record<string, string>>) => {
-  const [, kind, id] = route.split('/');
-  return Match.value(kind).pipe(
-    Match.when('products', () => ({ endpoint: 'product-details', resource: `product:${id}` })),
-    Match.when('contents', () => ({
-      endpoint: 'articles',
-      resource: `content:${id}/${query['useKey']}/${query['scope']}`,
-    })),
-    Match.when('homepage', () => ({ endpoint: 'homepage', resource: 'homepage' })),
-    Match.orElse(() => ({ endpoint: 'product-details', resource: '' })),
-  );
-};
-
 /** Public eligibility comes from the deployment's D24 credential. Only the independent
  * publication identity below can read reservations or unpublished targets. */
 export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openConsumer(
@@ -44,15 +31,21 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
     query: Readonly<Record<string, string>>,
     note: string,
   ) {
-    const { endpoint, resource } = targetOf(route, query);
-    const variant = route.split('/').at(4);
+    const segments = route.split('/');
+    const endpoint = segments.slice(1, 3).join('/');
+    const variant = segments.at(4);
     const language = query['language'] ?? '';
     const params = new URLSearchParams({
       host: deployment.fixture.hosts[0] ?? '',
       marketId: deployment.client.marketId,
-      ...(query['path'] === undefined ? { language, resource } : { path: query['path'] }),
       sellingLegalEntityId: deployment.client.sellingLegalEntityId,
     });
+    for (const selector of ['language', 'contentId', 'contentScope']) {
+      const value = query[selector];
+      if (value !== undefined) {
+        params.set(selector, value);
+      }
+    }
     if (variant !== undefined) {
       params.set('variantId', variant);
     }

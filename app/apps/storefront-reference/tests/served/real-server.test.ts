@@ -135,7 +135,7 @@ const serving = Effect.gen(function* start() {
         if (url.pathname === '/token') {
           return yield* HttpServerResponse.json({ access_token: 'test-only', expires_in: 300, token_type: 'Bearer' });
         }
-        if (url.pathname.endsWith('/homepage')) {
+        if (url.pathname.endsWith('/contents')) {
           const path = url.searchParams.get('path');
           if (!enabled) {
             return yield* pageReply({ _tag: 'UNKNOWN' });
@@ -278,7 +278,7 @@ it.effect(
         expect(reserved.headers.get('cache-control')).toBe('no-store');
         expect(log.join('')).not.toContain(SECRET);
         expect(log.join('')).not.toMatch(/unhandled|UnhandledPromiseRejection/iu);
-        expect(paths.some((path) => path.includes('/homepage?') && path.includes('path='))).toBe(true);
+        expect(paths.some((path) => path.includes('/contents?') && path.includes('path='))).toBe(true);
         expect((yield* fetchOnce(port, '/cs/missing')).status).toBe(404);
         expect((yield* fetchOnce(port, '/cs/gone')).status).toBe(410);
         const promo = yield* fetchOnce(port, '/cs/promo');

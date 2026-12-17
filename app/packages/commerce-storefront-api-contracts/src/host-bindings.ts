@@ -114,6 +114,13 @@ export const StorefrontPageQuerySchema = Schema.Struct({
   variantId: Schema.optionalKey(variantId),
 });
 export type StorefrontPageQuery = typeof StorefrontPageQuerySchema.Type;
+export const StorefrontPublicPathSchema = addressPath.check(Schema.isPattern(/^\//u));
+export const localizedSelectors = {
+  homepageUses: StorefrontPageQuerySchema.fields.homepageUses,
+  host: Schema.optionalKey(StorefrontHostBindingSchema.fields.host),
+  includeHomepage: StorefrontPageQuerySchema.fields.includeHomepage,
+  sellingLegalEntityId: StorefrontPageQuerySchema.fields.sellingLegalEntityId,
+};
 const query = StorefrontPageQuerySchema.fields;
 const commonQuery = {
   homepageUses: query.homepageUses,

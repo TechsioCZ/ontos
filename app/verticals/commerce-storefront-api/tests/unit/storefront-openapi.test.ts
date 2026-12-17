@@ -140,6 +140,9 @@ describe('Storefront API documentation routes', () => {
       const send = yield* startRuntime;
       for (const [method, path] of [
         ['GET', 'pages'],
+        ['GET', 'homepage'],
+        ['GET', 'product-details'],
+        ['GET', 'articles'],
         ['GET', 'host-bindings'],
         ['GET', 'addresses'],
         ['POST', 'guest-sessions'],

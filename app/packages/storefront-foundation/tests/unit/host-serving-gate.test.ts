@@ -52,10 +52,10 @@ it.effect('fails closed without an authenticated resource response', () =>
 );
 
 it('dispatches the presentation namespace to its resource operation', () => {
-  expect(resourceOperation(profile, '/cs/cs-product/drill')).toBe('products.localized');
-  expect(resourceOperation(profile, '/en/en-content/about')).toBe('contents.localized');
-  expect(resourceOperation(profile, '/cs')).toBe('contents.homepage');
-  expect(resourceOperation(profile, '/cs/promo')).toBe('contents.homepage');
+  expect(resourceOperation(profile, '/cs/cs-product/drill')).toBe('products.detail');
+  expect(resourceOperation(profile, '/en/en-content/about')).toBe('contents.read');
+  expect(resourceOperation(profile, '/cs')).toBe('contents.list');
+  expect(resourceOperation(profile, '/cs/promo')).toBe('contents.list');
 });
 
 it('uses each configured language namespace even when two languages exchange segment names', () => {
@@ -69,6 +69,6 @@ it('uses each configured language namespace even when two languages exchange seg
           : { content: 'shop', product: 'story', productCategory: 'groups' },
     })),
   });
-  expect(resourceOperation(tailored, '/cs/shop/item')).toBe('products.localized');
-  expect(resourceOperation(tailored, '/en/shop/story')).toBe('contents.localized');
+  expect(resourceOperation(tailored, '/cs/shop/item')).toBe('products.detail');
+  expect(resourceOperation(tailored, '/en/shop/story')).toBe('contents.read');
 });

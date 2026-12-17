@@ -1,16 +1,11 @@
+import { readContent, listContent } from '../application/read-resources.ts';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead, Mac } from 'effect/crypto';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import {
-  answerChanges,
-  answerList,
-  readLinkedContent,
-  readLinkedProductContent,
-  readLinkedVariantContent,
-} from '../application/read-content.ts';
-import { readHomepage, readArticle, ResourceServices } from '../application/read-page.ts';
+import { answerChanges, readLinkedProductContent, readLinkedVariantContent } from '../application/read-content.ts';
+import { ResourceServices } from '../application/read-page.ts';
 
 export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -22,9 +17,7 @@ export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
 
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
-    .handle('localized', publicRead({ channels: ['B2C'], routeKey: 'contents.localized' }, readArticle))
-    .handle('homepage', publicRead({ channels: ['B2C'], routeKey: 'contents.homepage' }, readHomepage))
-    .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, readLinkedContent))
+    .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, readContent))
     .handle(
       'product-read',
       publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, readLinkedProductContent),
@@ -33,7 +26,7 @@ export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefron
       'variant-read',
       publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, readLinkedVariantContent),
     )
-    .handle('list', publicRead({ channels: ['B2C'], routeKey: 'contents.list' }, answerList))
+    .handle('list', publicRead({ channels: ['B2C'], routeKey: 'contents.list' }, listContent))
     .handle('changes', publicRead({ channels: ['B2C'], routeKey: 'contents.changes' }, answerChanges)),
 ).pipe(
   Layer.provide(ResourceServices.live),

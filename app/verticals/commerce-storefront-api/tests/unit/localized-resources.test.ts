@@ -55,7 +55,10 @@ const registryDown: Owners = (request) =>
       })
     : undefined;
 
-const readHome = { channel: 'B2C', method: 'GET', path: '/homepage?host=obchod.example.cz&path=/cs' } as const;
+const productAt = (path: string, host = 'obchod.example.cz') => `/products/${encodeURIComponent(path)}?host=${host}`;
+const articleAt = (path: string, host = 'obchod.example.cz') => `/contents/${encodeURIComponent(path)}?host=${host}`;
+const contentsAt = (path: string) => `/contents?host=obchod.example.cz&path=${encodeURIComponent(path)}`;
+const readHome = { channel: 'B2C', method: 'GET', path: contentsAt('/cs') } as const;
 const pageOf = (text: string) => {
   const response = decodeJson(text);
   for (const key of [
@@ -89,7 +92,15 @@ describe('Localized resource authorization', () => {
   it.live('retires discovery, generic page and issuance paths', () =>
     Effect.gen(function* retired() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryDown);
-      for (const path of ['/pages', '/host-bindings', '/addresses', '/guest-sessions']) {
+      for (const path of [
+        '/product-details',
+        '/articles',
+        '/homepage',
+        '/pages',
+        '/host-bindings',
+        '/addresses',
+        '/guest-sessions',
+      ]) {
         const response = yield* wire.send({ ...readHome, method: path === '/guest-sessions' ? 'POST' : 'GET', path });
         expect(response.status).toBe(404);
       }
@@ -243,21 +254,72 @@ const scopedPageOwner: Owners = (request) => {
 };
 
 describe('address disclosure on the public wire', () => {
-  it.live('rejects selectors belonging to another resource before contacting owners', () =>
+  it.live('rejects missing hosts and ambiguous combinations of public paths and legacy selectors', () =>
     Effect.gen(function* wrongSelector() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryDown);
-      for (const [endpoint, resource] of [
-        ['product-details', 'homepage'],
-        ['articles', `product:${productId}`],
-        ['homepage', `content:${productId}/about-us/TENANT`],
-      ] as const) {
-        const sent = yield* wire.send({
-          ...readHome,
-          path: `/${endpoint}?host=obchod.example.cz&language=cs&resource=${encodeURIComponent(resource)}`,
-        });
-        expect(sent.status, sent.text).toBe(400);
+      for (const path of [
+        '/products/%2Fcs%2Fprodukt%2Fitem?locale=cs-CZ',
+        '/contents/%2Fcs%2Fpage?language=cs',
+        '/contents?path=%2Fcs',
+        '/contents?host=obchod.example.cz',
+        `${contentsAt('/cs')}&language=cs`,
+        `${productAt('/cs/produkt/item')}&language=cs`,
+        `/products/${productId}?host=obchod.example.cz`,
+        `/products/${productId}?host=obchod.example.cz&locale=cs-CZ`,
+        '/contents/about-us?host=obchod.example.cz&language=cs',
+        `${productAt('/cs/produkt/item')}&locale=cs-CZ`,
+        `${articleAt('/cs/page')}&language=cs`,
+        `${contentsAt('/cs')}&limit=10`,
+      ]) {
+        const sent = yield* wire.send({ ...readHome, path });
+        expect(sent.status, path).toBe(400);
       }
       expect(wire.calls).toStrictEqual([]);
+    }),
+  );
+
+  it.live('uses the same three reads when the caller already knows the identity and language', () =>
+    Effect.gen(function* knownTargets() {
+      for (const [path, target, reference] of [
+        [`/products/${productId}?host=obchod.example.cz&language=cs`, product, `product:${productId}`],
+        [
+          `/contents/about-us?host=obchod.example.cz&language=cs&contentId=${productId}&contentScope=TENANT`,
+          content,
+          `content:${productId}/about-us/tenant`,
+        ],
+        ['/contents?host=obchod.example.cz&language=cs', { kind: 'HOMEPAGE' }, 'homepage'],
+      ] as const) {
+        const address = {
+          _tag: 'FOUND',
+          alternates: [],
+          disposition: 'CANONICAL',
+          host: route.preferredHost,
+          path: '/cs/known',
+          revision: 7,
+          target,
+        };
+        const owners: Owners = (request) => {
+          if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+            return json(200, bound({ address, routing: { indexable: true, languages: [route] } }));
+          }
+          if (request.pathname.endsWith('/reads/published-content')) {
+            const { subject: _subject, ...page } = scopedPage('cs');
+            return json(200, { ...page, blocks: [], use: { useKey: 'about-us' } });
+          }
+          return scopedPageOwner(request);
+        };
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const answer = yield* wire.send({ ...readHome, path });
+        expect(answer.status, answer.text).toBe(200);
+        expect(pageOf(answer.text)).toMatchObject({
+          canonicalUrl: 'https://obchod.example.cz/cs/known',
+          language: 'cs',
+          target,
+        });
+        const lookups = wire.calls.filter(({ body }) => Predicate.hasProperty(body, 'lookup'));
+        expect(lookups).toHaveLength(1);
+        expect(lookups[0]?.body).toMatchObject({ lookup: { language: 'cs', selector: { _tag: 'TARGET', reference } } });
+      }
     }),
   );
 
@@ -267,7 +329,7 @@ describe('address disclosure on the public wire', () => {
       for (const hint of ['', `&hintVariantId=${variantId}`]) {
         const sent = yield* wire.send({
           ...readHome,
-          path: `/product-details?host=obchod.example.cz&path=/cs/produkt/item&quantity=1${hint}`,
+          path: `${productAt('/cs/produkt/item')}&quantity=1${hint}`,
         });
         expect(sent.status, sent.text).toBe(400);
         expect(codeOf(sent.text)).toBe('REQUEST_INVALID');
@@ -280,12 +342,12 @@ describe('address disclosure on the public wire', () => {
     Effect.gen(function* wrongKind() {
       const homepage = { kind: 'HOMEPAGE' };
       for (const [endpoint, target] of [
-        ['product-details', content],
-        ['product-details', homepage],
-        ['articles', product],
-        ['articles', homepage],
-        ['homepage', product],
-        ['homepage', content],
+        [productAt, content],
+        [productAt, homepage],
+        [articleAt, product],
+        [articleAt, homepage],
+        [contentsAt, product],
+        [contentsAt, content],
       ] as const) {
         const address = {
           _tag: 'FOUND',
@@ -301,7 +363,7 @@ describe('address disclosure on the public wire', () => {
             ? json(200, bound({ address, routing: { indexable: true, languages: [route] } }))
             : scopedPageOwner(request);
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
-        const answer = yield* wire.send({ ...readHome, path: `/${endpoint}?host=obchod.example.cz&path=/cs/alias` });
+        const answer = yield* wire.send({ ...readHome, path: endpoint('/cs/alias') });
         expect(answer.status, answer.text).toBe(200);
         expect(Predicate.isTagged(pageOf(answer.text), 'UNKNOWN')).toBe(true);
         expect(answer.text).not.toContain(productId);
@@ -313,7 +375,7 @@ describe('address disclosure on the public wire', () => {
     Effect.gen(function* maximum() {
       for (const addressAttempts of [49, 48]) {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, scopedPageOwner, { addressAttempts });
-        const answer = yield* wire.send({ ...readHome, path: '/articles?host=obchod.example.cz&path=/cs/page' });
+        const answer = yield* wire.send({ ...readHome, path: articleAt('/cs/page') });
         expect(answer.status, answer.text).toBe(200);
         expect(pageOf(answer.text)).toMatchObject({
           alternates: {
@@ -388,8 +450,7 @@ describe('address disclosure on the public wire', () => {
         );
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-      const lookup = () =>
-        wire.send({ ...readHome, path: '/product-details?host=obchod.example.cz&path=/cs/produkt/vrtacka' });
+      const lookup = () => wire.send({ ...readHome, path: productAt('/cs/produkt/vrtacka') });
       expect(pageOf((yield* lookup()).text)).toMatchObject({
         alternates: { entries: [alternate], revision: 4, status: 'COMPLETE' },
         path: '/cs/produkt/vrtacka',
@@ -416,8 +477,8 @@ describe('address disclosure on the public wire', () => {
         bound({ address: { _tag: 'UNKNOWN' }, routing: { indexable: true, languages: [route] } }),
       );
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-      for (const selector of ['host=a.example.cz&path=/cs/favicon.ico', 'host=a.example.cz&path=/en/produkt/item']) {
-        const answer = yield* wire.send({ ...readHome, path: `/product-details?${selector}` });
+      for (const selector of ['/cs/favicon.ico', '/en/produkt/item']) {
+        const answer = yield* wire.send({ ...readHome, path: productAt(selector, 'a.example.cz') });
         expect(Predicate.isTagged(pageOf(answer.text), 'UNKNOWN')).toBe(true);
       }
       expect(
@@ -462,7 +523,7 @@ describe('address disclosure on the public wire', () => {
           const read = () =>
             wire.send({
               ...readHome,
-              path: `/${family === 'Product' ? 'product-details' : 'articles'}?host=a.example.cz&path=${encodeURIComponent(path)}`,
+              path: family === 'Product' ? productAt(path, 'a.example.cz') : articleAt(path, 'a.example.cz'),
             });
           for (const down of [false, true]) {
             offline = down;
@@ -555,7 +616,7 @@ it.live('returns the same identity and each exact translation from two independe
     ] as const) {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
       const path = `/${language}/vrtacka`;
-      const response = yield* wire.send({ ...readHome, path: `/product-details?host=obchod.example.cz&path=${path}` });
+      const response = yield* wire.send({ ...readHome, path: productAt(path) });
       expect(response.status, response.text).toBe(200);
       expect(pageOf(response.text)).toMatchObject({
         canonicalUrl: `https://obchod.example.cz${path}`,
@@ -653,7 +714,7 @@ it.live('omits links from a different Registry revision even when the entire bat
         return scopedPageOwner(request);
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, { addressAttempts: 51 });
-      const answer = yield* wire.send({ ...readHome, path: '/articles?host=obchod.example.cz&path=/cs/page' });
+      const answer = yield* wire.send({ ...readHome, path: articleAt('/cs/page') });
       expect(answer.status).toBe(200);
       expect(pageOf(answer.text)).toMatchObject({
         content: {
@@ -748,7 +809,7 @@ it.live('composes exact homepage uses and checks translations before advertising
       return registryAnswering(bound({ address, routing }))(request);
     };
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
-    const reply = yield* wire.send({ ...readHome, path: `${readHome.path}&homepageUses=TENANT%3Aabout-us` });
+    const reply = yield* wire.send({ ...readHome, path: `${readHome.path}&uses=TENANT%3Aabout-us` });
     expect(reply.status, reply.text).toBe(200);
     expect(pageOf(reply.text)).toMatchObject({
       alternates: { entries: [{ language: 'sk' }], status: 'COMPLETE' },
@@ -769,7 +830,7 @@ it.live('rejects invalid, duplicate or unbounded homepage selectors before conta
     ]) {
       const result = yield* wire.send({
         ...readHome,
-        path: `${readHome.path}&homepageUses=${encodeURIComponent(uses)}`,
+        path: `${readHome.path}&uses=${encodeURIComponent(uses)}`,
       });
       expect(result.status, result.text).toBe(400);
     }
@@ -799,7 +860,7 @@ it.live('only returns a homepage breadcrumb pinned to the page revision', () =>
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
       const answer = yield* wire.send({
         ...readHome,
-        path: '/product-details?host=obchod.example.cz&path=/cs/produkt/item&includeHomepage=true',
+        path: `${productAt('/cs/produkt/item')}&includeHomepage=true`,
       });
       expect(answer.status).toBe(200);
       const page = pageOf(answer.text);
@@ -838,7 +899,7 @@ it.live('reuses the primary visibility decision for product notes and omits unav
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
     const answer = yield* wire.send({
       ...readHome,
-      path: '/product-details?host=obchod.example.cz&path=/cs/produkt/item&productUses=TENANT%3Aabout-us%2CTENANT%3Aoffline',
+      path: `${productAt('/cs/produkt/item')}&productUses=TENANT%3Aabout-us%2CTENANT%3Aoffline`,
     });
     expect(answer.status, answer.text).toBe(200);
     expect(pageOf(answer.text)).toMatchObject({
@@ -871,7 +932,7 @@ const campaignOwners: Owners = (request) =>
 it.live('releases only the verified redirect for a campaign outside its product namespace', () =>
   Effect.gen(function* campaign() {
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, campaignOwners);
-    const answer = yield* wire.send({ ...readHome, path: '/homepage?host=obchod.example.cz&path=/cs/spring' });
+    const answer = yield* wire.send({ ...readHome, path: contentsAt('/cs/spring') });
     expect(answer.status, answer.text).toBe(200);
     const redirect = pageOf(answer.text);
     expect(Predicate.isTagged(redirect, 'REDIRECT')).toBe(true);
@@ -894,7 +955,7 @@ const purchaseOwners: Owners = (request) =>
 
 const quoteFor = (id: string) => ({
   ...readHome,
-  path: `/product-details?host=obchod.example.cz&path=/cs/produkt/item&variantId=${id}&quantity=1`,
+  path: `${productAt('/cs/produkt/item')}&variantId=${id}&quantity=1`,
 });
 
 const staleGuestOwners: Owners = (request) =>
@@ -1007,4 +1068,33 @@ it.live(
         ).toHaveLength(1);
       }
     }),
+);
+
+it.live('refuses another product or article returned for a known identity before reading its details', () =>
+  Effect.gen(function* wrongTarget() {
+    const requested = '00000000-0000-4000-8000-000000000055';
+    for (const [path, target] of [
+      [`/products/${requested}?host=obchod.example.cz&language=cs`, product],
+      [`/contents/about-us?host=obchod.example.cz&language=cs&contentId=${requested}&contentScope=TENANT`, content],
+      [`/contents/terms?host=obchod.example.cz&language=cs&contentId=${productId}&contentScope=TENANT`, content],
+      [`/contents/about-us?host=obchod.example.cz&language=cs&contentId=${productId}&contentScope=CHANNEL`, content],
+    ] as const) {
+      const registry = registryAnswering(
+        bound({ address: { ...address, target }, routing: { indexable: true, languages: [route] } }),
+      );
+      const owners: Owners = (request) => registry(request) ?? scopedPageOwner(request);
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send({ ...readHome, path });
+      expect(answer.status, path).toBe(503);
+      expect(codeOf(answer.text)).toBe('AUTHORIZATION_UNAVAILABLE');
+      expect(answer.text).not.toContain(productId);
+      expect(answer.text).not.toContain(address.path);
+      for (const name of ['storefront-product-visibility', 'customer-product-detail', 'published-content']) {
+        expect(
+          wire.calls.some(({ pathname }) => pathname.endsWith(`/reads/${name}`)),
+          name,
+        ).toBe(false);
+      }
+    }
+  }),
 );

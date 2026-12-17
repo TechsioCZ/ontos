@@ -1,3 +1,4 @@
+import { readLocalizedResource } from '@app/storefront-foundation/d24';
 import { LocalizedProductResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { expect, it } from 'effect-rstest';
 
@@ -25,7 +26,7 @@ import { TestClock } from 'effect/testing';
 
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
 import type { SeenRequest } from '@app/storefront-foundation/testing';
-import { sellerOne, sellerTwo, marketOne, tenantA } from '../support/deployment.ts';
+import { decodeProfile, shopHost, sellerOne, sellerTwo, marketOne, tenantA } from '../support/deployment.ts';
 import {
   context,
   exampleBody,
@@ -75,6 +76,64 @@ const readProduct = (customerSession?: string) =>
       ? facts.read({ context: context(), productRef: productRef() })
       : facts.read({ context: context(), customerSession: Redacted.make(customerSession), productRef: productRef() }),
   );
+
+const unknownResource = {
+  context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+  hostRevision: 3,
+  indexable: true,
+  page: { _tag: 'UNKNOWN' },
+};
+
+it.effect('sends scoped uses to the content collection in the same request as the homepage path', () =>
+  Effect.gen(function* collection() {
+    const network = fakeNetwork([
+      token,
+      [(seen) => seen.url.pathname.endsWith('/storefront/v1/contents'), json(200, unknownResource)],
+    ]);
+    const query = { homepageUses: 'TENANT:homepage,CHANNEL:banner', host: shopHost, path: '/cs' };
+    const reply = yield* readLocalizedResource(decodeProfile(), query).pipe(Effect.provide(pageLayer(network)));
+    expect(reply).toEqual({ outcome: 'ANSWER', value: unknownResource });
+    const requests = network.seen.filter((seen) => !isToken(seen));
+    expect(requests.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
+      { host: shopHost, path: '/cs', uses: query.homepageUses },
+    ]);
+  }),
+);
+
+it.effect('rejects identifier answers to path reads without a second request', () =>
+  Effect.gen(function* wrongMode() {
+    const cases = [
+      ['/cs/cs-product/drill', detailBody],
+      ['/cs/cs-content/about-us', exampleBody('contents.read', 200)],
+      ['/cs', { changePosition: 1, complete: true, entries: [] }],
+    ] as const;
+    for (const [path, body] of cases) {
+      const network = fakeNetwork([token, [(seen) => !isToken(seen), json(200, body)]]);
+      const error = yield* readLocalizedResource(decodeProfile(), { host: shopHost, path }).pipe(
+        Effect.provide(pageLayer(network)),
+        Effect.flip,
+      );
+      expect(error).toBeInstanceOf(OwnerResponseMismatchError);
+      expect(network.seen.filter((seen) => !isToken(seen))).toHaveLength(1);
+    }
+  }),
+);
+
+it.effect('rejects localized answers to legacy product and content reads', () =>
+  Effect.gen(function* wrongIdentifierMode() {
+    const network = fakeNetwork([token, [(seen) => !isToken(seen), json(200, unknownResource)]]);
+    const check = Effect.gen(function* identifiers() {
+      const content = yield* ContentFacts;
+      const pageUse = Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'about-us' });
+      expect(yield* Effect.flip(readProduct())).toBeInstanceOf(OwnerResponseMismatchError);
+      expect(
+        yield* Effect.flip(content.read({ context: context(), pageUse, scope: { kind: 'TENANT' } })),
+      ).toBeInstanceOf(OwnerResponseMismatchError);
+    });
+    yield* check.pipe(Effect.provide(pageLayer(network)));
+    expect(network.seen.filter((seen) => !isToken(seen))).toHaveLength(2);
+  }),
+);
 
 it.effect('reads a Product with the headers of its own context and nothing of a visitor', () =>
   Effect.gen(function* publicRead() {

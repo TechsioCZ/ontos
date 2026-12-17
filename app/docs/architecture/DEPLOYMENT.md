@@ -370,8 +370,8 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
-Set `products.localized`, `contents.localized` and `contents.homepage` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
-to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list`, 6 for `contents.read` and 8 each
+Set `products.detail`, `contents.read` and `contents.list` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
+to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list` and 8 each
 for `contents.product-read` and `contents.variant-read`.
 Remove separate host, address and Guest issuance entries.
 The ordinary Market read uses at most two attempts.
