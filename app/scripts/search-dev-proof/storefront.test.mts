@@ -3,7 +3,8 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { JsonBody } from './http.mts';
-import { oldNameGone, pollSearch, renameResult, scopedBearer } from './storefront.mts';
+import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { awaitServing, oldNameGone, pollSearch, renameResult, scopedBearer } from './storefront.mts';
 
 const timeoutProblem = 'freshness timeout';
 const readLatency = '500 millis';
@@ -11,9 +12,25 @@ const issue = Effect.sync(() => Redacted.make('offline'));
 const answer = (status: number | null) => ({ body: '{"state":"suggestions","groups":[]}', elapsedMs: 0, status });
 const listing = (value: JsonBody) => ({ ...answer(200), body: JSON.stringify(value) });
 
+const productId = '10000000-0000-4000-8000-000000000001';
+const results = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+const servedPage = listing({ ...results, items: [{ matches: [], name: 'Product', productId }], total: 1 });
+const isServed = (ids: readonly string[]) => ids.includes(productId);
+const step = 'after the category rename the listing serves "orchid" again';
+const scripted = (replies: ReturnType<typeof answer>[]) => {
+  let calls = 0;
+  const search = () => {
+    const reply = replies[calls] ?? listing(results);
+    calls += 1;
+    return Effect.succeed(reply);
+  };
+  return { calls: () => calls, search };
+};
+const awaitRename = (search: () => Effect.Effect<ReturnType<typeof answer>>) =>
+  awaitServing(step, 'served again', 'orchid', pollSearch('listing', isServed, Duration.seconds(120), issue, search));
+
 it.effect('proves old-name removal only from a complete listing without a rename outage', () =>
   Effect.gen(function* removal() {
-    const productId = '10000000-0000-4000-8000-000000000001';
     const empty = { items: [], sort: 'RELEVANCE', state: 'results' };
     const complete = listing({ ...empty, total: 0 });
     for (const first of [
@@ -34,9 +51,9 @@ it.effect('proves old-name removal only from a complete listing without a rename
   }),
 );
 
-it.effect('reads immediately and stops on transport, redirects, client errors or a non-retryable 2xx', () =>
+it.effect('reads immediately and stops on redirects, client errors or a non-retryable 2xx', () =>
   Effect.gen(function* terminal() {
-    for (const status of [null, 302, 400, 499, 200, 201, 202]) {
+    for (const status of [302, 400, 499, 200, 201, 202]) {
       let calls = 0;
       const fiber = yield* pollSearch(
         'suggestions',
@@ -53,12 +70,61 @@ it.effect('reads immediately and stops on transport, redirects, client errors or
       expect(yield* Fiber.join(fiber)).toMatchObject({
         attempts: 1,
         elapsedMs: 0,
-        fields: { statuses: status === null ? 'none' : String(status) },
+        fields: { statuses: String(status) },
         non200: status === 200 ? 0 : 1,
         passes: status === 200,
+        transportFailures: 0,
       });
     }
   }),
+);
+
+it.effect('keeps polling after a lost answer, measures freshness and reports the lost answer as its own failure', () =>
+  Effect.gen(function* survivesTransportFailure() {
+    const replies = scripted([answer(null), listing(results), listing(results), servedPage]);
+    const fiber = yield* awaitRename(replies.search).pipe(Effect.forkChild);
+    yield* TestClock.adjust('3 seconds');
+    expect(yield* Fiber.join(fiber)).toBe(true);
+    expect(replies.calls()).toBe(4);
+    expect(yield* (yield* ProofRecorder).checks).toMatchObject([
+      {
+        fields: { attempts: 4, elapsedMs: 3000, non200: 0, statuses: '200,none', transportFailures: 1 },
+        httpStatus: 200,
+        step,
+        verdict: 'PASS',
+      },
+      {
+        fields: { attempts: 4, transportFailures: 1 },
+        step: `${step}: attempts without an HTTP answer`,
+        verdict: 'FAIL',
+      },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('answers false when the bound passes before the Product is served, so no timed read starts', () =>
+  Effect.gen(function* neverServed() {
+    const replies = scripted([answer(null)]);
+    const fiber = yield* awaitRename(replies.search).pipe(Effect.forkChild);
+    yield* TestClock.adjust('121 seconds');
+    expect(yield* Fiber.join(fiber)).toBe(false);
+    expect(yield* (yield* ProofRecorder).checks).toMatchObject([
+      { fields: { problem: timeoutProblem, transportFailures: 1 }, step, verdict: 'FAIL' },
+      { step: `${step}: attempts without an HTTP answer`, verdict: 'FAIL' },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails the poll check on a 503 meanwhile while still reporting that the Product was served again', () =>
+  Effect.gen(function* unavailableMeanwhile() {
+    const replies = scripted([answer(503), servedPage]);
+    const fiber = yield* awaitRename(replies.search).pipe(Effect.forkChild);
+    yield* TestClock.adjust('1 second');
+    expect(yield* Fiber.join(fiber)).toBe(true);
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks).toMatchObject([{ fields: { non200: 1, transportFailures: 0 }, step, verdict: 'FAIL' }]);
+    expect(checks).toHaveLength(1);
+  }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
 it.effect('one-shot reads retain latency without a freshness deadline or a retry', () =>
@@ -344,7 +410,7 @@ it.effect('retries a valid miss but never lets a later match hide a malformed 20
             calls > 1
               ? {
                   ...page,
-                  items: [{ matches: [], name: 'Product', productId: '10000000-0000-4000-8000-000000000001' }],
+                  items: [{ matches: [], name: 'Product', productId }],
                 }
               : first;
           return Effect.succeed({ ...answer(200), body: JSON.stringify(body) });

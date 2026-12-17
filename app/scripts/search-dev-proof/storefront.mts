@@ -747,6 +747,8 @@ interface PollOutcome {
   /** Answers of the poll other than HTTP 200, e.g. a 503 while a lane catches up: availability during the wait. */
   readonly non200: number;
   readonly passes: boolean;
+  /** Attempts that got no HTTP answer at all. Each is a fault of its own; the poll still runs to its bound. */
+  readonly transportFailures: number;
 }
 
 /** A successful final read cannot erase an interruption during a rename. */
@@ -819,6 +821,7 @@ export const pollSearch = <R,>(
       const statuses = new Set<string>();
       let attempts = 0;
       let non200 = 0;
+      let transportFailures = 0;
       let previous: Exchange | undefined;
       const result = (elapsedMs: number, fields: ProofFields, passes: boolean, answer?: Exchange): PollOutcome => {
         const outcome = {
@@ -827,6 +830,7 @@ export const pollSearch = <R,>(
           fields: { ...fields, statuses: [...statuses].toSorted().join(',') },
           non200,
           passes,
+          transportFailures,
         };
         return answer === undefined ? outcome : { ...outcome, answer };
       };
@@ -856,7 +860,9 @@ export const pollSearch = <R,>(
           previous = answer;
           const { status } = answer;
           statuses.add(status === null ? 'none' : String(status));
-          if (status !== 200) {
+          if (status === null) {
+            transportFailures += 1;
+          } else if (status !== 200) {
             non200 += 1;
           }
           const products = productsOf(route, answer);
@@ -865,7 +871,8 @@ export const pollSearch = <R,>(
           if (ms >= limit) {
             return expired(ms);
           }
-          const retryable = Option.isSome(products) || (status !== null && status >= 500 && status < 600);
+          // Retry valid misses, 5xx and lost answers while the lane builds. Never wait out malformed answers or refusals.
+          const retryable = Option.isSome(products) || status === null || (status >= 500 && status < 600);
           if (passes || !retryable || timeout === 'once') {
             const fields = Option.isSome(products) ? products.value.fields : { problem: problemOf(answer) };
             return result(ms, fields, passes, answer);
@@ -903,20 +910,49 @@ const pollRoute = (
     );
   });
 
+/** The poll's own check, then a separate FAIL for any attempt that got no answer: a real fault the report keeps. */
 const recordPoll = (step: string, expected: string, query: string, outcome: PollOutcome) =>
-  record(
-    check(PHASE, step, outcome.passes ? 'PASS' : 'FAIL', {
-      expected,
-      fields: {
-        ...outcome.fields,
-        attempts: outcome.attempts,
-        elapsedMs: Math.round(outcome.elapsedMs),
-        non200: outcome.non200,
-        query,
-      },
-      ...httpStatusField(outcome.answer?.status ?? null),
-    }),
-  );
+  Effect.gen(function* recordOutcome() {
+    yield* record(
+      check(PHASE, step, outcome.passes ? 'PASS' : 'FAIL', {
+        expected,
+        fields: {
+          ...outcome.fields,
+          attempts: outcome.attempts,
+          elapsedMs: Math.round(outcome.elapsedMs),
+          non200: outcome.non200,
+          query,
+          transportFailures: outcome.transportFailures,
+        },
+        ...httpStatusField(outcome.answer?.status ?? null),
+      }),
+    );
+    if (outcome.transportFailures > 0) {
+      yield* record(
+        check(PHASE, `${step}: attempts without an HTTP answer`, 'FAIL', {
+          expected: 'every poll attempt answered by the storefront edge',
+          fields: { attempts: outcome.attempts, transportFailures: outcome.transportFailures },
+        }),
+      );
+    }
+    return outcome.passes;
+  });
+
+/**
+ * Records a freshness poll (which also needs every answer meanwhile to be HTTP 200) and, separately, any attempt that
+ * got no answer. Answers whether the expected state was seen: only then may timed reads search for it.
+ */
+export const awaitServing = <E, R>(
+  step: string,
+  expected: string,
+  query: string,
+  poll: Effect.Effect<PollOutcome, E, R>,
+) =>
+  Effect.gen(function* awaitListing() {
+    const outcome = yield* poll;
+    yield* recordPoll(step, expected, query, renameResult(outcome));
+    return outcome.passes;
+  });
 
 type CodeSearch = readonly [StorefrontRoute, string];
 const hiddenSearches = (prefixes: ReturnType<typeof codePrefixes>): readonly CodeSearch[] => [
@@ -1178,23 +1214,25 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }),
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
+    // Timed reads start only once a poll has seen the state they search for. A poll that never saw it blocks them.
     const finish = (served: StorefrontProofResult) =>
       Effect.gen(function* readiness() {
-        if (served.assignedCategoryId !== undefined) {
-          const filtered = yield* pollFilteredListing(
-            config,
-            served,
-            served.assignedCategoryId,
-            input.freshnessTimeout,
-          );
-          yield* recordPoll(
-            'category-filtered listing is ready before timing',
-            `only ${served.productId} with its current name, explicit total one and ready selected Category count one`,
-            served.query,
-            filtered,
-          );
+        if (served.assignedCategoryId === undefined) {
+          return Option.some(served);
         }
-        return Option.some(served);
+        const filtered = yield* pollFilteredListing(config, served, served.assignedCategoryId, input.freshnessTimeout);
+        const ready = yield* recordPoll(
+          'category-filtered listing is ready before timing',
+          `only ${served.productId} with its current name, explicit total one and ready selected Category count one`,
+          served.query,
+          filtered,
+        );
+        if (ready) {
+          return Option.some(served);
+        }
+        // Without a ready filtered listing the filter timing is blocked; the other routes were already seen serving.
+        const { client: servedClient, productId, productName, query } = served;
+        return Option.some<StorefrontProofResult>({ client: servedClient, productId, productName, query });
       });
     if (Option.isNone(renameDone)) {
       return yield* finish(initial);
@@ -1202,27 +1240,19 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const current = targetFor(renamed);
     const foundRenamed = (_ids: readonly string[], page: ProductAnswer) => matchesProduct(page, current);
-    const byNewName = yield* pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout);
-    yield* recordPoll(
+    const every200 = `${product.productId} among the items, every answer meanwhile HTTP 200`;
+    let served = yield* awaitServing(
       `rename reaches the served lane: "${renamed}" finds the Product`,
-      `${product.productId} among the items, every answer meanwhile HTTP 200`,
+      every200,
       renamed,
-      renameResult(byNewName),
+      pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout),
     );
     yield* openProduct(config, client, product, renamed);
-    const oldGone = yield* pollRoute(
-      config,
-      client,
-      'listing',
-      product.marker,
-      oldNameGone(product.productId),
-      input.freshnessTimeout,
-    );
-    yield* recordPoll(
+    yield* awaitServing(
       `old name "${product.marker}" no longer finds the Product`,
       `${product.productId} absent from a complete listing, every answer meanwhile HTTP 200`,
       product.marker,
-      renameResult(oldGone),
+      pollRoute(config, client, 'listing', product.marker, oldNameGone(product.productId), input.freshnessTimeout),
     );
     if (Option.isSome(input.renameCategory)) {
       // This checks listing continuity, not whether the lane has been re-sealed.
@@ -1234,14 +1264,14 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         () => ({ shared: true }),
       );
       if (Option.isSome(sharedDone)) {
-        const afterShared = yield* pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout);
-        yield* recordPoll(
-          `after the category rename the listing serves "${renamed}" again`,
-          `${product.productId} among the items, every answer meanwhile HTTP 200`,
-          renamed,
-          renameResult(afterShared),
-        );
+        served =
+          (yield* awaitServing(
+            `after the category rename the listing serves "${renamed}" again`,
+            every200,
+            renamed,
+            pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout),
+          )) && served;
       }
     }
-    return yield* finish(current);
+    return served ? yield* finish(current) : Option.none<StorefrontProofResult>();
   });

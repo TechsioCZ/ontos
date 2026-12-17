@@ -69,7 +69,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    rebuilds, until the listing serves it again. Presence alone does not prove a new seal.
    After the Category rename, a separate readiness poll uses the freshness timeout and the `storefront.filter`
    checks below when assignment and grant are confirmed. It uses the original Product name if Catalog refused
-   the Product rename. Readiness never replaces, skips or retries a timing sample.
+   the Product rename. Valid misses, 5xx and attempts without any HTTP answer can retry; malformed HTTP 200
+   answers and 4xx fail immediately. An attempt without an answer is also reported as its own FAIL, and the poll
+   keeps searching to its bound. Timed reads start only after a poll saw the state they search for; otherwise they
+   are BLOCKED. Readiness never replaces, skips or retries a timing sample.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
