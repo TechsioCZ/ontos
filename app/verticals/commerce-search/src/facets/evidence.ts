@@ -67,7 +67,19 @@ const publicValueOf = (value: CatalogSearchValue) =>
   Match.value(value).pipe(
     Match.discriminators('kind')({
       CONTROLLED: ({ valueRef }) => ({ kind: 'controlled', valueRef }),
-      MEASUREMENT: ({ amount, dimension, unit }) => ({ amount, dimension, kind: measurementKind, ...unit }),
+      MEASUREMENT: ({ amount, dimension, equivalents = [], unit }) => {
+        const measured = { amount, dimension, kind: measurementKind, ...unit };
+        return equivalents.length === 0
+          ? measured
+          : {
+              ...measured,
+              equivalents: equivalents.map((equivalent) => ({
+                amount: equivalent.amount,
+                dimension: equivalent.dimension,
+                ...equivalent.unit,
+              })),
+            };
+      },
       SPECIAL: ({ state }) => ({ kind: 'special', state }),
       TEXT: ({ text }) => ({ kind: 'text', text }),
     }),
@@ -96,9 +108,18 @@ const encodeFact = Effect.fn('CommerceSearch.encodeFacetFact')(function* encodeF
     return { entry: entryOf(key, publicValue) };
   }
   const amount = yield* toCoreDecimal(publicValue.amount);
+  // Catalog's equivalents let a range in another Unit find the same quantity without a new bucket.
+  const equivalents = yield* Effect.forEach(
+    publicValue.equivalents ?? [],
+    (equivalent) =>
+      toCoreDecimal(equivalent.amount).pipe(
+        Effect.map((converted) => ({ kind: numberKind, unit: facetUnitOf(equivalent), value: converted }) as const),
+      ),
+    { concurrency: 1 },
+  );
   return {
     entry: entryOf(key, { ...publicValue, amount }),
-    numeric: { kind: numberKind, unit: facetUnitOf(publicValue), value: amount } as const,
+    numerics: [{ kind: numberKind, unit: facetUnitOf(publicValue), value: amount } as const, ...equivalents],
   };
 });
 type EncodedFact = Effect.Success<ReturnType<typeof encodeFact>>;
@@ -107,11 +128,11 @@ const groupFacets = (facts: readonly EncodedFact[]) => {
   const facets = new Map<string, Map<string, Value>>();
   for (const {
     entry: { facet, term },
-    numeric,
+    numerics = [],
   } of facts) {
     const values = facets.get(facet) ?? new Map<string, Value>();
     values.set(term, { kind: termKind, value: term });
-    if (numeric !== undefined) {
+    for (const numeric of numerics) {
       values.set(`${numeric.unit}/${numeric.value}`, numeric);
     }
     facets.set(facet, values);

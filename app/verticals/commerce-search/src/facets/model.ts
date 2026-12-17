@@ -58,9 +58,12 @@ const ExactUnitSchema = Schema.Struct({
   ),
   ...CatalogSearchUnitRevisionSchema.fields,
 });
+/** The same quantity in another Unit, as Catalog converted it. Search never converts an amount. */
+const MeasuredEquivalentSchema = Schema.Struct({ amount: FacetDecimalSchema, ...ExactUnitSchema.fields });
 const MeasuredFacetValueSchema = Schema.Struct({
   amount: FacetDecimalSchema,
   ...ExactUnitSchema.fields,
+  equivalents: Schema.optionalKey(Schema.Array(MeasuredEquivalentSchema).check(Schema.isMaxLength(32))),
   kind: Schema.Literal(measurementKind),
 });
 
@@ -76,8 +79,17 @@ export const DiscoveryFacetValueSchema = Schema.Union([
 export type DiscoveryFacetValue = typeof DiscoveryFacetValueSchema.Type;
 type ExactUnit = typeof ExactUnitSchema.Type;
 
-/** Values reaching this encoder have already had their amounts canonicalized by toCoreDecimal. */
-export const facetTermOf = (value: DiscoveryFacetValue): string => coreSearchStableDigest(value);
+/**
+ * Values reaching this encoder have already had their amounts canonicalized by toCoreDecimal. A
+ * measured value is one term in its own unit: its equivalents never make it a second bucket.
+ */
+export const facetTermOf = (value: DiscoveryFacetValue): string => {
+  if (value.kind !== measurementKind) {
+    return coreSearchStableDigest(value);
+  }
+  const { equivalents: _equivalents, ...term } = value;
+  return coreSearchStableDigest(term);
+};
 
 export const facetUnitOf = ({ dimension, revision, unitRef }: ExactUnit): string =>
   coreSearchStableDigest({ dimension, revision, unitRef });

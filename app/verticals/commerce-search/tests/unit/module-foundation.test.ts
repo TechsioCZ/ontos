@@ -32,7 +32,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Exit, Layer, Logger, Option, Schema } from 'effect';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
@@ -972,11 +972,10 @@ it.live('supplies assessment evidence on the assembled HTTP router for all confi
     const production = yield* bindingsHarness();
     const sendProduction = yield* mountConfigurationHttp(production, false);
     const decodeValidation = Schema.decodeUnknownEffect(validateAction.descriptor.resultSchema);
-    const blocked = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
-    expect(blocked.outcome).toBe('BLOCKED');
-    expect(production.snapshot().validations).toMatchObject([
-      { outcome: 'BLOCKED', validationId: blocked.validationId },
-    ]);
+    // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
+    const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
+    expect(shipped.outcome).toBe('READY');
+    expect(production.snapshot().validations).toMatchObject([{ outcome: 'READY', validationId: shipped.validationId }]);
     expect(production.snapshot().laneWrites).toEqual([]);
 
     const attested = yield* bindingsHarness();
@@ -1070,9 +1069,22 @@ const pipelineFacetOptions = { attributes: [], axes: [], brand: true, categories
 const colorAxis = catalogRef('attribute-definition', '6');
 const lengthAxis = catalogRef('attribute-definition', '7');
 const lengthUnit = catalogRef('unit', '8');
+// The same lengths in millimetres, as Catalog converted them along the merchant's Unit conversions.
+const millimetreUnit = catalogRef('unit', 'e');
+const millimetres = (amount: string) => [
+  { amount: `${amount}0`, dimension: 'length', unit: { revision: 1, unitRef: millimetreUnit } },
+];
 const red = { kind: 'text', text: 'red' } as const;
 const blue = { kind: 'text', text: 'blue' } as const;
-const pipelineVariants = (productRef: ReturnType<typeof catalogRef<'product'>>, index: number) =>
+const lengthValue = (amount: string, withEquivalents: boolean) => {
+  const value = { amount, dimension: 'length', kind: 'MEASUREMENT', unit: { revision: 3, unitRef: lengthUnit } };
+  return withEquivalents ? { ...value, equivalents: millimetres(amount) } : value;
+};
+const pipelineVariants = (
+  productRef: ReturnType<typeof catalogRef<'product'>>,
+  index: number,
+  withEquivalents: boolean,
+) =>
   (index === 0 ? ['10', '20'] : ['30']).map((amount, ordinal) => ({
     axes: [
       {
@@ -1091,7 +1103,7 @@ const pipelineVariants = (productRef: ReturnType<typeof catalogRef<'product'>>, 
         values: [
           {
             uses: ['FACET'],
-            value: { amount, dimension: 'length', kind: 'MEASUREMENT', unit: { revision: 3, unitRef: lengthUnit } },
+            value: lengthValue(amount, withEquivalents),
           },
         ],
       },
@@ -1146,6 +1158,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     patch,
     states = commerceSearchCapabilityStates,
     withAxes = false,
+    withEquivalents = false,
   }: {
     readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
     readonly coverage?: 'CATCHING_UP' | 'CURRENT' | 'STALE';
@@ -1154,6 +1167,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     readonly patch?: SearchOptionsPatch;
     readonly states?: CommerceSearchCapabilityStates;
     readonly withAxes?: boolean;
+    readonly withEquivalents?: boolean;
   } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
@@ -1337,7 +1351,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             productValues: [],
             title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}`, uses: ['DISPLAY', 'MATCH'] },
             validUntil: { kind: 'UNBOUNDED' },
-            variants: withAxes ? pipelineVariants(productRef, index) : [],
+            variants: withAxes ? pipelineVariants(productRef, index, withEquivalents) : [],
             vector: {
               attributes: withAxes ? pipelineFamily : pipelineEmpty,
               brand: pipelineFamily,
@@ -1796,6 +1810,63 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       expect(exact.result).toMatchObject({ products: { total: { value: 1 } } });
       expect(exact.result).not.toHaveProperty('facets');
+    }),
+  );
+
+  it.effect('finds a range asked in a Unit Catalog converted to, still counting each quantity once', () =>
+    Effect.gen(function* convertedRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: true });
+      const inMillimetres = { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } };
+      const { result } = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { ...tableQuery, facets: 'include', filters: { attributes: [inMillimetres] } },
+          pipeline.context,
+        ),
+      );
+      // 20 cm is 200 mm: the one Product with that length matches the millimetre range.
+      expect(result).toMatchObject({ facets: { state: 'ready' }, products: { total: { value: 1 } } });
+      const groups = result.state === 'results' && result.facets?.state === 'ready' ? result.facets.groups : [];
+      const lengthGroups = groups.filter(
+        ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === lengthAxis.resourceId,
+      );
+      // The converted Unit adds no bucket and no second range: each length is listed once, in its own Unit.
+      expect(JSON.stringify(groups)).not.toContain(millimetreUnit.resourceId);
+      const key = { definitionRef: lengthAxis, kind: 'attribute' };
+      expect(lengthGroups).toEqual([
+        {
+          key,
+          kind: 'values',
+          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
+        },
+        { key, kind: 'range', max: '20', min: '20', unitRef: lengthUnit },
+      ]);
+      const inCentimetres = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          {
+            ...tableQuery,
+            filters: {
+              attributes: [{ definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } }],
+            },
+          },
+          pipeline.context,
+        ),
+      );
+      expect(inCentimetres.result).toMatchObject({ products: { total: { value: 1 } } });
+    }),
+  );
+
+  it.effect('keeps a Unit without a Catalog conversion distinct instead of guessing', () =>
+    Effect.gen(function* unconvertedRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
+      const inMillimetres = { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } };
+      const exit = yield* pipeline
+        .provide(
+          runStorefrontProductSearch({ ...tableQuery, filters: { attributes: [inMillimetres] } }, pipeline.context),
+        )
+        .pipe(Effect.exit);
+      expect(Exit.isSuccess(exit) ? exit.value.result : undefined).not.toMatchObject({
+        products: { total: { value: 1 } },
+      });
     }),
   );
 
