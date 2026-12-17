@@ -38,10 +38,26 @@ transaction and outbox boundaries. No new public error code is added.
 
 ## Open contract decision
 
-The UUID-and-locale product detail form without `host` still returns a flat product without
-canonical URL or language alternatives. ADR-0041 requires these for addressable product details.
-Adding the metadata preserves the existing flat product fields but extends the public response
-contract. This remains a compliance gap until that contract decision is resolved.
+Three existing flat item-read forms omit self canonical URL and language alternatives even
+when they return an addressable product or a published article.
+
+- `products.detail` with a Product UUID and locale, without host.
+- `contents.read` with a shop-wide use and language, without host, when that unit is a published article.
+- `contents.product-read` when the selected product-subjected unit is a published article.
+
+The proposed extension adds optional `canonicalUrl` and `alternates` to those flat representations
+while retaining their existing fields, inputs and routes. The alternative metadata would use
+the existing verified status, revision and language/destination entries. URL resolution and
+authorization remain inside OntOS. Dependency uncertainty must remain a typed failure rather
+than an invented URL or an ordinary absence.
+
+A unit without its own public address does not need self URL metadata. The current article
+resolver cannot serve a variant-subjected unit as an article. Publication-state lists and
+change feeds are independent synchronization operations, and they require no new article fields.
+
+The user has been asked to approve this additive public-contract exception. These three forms
+remain compliance gaps until that decision is resolved and their implementation is verified.
+Clients that enforce an exact older response schema may need the regenerated contract.
 
 ## Operation families
 
@@ -154,4 +170,19 @@ This audit does not claim delivery of unpublished category, media, cart or check
 
 ## Validation
 
-Pending the final quality gate, build, operation suites and review.
+The internal changes were verified at `9f29ee59a7b27a12234caaa12d16b452791694ea`.
+
+- `pnpm --filter @app/commerce-storefront-api exec rstest --project unit --pool.maxWorkers 1` passed 729 tests.
+- `pnpm --filter @app/commerce-storefront-api-contracts exec rstest --project unit --pool.maxWorkers 1` passed 227 tests.
+- The focused boundary, OpenAPI and baseline run passed 139 tests.
+- Repository pre-commit formatting, lint and semantic checks passed.
+- The complete `pnpm check` run passed every source check. Its sole failure was a generated module manifest built at the previous commit.
+- `pnpm build` then passed, including all six served reference-storefront tests, and regenerated the artifacts for the current code commit.
+- `pnpm check:module-contracts` passed after that build, resolving the stale-artifact failure.
+- All 70 GitHub checks passed on that code commit, with no pending or failing check and no unresolved review thread.
+
+Independent standards review identified predictable over-limit reads incorrectly using the internal-defect status. The corrected boundary uses the operation's existing declared unavailable-data failure. The specification review identified the three legacy item-read forms above and the limitations of a projected baseline alone. The fixed full-OpenAPI hash guard covers that freeze gap.
+
+These results verify the internal response-budget work and preserve the current HTTP interface.
+They do not close the three URL-metadata requirements awaiting the user's compatibility decision.
+The PR remains draft and unmerged.
