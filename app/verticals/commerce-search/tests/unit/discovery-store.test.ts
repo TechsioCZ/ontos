@@ -246,7 +246,25 @@ const storedCompanySlice = (counterpartyId: string, sliceId: string) => ({
  * The production company sources over the owners' wire: Customer Context answers its B2B basis and enrolment pages, as
  * scripted, through the real clients and contracts.
  */
-const companiesOverTheWire = (enrolment: () => readonly string[]) => {
+/** One enrolment page as Customer Context answers it: the listed companies, or an owner answer of its own. */
+type EnrolmentAnswer = readonly string[] | { readonly ids: readonly string[]; readonly next: string } | 'UNAVAILABLE';
+
+const enrolmentWire = (answer: EnrolmentAnswer) => {
+  if (answer === 'UNAVAILABLE') {
+    return { outcome: 'UNAVAILABLE', retryable: true };
+  }
+  const ids = 'ids' in answer ? answer.ids : answer;
+  const generation = `v1:${'e'.repeat(64)}`;
+  const page = {
+    counterparties: ids.map((counterpartyId) => ({ counterpartyId, profileId: storedSliceId })),
+    generation: 'ids' in answer ? generation : `v1:${String(ids.length).repeat(64)}`,
+    outcome: 'ENROLLED_COUNTERPARTIES',
+  };
+  return 'next' in answer ? { ...page, next: { counterpartyId: answer.next, generation } } : page;
+};
+
+const companiesOverTheWire = (enrolment: (page: number) => EnrolmentAnswer) => {
+  let pages = 0;
   const context = attestOutboxWorkerHandlerContext({
     attemptNumber: 1,
     claimId: tenantId,
@@ -272,7 +290,8 @@ const companiesOverTheWire = (enrolment: () => readonly string[]) => {
   );
   const fetch: typeof globalThis.fetch = (input) => {
     const read = new URL(new Request(input).url).pathname.replace('/owner-api/reads/', '');
-    const ids = enrolment();
+    const enrolled = read === 'b2b-discovery-slice-basis' ? undefined : enrolment(pages);
+    pages += read === 'b2b-discovery-slice-basis' ? 0 : 1;
     return Promise.resolve(
       Response.json(
         read === 'b2b-discovery-slice-basis'
@@ -291,11 +310,7 @@ const companiesOverTheWire = (enrolment: () => readonly string[]) => {
               },
               outcome: 'ELIGIBLE_PROJECTION_BASIS',
             }
-          : {
-              counterparties: ids.map((counterpartyId) => ({ counterpartyId, profileId: storedSliceId })),
-              generation: `v1:${String(ids.length).repeat(64)}`,
-              outcome: 'ENROLLED_COUNTERPARTIES',
-            },
+          : enrolmentWire(enrolled ?? 'UNAVAILABLE'),
       ),
     );
   };
@@ -329,6 +344,25 @@ it.effect(
       expect(next.writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
       expect(next.writes[0]?.params).toContain(revokedSlice);
     }),
+);
+
+it.effect('keeps every stored company slice when the enrolment fails after its first page', () =>
+  Effect.gen(function* partialEnrolment() {
+    // Page 1 lists company A and promises more; page 2 is unavailable, so B's absence is never proven.
+    const wire = companiesOverTheWire((page) => (page === 0 ? { ids: [companyA], next: companyA } : 'UNAVAILABLE'));
+    const next = fixture(
+      Effect.succeed(eligible),
+      [
+        { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
+        storedCompanySlice(companyA, '00000000-0000-4000-8000-0000000000c1'),
+        storedCompanySlice(companyB, '00000000-0000-4000-8000-0000000000c2'),
+      ],
+      wire.sources,
+    );
+    const plan = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
+    expect(yield* plan.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
+    expect(next.writes).toEqual([]);
+  }),
 );
 
 it.effect('an unavailable company owner neither holds the enrollment nor touches any company slice', () =>

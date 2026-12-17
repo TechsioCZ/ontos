@@ -146,24 +146,62 @@ it.effect('answers unavailable, never a shorter list, when Customer Context cann
   }),
 );
 
-it.effect('keys only a company stored under its canonical id; another spelling never hides the others', () =>
-  Effect.gen(function* spelling() {
-    const upper = 'A0000000-0000-4000-8000-00000000000A';
-    const { run, sources } = harness({
-      'b2b-discovery-counterparties': [
-        {
-          counterparties: [enrolled(1), enrolled(7, upper)],
-          generation: generation('c'),
-          outcome: 'ENROLLED_COUNTERPARTIES',
-        },
-      ],
+it.effect('is unavailable when the owner fails after the first page, by its own answer or in transport', () =>
+  Effect.gen(function* failsPartway() {
+    const first = {
+      counterparties: [enrolled(1)],
+      generation: generation('a'),
+      next: { counterpartyId: company(1), generation: generation('a') },
+      outcome: 'ENROLLED_COUNTERPARTIES',
+    };
+    const unsure = harness({ 'b2b-discovery-counterparties': [first, { outcome: 'UNAVAILABLE', retryable: true }] });
+    expect(yield* unsure.run(unsure.sources.enrolledCounterparties({ storefrontAppId }))).toEqual({
+      outcome: 'UNAVAILABLE',
     });
-    expect(yield* run(sources.enrolledCounterparties({ storefrontAppId }))).toEqual({
-      counterpartyIds: [company(1)],
-      generation: generation('c'),
-      outcome: 'ENROLLED',
-    });
+    // No second answer is scripted: the owner fails in transport, and the read fails rather than answer page 1.
+    const broken = harness({ 'b2b-discovery-counterparties': [first] });
+    const failure = yield* Effect.flip(broken.run(broken.sources.enrolledCounterparties({ storefrontAppId })));
+    expect(Schema.is(CoreSearchProjectionUnavailable)(failure)).toBe(true);
   }),
+);
+
+const pagedCompany = (index: number) => `50000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+it.effect('treats a list longer than 1000 pages as unreadable now, never as the pages read so far', () =>
+  Effect.gen(function* capped() {
+    const pages = Array.from({ length: 1001 }, (_, index) => ({
+      counterparties: [{ counterpartyId: pagedCompany(index), profileId: profile(1) }],
+      generation: generation('f'),
+      next: { counterpartyId: pagedCompany(index), generation: generation('f') },
+      outcome: 'ENROLLED_COUNTERPARTIES',
+    }));
+    const { exchanges, run, sources } = harness({ 'b2b-discovery-counterparties': pages });
+    expect(yield* run(sources.enrolledCounterparties({ storefrontAppId }))).toEqual({ outcome: 'UNAVAILABLE' });
+    expect(exchanges).toHaveLength(1000);
+  }),
+);
+
+it.effect(
+  'keys only a company stored under its canonical id, records the other as skipped, never hides the others',
+  () =>
+    Effect.gen(function* spelling() {
+      const upper = 'A0000000-0000-4000-8000-00000000000A';
+      const { run, sources } = harness({
+        'b2b-discovery-counterparties': [
+          {
+            counterparties: [enrolled(1), enrolled(7, upper)],
+            generation: generation('c'),
+            outcome: 'ENROLLED_COUNTERPARTIES',
+          },
+        ],
+      });
+      expect(yield* run(sources.enrolledCounterparties({ storefrontAppId }))).toEqual({
+        counterpartyIds: [company(1)],
+        generation: generation('c'),
+        outcome: 'ENROLLED',
+        skipped: [{ counterpartyId: upper, reason: 'NON_CANONICAL_COUNTERPARTY_ID' }],
+      });
+    }),
 );
 
 it.effect(

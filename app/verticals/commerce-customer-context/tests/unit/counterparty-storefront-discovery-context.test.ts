@@ -31,6 +31,7 @@ import {
   readDiscoverySession,
 } from '../../src/portal-auth/storefront-discovery-proof.ts';
 import { counterpartyDiscoveryServices } from '../../src/services/counterparty-discovery-subject.ts';
+import { assessB2bDiscoveryBasis } from '../../src/services/guest-projection-basis.ts';
 import { retailDiscoveryServices } from '../../src/services/retail-discovery-subject.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -136,6 +137,7 @@ const grantA: Grant = {
 const grantB: Grant = { ...grantA, company: companyB, id: 'e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7' };
 const companies: readonly Company[] = [companyA, companyB];
 interface FixtureState {
+  associationRevision: number;
   enrollment: boolean;
   grants: readonly Grant[];
   marketCoverage: boolean;
@@ -149,6 +151,7 @@ interface FixtureState {
 const fixture = Effect.fn('CounterpartyDiscoveryTest.setup')(function* fixture() {
   yield* TestClock.setTime(millis);
   const state: FixtureState = {
+    associationRevision: 1,
     enrollment: true,
     grants: [grantA],
     marketCoverage: true,
@@ -362,17 +365,21 @@ const fixture = Effect.fn('CounterpartyDiscoveryTest.setup')(function* fixture()
         eligibleTuples: (input) =>
           Effect.succeed({
             _tag: 'Ok',
-            value: { ...snapshot(input.effectiveAt), outcome: 'ELIGIBLE_MARKET_TUPLES', tuples: [tuple] },
+            value: {
+              ...snapshot(input.effectiveAt),
+              outcome: 'ELIGIBLE_MARKET_TUPLES',
+              tuples: [{ ...tuple, associationRevision: state.associationRevision }],
+            },
           }),
         resolveMarket: (input) =>
           Effect.succeed({
             _tag: 'Ok',
             value: {
               ...snapshot(input.effectiveAt),
-              associationRevision: tuple.associationRevision,
+              associationRevision: state.associationRevision,
               marketDefinitionRevisionRef: tuple.marketDefinitionRevisionRef,
               outcome: 'MARKET_RESOLVED',
-              selectedTuple: tuple,
+              selectedTuple: { ...tuple, associationRevision: state.associationRevision },
               selectionSource: 'EXPLICIT',
             },
           }),
@@ -433,6 +440,65 @@ it.effect('admits the person for exactly the company they hold the profile permi
     });
     return yield* Effect.void;
   }),
+);
+
+it.effect(
+  'admits a company buyer on exactly the B2B basis its index is built on, and moves it with the association',
+  () =>
+    Effect.gen(function* sameBasisAsTheBuild() {
+      const { issueToken, state, verify } = yield* fixture();
+      const admittedOn = Effect.fn('CounterpartyDiscoveryTest.admittedBasis')(function* admittedBasis() {
+        const result = yield* verify(yield* issueToken(companyA));
+        return result.outcome === 'ADMITTED' && 'materialBasis' in result.context
+          ? result.context.materialBasis
+          : yield* Effect.die('Expected a company admission');
+      });
+      const boundary = DateTime.makeUnsafe(millis + 120_000);
+      // The facts the build reader maps from the same owners: Market's exact B2B tuple with its boundary, and the
+      // Registry application with its horizon, both at the owner instant of the admission.
+      const built = yield* assessB2bDiscoveryBasis({
+        evaluatedAt: start,
+        market: {
+          associationId: tuple.associationRef.resourceId,
+          associationRevision: 1,
+          channel: 'B2B',
+          effectiveAt: start,
+          kind: 'ELIGIBLE',
+          marketDefinitionRevisionId: tuple.marketDefinitionRevisionRef.resourceId,
+          marketId,
+          sellingLegalEntityId: legalEntityId,
+          storefrontAppId,
+          supportedLocales: ['cs-CZ'],
+          tenantId,
+          unchangedUntil: boundary,
+        },
+        registry: {
+          channel: 'B2B',
+          effectiveAt: start,
+          kind: 'CURRENT',
+          ownerRevision: 'store:1',
+          storefrontAppId,
+          storefrontApplicationId,
+          tenantId,
+          unchangedUntil: boundary,
+        },
+        tuple: {
+          channel: 'B2B',
+          languageTag: 'cs-CZ',
+          marketId,
+          sellingLegalEntityId: legalEntityId,
+          storefrontAppId,
+          tenantId,
+        },
+      });
+      const first = yield* admittedOn();
+      expect(built).toEqual({ basis: first, outcome: 'ELIGIBLE_PROJECTION_BASIS' });
+      // A revised association is another material basis: the key moves, so an older seal no longer verifies.
+      state.associationRevision = 2;
+      const revised = yield* admittedOn();
+      expect(revised.revisions.marketAssociationRevision).toBe(2);
+      expect(revised.basisKey).not.toBe(first.basisKey);
+    }),
 );
 
 it.effect('refuses a foreign company, a grant for another storefront, another permission and another Tenant', () =>

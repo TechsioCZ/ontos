@@ -196,8 +196,20 @@ export type CounterpartyBasisObservation =
  * whole set at one owner generation, every page read, or nothing. A partial list is never an observation.
  */
 export type EnrolledCounterpartiesObservation =
-  | { readonly counterpartyIds: readonly string[]; readonly generation: string; readonly outcome: 'ENROLLED' }
+  | {
+      readonly counterpartyIds: readonly string[];
+      readonly generation: string;
+      readonly outcome: 'ENROLLED';
+      /** Enrolled companies Search cannot key an index for, each with the named reason; none is planned. */
+      readonly skipped?: readonly SkippedCounterparty[];
+    }
   | { readonly outcome: 'UNAVAILABLE' };
+
+/** An enrolled company that gets no index, and why. Its buyers are answered unavailable, never an empty result. */
+export interface SkippedCounterparty {
+  readonly counterpartyId: string;
+  readonly reason: 'NON_CANONICAL_COUNTERPARTY_ID';
+}
 
 export interface CounterpartySlicePlanInput {
   readonly basis: CounterpartyBasisObservation;

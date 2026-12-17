@@ -18,7 +18,11 @@ import { governedDiscoveryCall } from './clients.ts';
 import type { DiscoveryBuildDelivery } from './clients.ts';
 import { discoveryBuildDestinations } from './requirements.ts';
 
-import type { CounterpartyBasisObservation, EnrolledCounterpartiesObservation } from '../slice/planner.ts';
+import type {
+  CounterpartyBasisObservation,
+  EnrolledCounterpartiesObservation,
+  SkippedCounterparty,
+} from '../slice/planner.ts';
 
 type Unavailable = InstanceType<typeof CoreSearchProjectionUnavailable>;
 
@@ -81,9 +85,38 @@ type EnrolmentPass =
 /**
  * Search keys a company index, and Assortment a company set, by the canonical lowercase Counterparty id. Customer
  * Context enrols a company under its id exactly as stored; a company stored under any other spelling cannot be keyed
- * here, so it gets no index and is never served. It never makes the other companies' list unreadable.
+ * here, so it gets no index and its buyers are answered unavailable. It is recorded as skipped with a named reason,
+ * and it never makes the other companies' list unreadable.
  */
-const keyableCounterpartyIds = (ids: readonly string[]) => ids.filter((id) => id === id.toLowerCase());
+const enrolledObservation = (listed: readonly string[], generation: string): EnrolledCounterpartiesObservation => {
+  const counterpartyIds: string[] = [];
+  const skipped: SkippedCounterparty[] = [];
+  for (const counterpartyId of listed) {
+    if (counterpartyId === counterpartyId.toLowerCase()) {
+      counterpartyIds.push(counterpartyId);
+    } else {
+      skipped.push({ counterpartyId, reason: 'NON_CANONICAL_COUNTERPARTY_ID' });
+    }
+  }
+  return skipped.length === 0
+    ? { counterpartyIds, generation, outcome: 'ENROLLED' }
+    : { counterpartyIds, generation, outcome: 'ENROLLED', skipped };
+};
+
+/** The operator-facing diagnostic of a company Search keeps no index for. It names the company id, nothing else. */
+export const COMPANY_INDEX_SKIPPED = 'commerce-search.company-index-skipped';
+
+const reportSkipped = (storefrontAppId: string, observation: EnrolledCounterpartiesObservation) =>
+  observation.outcome === 'ENROLLED' && observation.skipped !== undefined
+    ? Effect.forEach(
+        observation.skipped,
+        ({ counterpartyId, reason }) =>
+          Effect.logWarning(`${COMPANY_INDEX_SKIPPED}: ${reason}`).pipe(
+            Effect.annotateLogs({ counterpartyId, reason, storefrontAppId }),
+          ),
+        { concurrency: 1, discard: true },
+      ).pipe(Effect.as(observation))
+    : Effect.succeed(observation);
 
 /** Reads every page of one enrolment generation, from the first page; a moved generation restarts the pass. */
 const readEnrolmentPass = (read: EnrolmentPageRead, storefrontAppId: string) => {
@@ -114,11 +147,7 @@ const readEnrolmentPass = (read: EnrolmentPageRead, storefrontAppId: string) => 
             return answer.next === undefined
               ? Effect.succeed({
                   kind: 'DONE',
-                  observation: {
-                    counterpartyIds: keyableCounterpartyIds(listed),
-                    generation: answer.generation,
-                    outcome: 'ENROLLED',
-                  },
+                  observation: enrolledObservation(listed, answer.generation),
                 })
               : page(answer.next, answer.generation, listed, pages + 1);
           }),
@@ -132,7 +161,9 @@ const readEnrolment = (read: EnrolmentPageRead, storefrontAppId: string) => {
     restarts > maxEnrolmentRestarts
       ? Effect.succeed(unavailableEnrolment)
       : readEnrolmentPass(read, storefrontAppId).pipe(
-          Effect.flatMap((pass) => (pass.kind === 'DONE' ? Effect.succeed(pass.observation) : attempt(restarts + 1))),
+          Effect.flatMap((pass) =>
+            pass.kind === 'DONE' ? reportSkipped(storefrontAppId, pass.observation) : attempt(restarts + 1),
+          ),
         );
   return attempt(0);
 };
