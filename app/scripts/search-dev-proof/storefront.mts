@@ -293,7 +293,7 @@ export const publishAssortment = <Rule, E, R, A, E2, R2>(
  * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
  * creates it: Storefront Registry admits a staff Binding proof only relayed from a session.
  */
-const publishOnStorefront = (
+export const publishOnStorefront = (
   runId: string,
   session: StaffSession,
   apiKey: Redacted.Redacted,

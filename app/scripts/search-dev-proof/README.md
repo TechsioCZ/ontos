@@ -234,7 +234,29 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       Pin conditioned on exactly that question puts the last of them first; the others must keep their order, and the
       rollback must bring back the original order. Without such a query it is BLOCKED.
 
-13. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+13. **Text, order and the synonym lifecycle** (`text-proof.mts`), after the settings checks and before the index
+    drills, as demo-owner on the Storefront Client's storefront: three run Products are created, activated and
+    published (`text-products.mts`): `Dřevěný stůl <word>`, one titled exactly `kod<token>` and one whose Variant
+    carries `KOD<TOKEN>` as its current SKU (with that Variant's guest SKU lookup, match and display grants). Each must
+    be served by the listing first.
+    - **Typo and word form** (`language.mts`, #1639): `drveny <word>` (one letter dropped from `dřevěný`) must name the
+      Product with a `TYPO` match and `stolem <word>` (a form of the seed lexeme `stůl`) with a `MORPHOLOGY` match, on
+      the listing, the full search and the suggestions. A switch the active configuration turned off makes the check
+      BLOCKED without a question.
+    - **Order** (`order.mts`, #1640): `kod<token>` must answer the SKU Product (current `SKU` code match) before the
+      exact-title Product (`EXACT_TITLE` match) on all three routes, and the same listing asked again the same order.
+    - **Synonym lifecycle** (`lexicon.mts`, #1766): only over an active draft head whose storefront options layer alone
+      reproduces the fingerprint (so no Lexicon rule exists) and with synonyms on, else BLOCKED. The alias
+      `sopka<token>` must find nothing; a ONE_WAY rule `sopka<token>` → `<word>` is saved (a LEXICON revision naming
+      demo-owner), validated READY and activated; the alias must then name the Product with a `SYNONYM` match on every
+      route. The rule is retired (its layer keeps the ADD and adds the RETIRE), validated and activated; the alias must
+      find nothing again. The restore always runs once anything changed: it saves the storefront Lexicon empty,
+      validates it and rolls back to the original activation, then requires the original options, fingerprint, draft
+      head and an alias that finds nothing.
+
+    At the end every text Product the run made ACTIVE is retired in Catalog (`cleanup` phase), whatever happened.
+
+14. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
     and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
     ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
     for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
@@ -258,7 +280,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
       listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
 
-14. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+15. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
@@ -269,4 +291,4 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 
 Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted. The
 exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run; the suggestion-group
-Categories and pages are retired and withdrawn again, not deleted.
+Categories and pages are retired and withdrawn again, and the text Products retired, not deleted.

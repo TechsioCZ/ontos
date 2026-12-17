@@ -38,6 +38,7 @@ import type { StaffProofResult, StaffSearchMode } from './staff.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, questionOf, runStorefrontProof } from './storefront.mts';
 import { runSuggestionGroupsProof } from './suggestion-groups.mts';
+import { runTextProof } from './text-proof.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -209,6 +210,17 @@ const runProof = (
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
       queries: options.existingQueries,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Typo, word form, order and the synonym lifecycle on the run's own Products, retired again at its end. After the
+    // settings checks, whose changes are rolled back and verified, because its synonym lifecycle changes and restores
+    // the configuration.
+    enter('storefront');
+    yield* runTextProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
