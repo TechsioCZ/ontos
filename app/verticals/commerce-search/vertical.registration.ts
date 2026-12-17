@@ -24,6 +24,8 @@ import { observeCatalogProductUnitRevisedWorker } from './src/workers/observe-ca
 import { observeCatalogSelectionSourceChangedWorker } from './src/workers/observe-catalog-selection-source-changed.worker.ts';
 import { observeCatalogSetCompositionRevisedWorker } from './src/workers/observe-catalog-set-composition-revised.worker.ts';
 import { observeCatalogVariantAxesChangedWorker } from './src/workers/observe-catalog-variant-axes-changed.worker.ts';
+import { observeContentPublicationChangedWorker } from './src/workers/observe-content-publication-changed.worker.ts';
+import { observeContentSelectionChangedWorker } from './src/workers/observe-content-selection-changed.worker.ts';
 import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './src/workers/observe-customer-context-market-bootstrap-policy-changed.worker.ts';
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
@@ -114,6 +116,8 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeCatalogSelectionSourceChangedWorker,
     observeCatalogSetCompositionRevisedWorker,
     observeCatalogVariantAxesChangedWorker,
+    observeContentPublicationChangedWorker,
+    observeContentSelectionChangedWorker,
     observeCustomerContextMarketBootstrapPolicyChangedWorker,
     runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>

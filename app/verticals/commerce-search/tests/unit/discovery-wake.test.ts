@@ -9,6 +9,9 @@ import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { ProjectionContinuationWakeLive } from '../../src/projection/runner/continuation-wake.ts';
 import { recordDiscoveryNotice } from '../../src/projection/runner/notice.ts';
 import { recordDiscoveryWake } from '../../src/workers/discovery-wake.ts';
+import { outboxWorkers } from '../../src/workers/index.ts';
+import { observeContentPublicationChangedWorker } from '../../src/workers/observe-content-publication-changed.worker.ts';
+import { observeContentSelectionChangedWorker } from '../../src/workers/observe-content-selection-changed.worker.ts';
 
 /*
  * A Content publication or selection notice reaches the group units through the wake-only intake (D26 design section
@@ -104,3 +107,19 @@ it.effect(
       expect(latched.routines).toEqual(sellers.map(() => runRoutines.noteRunnerWake.routineKey));
     }),
 );
+
+it('registers the Content publication and selection observers in the worker host, on Content contracts topics', () => {
+  expect(
+    [observeContentPublicationChangedWorker, observeContentSelectionChangedWorker].map(({ descriptor }) => [
+      descriptor.producerModuleKey,
+      descriptor.topic,
+      descriptor.legalEntityScope,
+    ]),
+  ).toEqual([
+    ['commerce.content', 'commerce.content.publication-changed.v1', 'required'],
+    ['commerce.content', 'commerce.content.selection-changed.v1', 'required'],
+  ]);
+  expect(outboxWorkers).toEqual(
+    expect.arrayContaining([observeContentPublicationChangedWorker, observeContentSelectionChangedWorker]),
+  );
+});
