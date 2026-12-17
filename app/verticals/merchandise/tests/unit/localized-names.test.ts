@@ -163,15 +163,15 @@ it.effect('finds a product by its name in every language', () =>
   }),
 );
 
-/** A storefront order of both nut variants, placed in `locale`. */
+/** A storefront order of both nut variants at their net unit prices (net first), placed in `locale`. */
 const nutOrder = (locale: string, clientRequestId: string) => ({
   _tag: 'PlaceStorefrontOrder' as const,
   clientRequestId,
   contact: { email: 'orders@example.test', name: 'Example contact' },
   deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Example 1' },
   lines: [
-    { expectedUnitPriceMinor: 121, productId: nutId, quantity: 1, variantId: 'symmy-catalog-nut-m6' },
-    { expectedUnitPriceMinor: 242, productId: nutId, quantity: 1, variantId: 'symmy-catalog-nut-m8' },
+    { expectedUnitPriceMinor: 100, productId: nutId, quantity: 1, variantId: 'symmy-catalog-nut-m6' },
+    { expectedUnitPriceMinor: 200, productId: nutId, quantity: 1, variantId: 'symmy-catalog-nut-m8' },
   ],
   locale,
   shippingMethod: 'PPL' as const,

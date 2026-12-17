@@ -16,6 +16,7 @@ import {
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketPricing, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import {
+  grossUnitPriceMinor,
   orderCurrency,
   SearchMatchSchema,
   SearchVariantOfferSchema,
@@ -24,7 +25,7 @@ import {
 import { blockedReasonOf } from '../../src/api/agent-review.ts';
 import { isMarketCommand, isStaleProductOffer, planConfigureMarket } from '../../src/services/market-commands.ts';
 import {
-  productGrossCzk,
+  productShownGross,
   productInMarketCurrency,
   searchVariantOffer,
   unconfiguredStorefrontMarket,
@@ -34,6 +35,7 @@ import { describeLines, evolveMerchandiseState } from '../../src/services/persis
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import type { SellableVariantRecord } from '../../src/services/market-pricing.ts';
 import { TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
+import { orderAmountsOf } from '../../shared/domain/order-totals.ts';
 
 const MARKET_ID = Schema.decodeUnknownSync(MarketIdSchema)('6a000000-0000-4000-8000-0000000000a1');
 const decodeCommand = Schema.decodeUnknownSync(MerchandiseCommandSchema);
@@ -364,17 +366,21 @@ it.effect('converts every storefront price of a product into the market currency
   Effect.gen(function* marketRecord() {
     const state = yield* seeded;
     const product = requireFixture(state.products[0]);
-    const record = toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {});
+    // A storefront record carries the rate its prices include.
+    const record = {
+      ...toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {}),
+      vatRate: 12,
+    };
     const converted = productInMarketCurrency(record, orderMarket);
-    // The shown gross is the converted CZK gross (information only); the net an order is charged is converted too.
-    expect(converted.grossPriceMinor).toBe(1160);
-    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1160, 3960]);
+    // Net first: 258,04 Kč net × 0.04 = 10,3216 € → 10,30 € on the 10-cent rounding, plus 12 % VAT = 11,54 €.
+    expect(converted.grossPriceMinor).toBe(1154);
+    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1154, 3954]);
     expect(converted.variantRecords?.map((variant) => variant.priceMinor)).toEqual([1030, 3530]);
-    expect(productGrossCzk(record)).toEqual(Option.some(28_900));
+    expect(productShownGross(record)).toEqual(Option.some(28_900));
     const { grossPriceMinor: _gross, ...variantsOnly } = record;
     // 250 g is the lowest active variant price
-    expect(productGrossCzk(variantsOnly)).toEqual(Option.some(28_900));
-    expect(productGrossCzk({ ...variantsOnly, variantRecords: [] })).toEqual(Option.none());
+    expect(productShownGross(variantsOnly)).toEqual(Option.some(28_900));
+    expect(productShownGross({ ...variantsOnly, variantRecords: [] })).toEqual(Option.none());
     expect(productInMarketCurrency(record, czk)).toEqual(record);
   }),
 );
@@ -409,7 +415,7 @@ const searchLeaf: SellableVariantRecord = {
 };
 
 it('projects only compact current singleton presentation, preserving unknown stock and raw quantity constraints', () => {
-  const offer = searchVariantOffer(searchLeaf, Option.none());
+  const offer = searchVariantOffer(searchLeaf, Option.none(), 21);
   expect(offer).toEqual({
     availability: 'UNKNOWN',
     currency: 'CZK',
@@ -433,35 +439,35 @@ it('projects only compact current singleton presentation, preserving unknown sto
 });
 
 it('carries the explicit quantity rule into compact search offers', () => {
-  const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none());
+  const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none(), 21);
   expect(offer).toMatchObject({ minimumQuantity: 3, orderQuantityMode: 'MINIMUM_MULTIPLE', packageQuantity: 2 });
   expect(Schema.is(SearchVariantOfferSchema)(offer)).toBe(true);
 });
 
-it('converts singleton prices exactly once and selects the display net after rounding and minimum-key dedup', () => {
+it('converts singleton nets exactly once, net first, and selects the display net after rounding and dedup', () => {
   const pricing: MarketPricing = { currency: 'EUR', exchangeRate: '0.5', roundingMinor: 10 };
-  const offer = searchVariantOffer(searchLeaf, Option.some(pricing));
+  const offer = searchVariantOffer(searchLeaf, Option.some(pricing), 21);
   expect(offer).toMatchObject({
     currency: 'EUR',
-    displayPriceExcludingVatMinor: 40,
-    grossPriceMinor: 60,
+    displayPriceExcludingVatMinor: 30,
+    grossPriceMinor: 36,
     priceMinor: 50,
   });
-  // Before conversion the synthetic minimum-3 tier supplies net 100 at gross 121. Afterwards
-  // 122 and 124 also round to 60: minimum-1 (net 70 -> 40) wins, not preselected net 100 -> 50.
-  expect(searchVariantOffer(searchLeaf, Option.none()).displayPriceExcludingVatMinor).toBe(100);
-  expect(offer.grossPriceMinor).toBe(convertGrossMinor(searchLeaf.grossPriceMinor, pricing));
+  // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 CZK -> 25 -> 30 EUR cents on the
+  // market's 10-cent rounding; the gross shown is that net plus 21 % (36), never a converted CZK gross (121 -> 60).
+  expect(searchVariantOffer(searchLeaf, Option.none(), 21).displayPriceExcludingVatMinor).toBe(100);
+  expect(offer.grossPriceMinor).toBe(grossUnitPriceMinor(convertGrossMinor(50, pricing), 21));
   expect(offer.priceMinor).toBe(convertGrossMinor(searchLeaf.priceMinor, pricing));
 });
 
 it('keeps zero-priced leaves identifiable without inventing a sellable price or display net', () => {
-  const offer = searchVariantOffer({ ...searchLeaf, grossPriceMinor: 0, priceMinor: 0 }, Option.some(eur));
+  const offer = searchVariantOffer({ ...searchLeaf, grossPriceMinor: 0, priceMinor: 0 }, Option.some(eur), 21);
   expect(offer).toMatchObject({ currency: 'EUR', grossPriceMinor: 0, id: 'search-leaf', priceMinor: 0 });
   expect(offer.displayPriceExcludingVatMinor).toBeUndefined();
 });
 
 it('validates compact single/multiple/known-empty branches and never uses count one for multiple matches', () => {
-  const variant = searchVariantOffer(searchLeaf, Option.none());
+  const variant = searchVariantOffer(searchLeaf, Option.none(), 21);
   const valid = Schema.is(SearchMatchSchema);
   expect(valid({ kind: 'single', variant })).toBe(true);
   expect(valid({ count: 2, kind: 'multiple' })).toBe(true);
@@ -491,6 +497,51 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
     const replay = yield* apply(placed.state, guestOrder(), 'inv-market-2', offeredContext);
     expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
     expect(replay.storefrontOrder?.market?.currency).toBe('EUR');
+  }),
+);
+
+// The storefront half of this agreement (product page, cart line, recap) is akros-storefront's
+// tests/unit/market-price-agreement.test.ts, which reads the record this test pins (net 10,30 €, gross 11,54 €).
+it.effect('an EUR shopper is charged exactly the gross the market shows: product page, cart, recap, stored order', () =>
+  Effect.gen(function* shownIsCharged() {
+    const state = yield* seeded;
+    const product = requireFixture(state.products[0]);
+    const record = {
+      ...toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {}),
+      vatRate: 12,
+    };
+    // What the product page and the cart line show: the market net and the gross derived from it.
+    const shown = requireFixture(productInMarketCurrency(record, orderMarket).variantRecords?.[0]);
+    expect([shown.priceMinor, shown.grossPriceMinor]).toEqual([1030, 1154]);
+    expect(shown.grossPriceMinor).toBe(grossUnitPriceMinor(shown.priceMinor, 12));
+    for (const quantity of [1, 2, 7]) {
+      const shipping = 320;
+      // The recap's total: the shown net, net first through the shared rule, plus the shipping's fixed gross.
+      const recapTotal = orderAmountsOf({
+        lines: [{ quantity, unitPriceMinor: shown.priceMinor, vatRate: 12 }],
+        shipping: { priceMinor: shipping, vatRate: 21 },
+      }).totalMinor;
+      const placed = yield* apply(
+        state,
+        guestOrder({
+          clientRequestId: `client-request-shown-${quantity}`,
+          expectedShippingPriceMinor: shipping,
+          expectedTotalMinor: recapTotal,
+          lines: [{ expectedUnitPriceMinor: shown.priceMinor, productId: 'p1', quantity, variantId: 'u1-v1' }],
+        }),
+        `inv-market-shown-${quantity}`,
+        offeredContext,
+      );
+      expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+      const [order] = placed.state.orders;
+      expect(order?.lines[0]?.unitPriceMinor).toBe(shown.priceMinor);
+      expect([order?.totalMinor, placed.storefrontOrder?.totalMinor]).toEqual([recapTotal, recapTotal]);
+      if (quantity === 1) {
+        // One piece costs exactly the gross the product page showed.
+        expect(placed.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(shown.grossPriceMinor);
+        expect(recapTotal - shipping).toBe(shown.grossPriceMinor);
+      }
+    }
   }),
 );
 

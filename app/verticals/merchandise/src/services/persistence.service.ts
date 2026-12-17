@@ -229,7 +229,8 @@ import type { StoredMarket } from './market-store.ts';
 import {
   offeredInOrderMarket,
   pricedMarketOf,
-  productGrossCzk,
+  productInMarketCurrency,
+  productShownGross,
   storefrontMarketField,
   storefrontMarketFor,
   storefrontMarketOf,
@@ -5154,9 +5155,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         metadata.marketExceptions = yield* marketExceptionPage(transaction, store, view.marketExceptions);
       }
       if (view.productId !== undefined) {
-        const gross = Option.fromUndefinedOr(pageProducts.find((entry) => entry.id === view.productId)).pipe(
-          Option.flatMap(productGrossCzk),
-        );
+        const product = Option.fromUndefinedOr(pageProducts.find((entry) => entry.id === view.productId));
         const rows = yield* productMarketRows(transaction, store, view.productId);
         metadata.productMarkets = rows.map(({ exception, market }) => {
           const row = {
@@ -5165,9 +5164,13 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             marketId: market.marketId,
             offered: isOfferedInMarket(market.offerMode, exception),
           };
+          // The gross this market's storefront shows: the market net plus VAT, exactly what an order there is charged.
+          const gross = product.pipe(
+            Option.flatMap((record) => productShownGross(productInMarketCurrency(record, market))),
+          );
           return Option.match(gross, {
             onNone: () => row,
-            onSome: (price) => ({ ...row, grossPriceMinor: convertGrossMinor(price, market) }),
+            onSome: (price) => ({ ...row, grossPriceMinor: price }),
           });
         });
       }

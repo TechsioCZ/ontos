@@ -1003,10 +1003,11 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
     held,
   );
   const leaf = sellableLeafOf(record, plan.selected.id);
-  if (leaf === undefined) {
+  const { vatRate } = withStorefrontVat(record, rates, held);
+  if (leaf === undefined || vatRate === undefined) {
     return yield* new MerchandiseStoreFailure({ reason: 'A selected search variant is no longer sellable' });
   }
-  const offer = searchVariantOffer(leaf, pricing);
+  const offer = searchVariantOffer(leaf, pricing, vatRate);
   return plan.kind === 'single'
     ? { kind: 'single', variant: offer }
     : { kind: plan.kind === 'product' ? 'product' : 'unattributed', onlyVariant: offer };

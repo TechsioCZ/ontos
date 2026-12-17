@@ -1021,8 +1021,8 @@ it.live('pages results while keeping the total', () =>
       expect(result.pageSize).toBe(2);
       expect(result.head).toEqual({ homepageFeaturedProductIds: ['p3'], revision: fixture.revision });
       // A full page never holds more than two products; cards honour the requested size.
-      expect((yield* catalogPage(fixture, { pageSize: 10 })).products.length).toBe(2);
-      expect((yield* catalogPage(fixture, { fields: 'card', pageSize: 10 })).products.length).toBe(3);
+      expect((yield* catalogPage(fixture, { pageSize: 10 })).products).toHaveLength(2);
+      expect((yield* catalogPage(fixture, { fields: 'card', pageSize: 10 })).products).toHaveLength(3);
       const beyondEnd = yield* catalogPage(fixture, { page: 10, pageSize: 2 });
       expect(beyondEnd.products).toEqual([]);
       expect(beyondEnd.total).toBe(3);
@@ -1410,7 +1410,7 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
       expect(summary.products[0]?.variants).toBeUndefined();
       expect(summary.products[0]?.stockOnHand).toBe(5);
       const detail = yield* staffProducts(db, scope, {}, false);
-      expect(detail.products.length).toBe(2);
+      expect(detail.products).toHaveLength(2);
       expect(detail.products[0]?.variantRecords?.map((variant) => variant.stockOnHand)).toEqual([5]);
 
       const orderIds = orderIdsFor({ db, scope });
@@ -2234,12 +2234,14 @@ it.live(
       Effect.gen(function* compactMarketOffer() {
         yield* runMarketCommand(fixture, { ...halfPriceMarket, roundingMinor: 10 });
         const page = yield* marketPage(fixture, MARKET_ID, { q: 'LEAF' });
+        // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 Kč -> 25 -> 30 euro cents on
+        // the 10-cent rounding; the gross shown is that net plus 21 % (36), never the converted CZK gross (124 -> 60).
         expect(page.products[0]?.searchMatch).toMatchObject({
           kind: 'single',
           variant: {
             currency: 'EUR',
-            displayPriceExcludingVatMinor: 40,
-            grossPriceMinor: 60,
+            displayPriceExcludingVatMinor: 30,
+            grossPriceMinor: 36,
             id: 'variant-leaf',
             imageSrc: 'media:leaf-image',
             minimumQuantity: 3,
@@ -2255,7 +2257,7 @@ it.live(
           variantIds: ['variant-leaf'],
         });
         expect(full.products[0]?.variantRecords?.[0]).toMatchObject({
-          grossPriceMinor: 60,
+          grossPriceMinor: 36,
           priceMinor: 50,
           stockOnHand: 5,
         });
@@ -2524,13 +2526,14 @@ it.live('historical inline-only compact market offer equals full/cart conversion
         variantIds: ['legacy-exact'],
       });
       const leaf = approvedInlineLeaf(full, 'legacy-exact');
-      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([60, 50]);
+      // Net first, as in the compact singleton market offer: the shown gross is the converted tier net plus VAT.
+      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([36, 50]);
       expect((yield* marketPage(fixture, MARKET_ID, { q: 'INLINE' })).products[0]?.searchMatch).toMatchObject({
         kind: 'single',
         variant: {
           availability: leaf.availability,
           currency: 'EUR',
-          displayPriceExcludingVatMinor: 40,
+          displayPriceExcludingVatMinor: 30,
           grossPriceMinor: leaf.grossPriceMinor,
           id: leaf.id,
           priceMinor: leaf.priceMinor,
