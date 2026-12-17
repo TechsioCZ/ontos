@@ -54,6 +54,7 @@ import type {
 import type { SectionEdit } from '../../src/configuration/lifecycle/save.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 
 const tenantId = 'c38052e3-8ef9-47a6-9070-e9c381afa812';
 const principalId = 'b7aef147-023e-450e-889b-df0650604500';
@@ -81,6 +82,9 @@ const scope = trustVerifiedGatewayPrincipalContext(
 const relations = defineRelations({});
 const INVENTORY = 'commerce_search_configuration_lane_inventory';
 const REQUEST = 'commerce_search_request_configuration_lane';
+const GROUP_UNITS = 'commerce_search_configuration_group_units';
+const REQUEST_GROUP_UNIT = 'commerce_search_request_configuration_group_unit';
+const POINT_GROUP_UNITS = 'commerce_search_point_configuration_group_units';
 const decodeTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema);
 const decodeLayer = Schema.decodeUnknownSync(OptionsLayerSchema);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
@@ -119,7 +123,18 @@ interface Lane {
   readonly sliceId: string;
   state: typeof LaneStateSchema.Type;
 }
+/** A group unit of the one seller of the fixture slices. */
+interface GroupUnit {
+  readonly group: string;
+  readonly languageTag: string;
+  readonly profileFingerprint: string;
+  state: 'REQUESTED' | 'SERVING';
+  readonly storefrontAppId: string;
+  readonly unitId: string;
+}
 interface Slice {
+  categoryUnitId?: string | null;
+  contentUnitId?: string | null;
   readonly languageTag: string;
   metricLayout: InventoryRow['metric_layout'];
   servingLaneId: string | null;
@@ -137,6 +152,7 @@ const tables = {
 } as const;
 type Table = (typeof tables)[keyof typeof tables];
 interface Store {
+  groupUnits: GroupUnit[];
   lanes: Lane[];
   rows: Record<Table, Row[]>;
   slices: Slice[];
@@ -282,12 +298,83 @@ const promoteLane = (store: Store, params: readonly Parameter[], refused: Readon
   return [{ applied: true }];
 };
 
+interface GroupUnitRow {
+  readonly group_kind: string | null;
+  readonly profile_fingerprint: string | null;
+  readonly slice_id: string;
+  readonly unit_id: string | null;
+  readonly unit_state: string | null;
+}
+const groupUnitRows = (store: Store): GroupUnitRow[] =>
+  store.slices
+    .filter(({ state }) => state !== 'RETIRED')
+    .flatMap((slice): GroupUnitRow[] => {
+      const units = store.groupUnits.filter(
+        (unit) => unit.storefrontAppId === slice.storefrontAppId && unit.languageTag === slice.languageTag,
+      );
+      return units.length === 0
+        ? [{ group_kind: null, profile_fingerprint: null, slice_id: slice.sliceId, unit_id: null, unit_state: null }]
+        : units.map((unit) => ({
+            group_kind: unit.group,
+            profile_fingerprint: unit.profileFingerprint,
+            slice_id: slice.sliceId,
+            unit_id: unit.unitId,
+            unit_state: unit.state,
+          }));
+    });
+
+/** The live unit of the slice's storefront and language for the group and profile, requested when none lives. */
+const requestGroupUnit = (store: Store, params: readonly Parameter[]) => {
+  const at = (index: number) => text(unwrap(params[index] ?? null));
+  const [sliceId, unitId, group, profileFingerprint] = [at(1), at(2), at(3), at(4)] as const;
+  const slice = store.slices.find((candidate) => candidate.sliceId === sliceId && candidate.state !== 'RETIRED');
+  if (slice === undefined) {
+    return [];
+  }
+  const { languageTag, storefrontAppId } = slice;
+  const live = store.groupUnits.find(
+    (unit) =>
+      unit.storefrontAppId === storefrontAppId &&
+      unit.languageTag === languageTag &&
+      unit.group === group &&
+      unit.profileFingerprint === profileFingerprint,
+  );
+  if (live !== undefined) {
+    return [{ unitId: live.unitId }];
+  }
+  store.groupUnits.push({ group, languageTag, profileFingerprint, state: 'REQUESTED', storefrontAppId, unitId });
+  return [{ unitId }];
+};
+
+/** Point a live slice at exactly the named units, each a serving unit of its group for the slice. */
+const pointGroupUnits = (store: Store, params: readonly Parameter[]) => {
+  const [, sliceId, categoryUnitId = null, contentUnitId = null] = params.map(unwrap);
+  const slice = store.slices.find((candidate) => candidate.sliceId === sliceId && candidate.state !== 'RETIRED');
+  const pointable = (unitId: Schema.Json, group: string) =>
+    unitId === null ||
+    store.groupUnits.some(
+      (unit) =>
+        unit.unitId === unitId &&
+        unit.group === group &&
+        unit.state === 'SERVING' &&
+        unit.storefrontAppId === slice?.storefrontAppId &&
+        unit.languageTag === slice.languageTag,
+    );
+  if (slice === undefined || !pointable(categoryUnitId, 'CATEGORIES') || !pointable(contentUnitId, 'CONTENT')) {
+    return [];
+  }
+  slice.categoryUnitId = categoryUnitId === null ? null : text(categoryUnitId);
+  slice.contentUnitId = contentUnitId === null ? null : text(contentUnitId);
+  return [{ applied: true }];
+};
+
 /** A scripted PostgreSQL session over an in-memory store, with BEGIN/ROLLBACK snapshots. */
 const harness = Effect.fn('test.lifecycleHarness')(function* harness(
   currentSeal: (lane: Lane, store: Store) => boolean = () => true,
 ) {
   const statements: Statement[] = [];
   let store: Store = {
+    groupUnits: [],
     lanes: initialSlices().map(({ servingLaneId, sliceId }) => ({
       attributeRoleBindings: {},
       laneId: servingLaneId ?? '',
@@ -298,6 +385,34 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     rows: emptyRows(),
     slices: initialSlices(),
   };
+  // The seller's runner already serves the group units of the default options for every storefront.
+  const defaults = yield* resolveEffectivePolicy({
+    businessDefaults: discoveryDefaultsV1,
+    revisionId: 'defaults',
+    scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag: 'en', storefrontAppId: summer, tenantId }),
+    section: { layers: [], schemaVersion: 1 },
+  });
+  for (const storefrontAppId of [summer, winter]) {
+    const units = yield* groupUnitsOfOptions({
+      analyzer: { kind: 'none' },
+      installed: {
+        ...commerceSearchCapabilityStates,
+        'content.publication': { adapterRevision: 'v1', kind: 'installed' },
+      },
+      options: defaults.options,
+      scope: { languageTag: 'en', storefrontAppId },
+    });
+    store.groupUnits.push(
+      ...units.map(({ group, languageTag, profileFingerprint }) => ({
+        group,
+        languageTag,
+        profileFingerprint,
+        state: 'SERVING' as const,
+        storefrontAppId,
+        unitId: crypto.randomUUID(),
+      })),
+    );
+  }
   let snapshot = store;
   let clock = 0;
   let nextLane = 0;
@@ -395,6 +510,15 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
         ...store,
         lanes: store.lanes.filter((lane) => lane.state === 'REQUESTED' || currentSeal(lane, store)),
       });
+    }
+    if (name === GROUP_UNITS) {
+      return groupUnitRows(store);
+    }
+    if (name === REQUEST_GROUP_UNIT) {
+      return requestGroupUnit(store, params);
+    }
+    if (name === POINT_GROUP_UNITS) {
+      return pointGroupUnits(store, params);
     }
     return name === REQUEST ? requestLane(store, params) : promoteLane(store, params, refusedPromotions);
   };
@@ -511,11 +635,14 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     run((commands) =>
       commands.activateConfiguration({ actionInvocationId, expectedGeneration, operation, target }, inputs),
     );
-  /** The runner seals every requested lane (R5 is verified there, not at configuration time). */
+  /** The runner seals every requested lane (R5 is verified there, not at configuration time) and serves every unit. */
   const verifyLanes = () =>
     Effect.sync(() => {
       for (const lane of store.lanes.filter(({ state }) => state === 'REQUESTED')) {
         lane.state = 'VERIFIED';
+      }
+      for (const unit of store.groupUnits) {
+        unit.state = 'SERVING';
       }
     });
   const readyValidation = Effect.fn('test.readyValidation')(function* readyValidation(
@@ -1224,6 +1351,120 @@ const functionSql = (name: string) =>
 const tenantOnlyGuard =
   "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
 
+/*
+ * D26 design section 4: a validated candidate requests and holds the group units it needs, and its activation points
+ * every assessed slice at exactly the serving units its readiness named, also when only a group profile changed.
+ */
+const pointers = (store: Store) =>
+  store.slices.map(({ categoryUnitId = null, contentUnitId = null, sliceId }) => ({
+    categoryUnitId,
+    contentUnitId,
+    sliceId,
+  }));
+const servingUnit = (store: Store, storefrontAppId: string, group: string, profileFingerprint?: string) =>
+  store.groupUnits.find(
+    (unit) =>
+      unit.storefrontAppId === storefrontAppId &&
+      unit.group === group &&
+      unit.state === 'SERVING' &&
+      (profileFingerprint === undefined || unit.profileFingerprint === profileFingerprint),
+  )?.unitId ?? null;
+
+describe('configuration group units', () => {
+  it.effect('waits for a new group profile to serve, then switches the pointers with the activation', () =>
+    Effect.gen(function* switchesGroupPointers() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const [summerCategories, summerContent, winterContent] = [
+        servingUnit(h.store(), summer, 'CATEGORIES'),
+        servingUnit(h.store(), summer, 'CONTENT'),
+        servingUnit(h.store(), winter, 'CONTENT'),
+      ];
+      expect(pointers(h.store())).toEqual([
+        { categoryUnitId: summerCategories, contentUnitId: summerContent, sliceId: sliceA1 },
+        { categoryUnitId: summerCategories, contentUnitId: summerContent, sliceId: sliceA2 },
+        {
+          categoryUnitId: servingUnit(h.store(), winter, 'CATEGORIES'),
+          contentUnitId: winterContent,
+          sliceId: sliceB1,
+        },
+      ]);
+
+      // A Content title typo change is a new Content profile only: its units are requested and the draft waits.
+      const retyped = yield* h.save(
+        tenantOptions({ fields: [{ key: { kind: 'CONTENT_TITLE' }, typo: false }] }),
+        tenant,
+      );
+      const mark = h.statements.length;
+      const blocked = yield* h.validate(retyped.revisionId, tenant);
+      expect([blocked.outcome, blocked.problems]).toEqual(['BLOCKED', ['GROUP_GENERATION_REQUIRED']]);
+      expect(routineCalls(h.since(mark), REQUEST)).toEqual([]);
+      expect(routineCalls(h.since(mark), REQUEST_GROUP_UNIT)).toHaveLength(6);
+      const requested = h.store().groupUnits.filter(({ state }) => state === 'REQUESTED');
+      expect(requested.map(({ group, storefrontAppId }) => `${storefrontAppId}:${group}`)).toEqual([
+        `${summer}:CONTENT`,
+        `${winter}:CONTENT`,
+      ]);
+      yield* h.verifyLanes();
+      const ready = yield* h.validate(retyped.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      // Nothing moves before the activation.
+      expect(pointers(h.store())[0]).toEqual({
+        categoryUnitId: summerCategories,
+        contentUnitId: summerContent,
+        sliceId: sliceA1,
+      });
+      yield* h.activate({ kind: 'ACTIVATE', revisionId: retyped.revisionId, validationId: ready.validationId }, tenant);
+      const [newSummer, newWinter] = requested.map(({ unitId }) => unitId);
+      expect(pointers(h.store())).toEqual([
+        { categoryUnitId: summerCategories, contentUnitId: newSummer, sliceId: sliceA1 },
+        { categoryUnitId: summerCategories, contentUnitId: newSummer, sliceId: sliceA2 },
+        { categoryUnitId: servingUnit(h.store(), winter, 'CATEGORIES'), contentUnitId: newWinter, sliceId: sliceB1 },
+      ]);
+
+      // A group the candidate no longer answers loses its pointer at the activation.
+      const off = yield* h.save(
+        tenantOptions({ autocompleteLimits: { content: 0 }, fullSearch: { content: false } }),
+        tenant,
+      );
+      yield* h.establish(off.revisionId, tenant);
+      expect(pointers(h.store()).map(({ contentUnitId }) => contentUnitId)).toEqual([null, null, null]);
+    }),
+  );
+
+  it.effect('refuses an activation whose validated unit no longer serves, and points at nothing', () =>
+    Effect.gen(function* refusesRetiredUnit() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const before = pointers(h.store());
+      const retyped = yield* h.save(
+        tenantOptions({ fields: [{ key: { kind: 'CONTENT_TITLE' }, typo: false }] }),
+        tenant,
+      );
+      const ready = yield* h.readyValidation(retyped.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      // The runner retired one of the validated units after the validation.
+      const store = h.store();
+      store.groupUnits = store.groupUnits.filter(
+        ({ state, storefrontAppId, unitId }) =>
+          storefrontAppId !== winter || state !== 'SERVING' || unitId === servingUnit(store, winter, 'CATEGORIES'),
+      );
+      const mark = h.statements.length;
+      const activation = {
+        kind: 'ACTIVATE',
+        revisionId: retyped.revisionId,
+        validationId: ready.validationId,
+      } as const;
+      expect(yield* Effect.flip(h.activate(activation, tenant))).toBeInstanceOf(StaleValidation);
+      expect(routineCalls(h.since(mark), POINT_GROUP_UNITS)).toEqual([]);
+      expect(h.since(mark).at(-1)?.sql).toBe('ROLLBACK');
+      expect(pointers(h.store())).toEqual(before);
+    }),
+  );
+});
+
 describe('configuration lane routines', () => {
   const signatures = {
     [configurationLaneRoutines.inventory.name]: 'uuid',
@@ -1242,7 +1483,31 @@ describe('configuration lane routines', () => {
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
     }
-    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(9);
+    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(18);
+    // The group unit routines take the seller, storefront and language only from the live slice they name.
+    const groupSignatures = {
+      [configurationLaneRoutines.groupUnits.name]: 'uuid',
+      [configurationLaneRoutines.pointGroupUnits.name]: 'uuid, uuid, uuid, uuid',
+      [configurationLaneRoutines.requestGroupUnit.name]: 'uuid, uuid, uuid, text, text, jsonb, text',
+    };
+    for (const [name, types] of Object.entries(groupSignatures)) {
+      const body = functionSql(name);
+      const signature = `commerce_search.${name}(${types})`;
+      expect(body).toContain(tenantOnlyGuard);
+      expect(body).toContain('LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp');
+      expect(body).not.toMatch(/selling_legal_entity_id = \$/u);
+      expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
+      expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
+    }
+    // A pointer names only a serving unit of its group, and the pointed units are held on their own rows.
+    const point = functionSql(configurationLaneRoutines.pointGroupUnits.name);
+    expect(point).toContain("u.group_kind = 'CATEGORIES' AND u.state = 'SERVING'");
+    expect(point).toContain("u.group_kind = 'CONTENT' AND u.state = 'SERVING'");
+    expect(point).toMatch(/held AS \(\s+UPDATE commerce_search\.discovery_group_units u SET held_until = /u);
+    expect(point).toContain('AND ($3 IS NULL OR EXISTS (SELECT 1 FROM held h WHERE h.unit_id = $3))');
+    expect(functionSql(configurationLaneRoutines.requestGroupUnit.name)).toContain(
+      "'REQUESTED', '{}'::jsonb, clock_timestamp() + interval '1 day'",
+    );
     const inventory = functionSql(configurationLaneRoutines.inventory.name);
     expect(inventory).toContain(
       'RETURNS TABLE (slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb)',

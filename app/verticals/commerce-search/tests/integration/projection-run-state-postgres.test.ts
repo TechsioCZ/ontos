@@ -180,7 +180,7 @@ const fixture = Effect.gen(function* projectionFixture() {
         ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb, null::uuid)`),
       promote: (lane: string, binding: string | null, fingerprint = profile) =>
         run(client`select * from commerce_search.commerce_search_promote_lane(
-        ${tenant}, ${seller}, ${lane}, ${binding}::jsonb, 0, ${fingerprint})`),
+        ${tenant}, ${seller}, ${lane}, ${binding}::jsonb, 0, ${fingerprint}, '[]'::jsonb)`),
       request: (slice: string, lane: string, binding: string | null) =>
         run(client`select * from commerce_search.commerce_search_request_lane(
         ${tenant}, ${seller}, ${slice}, ${lane}, ${profile}, ${binding}::jsonb)`),
@@ -1835,6 +1835,7 @@ const sealedReconcileLane = Effect.fn('CommerceSearchTest.sealedReconcileLane')(
         attributeRoleBindings: {},
         expectedConfigurationGeneration: 0,
         expectedProfileFingerprint: profile,
+        groupUnits: [],
         laneId: lane,
       }),
     ),
@@ -1957,11 +1958,12 @@ it.live('replays write-ahead records exactly and refuses a wrong expected value 
 );
 
 /*
- * D26 design section 4: a slice's group pointer only ever names a unit that serves. While the unit of the wanted
- * profile builds, the slice keeps the unit it has (or none); a group the configuration no longer asks for loses its
- * pointer; a unit retires only once nothing asks for it and no live slice points at it.
+ * D26 design section 4: a slice's group pointer only ever names a unit that serves, and moves only with its checks. A
+ * lane promotes only once the units the active configuration asks of its slice serve, and points the slice at them;
+ * the runner's attach fills an empty pointer or clears one no longer asked for, never moves one; a unit retires only
+ * once nothing asks for it, no live slice points at it and no pending configuration holds it.
  */
-it.live('points a serving slice only at a serving group unit and retires a unit only once nothing names it', () =>
+it.live('promotes a lane only with serving group units, never moves a pointer in attach, and keeps held units', () =>
   Effect.gen(function* groupPointerProof() {
     const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
     const governed = yield* governedRoutines(connections, tenant);
@@ -1974,7 +1976,6 @@ it.live('points a serving slice only at a serving group unit and retires a unit 
     expect(yield* ops.request(slice, lane, emptyBinding)).toEqual(applied);
     expect(yield* claim(first, seller, lane, lane, owner)).toEqual([{ runId: lane }]);
     expect(yield* ops.seal(lane, emptyBinding, owner, 0, 'groups')).toEqual(applied);
-    expect(yield* ops.promote(lane, emptyBinding)).toEqual(applied);
 
     const desired = Effect.fnUntraced(function* desired(typo: boolean) {
       const groupProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
@@ -2014,52 +2015,70 @@ it.live('points a serving slice only at a serving group unit and retires a unit 
           0,
         ),
       );
+    const promote = (groupUnits: readonly DesiredGroupUnit[]) =>
+      governed(seller, (invoker) =>
+        leasedState(invoker).promoteLane({
+          attributeRoleBindings: {},
+          expectedConfigurationGeneration: 0,
+          expectedProfileFingerprint: profile,
+          groupUnits,
+          laneId: lane,
+        }),
+      );
     const pointer = () =>
-      admin<{ category: string | null }>`select category_unit_id::text as category
+      admin<{ category: string | null; lane: string | null }>`select category_unit_id::text as category,
+        serving_lane_id::text as lane
         from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
 
-    // A requested unit that does not serve yet is never pointed at.
+    // The lane waits while the unit it needs is only requested; then it serves together with its pointer.
     expect(yield* units((state) => state.requestUnit(current, currentUnit))).toBe(true);
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([]);
-    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* promote([current])).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: null, lane: null }]);
     yield* serve(currentUnit);
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
-    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
+    expect(yield* promote([current])).toEqual(applied);
+    expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
 
-    // A new group profile: the slice keeps the serving unit while the successor builds, and it does not retire.
+    // A new group profile: attach keeps the serving unit, also once the successor serves; moving is not attach's.
     expect(yield* units((state) => state.requestUnit(successorProfile, successorUnit))).toBe(true);
     expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
-    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
     expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
     yield* serve(successorUnit);
-    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([slice]);
-    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
-    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([currentUnit]);
+    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
 
+    // A unit a pending configuration holds survives retirement until its hold passes.
+    yield* admin`update commerce_search.discovery_group_units set held_until = clock_timestamp() + interval '1 hour'
+      where tenant_id = ${tenant} and unit_id = ${successorUnit}`;
     // Only the live runner moves pointers; a group no longer asked for loses its pointer, then its unit retires.
     expect(yield* units((state) => state.attachUnits([]), successor)).toEqual([]);
     expect(yield* units((state) => state.retireUnits([]), successor)).toEqual([]);
-    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
     expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
-    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* pointer()).toEqual([{ category: null, lane }]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([currentUnit]);
+    yield* admin`update commerce_search.discovery_group_units set held_until = clock_timestamp() - interval '1 second'
+      where tenant_id = ${tenant} and unit_id = ${successorUnit}`;
     expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
 
-    // A pointer never outlives its unit's serving (finding 4): attach keeps a current pointer only while it serves.
+    // Attach fills an empty pointer, and a pointer never outlives its unit's serving (finding 4).
     const [retiredUnit, lastUnit] = [crypto.randomUUID(), crypto.randomUUID()];
     expect(yield* units((state) => state.requestUnit(current, retiredUnit))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([]);
     yield* serve(retiredUnit);
     expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: retiredUnit, lane }]);
     yield* admin`update commerce_search.discovery_group_units set state = 'RETIRED', build = null
       where tenant_id = ${tenant} and unit_id = ${retiredUnit}`;
     expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
-    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* pointer()).toEqual([{ category: null, lane }]);
     // Nor its slice: a retired slice keeps no pointer, so a revived one starts without.
     expect(yield* units((state) => state.requestUnit(current, lastUnit))).toBe(true);
     yield* serve(lastUnit);
     expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
-    expect(yield* pointer()).toEqual([{ category: lastUnit }]);
+    expect(yield* pointer()).toEqual([{ category: lastUnit, lane }]);
     expect(yield* ops.retire(slice)).toEqual(applied);
-    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* pointer()).toEqual([{ category: null, lane: null }]);
     expect(yield* units((state) => state.retireUnits([]))).toEqual([lastUnit]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );

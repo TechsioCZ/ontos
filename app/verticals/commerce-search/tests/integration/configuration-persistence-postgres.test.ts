@@ -5,6 +5,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { CoreSearchStructuredProfileSchema } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
@@ -40,6 +41,7 @@ import type {
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
 
@@ -281,6 +283,7 @@ const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =
       admin`delete from commerce_search.slice_lanes where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.projection_runners where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.discovery_slices where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.discovery_group_units where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_heads where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_validations where tenant_id = ${tenantId}`,
@@ -289,6 +292,40 @@ const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =
     ],
     { concurrency: 1, discard: true },
   ).pipe(Effect.orDie);
+const encodeProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
+/**
+ * The seller's runner serves the Category and Content units of the shipped defaults for the storefront (D26): a
+ * configuration answering those groups is ready only where they serve.
+ */
+const seedServingGroupUnits = Effect.fn('CommerceSearch.seedServingGroupUnits')(function* seedServingGroupUnits(
+  admin: PgClient.PgClient,
+  tenantId: string,
+  seller: string,
+  storefront: string,
+) {
+  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+  const units = yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': installed,
+      'content.publication': installed,
+    },
+    options: discoveryDefaultsV1.options,
+    scope: { languageTag, storefrontAppId: storefront },
+  });
+  yield* Effect.forEach(
+    units,
+    (unit) => admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${languageTag}, ${unit.group},
+         ${unit.profileFingerprint}, ${encodeProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING', 1, 0, 0,
+         clock_timestamp())
+        on conflict do nothing`,
+    { concurrency: 1, discard: true },
+  );
+});
 const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(function* seedConfigurationLane(
   admin: PgClient.PgClient,
   tenantId: string,
@@ -315,6 +352,7 @@ const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(
     yield* admin`update commerce_search.discovery_slices set serving_lane_id = ${lane}, state = 'ACTIVE'
           where tenant_id = ${tenantId} and slice_id = ${slice}`;
   }
+  yield* seedServingGroupUnits(admin, tenantId, seller, storefront);
   return { lane, slice };
 });
 const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(function* postgresAssessmentInputs(
@@ -838,7 +876,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       inSellerSession(
         seller,
         sellerClient`select * from commerce_search.commerce_search_promote_lane(
-        ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${generation}, ${fingerprint})`,
+        ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${generation}, ${fingerprint}, '[]'::jsonb)`,
       );
     const staleLane = yield* verifyForNewSlice(p1);
     expect(yield* publish(staleLane, 0, p1)).toEqual([]);

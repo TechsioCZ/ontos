@@ -61,6 +61,7 @@ import type {
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryProfileFingerprint, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import { guestPreviewRead } from '../../src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from '../../src/api/search-configuration-activation-status.read.ts';
@@ -498,6 +499,22 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
   const first = inventorySlice(fingerprint, storefrontAppId, 0);
   const second = inventorySlice(fingerprint, otherStorefront, 1);
   const slices = [first, second];
+  // The seller's runner serves the group units of the shipped defaults for every storefront.
+  const groupUnits = yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: commerceSearchCapabilityStates,
+    options: discoveryDefaultsV1.options,
+    scope: { languageTag: 'en', storefrontAppId },
+  });
+  const groupUnitRows = slices.flatMap(({ slice_id }) =>
+    groupUnits.map(({ group, profileFingerprint }, index) => ({
+      group_kind: group,
+      profile_fingerprint: profileFingerprint,
+      slice_id,
+      unit_id: `${slice_id}-${index}`,
+      unit_state: 'SERVING',
+    })),
+  );
   const calls: string[] = [];
   const laneWrites: { readonly routine: string; readonly values: readonly unknown[] }[] = [];
   type Retirement = Effect.Success<ReturnType<ConfigurationCommandRecords['loadRetirements']>>[number];
@@ -627,6 +644,12 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
         return inventoryInvoker.invoke(routine, values);
       }
       return Effect.sync(() => {
+        if (routine.name === 'commerce_search_configuration_group_units') {
+          return groupUnitRows;
+        }
+        if (routine.name.endsWith('_request_configuration_group_unit')) {
+          return [{ unitId: values.at(1) }];
+        }
         if (
           routine.name.endsWith('_request_configuration_lane') ||
           routine.name.endsWith('_promote_configuration_lane')

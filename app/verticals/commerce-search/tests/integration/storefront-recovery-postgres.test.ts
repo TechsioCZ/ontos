@@ -384,6 +384,7 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
           attributeRoleBindings: {},
           expectedConfigurationGeneration: configurationGeneration,
           expectedProfileFingerprint: profileFingerprint,
+          groupUnits: [],
           laneId,
         }),
       ),

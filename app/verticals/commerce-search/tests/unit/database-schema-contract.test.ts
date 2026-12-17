@@ -29,6 +29,7 @@ import {
   sliceRuns,
 } from '../../src/database/schema.ts';
 import {
+  CONFIGURATION_GROUP_UNIT_ROUTINE_SQL,
   CONFIGURATION_LANE_REPLACEMENT_SQL,
   CONFIGURATION_LANE_ROUTINE_SQL,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
@@ -39,11 +40,12 @@ import {
   DISCOVERY_TUPLE_ROUTINE_SQL,
   GROUP_POINTER_ROUTINE_SQL,
   GROUP_POINTER_SERVING_SQL,
+  GROUP_UNIT_GATE_ROUTINE_SQL,
   GROUP_UNIT_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
+  runRoutines,
   SEAL_LANE_TRANSITION_SQL,
-  SELLER_LANE_REPLACEMENT_SQL,
 } from '../../src/projection/run/routines.sql.ts';
 import { DiscoverySliceKeySchema } from '../../src/projection/slice/identity.ts';
 
@@ -359,13 +361,15 @@ describe('Commerce Search database contract', () => {
       'acknowledge_requests(uuid, uuid, text, uuid[])',
       'claim_runner_lease(uuid, uuid, text, integer)',
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
+      'configuration_group_units(uuid)',
       'configuration_lane_inventory(uuid)',
       'enqueue_request(uuid, uuid, uuid, jsonb)',
       'finish_run(uuid, uuid, uuid, text, text)',
       'next_slice_version(uuid, uuid, uuid)',
       'note_runner_wake(uuid, uuid)',
       'promote_configuration_lane(uuid, uuid, jsonb)',
-      'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
+      'point_configuration_group_units(uuid, uuid, uuid, uuid)',
+      'promote_lane(uuid, uuid, uuid, jsonb, integer, text, jsonb)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
       'read_discovery_tuples(uuid, uuid)',
       'attach_group_units(uuid, uuid, text, jsonb)',
@@ -389,6 +393,7 @@ describe('Commerce Search database contract', () => {
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
       'recover_seller(uuid, uuid, text, uuid)',
       'release_runner_lease(uuid, uuid, text)',
+      'request_configuration_group_unit(uuid, uuid, uuid, text, text, jsonb, text)',
       'request_configuration_lane(uuid, uuid, uuid, text, jsonb)',
       'request_lane(uuid, uuid, uuid, uuid, text, jsonb)',
       'request_lane_rebuild(uuid, uuid, text, uuid, text)',
@@ -650,7 +655,19 @@ describe('Commerce Search database contract', () => {
     expect(configuration).toBe('20261215070000_configuration_lane_freshness');
     expect(folder).toMatch(/_seller_lane_freshness$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed).toBe(`${SELLER_LANE_REPLACEMENT_SQL}\n`);
+    // The promotion it replaced was later recreated with its group units (group unit gates); the request is current.
+    const [promotion, request, ...rest] = installed.trimEnd().split('\n--> statement-breakpoint\n');
+    expect(promotion).toMatch(
+      /^CREATE OR REPLACE FUNCTION commerce_search\.commerce_search_promote_lane\(uuid, uuid, uuid, jsonb, integer, text\)\n/u,
+    );
+    expect(request).toBe(
+      `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.requestLane.name}(${
+        COMMERCE_SEARCH_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${runRoutines.requestLane.name}(`)[1]?.split(
+          '\n--> statement-breakpoint',
+        )[0]
+      }`,
+    );
+    expect(rest).toEqual([]);
     const predecessor = decodeSnapshot(snapshot(configuration));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -748,11 +765,18 @@ describe('Commerce Search database contract', () => {
     expect(units).toMatch(/_discovery_group_units$/u);
     expect(folder).toMatch(/_group_unit_pointers$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    // The pointer routine was replaced by the next migration; retirement and rebuild are as installed here.
+    // The pointer routine was replaced by the next migration and retirement by the group unit gates; the rebuild is as
+    // installed here.
     expect(installed).toContain(
       'CREATE FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb)',
     );
-    expect(installed.endsWith(`${GROUP_POINTER_ROUTINE_SQL}\n`)).toBe(true);
+    expect(installed).toContain(
+      'CREATE FUNCTION commerce_search.commerce_search_retire_group_units(uuid, uuid, text, jsonb)',
+    );
+    const rebuild = GROUP_POINTER_ROUTINE_SQL.slice(
+      GROUP_POINTER_ROUTINE_SQL.indexOf(`CREATE FUNCTION commerce_search.${runRoutines.rebuildGroupUnits.name}(`),
+    );
+    expect(installed.endsWith(`${rebuild}\n`)).toBe(true);
     const predecessor = decodeSnapshot(snapshot(units));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -761,17 +785,50 @@ describe('Commerce Search database contract', () => {
 
   it('keeps group pointers on serving units: a retired slice clears its own, attach keeps only a serving one', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(16);
-    const [pointers, folder] = folders.slice(14);
+    const [pointers, folder] = folders.slice(14, 16);
     expect(pointers).toMatch(/_group_unit_pointers$/u);
     expect(folder).toMatch(/_group_pointer_serving$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `${GROUP_POINTER_SERVING_SQL}\n`,
+    // Both routines were replaced again by the group unit gates; the migration installed them as they were then.
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual(
+      GROUP_POINTER_SERVING_SQL.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0]),
+    );
+    expect(installed).toContain(
+      `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.retireSlice.name}(${
+        COMMERCE_SEARCH_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${runRoutines.retireSlice.name}(`)[1]?.split(
+          '\n--> statement-breakpoint',
+        )[0]
+      }`,
     );
     const predecessor = decodeSnapshot(snapshot(pointers));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('gates group pointers: the hold column, the promotion with its units, attach, retire and the activation routines', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(17);
+    const [serving, folder] = folders.slice(15);
+    expect(serving).toMatch(/_group_pointer_serving$/u);
+    expect(folder).toMatch(/_group_unit_gates$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `ALTER TABLE "commerce_search"."discovery_group_units" ADD COLUMN "held_until" timestamp with time zone;\n--> statement-breakpoint\n${GROUP_UNIT_GATE_ROUTINE_SQL}\n--> statement-breakpoint\n${CONFIGURATION_GROUP_UNIT_ROUTINE_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(serving));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 1);
+    expect(current.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'held_until',
+        notNull: false,
+        table: 'discovery_group_units',
+        type: 'timestamp with time zone',
+      }),
+    );
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -1149,6 +1206,7 @@ describe('Commerce Search projection schema', () => {
         'covered_at:timestamp with time zone:false',
         'covered_position:bigint:false',
         'group_kind:text:true',
+        'held_until:timestamp with time zone:false',
         'incarnation:text:false',
         'language_tag:text:true',
         'next_edge:timestamp with time zone:false',

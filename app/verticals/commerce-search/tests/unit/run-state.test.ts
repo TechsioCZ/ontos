@@ -10,7 +10,7 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
-  SELLER_LANE_REPLACEMENT_SQL,
+  GROUP_UNIT_GATE_ROUTINE_SQL,
   runRoutines,
 } from '../../src/projection/run/routines.sql.ts';
 import {
@@ -33,7 +33,11 @@ const runId = '00000000-0000-4000-8000-000000000007';
 const runnerId = 'projection-runner';
 const duration = 300_000;
 const binding = { 'a.123456789abc': '10000000-0000-4000-8000-000000000001' };
-const boundJson = (value: Readonly<Record<string, string>>) => expect.objectContaining({ oid: 3802, value });
+const boundJson = (value: Readonly<Record<string, string>> | readonly object[]) =>
+  expect.objectContaining({ oid: 3802, value });
+const groupUnits = [
+  { group: 'CATEGORIES', languageTag: 'cs-CZ', profileFingerprint: 'category-profile', storefrontAppId: 'cz-shop' },
+];
 
 const recording = (rows: readonly object[] = []) => {
   const dialect = new PgDialect();
@@ -110,6 +114,7 @@ describe('projection run state', () => {
         attributeRoleBindings: binding,
         expectedConfigurationGeneration: 7,
         expectedProfileFingerprint: 'profile',
+        groupUnits,
         laneId,
       };
       const plan = {
@@ -188,7 +193,7 @@ describe('projection run state', () => {
           seal.coreInvalidationRevision,
           deadlineIso,
         ],
-        [tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile'],
+        [tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile', boundJson(groupUnits)],
         [
           tenantId,
           legalEntityId,
@@ -377,13 +382,13 @@ describe('projection run state', () => {
   it('guards scope and rejects SQL NULL before initializing the head, then fences seller promotion', () => {
     const promotion = sqlFor('promoteLane');
     expect(promotion).toMatch(
-      /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
+      /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL OR jsonb_typeof\(\$7\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
     );
     expect(promotion).toMatch(
       /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;/u,
     );
     expect(promotion).toMatch(
-      /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_lanes l[^;]*l\.lane_id IN \(\$3, s\.serving_lane_id\)\s+ORDER BY l\.lane_id FOR UPDATE OF l;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH target AS MATERIALIZED/u,
+      /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_lanes l[^;]*l\.lane_id IN \(\$3, s\.serving_lane_id\)\s+ORDER BY l\.lane_id FOR UPDATE OF l;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH wanted AS \([^;]*\),\s+target AS MATERIALIZED/u,
     );
     expect(promotion).toContain('l.profile_fingerprint = $6');
     expect(promotion).toContain(
@@ -392,12 +397,43 @@ describe('projection run state', () => {
     expect(promotion).toContain("AND r.status IN ('RUNNING', 'ACTIVATED')");
   });
 
-  it('replaces only the seller promotion and request bodies, keeping both signatures and ACLs', () => {
-    const replacements = (['promoteLane', 'requestLane'] as const).map((operation) => {
+  it('recreates the seller promotion with its group units and grants, and replaces attach and retire in place', () => {
+    const name = `commerce_search.${runRoutines.promoteLane.name}`;
+    const signature = `${name}(uuid, uuid, uuid, jsonb, integer, text, jsonb)`;
+    const replacements = (['attachGroupUnits', 'retireGroupUnits'] as const).map((operation) => {
       const definition = sqlFor(operation)?.split('--> statement-breakpoint')[0]?.trimEnd();
       return `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines[operation].name}(${definition}`;
     });
-    expect(SELLER_LANE_REPLACEMENT_SQL).toBe(replacements.join('\n--> statement-breakpoint\n'));
+    expect(GROUP_UNIT_GATE_ROUTINE_SQL).toBe(
+      [
+        `DROP FUNCTION ${name}(uuid, uuid, uuid, jsonb, integer, text);`,
+        `CREATE FUNCTION ${name}(${sqlFor('promoteLane')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
+        `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
+        `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
+        ...replacements,
+      ].join('\n--> statement-breakpoint\n'),
+    );
+  });
+
+  /*
+   * D26 design section 4: a lane promotes only while every group unit the active configuration names for its slice
+   * serves, and the slice then points at exactly those; the runner's attach only fills or clears a pointer, and its
+   * retirement keeps a unit a pending configuration holds.
+   */
+  it('promotes a lane only with serving group units, which attach never moves and retirement keeps while held', () => {
+    const promote = sqlFor('promoteLane');
+    expect(promote).toMatch(
+      /AND NOT EXISTS \(\s+SELECT 1 FROM wanted w\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag AND NOT EXISTS \([^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+\)\s+\)\s+\), retired AS/u,
+    );
+    expect(promote).toContain('category_unit_id = t.category, content_unit_id = t.content');
+    expect(promote).toContain("w.grp = 'CATEGORIES'");
+    expect(promote).toContain("w.grp = 'CONTENT'");
+    const attach = sqlFor('attachGroupUnits');
+    // The current serving pointer wins over the wanted unit: attach fills an empty pointer, never moves one.
+    expect(attach).toMatch(
+      /THEN coalesce\(\(\s+SELECT u\.unit_id FROM commerce_search\.discovery_group_units u\s+WHERE u\.tenant_id = s\.tenant_id AND u\.unit_id = s\.category_unit_id AND u\.state = 'SERVING'\s+\), \(\s+SELECT u\.unit_id FROM wanted w JOIN/u,
+    );
+    expect(sqlFor('retireGroupUnits')).toContain('AND (u.held_until IS NULL OR u.held_until <= clock_timestamp())');
   });
 
   it('releases only the stale VERIFIED key on a new request for the same slice, profile and bindings', () => {
@@ -465,6 +501,7 @@ describe('projection run state', () => {
         attributeRoleBindings: binding,
         expectedConfigurationGeneration: 7,
         expectedProfileFingerprint: 'profile',
+        groupUnits: [],
         laneId,
       });
       yield* state.requestLane({ ...request, attributeRoleBindings: {} });
@@ -484,7 +521,15 @@ describe('projection run state', () => {
         request.profileFingerprint,
         boundJson(binding),
       ]);
-      expect(statements[4]?.params).toEqual([tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile']);
+      expect(statements[4]?.params).toEqual([
+        tenantId,
+        legalEntityId,
+        laneId,
+        boundJson(binding),
+        7,
+        'profile',
+        boundJson([]),
+      ]);
       expect(statements[5]?.params.at(-1)).toEqual(boundJson({}));
     }),
   );
@@ -509,7 +554,7 @@ describe('projection run state', () => {
       /^uuid, uuid, uuid, uuid, text, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
     );
     expect(sqlFor('promoteLane')).toMatch(
-      /^uuid, uuid, uuid, jsonb, integer, text\)\s+RETURNS TABLE \(applied boolean\)/u,
+      /^uuid, uuid, uuid, jsonb, integer, text, jsonb\)\s+RETURNS TABLE \(applied boolean\)/u,
     );
     expect(COMMERCE_SEARCH_ROUTINE_SQL).not.toContain('attribute_role_bindings::text');
   });
@@ -575,12 +620,12 @@ describe('projection run state', () => {
     expect(promote).not.toMatch(/core_(?:active|invalidation)_revision/u);
     expect(promote?.match(/clock_timestamp\(\)/gu)).toHaveLength(1);
     expect(promote).toMatch(
-      /WITH target AS MATERIALIZED \([^;]*CROSS JOIN \(SELECT clock_timestamp\(\) AS checked_at\) cut[^;]*AND l\.valid_from <= cut\.checked_at AND cut\.checked_at < l\.valid_until\s+AND \(l\.release_deadline IS NULL OR cut\.checked_at < l\.release_deadline\)[^;]*retired AS \(\s+UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM target t/u,
+      /target AS MATERIALIZED \([^;]*CROSS JOIN \(SELECT clock_timestamp\(\) AS checked_at\) cut[^;]*AND l\.valid_from <= cut\.checked_at AND cut\.checked_at < l\.valid_until\s+AND \(l\.release_deadline IS NULL OR cut\.checked_at < l\.release_deadline\)[^;]*retired AS \(\s+UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM target t/u,
     );
     // An empty VERIFIED target cannot produce a success row: the function returns only
     // the scoped pointer update, which requires a row from the target's lane update.
     expect(promote).toMatch(
-      /RETURN QUERY\s+WITH target AS MATERIALIZED \([\s\S]*promoted AS \(\s+UPDATE commerce_search\.slice_lanes l SET state = 'SERVING'\s+FROM target t WHERE l\.tenant_id = \$1 AND l\.slice_id = t\.slice_id AND l\.lane_id = t\.lane_id\s+RETURNING l\.slice_id, l\.lane_id\s+\)\s+UPDATE commerce_search\.discovery_slices s SET serving_lane_id = p\.lane_id, state = 'ACTIVE'\s+FROM promoted p WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.state <> 'RETIRED' AND s\.slice_id = p\.slice_id\s+RETURNING true;\s+END;/u,
+      /RETURN QUERY\s+WITH wanted AS \([\s\S]*target AS MATERIALIZED \([\s\S]*promoted AS \(\s+UPDATE commerce_search\.slice_lanes l SET state = 'SERVING'\s+FROM target t WHERE l\.tenant_id = \$1 AND l\.slice_id = t\.slice_id AND l\.lane_id = t\.lane_id\s+RETURNING l\.slice_id, l\.lane_id\s+\)\s+UPDATE commerce_search\.discovery_slices s\s+SET serving_lane_id = p\.lane_id, state = 'ACTIVE', category_unit_id = t\.category, content_unit_id = t\.content\s+FROM promoted p JOIN target t ON t\.slice_id = p\.slice_id\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.state <> 'RETIRED' AND s\.slice_id = p\.slice_id\s+RETURNING true;\s+END;/u,
     );
   });
 
