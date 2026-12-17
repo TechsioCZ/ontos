@@ -79,8 +79,8 @@ const layers = Layer.mergeAll(
   TestClock.layer(),
 );
 const positive = Schema.decodeSync(SourceProcessingEligibilityResponseSchema)({
-  authorityIncarnation: 'akros-symmy-source-sync-v2',
-  authorityRevision: 'v2',
+  authorityIncarnation: 'akros-symmy-source-sync-v3',
+  authorityRevision: 'v3',
   evaluatedAt,
   evidence: {
     _tag: 'SOURCE_SYNC_PROCESSING_POLICY',
@@ -88,8 +88,8 @@ const positive = Schema.decodeSync(SourceProcessingEligibilityResponseSchema)({
     dataUse: 'SOURCE_CUSTOMER_SYNC',
     legalEntityId,
     operation: request.operation,
-    policyId: 'akros-symmy-source-sync-v2',
-    policyRevision: 'v2',
+    policyId: 'akros-symmy-source-sync-v3',
+    policyRevision: 'v3',
     purpose: 'CUSTOMER_IMPORT',
     source: request.source,
     target: request.target,

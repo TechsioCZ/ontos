@@ -97,6 +97,29 @@ export const describeGatewayContextFailure = (failure: GatewayContextFailure): s
     Match.orElse(describeShellRefusal),
   );
 
+/**
+ * The Shell refusals that are an answer about authority, not an outage: no active workload binding, or a published
+ * contract or conditional requirement that does not admit the call. Retrying the same call cannot change them; an
+ * operator must change the enrollment. A refused release, rotating credential or unavailable step is not among them.
+ */
+export const GatewayAuthorityRefusalReasonSchema = Schema.Literals([
+  'workload_binding_not_active',
+  'registered_operation_refused',
+  'conditional_requirement_refused',
+]);
+const isGatewayAuthorityRefusalReason = Schema.is(GatewayAuthorityRefusalReasonSchema);
+
+/** The authority refusal the Shell answered, if a failure is one. */
+export const gatewayAuthorityRefusalOf = (
+  failure: GatewayContextFailure,
+): Option.Option<typeof GatewayAuthorityRefusalReasonSchema.Type> =>
+  Match.value(failure).pipe(
+    Match.tag('GatewayForbiddenProblem', ({ reason }) =>
+      isGatewayAuthorityRefusalReason(reason) ? Option.some(reason) : Option.none(),
+    ),
+    Match.orElse(() => Option.none()),
+  );
+
 /** The one warning a caller writes when its gateway context was not issued. */
 const logGatewayContextFailure = (
   failure: GatewayContextFailure,

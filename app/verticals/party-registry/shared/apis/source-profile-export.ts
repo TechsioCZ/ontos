@@ -32,6 +32,11 @@ export const SourceProfileExportContactSchema = Schema.Struct({
   displayValue: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   purposes: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
 });
+/** A current company identifier of an organization Party: its IČO or its DIČ, as Party accepted it. */
+export const SourceProfileExportOfficialIdentifierSchema = Schema.Struct({
+  type: Schema.Literals(['ICO', 'CZ_DIC']),
+  normalizedValue: Schema.String,
+});
 const SourceProfileExportNotAvailableSchema = Schema.Struct({ outcome: Schema.Literal('NOT_AVAILABLE') });
 const SourceProfileExportAvailableSchema = Schema.Struct({
   outcome: Schema.Literal('AVAILABLE'),
@@ -42,6 +47,8 @@ const SourceProfileExportAvailableSchema = Schema.Struct({
   lastName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   businessName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   contactPoints: Schema.Array(SourceProfileExportContactSchema).check(Schema.isMaxLength(256)),
+  /** An organization's current IČO and DIČ; a person's are never exported, so a person's list is empty. */
+  officialIdentifiers: Schema.Array(SourceProfileExportOfficialIdentifierSchema).check(Schema.isMaxLength(16)),
   unsupported: Schema.Tuple([Schema.Literal('ADDRESSES')]),
 });
 export const SourceProfileExportResponseSchema = Schema.Union([
@@ -56,6 +63,7 @@ export const SourceProfileExportResponseSchema = Schema.Union([
 ]);
 export type SourceProfileExportResponse = typeof SourceProfileExportResponseSchema.Type;
 export type SourceProfileExportContact = typeof SourceProfileExportContactSchema.Type;
+export type SourceProfileExportOfficialIdentifier = typeof SourceProfileExportOfficialIdentifierSchema.Type;
 
 export const SourceProfileExportAuthenticationProblemSchema = makeProblemDetailsSchema(
   'SourceProfileExportAuthenticationProblem',

@@ -233,7 +233,7 @@ const executeSyncEffect = Effect.fn('SymmySyncExecution.executeOwner')(function*
         }
         const status = Match.value(error.code).pipe(
           Match.when('symmy_job_worker_invalid', () => 'invalid' as const),
-          Match.when('symmy_job_worker_blocked', () => 'denied' as const),
+          Match.whenOr('symmy_job_worker_blocked', 'symmy_job_worker_refused', () => 'denied' as const),
           Match.when('symmy_job_worker_unavailable', () => 'unavailable' as const),
           Match.exhaustive,
         );

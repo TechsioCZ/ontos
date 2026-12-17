@@ -4,6 +4,7 @@
   "private": true,
   "exports": {
     "./api": "./shared/api.ts",
+    "./registered-workload-calls": "./src/registered-workload-calls.ts",
     "./api/client": "./src/api/party-registry-client.ts",
     "./apis/search/client": "./src/api/search-client.ts",
     "./api/party-detail": "./shared/apis/party-detail.ts",

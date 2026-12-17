@@ -77,7 +77,8 @@ Each sent item answers with an \`outcome\` (\`accepted\`, \`partial\`, \`not_acc
 | \`accepted_no_change\` | OntOS already held this value. |
 | \`duplicate\` | Already accepted earlier, for example the product was created by a previous request. |
 | \`waiting\`, \`executing\`, \`indeterminate\` | Not settled yet, read the job again. |
-| \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. |
+| \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. \`denied\` also ends a part OntOS is not configured to write; the job finishes. |
+| \`unavailable\` | OntOS could not reach the owner of this part within the retry window (about a day); the job finishes. Send the item again. |
 | \`unsupported\` | OntOS cannot write this part yet, the rest of the item still runs. |
 
 ## 4. Refusals
@@ -88,12 +89,12 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | --- | --- |
 | 400 | The body breaks the schema or a limit, for example more than 16 items in one request. |
 | 401 | \`x-api-key\` is missing or not valid. |
-| 403 | The key has no authority for this operation or selected company. |
+| 403 | The key has no authority for this operation or selected company. On every route that answers with a job (\`202\`: customers, group customers, products, price lists, price list prices) a refused admission keeps the same \`status\`, \`title\` and \`detail\` and adds \`type: https://ontos.dev/problems/symmy-route-denied\` with the gate in \`reason\`; the item-result routes (groups, stock) answer the generic refusal without it. The gates: \`principal_not_allowed\`, \`route_not_enrolled\`, \`route_operation_not_enrolled\`, \`source_record_not_proven\`, \`request_outside_route\`, \`intake_plan_not_classifiable\`, \`privacy_subject_refused\` or \`privacy_use_refused\`. |
 | 409 | An idempotency key conflicts, or the native catalog revision changed. |
 | 422 | A warehouse, unit or requested projection has no supported source mapping. |
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
-| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. |
+| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. |
 
 ## 5. Choose the product model
 
@@ -118,6 +119,8 @@ Create categories before products that name their \`categoryCode\`. Use the prod
 \`POST /customers/batch\` imports people or organizations through Party Registry and Commerce Customer Context.
 \`POST /customer-groups/{code}/customers/batch\` assigns previously imported ERP \`customerId\` values to one group.
 Read imported customer results with \`GET /admin/customers\`; it deliberately remains source-only.
+Each imported customer's \`party\` carries its name, contacts and, for an organization, its current company
+\`officialIdentifiers\` (\`ICO\`, \`CZ_DIC\`) as Party Registry accepted them; a person's list is always empty.
 For OntOS → Abra customer synchronization, use \`GET /admin/customer-export\` with its separately enrolled company export receiver and current native Privacy authority. Shop registration alone does not grant ERP export consent or another legal basis.
 A customer whose Party is archived or is no longer a current customer of the company is left out of its page, so a
 page can hold fewer than \`limit\` customers; \`count\` still counts it. Page with \`offset += limit\` until \`offset >= count\`.

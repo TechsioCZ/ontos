@@ -57,6 +57,10 @@ import {
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { CoreDatabaseLive, CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import {
+  checkSymmyDemoCustomerImportReadiness,
+  readSymmyDemoAuthorityDates,
+} from './symmy-demo-customer-readiness.mts';
 import { DatabaseConfig } from '../../packages/core-runtime/src/db/config.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
 import {
@@ -386,6 +390,13 @@ const GroupSchema = Schema.Struct({
 });
 type Group = typeof GroupSchema.Encoded;
 
+/**
+ * Why the source synchronization policy exists and why it has no end. v2 was issued for the customer demonstration
+ * and lapsed on 2026-12-23T00:00Z; v3 replaces it (a new policy id, as v1 to v2 did, so v2 is never rewritten).
+ */
+export const symmySourceSyncDecision =
+  'Owner decision 2026-12-17: the Symmy customer synchronisation from the AKROS ERP is authorized on every environment with no end date; it ends only when an operator deactivates this policy';
+
 export const buildSymmySourceSyncProcessingPolicy = (identities: Identities) =>
   Schema.decodeUnknownEffect(SourceSyncProcessingPolicySchema)({
     active: true,
@@ -402,12 +413,12 @@ export const buildSymmySourceSyncProcessingPolicy = (identities: Identities) =>
     issuer,
     legalEntityId,
     namespace,
-    policyId: 'akros-symmy-source-sync-v2',
+    policyId: 'akros-symmy-source-sync-v3',
     purpose: 'CUSTOMER_IMPORT',
-    reason: 'Operator-authorized AKROS customer source synchronization for the customer demonstration',
-    revision: 'v2',
+    reason: symmySourceSyncDecision,
+    revision: 'v3',
     tenantId,
-    validUntil: '2026-12-23T00:00:00.000Z',
+    validUntil: null,
   });
 
 const CustomerWriteKeySchema = Schema.fromJsonString(
@@ -1555,6 +1566,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         issuer,
         legalEntityId,
         namespace,
+        privacyReceiverPrincipalId: identities.privacyReceiverId,
         routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
         tenantId,
       },
@@ -1564,6 +1576,47 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         Schema.is(SymmyDemoPrivacyAuthorityError)(failure) ? fail(failure.reason) : failure,
       ),
     );
+    // The boot self-check: the questions the runtime asks of every documented customer, through its own rules. Any
+    // answer that would refuse one fails this stage by its gate, and the release with it (`app-boot-stages.sh verify`).
+    const [customerRoute] = yield* sql`select fixture_plan as configuration from symmy_integration.job_routes
+      where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE} and active=true`;
+    const activeAuthorizations = yield* sql`select authorization_record as record
+      from privacy.source_processing_authorizations
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and lifecycle='ACTIVE'
+        and source_issuer=${issuer} and source_namespace=${namespace}
+        and source_route_ref=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+    const sourceSyncPolicies = yield* sql`select policy_record as record from privacy.demo_source_processing_policies
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and policy_id=${sourceSyncPolicy.policyId}`;
+    const authorizationRecords = activeAuthorizations.map((row) => row['record']);
+    const dated = yield* readSymmyDemoAuthorityDates(sql, {
+      activeAuthorizations: authorizationRecords,
+      integrationPrincipalId: existing.principalId,
+      legalEntityId,
+      tenantId,
+    });
+    const now = yield* DateTime.now;
+    const core = yield* CoreDatabase;
+    const readiness = yield* core.executor.transaction((transaction) =>
+      checkSymmyDemoCustomerImportReadiness(transaction, {
+        activeAuthorizations: authorizationRecords,
+        dated,
+        integrationPrincipalId: existing.principalId,
+        legalEntityId,
+        now,
+        privacyReceiverPrincipalId: identities.privacyReceiverId,
+        route: {
+          configuration: customerRoute?.['configuration'],
+          issuer,
+          namespace,
+          routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+        },
+        sourceSyncPolicies: sourceSyncPolicies.map((row) => row['record']),
+        tenantId,
+      }),
+    );
+    if (readiness.length > 0) {
+      return yield* fail(`customer-import-readiness: ${readiness.join('; ')}`);
+    }
     return {
       environment,
       exactPersonalDataContexts: personalContexts.length,

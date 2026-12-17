@@ -19,7 +19,7 @@ import { Widget } from './src/components/widget.tsx';
 // </generated-module-manifest-imports>
 
 import { privacyRuntimeManifest } from './vertical.runtime-declaration.ts';
-import { privacyRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
+import { privacyExecutorEnrollments, privacyRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 /** The staff visibility every Privacy record has: its Legal Entity and the record itself. */
 const privacyOwnRecord = ['legal-entity', 'record-key'] as const;
@@ -32,11 +32,7 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
     scope: 'tenant',
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
-  executorEnrollments: [
-    { uses: ['assertion', 'recovery'], workloadKey: 'privacy.core.source-processing-check' },
-    { uses: ['assertion', 'recovery'], workloadKey: 'privacy.core.organization-business-check' },
-    { uses: ['assertion', 'recovery'], workloadKey: 'privacy.core.organization-profile-ico-check' },
-  ],
+  executorEnrollments: privacyExecutorEnrollments,
   internalWorkloads: [
     'privacy.core.source-processing-check',
     'privacy.core.organization-business-check',

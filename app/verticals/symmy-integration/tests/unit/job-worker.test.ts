@@ -26,6 +26,7 @@ import {
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyStaffIndexedExecutionStore } from '../../src/services/symmy-job-execution-persistence.service.ts';
 import { symmyJobStaffIndexEntry } from '../../src/services/symmy-staff-index.service.ts';
+import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import {
   collectSymmyWorkerDefectFrames,
   makeSymmyJobWorker,
@@ -1126,6 +1127,81 @@ describe('Symmy durable execution and original-effect recovery', () => {
       assert.isDefined(uncertainItem);
       expect(uncertainItem.effects[1]?.status).toBe('indeterminate');
     }),
+  );
+
+  it.effect('ends a step the owner refused for authority as denied instead of retrying it forever', () =>
+    Effect.gen(function* refusedForAuthority() {
+      const fixture = harness();
+      fixture.execute(() =>
+        Effect.fail(new SymmyJobWorkerError({ code: 'symmy_job_worker_refused', reason: 'Fixture refused' })),
+      );
+      const worker = yield* fixture.makeWorker();
+      yield* worker.execute({ jobId }, context);
+      const projected = yield* projectSymmyExecutionJob(fixture.job());
+      expect(projected.phase).toBe('completed_partial');
+      expect(projected.items[0]?.effects).toEqual([
+        { effectId: siblingId, owner: 'integration.symmy', status: 'accepted_change' },
+        { effectId, owner: 'integration.symmy', status: 'denied' },
+      ]);
+    }),
+  );
+
+  it.effect('ends a refused step that an earlier release left unavailable when its delivery resumes', () =>
+    Effect.gen(function* stuckThenRefused() {
+      const fixture = harness();
+      fixture.execute(() => Effect.fail(unavailable()));
+      const worker = yield* fixture.makeWorker();
+      yield* Effect.flip(worker.execute({ jobId }, context));
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('running');
+      fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
+      fixture.execute(() =>
+        Effect.fail(new SymmyJobWorkerError({ code: 'symmy_job_worker_refused', reason: 'Fixture refused' })),
+      );
+      yield* worker.execute({ jobId }, context);
+      const projected = yield* projectSymmyExecutionJob(fixture.job());
+      expect(projected.phase).toBe('completed_partial');
+      expect(projected.items[0]?.effects[1]).toEqual({ effectId, owner: 'integration.symmy', status: 'denied' });
+    }),
+  );
+
+  it.effect(
+    'ends every unfinished step unavailable on the last attempt of its delivery, never leaving it running',
+    () =>
+      Effect.gen(function* exhaustedRetries() {
+        const fixture = harness();
+        fixture.execute(() => Effect.fail(unavailable()));
+        const worker = yield* fixture.makeWorker();
+        const last = attestOutboxWorkerHandlerContext({
+          ...rawContext,
+          attemptNumber: symmyJobRetryPolicy.maxAttempts,
+        });
+        yield* worker.execute({ jobId }, last);
+        const projected = yield* projectSymmyExecutionJob(fixture.job());
+        expect(projected.phase).toBe('completed_partial');
+        expect(projected.items[0]?.effects[1]).toEqual({ effectId, owner: 'integration.symmy', status: 'unavailable' });
+
+        // A step sent without a confirmed answer also ends unavailable: no retry would come to recover it, and the job
+        // must reach a final phase Symmy can act on (it resends the customer).
+        const sent = harness();
+        sent.execute(loseAcknowledgement);
+        yield* (yield* sent.makeWorker()).execute({ jobId }, last);
+        const unconfirmed = yield* projectSymmyExecutionJob(sent.job());
+        expect(unconfirmed.phase).toBe('completed_partial');
+        expect(unconfirmed.items[0]?.effects[1]).toEqual({
+          effectId,
+          owner: 'integration.symmy',
+          status: 'unavailable',
+        });
+
+        // A step an earlier attempt left uncertain settles the same way when the last attempt cannot recover it.
+        const uncertain = harness();
+        uncertain.execute(loseAcknowledgement);
+        yield* Effect.flip((yield* uncertain.makeWorker()).execute({ jobId }, context));
+        expect((yield* projectSymmyExecutionJob(uncertain.job())).phase).toBe('indeterminate');
+        uncertain.recover(() => Effect.succeed({ status: 'unavailable' }));
+        yield* (yield* uncertain.makeWorker()).execute({ jobId }, last);
+        expect((yield* projectSymmyExecutionJob(uncertain.job())).phase).toBe('completed_partial');
+      }),
   );
 
   it.effect('preserves legacy uncertainty when recovery fails without a known unavailable result', () =>

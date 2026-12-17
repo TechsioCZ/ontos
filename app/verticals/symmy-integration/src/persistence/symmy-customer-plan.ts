@@ -4,7 +4,7 @@ import {
   OrganizationBusinessCustomerRoleReason,
   OrganizationBusinessSourceStatement,
 } from '@app/party-registry/apis/organization-record-facts';
-import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Option, Result, Schema } from 'effect';
 
 import {
   SYMMY_ADDRESS_REASON,
@@ -491,11 +491,26 @@ const sameSource = (left: TemplateSource, right: TemplateSource) =>
   left.issuerId === right.issuerId &&
   left.sourceNamespace === right.sourceNamespace;
 
-/** The one source every customer record shares, or none when the route does not enroll the operations the rows need. */
+/** The owner operations the rows plan: every customer's create and profile, its name, contacts and addresses. */
+export const symmyCustomerPlannedOperations = (rows: SymmyCustomerRows) => [
+  createPartyOperation,
+  ...(rows.some(({ kind }) => kind === 'PERSON') ? [retailProfileOperation] : []),
+  ...(rows.some(({ kind }) => kind === 'ORGANIZATION')
+    ? [updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation]
+    : []),
+  ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
+  ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),
+];
+
+/**
+ * The one source every customer record shares, or the planned operations the route does not enroll on the source its
+ * Party create is enrolled on (every planned operation when it enrolls no Party create).
+ */
 export const enrolledCustomerSource = (
   rows: SymmyCustomerRows,
   template: SymmyFixtureExecutionPlan,
-): Option.Option<TemplateSource> => {
+): Result.Result<TemplateSource, readonly (typeof createPartyOperation)[]> => {
+  const planned = symmyCustomerPlannedOperations(rows);
   const creation = template.items.find(({ effects }) =>
     effects.some(
       ({ operation: enrolled }) =>
@@ -505,23 +520,14 @@ export const enrolledCustomerSource = (
     ),
   );
   if (creation === undefined) {
-    return Option.none();
+    return Result.fail(planned);
   }
   const { source } = creation;
-  const required = [
-    ...(rows.some(({ kind }) => kind === 'PERSON') ? [retailProfileOperation] : []),
-    ...(rows.some(({ kind }) => kind === 'ORGANIZATION')
-      ? [updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation]
-      : []),
-    ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
-    ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),
-  ];
-  return required.every((needed) => {
+  const missing = planned.filter((needed) => {
     const item = enrolledItem(template, source.entityKind, needed);
-    return Option.isSome(item) && sameSource(item.value.source, source);
-  })
-    ? Option.some(source)
-    : Option.none();
+    return Option.isNone(item) || !sameSource(item.value.source, source);
+  });
+  return missing.length === 0 ? Result.succeed(source) : Result.fail(missing);
 };
 
 /**
@@ -537,7 +543,7 @@ export const buildSymmyCustomerPlan = Effect.fn('SymmyCustomerPlan.build')(funct
 ) {
   const { authority, digest, idempotencyKey, legalEntityId, receivedAt, rows, template, tenantId } = input;
   const source = enrolledCustomerSource(rows, template);
-  if (Option.isNone(source) || legalEntityId === undefined) {
+  if (Result.isFailure(source) || legalEntityId === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
   const revisionDigest = yield* digest(`customer-revision\u0000${idempotencyKey}`);
@@ -554,7 +560,7 @@ export const buildSymmyCustomerPlan = Effect.fn('SymmyCustomerPlan.build')(funct
     revision: `${SYMMY_CUSTOMER_SOURCE_REVISION_STEM}-${revisionDigest}`,
     routeId: authority.routeId,
     routeRevision: authority.routeRevision,
-    source: source.value,
+    source: source.success,
   };
   const customers = yield* Effect.forEach(
     rows,

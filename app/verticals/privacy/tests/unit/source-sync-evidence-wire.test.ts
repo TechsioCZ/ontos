@@ -17,8 +17,8 @@ const evidence = {
   dataUse: 'SOURCE_CUSTOMER_SYNC',
   legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
   operation: 'CREATE',
-  policyId: 'akros-symmy-source-sync-v2',
-  policyRevision: 'v2',
+  policyId: 'akros-symmy-source-sync-v3',
+  policyRevision: 'v3',
   purpose: 'CUSTOMER_IMPORT',
   source: {
     issuer: 'symmy-akros',

@@ -22,7 +22,7 @@ import {
   SymmyCustomerSourceIntakeOperation,
 } from '@app/privacy-contracts/source-processing-eligibility';
 import {
-  sourceIsOnRoute,
+  sourceIntakeAdmissionAllows,
   sourceProcessingIdentityKey,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
@@ -81,20 +81,13 @@ const intakeAuthorization = Effect.fn('AdmitSourceProcessingSubjectAction.intake
     if (
       active.length !== 1 ||
       authorization === undefined ||
-      authorization.lifecycle !== 'ACTIVE' ||
-      authorization.authorizationRef.tenantId !== scope.tenantId ||
-      authorization.legalEntityId !== scope.legalEntityId ||
-      !authorization.scopeTemplate.recipientRefs.includes(SymmyCustomerSourceIntakeConsumerModule) ||
-      !authorization.principals.some(
-        (principal) => principal.authMethod === scope.authMethod && principal.principalId === scope.principalId,
-      ) ||
-      !authorization.grants.some(
-        (grant) =>
-          grant.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
-          grant.operation === SymmyCustomerSourceIntakeOperation &&
-          (payload.membershipProfile === undefined || grant.targetKinds.includes(payload.membershipProfile.kind)),
-      ) ||
-      ![payload.source, ...payload.childSources].every((source) => sourceIsOnRoute(authorization.source, source))
+      !sourceIntakeAdmissionAllows(authorization, scope, {
+        childSources: payload.childSources,
+        consumerModuleId: SymmyCustomerSourceIntakeConsumerModule,
+        membershipProfileKind: payload.membershipProfile?.kind,
+        operation: SymmyCustomerSourceIntakeOperation,
+        source: payload.source,
+      })
     ) {
       return yield* rejected('The source route has no active authorization for this principal and these record kinds');
     }

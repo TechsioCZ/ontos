@@ -621,8 +621,11 @@ it.effect('authorizes the actual switched Privacy receiver, not merely upstream 
     expect(policy.callers).toHaveLength(4);
     expect(policy.groupRouteId).toBe(SYMMY_DEMO_GROUPS_SOURCE_ROUTE);
     expect(policy.groupRouteId).not.toBe(SYMMY_DEMO_GROUPS_ROUTE);
-    expect(policy.policyId).toBe('akros-symmy-source-sync-v2');
-    expect(policy.revision).toBe('v2');
+    expect(policy.policyId).toBe('akros-symmy-source-sync-v3');
+    expect(policy.revision).toBe('v3');
+    // Owner decision 2026-12-17: authorized with no end date, the decision recorded as its reason.
+    expect(policy.validUntil).toBeNull();
+    expect(policy.reason).toContain('Owner decision 2026-12-17');
   }),
 );
 

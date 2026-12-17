@@ -9,6 +9,7 @@ import { AdmitSymmyJobPayloadSchema } from '../shared/domain/symmy-job-admission
 import { admitSymmyJobAction } from '../src/actions/admit-symmy-job.action.ts';
 import { symmyJobOperationFactory } from '../src/auth/symmy-job-operation-factory.ts';
 import { SymmyJobStoreError } from '../src/persistence/symmy-job-store.ts';
+import type { SymmyAdmissionRefusal } from '../shared/domain/symmy-admission-refusal.ts';
 import {
   prepareSymmyCustomerIntakePrivacy,
   SymmyPreparedCustomerIntake,
@@ -184,7 +185,7 @@ const intakeUnavailable = (cause?: unknown) => {
   const error = new SymmyJobStoreError({ code: 'unavailable' });
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: Redacted.make(cause) });
 };
-const intakeDenied = () => new SymmyJobStoreError({ code: 'route_denied' });
+const intakeDenied = (refusal: SymmyAdmissionRefusal) => new SymmyJobStoreError({ code: 'route_denied', refusal });
 const prepareCustomerIntake = Effect.fn('SymmyCustomerIntake.prepareInvocation')(function* prepareCustomerIntake(
   source: ActionAuthorizationPreflightInput,
 ) {
@@ -199,7 +200,7 @@ const prepareCustomerIntake = Effect.fn('SymmyCustomerIntake.prepareInvocation')
       Effect.fnUntraced(function* prepareOwner(services) {
         const kind = yield* services.readPrincipalKind().pipe(Effect.mapError(intakeUnavailable));
         if (Option.getOrUndefined(kind) !== 'integration') {
-          return yield* intakeDenied();
+          return yield* intakeDenied('principal_not_allowed');
         }
         return yield* services.prepareIntake(payload);
       }),
@@ -259,7 +260,7 @@ const preparedCustomerIntake = (state: IntakePreparationState) =>
           }
           return customerIntakePreparationMatches(result.success, current)
             ? Effect.succeed(result.success)
-            : Effect.fail(intakeDenied());
+            : Effect.fail(intakeDenied('request_outside_route'));
         }),
       ),
   });

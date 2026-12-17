@@ -41,8 +41,8 @@ const evidence = {
   dataUse: 'SOURCE_CUSTOMER_SYNC',
   legalEntityId,
   operation: request.operation,
-  policyId: 'akros-symmy-source-sync-v2',
-  policyRevision: 'v2',
+  policyId: 'akros-symmy-source-sync-v3',
+  policyRevision: 'v3',
   purpose: 'CUSTOMER_IMPORT',
   source: request.source,
   target: request.target,
@@ -53,7 +53,7 @@ const evidence = {
 const response = (change: Partial<SyncEvidence> = {}, top: Partial<AllowedResponse> = {}) =>
   Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema)({
     authorityIncarnation: evidence.policyId,
-    authorityRevision: 'v2',
+    authorityRevision: 'v3',
     evaluatedAt: now,
     evidence: { ...evidence, ...change },
     outcome: 'ALLOWED',
@@ -69,6 +69,12 @@ it.effect('retains exact native source-sync evidence without business classifica
       ),
     ).toBe(true);
     expect('classification' in permit).toBe(false);
+  }),
+);
+it.effect('accepts the evidence of an open-ended source-sync policy', () =>
+  Effect.gen(function* acceptsOpenEnded() {
+    const permit = yield* requireSourceSyncProcessingPermit(scope, request, response({ validUntil: null }), now);
+    expect(permit.validUntil).toBeNull();
   }),
 );
 for (const [name, change] of Object.entries({

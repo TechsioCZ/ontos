@@ -100,6 +100,7 @@ import {
   SourceSyncProcessingEvidenceSchema,
   SourceSyncProcessingEvidenceTargetSchema,
   SourceSyncProcessingPolicySchema,
+  sourceSyncProcessingPolicyIsCurrent,
 } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import type { SourceSyncProcessingPolicy } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 
@@ -215,7 +216,8 @@ export interface SourceProcessingEligibilityServices {
   ) => Effect.Effect<boolean, ReadHandlerUnavailable | StandingProofRequired>;
 }
 
-const sourceSyncOperations = {
+/** The operations the source-sync policy answers, per consumer; the boot self-check reads the same table. */
+export const sourceSyncOperations = {
   // Communications never inherits the demo's source-customer-sync authority.
   [commerceConsumer]: [
     'PROFILE_CREATE',
@@ -238,6 +240,9 @@ const sourceSyncOperations = {
     'ORGANIZATION_BUSINESS_NAME_EXPORT',
     'ONBOARD_COUNTERPARTY_CUSTOMER',
     'ADD_CONTACT_POINT',
+    // The organisation name update of the same customer import (Symmy's organization-name-update step): without it every
+    // organisation job ended completed_partial, its name update refused client_source_privacy_denied.
+    'UPDATE',
   ],
 } satisfies Record<
   Exclude<SourceProcessingEligibilityRequest['consumerModuleId'], typeof CommunicationsSourceProcessingConsumerModule>,
@@ -597,13 +602,6 @@ const evaluateSourceSync = Effect.fnUntraced(function* evaluateSync(
   evaluatedAt: string,
 ): Effect.fn.Return<SourceProcessingEligibilityResponse, ReadHandlerUnavailable> {
   const { policy } = sourceSync;
-  if (
-    !policy.active ||
-    !isPrivacyInstantAtOrBefore(policy.effectiveFrom, evaluatedAt) ||
-    !isPrivacyInstantAfter(policy.validUntil, evaluatedAt)
-  ) {
-    return denySourceProcessing(evaluatedAt, 'AUTHORITY_NOT_CURRENT');
-  }
   if (yield* sourceSync.hasScopeProtections()) {
     return denySourceProcessing(evaluatedAt, 'PROTECTED_MATERIAL');
   }
@@ -1029,14 +1027,21 @@ const resolveSourceUse = Effect.fn('Privacy.resolveSourceUse')(function* resolve
   };
 });
 
-/** The source-wide sync policy that answers this request, if the services carry one and it matches. */
+/**
+ * The source-wide sync policy that answers this request, if the services carry one that is current and matches. An
+ * inactive, not yet effective or ended policy answers nothing: the request is decided by the route's standing
+ * authorization instead, so a lapsed policy never shadows a current authorization.
+ */
 const matchingSourceSync = (
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
   services: SourceProcessingEligibilityServices,
+  evaluatedAt: string,
 ) => {
   const { sourceSync } = services;
-  return sourceSync !== undefined && sourceSyncProcessingPolicyMatches(sourceSync.policy, request, scope)
+  return sourceSync !== undefined &&
+    sourceSyncProcessingPolicyIsCurrent(sourceSync.policy, evaluatedAt) &&
+    sourceSyncProcessingPolicyMatches(sourceSync.policy, request, scope)
     ? sourceSync
     : undefined;
 };
@@ -1116,7 +1121,7 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       return denySourceProcessing(evaluatedAt, 'AUTHORITY_NOT_CURRENT');
     }
     const { nativeExportPrincipal, original } = principals;
-    const sourceSync = matchingSourceSync(request, scope, services);
+    const sourceSync = matchingSourceSync(request, scope, services, evaluatedAt);
     if (sourceSync !== undefined) {
       return yield* evaluateSourceSync(request, sourceSync, evaluatedAt);
     }
@@ -2110,7 +2115,7 @@ const sourceProcessingEligibilityServicesWithProofs = Effect.fn('Privacy.sourceP
           and(
             eq(demoSourceProcessingPolicies.tenantId, scope.tenantId),
             eq(demoSourceProcessingPolicies.legalEntityId, scope.legalEntityId ?? ''),
-            eq(demoSourceProcessingPolicies.policyId, 'akros-symmy-source-sync-v2'),
+            eq(demoSourceProcessingPolicies.policyId, SourceSyncProcessingPolicySchema.fields.policyId.literal),
           ),
         )
         .pipe(Effect.mapError(sourceConfigurationUnavailable));

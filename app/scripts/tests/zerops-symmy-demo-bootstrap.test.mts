@@ -20,11 +20,13 @@ import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 
 const INVENTORY_SCRIPT = 'scripts/demo/symmy-demo-inventory-authority.mts';
+const DEAD_JOB_SCRIPT = 'scripts/demo/symmy-demo-dead-job-settlement.mts';
 const SCRIPTS = [
   [INVENTORY_SCRIPT],
   ['scripts/demo/symmy-demo-source-policies.mts'],
   ['scripts/demo/symmy-demo-customer-authority.mts', '--mode', 'apply'],
   ['scripts/demo/symmy-demo-exchange-authority.mts'],
+  [DEAD_JOB_SCRIPT],
 ];
 const ADMIN_URL = 'postgres://admin:never-log-this@db/stage';
 const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; composition not published';
@@ -209,13 +211,19 @@ it.live('enrolls the native receiver before all source bootstraps with only supe
       if (command.args.length > 1) {
         Object.assign(expected, CUSTOMER_SETTINGS);
       }
-      if (command.args[0] === INVENTORY_SCRIPT) {
+      if (command.args[0] === INVENTORY_SCRIPT || command.args[0] === DEAD_JOB_SCRIPT) {
         expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
       }
       expect(command.options.env).toEqual(expected);
     }
     const lines = (yield* output.logLines).map(String);
-    for (const kind of ['inventory-authority', 'source-policies', 'customer-authority', 'exchange-authority']) {
+    for (const kind of [
+      'inventory-authority',
+      'source-policies',
+      'customer-authority',
+      'exchange-authority',
+      'dead-job-settlement',
+    ]) {
       const timings = lines.filter((line) => line.startsWith(`[boot-timing] stage=host.symmy-demo.${kind} `));
       expect(timings).toHaveLength(2);
       for (const timing of timings) {
@@ -243,8 +251,9 @@ for (const [failAt, kind] of [
   [2, 'source-policies'],
   [3, 'customer-authority'],
   [4, 'exchange-authority'],
+  [5, 'dead-job-settlement'],
 ] as const) {
-  it.live(`stops before publication and logs two sanitized lines when command ${failAt} fails`, () =>
+  it.live(`runs every bootstrap, then stops before publication naming the failed command ${failAt}`, () =>
     Effect.gen(function* failedBootstrap() {
       const exitCode = failAt + 6;
       const { calls, output, run } = yield* fixture(failAt, exitCode);
@@ -258,11 +267,13 @@ for (const [failAt, kind] of [
         Effect.flip,
       );
       expect(published).toBe(false);
-      expect(calls).toHaveLength(failAt);
+      // A failed bootstrap does not skip the ones after it: the exchange authority still runs after the customers'.
+      expect(calls.map(({ args }) => args)).toEqual(SCRIPTS);
       expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
       const errors = yield* output.errorLines;
       expect(errors).toEqual([
         `[app-host] stage Symmy ${kind} bootstrap failed category=exit exitCode=${exitCode}`,
+        `[app-host] stage Symmy demo bootstraps failed: ${kind}`,
         STAGE_BOOTSTRAP_STOP,
       ]);
       const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
@@ -309,6 +320,11 @@ it.effect('sanitizes a process-start error instead of reporting its command deta
     const errors = yield* output.errorLines;
     expect(errors).toEqual([
       '[app-host] stage Symmy inventory-authority bootstrap failed category=spawn',
+      '[app-host] stage Symmy source-policies bootstrap failed category=spawn',
+      '[app-host] stage Symmy customer-authority bootstrap failed category=spawn',
+      '[app-host] stage Symmy exchange-authority bootstrap failed category=spawn',
+      '[app-host] stage Symmy dead-job-settlement bootstrap failed category=spawn',
+      '[app-host] stage Symmy demo bootstraps failed: inventory-authority, source-policies, customer-authority, exchange-authority, dead-job-settlement',
       STAGE_BOOTSTRAP_STOP,
     ]);
     const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
@@ -323,9 +339,13 @@ it.live('identifies native receiver configuration failure before starting a chil
     const { calls, output, run } = yield* fixture();
     const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
     expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
-    expect(calls).toEqual([]);
+    // Only the two bootstraps that need no runtime URL start; those that do fail before a child starts.
+    expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[1], SCRIPTS[3]]);
     expect(yield* output.errorLines).toEqual([
       '[app-host] stage Symmy inventory-authority bootstrap failed category=config',
+      '[app-host] stage Symmy customer-authority bootstrap failed category=config',
+      '[app-host] stage Symmy dead-job-settlement bootstrap failed category=config',
+      '[app-host] stage Symmy demo bootstraps failed: inventory-authority, customer-authority, dead-job-settlement',
       STAGE_BOOTSTRAP_STOP,
     ]);
     const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);

@@ -311,7 +311,10 @@ import {
   PORTAL_AUTH_SOURCE_WORKER_KEY,
   portalAuthSourceWorkload,
 } from './src/portal-auth/communications/requirement-keys.ts';
-import { commerceCustomerContextRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
+import {
+  commerceCustomerContextExecutorEnrollments,
+  commerceCustomerContextRegisteredWorkloadCalls,
+} from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
 const organizationBusinessProviderEntrypoint = 'privacy.core.api.organization-business-applicability';
@@ -386,12 +389,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     scope: 'tenant',
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
-  executorEnrollments: [
-    { uses: ['assertion'], workloadKey: 'commerce.customer-context.customer-export' },
-    { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-write' },
-    { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-read' },
-    { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.organization-ico-facts.read' },
-  ],
+  executorEnrollments: commerceCustomerContextExecutorEnrollments,
   internalWorkloads: [
     'commerce.customer-context.organization-ico-facts.read',
     'commerce.customer-context.customer-export',
