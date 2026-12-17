@@ -121,6 +121,8 @@ try {
   await tooltip.waitFor();
   await tooltip.locator("img").waitFor();
   await page.keyboard.press("Escape");
+  await tooltip.waitFor({ state: "hidden" });
+  assert.equal(await trigger.evaluate((link) => document.activeElement === link), true);
   await trigger.click();
   process.stdout.write("Variant detail: preview opened; checking modal and direct actions.\n");
   const dialog = page.locator(".sf-variant-detail");

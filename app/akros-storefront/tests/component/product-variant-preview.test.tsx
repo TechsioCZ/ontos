@@ -37,4 +37,10 @@ it("does not reopen the image preview when the detail restores focus to its link
   await userEvent.tab();
   await userEvent.tab({ shift: true });
   await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeNull());
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  expect(document.activeElement).toBe(link);
+  await userEvent.tab();
+  await userEvent.tab({ shift: true });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeNull());
 });

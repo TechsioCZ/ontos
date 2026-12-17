@@ -45,6 +45,9 @@ export const ProductVariantLink = ({
       flip={["top", "right", "bottom"]}
       interactive={false}
       onOpenChange={({ open }) => {
+        if (!open) {
+          setFocused(false);
+        }
         if (!open || !suppressRestoredFocus.current) {
           setPreviewOpen(open);
         }
