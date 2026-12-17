@@ -453,7 +453,9 @@ export const derivedEnvironment = ({
   ].join(',');
   return {
     ...ownerRuntimeEnvironment(ports),
-    // The e-mail dispatcher writes for the demo company only, whose e-shop is the pseudonymous one.
+    // Order e-mails of the AKROS customer company link to (and are enabled by) its own storefront.
+    AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: storefrontOrigin,
+    // Order e-mails of the demo company link to its pseudonymous e-shop (ŠroubShop).
     AKROS_STOREFRONT_PUBLIC_URL: shopStorefrontOrigin,
     BETTER_AUTH_TRUSTED_ORIGINS: trustedOrigins,
     BETTER_AUTH_URL: origin,

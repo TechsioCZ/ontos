@@ -458,12 +458,14 @@ describe('derivedEnvironment', () => {
     expect(hosted.environment['MODERN_SERVER_IMMUTABLE_ASSETS']).toBe('true');
   });
 
-  it('trusts both storefront hosts for sign-in, names the portal by the AKROS host and links demo e-mails to the shop', () => {
+  it('trusts both storefront hosts for sign-in, names the portal by the AKROS host and links each e-shop’s order e-mails to it', () => {
     const derivedValues = derive();
     expect(derivedValues.BETTER_AUTH_TRUSTED_ORIGINS).toBe(`${ORIGIN},${STOREFRONT},${SHOP}`);
     expect(derivedValues.COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS).toBe(`${ORIGIN},${STOREFRONT},${SHOP}`);
     expect(derivedValues.COMMERCE_PORTAL_AUTH_URL).toBe(STOREFRONT);
     expect(derivedValues.AKROS_STOREFRONT_PUBLIC_URL).toBe(SHOP);
+    // Unset, the dispatcher never discovers AKROS storefront orders and staff see "no e-mail sent yet" forever.
+    expect(derivedValues.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL).toBe(STOREFRONT);
   });
 
   it('adds only the N1 origin and the local N1 origin to the canonical demo Commerce Portal realm', () => {

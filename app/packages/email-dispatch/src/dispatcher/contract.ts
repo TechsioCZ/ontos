@@ -11,6 +11,12 @@ export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
 export const AKROS_CUSTOMER_TENANT_ID = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';
 export const AKROS_CUSTOMER_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
 
+/** The companies whose storefront orders get e-mails: selling legal entity → its tenant. */
+export const STOREFRONT_ORDER_EMAIL_TENANTS: ReadonlyMap<string, string> = new Map([
+  [AKROS_LEGAL_ENTITY_ID, DEMO_TENANT_ID],
+  [AKROS_CUSTOMER_LEGAL_ENTITY_ID, AKROS_CUSTOMER_TENANT_ID],
+]);
+
 export const EmailDeliverySourceSchema = Schema.Literals([
   'akros-order',
   'facility-agenda',
