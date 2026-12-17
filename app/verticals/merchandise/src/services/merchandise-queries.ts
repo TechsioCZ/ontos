@@ -144,10 +144,16 @@ const variantFirstOrderSql = sql`case when v.document->>'orderQuantityMode' = 'M
   when ${variantPackageSql} > 0
   then ceil(${variantMinimumSql} / ${variantPackageSql} - 0.000001) * ${variantPackageSql}
   else ${variantMinimumSql} end`;
+// The net the variant's first orderable quantity is charged (`netForQuantity`): the highest break it reaches, else its net.
+const variantFirstOrderNetSql = sql`coalesce((select t.price_excluding_vat_minor from ${priceTiers} t
+    where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id and t.product_id = v.product_id
+      and t.variant_position = v.position and t.minimum_quantity <= ${variantFirstOrderSql}
+    order by t.minimum_quantity desc limit 1), v.price_minor)`;
 const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(select json_build_object(
     'count', count(*)::int,
     'firstOrderableQuantity', min(${variantFirstOrderSql}),
     'minGrossPriceMinor', min(v.gross_price_minor),
+    'minNetPriceMinor', min(case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end),
     'stockOnHand', coalesce(sum(v.stock_on_hand::text::numeric), 0),
     'units', coalesce(array_agg(distinct v.unit order by v.unit), '{}'::text[]))
   from ${productVariants} v

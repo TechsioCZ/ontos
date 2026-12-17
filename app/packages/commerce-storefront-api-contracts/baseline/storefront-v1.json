@@ -11690,6 +11690,11 @@
           "required": true,
           "type": "integer|null"
         },
+        "200.products[].variantSummary.minNetPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer|null"
+        },
         "200.products[].variantSummary.stockOnHand": {
           "enum": [],
           "required": true,
@@ -14580,6 +14585,11 @@
         "200.products[].variantSummary.minGrossPriceMinor": {
           "enum": [],
           "required": true,
+          "type": "integer|null"
+        },
+        "200.products[].variantSummary.minNetPriceMinor": {
+          "enum": [],
+          "required": false,
           "type": "integer|null"
         },
         "200.products[].variantSummary.stockOnHand": {

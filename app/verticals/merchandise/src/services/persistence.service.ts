@@ -211,6 +211,7 @@ import {
   currencyOf,
   formatMarketMoney,
   isOfferedInMarket,
+  marketNetMinor,
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketCurrency, MarketId, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { applyMarketCommand, isMarketCommand } from './market-commands.ts';
@@ -2757,14 +2758,17 @@ const checkedStorefrontUnit = (
   if ('issue' in sellable) {
     return sellable;
   }
-  // Market orders are priced in the market currency: the net unit price is converted and rounded to the market's
-  // `roundingMinor` (the same conversion the storefront catalog shows), then the order is computed net first.
+  // Market orders are priced in the market currency: the market net of the net unit price (`marketNetMinor`, the same
+  // conversion the storefront catalog shows), then the order is computed net first.
   const resolved =
     market === undefined
       ? sellable
       : {
           ...sellable,
-          unit: { ...sellable.unit, netPriceMinor: convertGrossMinor(sellable.unit.netPriceMinor, market) },
+          unit: {
+            ...sellable.unit,
+            netPriceMinor: marketNetMinor(sellable.unit.netPriceMinor, market, sellable.tax.vatRate),
+          },
         };
   const currency = currencyOf(market);
   const { product, tax, unit } = resolved;
@@ -3564,7 +3568,8 @@ const addedOrderLine = Effect.fn('Merchandise.addedOrderLine')(function* addedOr
   }
   const czkPrice = netForQuantity(priced.priceTiers, baseNet, request.quantity);
   // A market order keeps its own price list (snapshot on the order) for lines added later; the net is converted.
-  const currentPrice = existing.market === undefined ? czkPrice : convertGrossMinor(czkPrice, existing.market);
+  const currentPrice =
+    existing.market === undefined ? czkPrice : marketNetMinor(czkPrice, existing.market, tax.vatRate);
   // The price the editor showed must still be the price: the line is never stored at another one unseen.
   if (
     request.unitPriceMinor === undefined &&
