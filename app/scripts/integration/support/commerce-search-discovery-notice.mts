@@ -143,6 +143,18 @@ const notices = Effect.fnUntraced(function* notices(input: Input) {
   return { current, older };
 });
 
+/**
+ * Core matches an owner's message to its subscribers asynchronously (the Shell matcher runs every second), so the
+ * rename's notice appears as a Search delivery shortly after Catalog commits. Wait for it, never for a worker.
+ */
+const awaitMatchedNotices = (input: Input) =>
+  noticeRows(input).pipe(
+    Effect.tap((rows) => (rows.length >= 2 ? Effect.void : Effect.sleep('200 millis'))),
+    Effect.repeat({ until: (rows) => rows.length >= 2 }),
+    Effect.timeoutOrElse({ duration: '30 seconds', orElse: () => Effect.void }),
+    Effect.andThen(notices(input)),
+  );
+
 const governedRequests = (input: Input) =>
   input.admin<{ readonly requests: number }>`
     select count(*)::int as requests from core.action_invocations
@@ -197,7 +209,7 @@ const publishRename = Effect.fnUntraced(function* publishRename<R>(input: Input,
     return yield* Effect.fail(failure('Catalog did not record the second Czech revision'));
   }
   // No worker runs: the notice waits, matched to the Search notice worker and not yet consumed.
-  const { current } = yield* notices(input);
+  const { current } = yield* awaitMatchedNotices(input);
   if (current.status !== 'pending' || current.succeeded !== 0) {
     return yield* Effect.fail(failure('the rename notice was not waiting for the Search notice worker'));
   }
