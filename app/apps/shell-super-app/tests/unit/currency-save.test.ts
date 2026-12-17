@@ -113,9 +113,12 @@ describe('owner readback after ConfigureMarket', () => {
 });
 
 const binding: CurrencySaveBinding<string> = {
-  configure: () => Effect.succeed(7),
+  configure: () => Effect.succeed({ _tag: 'Configured', revision: 7 } as const),
   preflight: () => Effect.succeed('authority'),
-  read: () => Effect.succeed(verify([market], [row])),
+  read: () => {
+    const evidence = verify([market], [row]);
+    return evidence === undefined ? Effect.fail('conflict' as const) : Effect.succeed(evidence);
+  },
   reconcileAndVerify: () => Effect.succeed('verified'),
 };
 
@@ -130,7 +133,7 @@ describe('explicit currency save', () => {
       expect(yield* Effect.flip(forbidden)).toBe('forbidden');
       const proposed = saveWithCurrencyPolicy(intent, {
         ...binding,
-        configure: () => Effect.succeed('proposed'),
+        configure: () => Effect.succeed({ _tag: 'Proposed' } as const),
         read: () => Effect.die('unexpected read'),
       });
       expect(yield* proposed).toEqual({ status: 'proposed' });
@@ -140,11 +143,16 @@ describe('explicit currency save', () => {
     Effect.gen(function* requireVerification() {
       const missing = saveWithCurrencyPolicy(intent, {
         ...binding,
-        read: () => Effect.undefined,
+        read: () => Effect.fail('conflict'),
         reconcileAndVerify: () => Effect.die('unexpected provisioning'),
       });
       expect(yield* missing).toEqual({ revision: 7, status: 'incomplete' });
-      expect(yield* saveWithCurrencyPolicy(intent, { ...binding, configure: () => Effect.undefined })).toEqual({
+      expect(
+        yield* saveWithCurrencyPolicy(intent, {
+          ...binding,
+          configure: () => Effect.succeed({ _tag: 'Reload' } as const),
+        }),
+      ).toEqual({
         status: 'reload',
       });
     }),
@@ -187,7 +195,10 @@ it.effect('skips the owner write on unchanged retry and refuses stale settings b
       throw new Error('Expected evidence');
     }
     const write = Effect.die('unexpected duplicate write');
-    expect(yield* configureIfChanged(intent, evidence.catalog, [evidence.settings], write)).toBe(7);
+    expect(yield* configureIfChanged(intent, evidence.catalog, [evidence.settings], write)).toEqual({
+      _tag: 'Configured',
+      revision: 7,
+    });
     expect(
       yield* Effect.flip(configureIfChanged(intent, evidence.catalog, [{ ...evidence.settings, revision: 8 }], write)),
     ).toBe('conflict');
@@ -196,8 +207,8 @@ it.effect('skips the owner write on unchanged retry and refuses stale settings b
         intent,
         evidence.catalog,
         [{ ...evidence.settings, roundingMinor: 1 }],
-        Effect.succeed(8),
+        Effect.succeed({ _tag: 'Configured', revision: 8 } as const),
       ),
-    ).toBe(8);
+    ).toEqual({ _tag: 'Configured', revision: 8 });
   }),
 );

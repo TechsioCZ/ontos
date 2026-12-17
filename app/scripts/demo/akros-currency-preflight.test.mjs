@@ -46,7 +46,7 @@ const clients = new Set([
   '@app/merchandise/apis/manage-markets-action/client',
   '@app/pricing-contracts/current-supported-currencies/client',
   '@app/pricing/api/client',
-  '@app/commerce-customer-context/api/purchase-currency-policy/client',
+  '@app/shared-contracts/client-runtime',
 ]);
 const operations = new URL('../../apps/shell-super-app/api/market-currency/operations.ts', import.meta.url);
 const hooks = registerHooks({

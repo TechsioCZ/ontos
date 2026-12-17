@@ -84,7 +84,6 @@
     "./api/privacy-retention-obligations/client": "./src/api/privacy-retention-obligations-client.ts",
     "./api/purchasing-context-resolution": "./shared/apis/purchasing-context-resolution.ts",
     "./api/purchasing-context-resolution/client": "./src/api/purchasing-context-resolution-client.ts",
-    "./api/purchase-currency-policy/client": "./src/purchase-currency-policy-client.ts",
     "./api/purchase-currency-policy-current": "./shared/apis/purchase-currency-policy-current.ts",
     "./api/purchase-proposal-basis": "./shared/apis/purchase-proposal-basis.ts",
     "./api/purchase-proposal-basis/client": "./src/api/purchase-proposal-basis-client.ts",

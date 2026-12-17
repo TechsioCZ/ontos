@@ -11,10 +11,8 @@ import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-prop
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { RecordsRequestSchema } from '@app/merchandise/apis/records';
 import { executeRecordsWithAuthorization } from '@app/merchandise/apis/records/client';
-import {
-  executeAdministerPurchaseCurrencyPolicyWithAuthorization,
-  executePurchaseCurrencyPolicyCurrentWithAuthorization,
-} from '@app/commerce-customer-context/api/purchase-currency-policy/client';
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
+import { commerceCustomerContextApi } from '@app/commerce-customer-context/api';
 import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
 import { observeCurrencyPolicy } from './currency-plan.ts';
 import { executeCurrentSupportedCurrenciesWithAuthorization } from '@app/pricing-contracts/current-supported-currencies/client';
@@ -115,6 +113,7 @@ const support = Effect.fn('Operations.support')(function* support(session: Sessi
   );
   return yield* pricingObservation(raw, effectiveAt).pipe(Effect.mapError(ownerConflict));
 });
+const sellerApiPrefix = '/commerce-customer-context-api';
 const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
   session: Session,
   { command: { currency, marketId } }: CurrencySaveIntent,
@@ -124,12 +123,16 @@ const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSel
   ];
   const grant = yield* session.gateway('commerce-customer-context');
   const at = DateTime.formatIso(yield* DateTime.now);
-  const current = yield* executePurchaseCurrencyPolicyCurrentWithAuthorization(
-    { at },
-    Redacted.value(grant.credential),
-    yield* uuid,
+  const client = yield* makeGovernedEffectBffClient(
+    {
+      api: commerceCustomerContextApi,
+      credential: grant.credential,
+      defaultApiPrefix: sellerApiPrefix,
+      requestCorrelation: yield* uuid,
+    },
     grant.options,
   );
+  const current = yield* client.purchaseCurrencyPolicyCurrent.execute({ payload: { at } });
   return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(ownerConflict));
 });
 
@@ -236,12 +239,19 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
         },
       });
       const grant = yield* session.gateway('commerce-customer-context');
-      const receipt = yield* executeAdministerPurchaseCurrencyPolicyWithAuthorization(
-        payload,
-        Redacted.value(grant.credential),
-        yield* uuid,
-        { ...grant.options, idempotencyKey },
+      const client = yield* makeGovernedEffectBffClient(
+        {
+          api: commerceCustomerContextApi,
+          credential: grant.credential,
+          defaultApiPrefix: sellerApiPrefix,
+          idempotencyKey,
+          requestCorrelation: yield* uuid,
+        },
+        grant.options,
       );
+      const receipt = yield* client.administerPurchaseCurrencyPolicyAction.execute({
+        payload: yield* Schema.encodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)(payload),
+      });
       if (
         !receipt.changed ||
         receipt.generation !== expectedGeneration + 1 ||
@@ -285,7 +295,12 @@ const configure = Effect.fn('Operations.configure')(function* configure(
     ...grant.options,
     idempotencyKey: yield* digest([tenantId, legalEntityId, command]),
   });
-  return Schema.is(ActionProposalAcceptedSchema)(result) ? ('proposed' as const) : result.marketRevision;
+  if (Schema.is(ActionProposalAcceptedSchema)(result)) {
+    return { _tag: 'Proposed' } as const;
+  }
+  return result.marketRevision === undefined
+    ? ({ _tag: 'Reload' } as const)
+    : ({ _tag: 'Configured', revision: result.marketRevision } as const);
 });
 export const saveCurrency = (session: Session, intent: CurrencySaveIntent) =>
   saveWithCurrencyPolicy<Prepared>(intent, {
@@ -300,7 +315,11 @@ export const saveCurrency = (session: Session, intent: CurrencySaveIntent) =>
       session.tenantId === tenantId && session.legalEntityId === legalEntityId
         ? prepare(session, intent).pipe(Effect.mapError(saveError))
         : Effect.fail('forbidden' as const),
-    read: (_prepared, request, revision) => read(session, request, revision).pipe(Effect.mapError(saveError)),
+    read: (_prepared, request, revision) =>
+      read(session, request, revision).pipe(
+        Effect.mapError(saveError),
+        Effect.flatMap((evidence) => (evidence === undefined ? conflict() : Effect.succeed(evidence))),
+      ),
     reconcileAndVerify: (prepared, { settings }) =>
       reconcile(session, intent, settings.revision, prepared).pipe(Effect.mapError(saveError)),
   });

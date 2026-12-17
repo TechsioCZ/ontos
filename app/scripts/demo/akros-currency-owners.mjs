@@ -109,7 +109,7 @@ export const executeSetSupportedCurrenciesWithAuthorization = (payload) => {
   return Effect.succeed({ changed: true, current: state.current, scheduleRevision: 6, supportRootRef });
 };
 /** @param {Observation} request - Owner request. */
-export const executePurchaseCurrencyPolicyCurrentWithAuthorization = ({ at }) => {
+const readPolicy = ({ at }) => {
   state.sellerReads += 1;
   const boundary = state.schedule === 'seller' ? { nextApplicabilityBoundary: '2099-01-01T00:00:00.000Z' } : {};
   return state.deny === 'commerce-customer-context'
@@ -125,10 +125,27 @@ export const executePurchaseCurrencyPolicyCurrentWithAuthorization = ({ at }) =>
       });
 };
 /** @param {Administration} payload - Owner command. */
-export const executeAdministerPurchaseCurrencyPolicyWithAuthorization = ({ expectedGeneration, revision }) => {
+const writePolicy = ({ expectedGeneration, revision }) => {
   assert.equal(expectedGeneration, state.generation);
   state.writes.push(revision.value.kind);
   state.candidates.push({ ...revision, policyRevisionId: revision.revisionId });
   state.generation += 1;
   return Effect.succeed({ changed: true, generation: state.generation, revisionIds: [revision.revisionId] });
 };
+
+/** @param {{idempotencyKey?: string}} config - Governed seller transport. */
+export const makeGovernedEffectBffClient = ({ idempotencyKey }) =>
+  Effect.succeed({
+    purchaseCurrencyPolicyCurrent: {
+      /** @param {{payload: Observation}} request - Owner read. */
+      execute: ({ payload }) => readPolicy(payload),
+    },
+    administerPurchaseCurrencyPolicyAction: {
+      /** @param {{payload: Administration & {revision: {idempotencyKey: string}}}} request - Owner command. */
+      execute: ({ payload }) => {
+        assert.ok(idempotencyKey);
+        assert.equal(idempotencyKey, payload.revision.idempotencyKey);
+        return writePolicy(payload);
+      },
+    },
+  });

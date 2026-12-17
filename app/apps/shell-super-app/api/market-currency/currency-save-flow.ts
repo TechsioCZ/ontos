@@ -2,19 +2,23 @@ import { Effect, Result, Schema } from 'effect';
 import { verifyCurrencySave } from './currency-save.ts';
 import type { CurrencySaveEvidence, CurrencySaveIntent } from './currency-save.ts';
 
-const WriteFailure = Schema.Literals(['forbidden', 'conflict', 'unavailable']);
-type WriteFailure = typeof WriteFailure.Type;
-type MarketRevision = number | 'proposed' | undefined;
-type MarketReadback = ReturnType<typeof verifyCurrencySave>;
+const WriteFailureSchema = Schema.Literals(['forbidden', 'conflict', 'unavailable']);
+type WriteFailure = typeof WriteFailureSchema.Type;
+const ConfigurationSchema = Schema.TaggedUnion({
+  Proposed: {},
+  Reload: {},
+  Configured: { revision: Schema.Number },
+});
+type Configuration = typeof ConfigurationSchema.Type;
 
 export interface CurrencySaveBinding<Authority> {
-  readonly configure: (authority: Authority, intent: CurrencySaveIntent) => Effect.Effect<MarketRevision, WriteFailure>;
+  readonly configure: (authority: Authority, intent: CurrencySaveIntent) => Effect.Effect<Configuration, WriteFailure>;
   readonly preflight: (intent: CurrencySaveIntent) => Effect.Effect<Authority, WriteFailure>;
   readonly read: (
     authority: Authority,
     intent: CurrencySaveIntent,
     revision: number,
-  ) => Effect.Effect<MarketReadback, WriteFailure>;
+  ) => Effect.Effect<CurrencySaveEvidence, WriteFailure>;
   readonly reconcileAndVerify: (
     authority: Authority,
     evidence: CurrencySaveEvidence,
@@ -25,12 +29,15 @@ export interface CurrencySaveBinding<Authority> {
 export const saveWithCurrencyPolicy = Effect.fn('CurrencySaveFlow.saveWithCurrencyPolicy')(
   function* saveWithCurrencyPolicy<Authority>(intent: CurrencySaveIntent, binding: CurrencySaveBinding<Authority>) {
     const authority = yield* binding.preflight(intent);
-    const revision = yield* binding.configure(authority, intent);
-    if (revision === 'proposed') {
+    const configuration = yield* binding.configure(authority, intent);
+    if (configuration._tag === 'Proposed') {
       return { status: 'proposed' } as const;
     }
+    if (configuration._tag === 'Reload') {
+      return { status: 'reload' } as const;
+    }
+    const { revision } = configuration;
     if (
-      revision === undefined ||
       !Number.isSafeInteger(revision) ||
       revision < 1 ||
       (revision !== intent.command.expectedRevision && revision !== intent.command.expectedRevision + 1)
@@ -38,9 +45,7 @@ export const saveWithCurrencyPolicy = Effect.fn('CurrencySaveFlow.saveWithCurren
       return { status: 'reload' } as const;
     }
     const verified = yield* binding.read(authority, intent, revision).pipe(
-      Effect.flatMap((evidence) =>
-        evidence === undefined ? Effect.fail('conflict' as const) : binding.reconcileAndVerify(authority, evidence),
-      ),
+      Effect.flatMap((evidence) => binding.reconcileAndVerify(authority, evidence)),
       Effect.result,
     );
     return Result.isSuccess(verified) && verified.success === 'verified'
@@ -54,11 +59,13 @@ export const configureIfChanged = <E>(
   intent: CurrencySaveIntent,
   catalog: CurrencySaveEvidence['catalog'],
   rows: readonly CurrencySaveEvidence['settings'][],
-  write: Effect.Effect<MarketRevision, E>,
+  write: Effect.Effect<Configuration, E>,
 ) => {
   const [row] = rows;
   if (rows.length !== 1 || row === undefined || row.revision !== intent.command.expectedRevision) {
     return Effect.fail('conflict' as const);
   }
-  return verifyCurrencySave(intent, row.revision, catalog, rows) === undefined ? write : Effect.succeed(row.revision);
+  return verifyCurrencySave(intent, row.revision, catalog, rows) === undefined
+    ? write
+    : Effect.succeed({ _tag: 'Configured', revision: row.revision } as const);
 };
