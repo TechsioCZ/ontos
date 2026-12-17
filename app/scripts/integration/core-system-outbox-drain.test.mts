@@ -940,14 +940,25 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
   suite.effect('stops a running drain at once when its owner defers a delivery past the deadline', () =>
     Effect.gen(function* stopsOnDeferredDelivery() {
       const f = yield* fixture();
+      // The retiring authority approved a different descriptor under this key, so the deferred row cannot carry over
+      // to the next release (under an identical descriptor it would, and the publication would proceed).
+      yield* f.admin.executor.execute(
+        sql`update ${applicationCompositionAuthority}
+            set subscriptions_json = (
+              select jsonb_agg(case when entry->>'workerKey' = ${corePrincipalLifecycleSubscription.workerKey}
+                then jsonb_set(entry, '{topic}', '"core.identity.principal-lifecycle-changed.v2"')
+                else entry end)
+              from jsonb_array_elements(subscriptions_json::jsonb) as entry
+            )::json
+            where ${applicationCompositionAuthority.authorityKey} = 'active'`,
+        'objects',
+      );
       yield* holdLifecycleDelivery(f);
       yield* f.admin.executor.update(applicationCompositionAuthority).set({ validUntil: MINUTE_BOUND_LEASE });
       const deliveryId = yield* lifecycleDeliveryId(f);
       // Exactly what the Outbox runtime writes when a handler defers on the delivery's second attempt (its first one
       // failed): the attempt settled with the deferral message, the delivery pending again with the one charged
-      // attempt, and due at the owner's wake time, two hours away. An untouched first-attempt deferral of this
-      // core-system row would carry over to the next release instead (pending, no attempts, no claim) — and no core
-      // worker defers; a payment or Symmy delivery, which do, never carries over.
+      // attempt, and due at the owner's wake time, two hours away.
       const defer = f.admin.executor.transaction((transaction) =>
         Effect.gen(function* settleAsDeferred() {
           yield* transaction.insert(outboxAttempts).values({
