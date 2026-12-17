@@ -12,6 +12,7 @@ import { observeAssortmentRuleRetiredWorker } from './observe-assortment-rule-re
 import { observeAssortmentRuleRevisionCreatedWorker } from './observe-assortment-rule-revision-created.worker.ts';
 import { observeCatalogBrandDescriptiveChangedWorker } from './observe-catalog-brand-descriptive-changed.worker.ts';
 import { observeCatalogPackageDefinitionRevisedWorker } from './observe-catalog-package-definition-revised.worker.ts';
+import { observeCatalogProductCategoryChangedWorker } from './observe-catalog-product-category-changed.worker.ts';
 import { observeCatalogProductConfigurationPublishedWorker } from './observe-catalog-product-configuration-published.worker.ts';
 import { observeCatalogProductDescriptionChangedWorker } from './observe-catalog-product-description-changed.worker.ts';
 import { observeCatalogProductLifecycleChangedWorker } from './observe-catalog-product-lifecycle-changed.worker.ts';
@@ -37,6 +38,7 @@ export const outboxWorkers = Object.freeze([
   observeAssortmentRuleRevisionCreatedWorker,
   observeCatalogBrandDescriptiveChangedWorker,
   observeCatalogPackageDefinitionRevisedWorker,
+  observeCatalogProductCategoryChangedWorker,
   observeCatalogProductConfigurationPublishedWorker,
   observeCatalogProductDescriptionChangedWorker,
   observeCatalogProductLifecycleChangedWorker,
