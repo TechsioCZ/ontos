@@ -651,6 +651,12 @@ describe('index-time discovery profile', () => {
       const content = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CONTENT' });
       expect(category.roles.map(({ key }) => key)).toStrictEqual(['c']);
       expect(content.roles.map(({ key }) => key)).toStrictEqual(['t']);
+      // A Category label indexes its connector words; both groups rank a leading title first while the title is on.
+      expect(category.roles.map(({ connectorWords }) => connectorWords)).toStrictEqual([true]);
+      expect([category.leadingTitle, content.leadingTitle]).toStrictEqual([true, true]);
+      const products = yield* discoveryStructuredProfile(profileInput(policy.options));
+      expect(products.leadingTitle).toBeUndefined();
+      expect(products.roles.some(({ connectorWords }) => connectorWords !== undefined)).toBe(false);
       const collision = yield* resolve([
         {
           kind: 'TENANT',
