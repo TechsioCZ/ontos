@@ -425,8 +425,14 @@ continuation.
   statement for both units' fences, lexical-scope pins and scope rows, one typo lookup across both scopes only when a
   query token probes, and one statement of both pages, each with its own order and limit. A group has no cursor,
   total, counts, filters, rank adjustments or details statement; a closed or missing group unit fails the whole read.
-  The Category and Content group units are built from the owners' paged reads (design
-  `category-content-index`, steps 6 and 7); the query path switches to them in step 8.
+  The Category and Content group units (`commerce_search.discovery_group_units`, one per seller, storefront,
+  language, group and group profile) are built and kept current by the seller's runner: in the rebuild slot after the
+  Product lane builds, from the owner position read first, the inventory paged (Catalog 500, Content 100 rows a read)
+  and staged at most 1,000 documents per Core page with a checkpoint after each, a bad row skipped alone; in the
+  catch-up slot after the Product lanes, with one change read per owner, one keyed read per language and one Core
+  covered change per unit, the covered position and instant stored per unit and the next Catalog edge as the runner's
+  wake. The runner reads the owners through their tenant-first scoped routines. No slice points at a unit yet; the
+  query path switches to them in step 8 (design `category-content-index`).
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
