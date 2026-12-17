@@ -32,6 +32,10 @@ import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, productFacts, reason } from './seed.mts';
 import type { SeededProduct } from './seed.mts';
+import { runLeakSuite } from './leak.mts';
+import { runLinkChecks } from './links.mts';
+import { runOutcomeChecks } from './outcomes.mts';
+import type { GuestRead } from './outcomes.mts';
 import { typedPrefix } from './staff.mts';
 
 /*
@@ -437,6 +441,81 @@ interface PollOutcome {
 const TOKEN_REUSE_MS = 240_000;
 
 /**
+ * A Guest reader for the proof's question suites: its own Storefront Client token, renewed before it could expire
+ * (a refused renewal keeps the old token, so the edge's own refusal is what the suite sees). None without a token.
+ */
+export const openGuestReader = (config: DevProofConfig, client: StorefrontClient) =>
+  Effect.gen(function* guestReader() {
+    const issued = yield* issueToken(config, client);
+    if (Option.isNone(issued.token)) {
+      return Option.none<GuestRead>();
+    }
+    let bearer = Redacted.make(issued.token.value.access_token);
+    let issuedAt = yield* Clock.currentTimeMillis;
+    const read: GuestRead = (route, body) =>
+      Effect.gen(function* guestRead() {
+        const now = yield* Clock.currentTimeMillis;
+        if (now - issuedAt >= TOKEN_REUSE_MS) {
+          const renewed = yield* issueToken(config, client);
+          if (Option.isSome(renewed.token)) {
+            bearer = Redacted.make(renewed.token.value.access_token);
+            issuedAt = now;
+          }
+        }
+        return yield* exchange(yield* HttpClient.HttpClient, edgeRequest(config, route, bearer, body));
+      });
+    return Option.some(read);
+  });
+
+/** While Catalog has made the Product ACTIVE and Assortment has not published it, the Guest may not see it anywhere. */
+const proveHidden = (
+  guest: Option.Option<GuestRead>,
+  activated: boolean,
+  product: SeededProduct,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* hidden() {
+    if (Option.isNone(guest)) {
+      yield* record(
+        check(PHASE, 'Guest question suites (leak, outcomes, links)', 'BLOCKED', {
+          expected: 'a Storefront Client token for the Guest reader',
+        }),
+      );
+      return;
+    }
+    if (activated) {
+      const { assignedCategoryId, marker, productId } = product;
+      yield* runLeakSuite(
+        guest.value,
+        assignedCategoryId === undefined
+          ? { marker, productId }
+          : { categoryId: assignedCategoryId, marker, productId },
+        timeout,
+      );
+    }
+  });
+
+/** Once the Product is served: blank, invalid and no-results questions, then every hit's link. */
+const proveServed = (
+  guest: Option.Option<GuestRead>,
+  token: string,
+  product: SeededProduct,
+  productName: string,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* served() {
+    if (Option.isSome(guest)) {
+      yield* runOutcomeChecks(guest.value, token, timeout);
+      yield* runLinkChecks(guest.value, {
+        marker: product.marker,
+        productId: product.productId,
+        productName,
+        variantId: product.variantId,
+      });
+    }
+  });
+
+/**
  * Asks one route until the condition holds or the timeout passes, one second apart. The token is issued outside the
  * request and renewed before it could expire, so a long wait never searches with an expired one.
  */
@@ -668,6 +747,8 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }),
       (revision) => ({ revision, variantId: product.variantId }),
     );
+    const guest = yield* openGuestReader(config, client);
+    yield* proveHidden(guest, Option.isSome(activated), product, input.freshnessTimeout);
     const published = Option.isNone(activated)
       ? Option.none()
       : yield* ownerStep(
@@ -724,6 +805,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       prefix,
       suggested,
     );
+    yield* proveServed(guest, input.token, product, initial.productName, input.freshnessTimeout);
 
     // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
     if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {
