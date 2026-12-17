@@ -10,7 +10,12 @@ import { SaveSearchConfigurationDraftResultSchema } from '../../../verticals/com
 import type { ConfigurationRecordIdSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { SaveSearchMerchandisingDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-merchandising-draft.ts';
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
-import { ConfigurationRevisionsPageSchema } from '../../../verticals/commerce-search/shared/configuration-contracts.ts';
+import type { SearchConfigurationCurrentRequest } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
+import type { SearchConfigurationRevisionsRequest } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+import {
+  ConfigurationRevisionsPageSchema,
+  ConfigurationViewSchema,
+} from '../../../verticals/commerce-search/shared/configuration-contracts.ts';
 import { MerchandisingRulesSchema } from '../../../verticals/commerce-search/shared/configuration/merchandising.ts';
 import { SearchOptionsPatchSchema } from '../../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
@@ -27,6 +32,11 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
  */
 export interface DiscoveryGovernanceAccess {
   readonly compositionRevision: string;
+  /**
+   * An enrolled storefront and language whose current configuration the owner can read. The draft version and the
+   * active generation are the Tenant's (one configuration head per Tenant), whichever target a step edits.
+   */
+  readonly current: { readonly languageTag: string; readonly storefrontAppId: string };
   readonly ownerBaseUrl: (appId: 'commerce-search') => string | URL;
   readonly signBuyer: (audience: 'commerce-search', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
 }
@@ -35,11 +45,6 @@ export interface DiscoveryActivation {
   readonly activationId: RecordId;
   readonly generation: number;
   readonly revisionId: RecordId;
-}
-/** The counters a target's draft and activation head stand at before the step. */
-export interface DiscoveryCounters {
-  readonly expectedDraftVersion: number;
-  readonly generation: number;
 }
 type Target = { readonly kind: 'TENANT' } | { readonly kind: 'STOREFRONT'; readonly storefrontAppId: string };
 
@@ -71,6 +76,43 @@ const decodeTarget = (target: Target) =>
         Effect.map((storefrontAppId) => ({ kind: 'STOREFRONT', storefrontAppId }) as const),
         Effect.mapError(() => new Error('Discovery governance: invalid storefront')),
       );
+
+const readOwner = Effect.fnUntraced(function* readOwner(
+  input: DiscoveryGovernanceAccess,
+  read: 'search-configuration-current' | 'search-configuration-revisions',
+  request: SearchConfigurationCurrentRequest | SearchConfigurationRevisionsRequest,
+) {
+  const authorization = yield* input
+    .signBuyer(searchOwner, false)
+    .pipe(Effect.mapError(() => new Error(`Discovery governance ${read}: authorization unavailable`)));
+  const body = yield* HttpBody.json(request).pipe(
+    Effect.mapError(() => new Error(`Discovery governance ${read}: body`)),
+  );
+  const response = yield* HttpClient.post(`${input.ownerBaseUrl(searchOwner)}/reads/${read}`, {
+    body,
+    headers: {
+      authorization: Redacted.value(authorization),
+      'x-correlation-id': randomUUID(),
+      'x-ontos-composition-revision': input.compositionRevision,
+    },
+  }).pipe(Effect.mapError(() => new Error(`Discovery governance ${read}: transport failure`)));
+  if (response.status !== 200) {
+    return yield* Effect.fail(new Error(`Discovery governance ${read}: HTTP ${response.status}`));
+  }
+  return yield* response.json.pipe(Effect.mapError(() => new Error(`Discovery governance ${read}: unreadable`)));
+});
+
+/** The Tenant's draft version and active generation as the owner states them now, as a real client reads them. */
+const readCounters = Effect.fnUntraced(function* readCounters(input: DiscoveryGovernanceAccess) {
+  const raw = yield* readOwner(input, 'search-configuration-current', {
+    languageTag: input.current.languageTag,
+    target: { kind: 'STOREFRONT', storefrontAppId: input.current.storefrontAppId },
+  });
+  const view = yield* Schema.decodeUnknownEffect(ConfigurationViewSchema)(raw).pipe(
+    Effect.mapError(() => new Error('Discovery governance search-configuration-current: invalid view')),
+  );
+  return { expectedDraftVersion: view.draftVersion, generation: view.generation };
+});
 
 const validateReady = Effect.fnUntraced(function* validateReady(
   input: DiscoveryGovernanceAccess,
@@ -145,10 +187,10 @@ const activate = Effect.fnUntraced(function* activate(
 export const activateDiscoveryMerchandising = Effect.fn('Discovery.activateMerchandising')(function* merchandising(
   input: DiscoveryGovernanceAccess & { readonly storefrontAppId: string },
   rules: typeof MerchandisingRulesSchema.Encoded,
-  counters: DiscoveryCounters,
 ) {
   const action = 'save-search-merchandising-draft';
   const target = yield* decodeTarget({ kind: 'STOREFRONT', storefrontAppId: input.storefrontAppId });
+  const counters = yield* readCounters(input);
   const decoded = yield* Schema.decodeUnknownEffect(MerchandisingRulesSchema)(rules).pipe(
     Effect.mapError(() => new Error('Discovery governance: invalid merchandising rules')),
   );
@@ -177,10 +219,10 @@ export const activateDiscoveryOptions = Effect.fn('Discovery.activateOptions')(f
   input: DiscoveryGovernanceAccess,
   target: Target,
   patch: typeof SearchOptionsPatchSchema.Encoded,
-  counters: DiscoveryCounters,
 ) {
   const action = 'save-search-configuration-draft';
   const decoded = yield* decodeTarget(target);
+  const counters = yield* readCounters(input);
   const layer = yield* Schema.decodeUnknownEffect(SearchOptionsPatchSchema)(patch).pipe(
     Effect.mapError(() => new Error('Discovery governance: invalid options')),
   );
@@ -212,9 +254,9 @@ export const activateDiscoveryOptions = Effect.fn('Discovery.activateOptions')(f
 export const rollbackDiscoveryStorefront = Effect.fn('Discovery.rollbackStorefront')(function* rollback(
   input: DiscoveryGovernanceAccess & { readonly storefrontAppId: string },
   source: DiscoveryActivation,
-  generation: number,
 ) {
   const target = { kind: 'STOREFRONT', storefrontAppId: input.storefrontAppId } as const;
+  const { generation } = yield* readCounters(input);
   const validationId = yield* validateReady(input, target, source.revisionId, generation);
   const activation = yield* activate(input, target, generation, {
     activationId: source.activationId,
@@ -231,23 +273,12 @@ export const readDiscoveryActivations = Effect.fn('Discovery.readActivations')(f
   const activations: (typeof ConfigurationRevisionsPageSchema.Type)['items'][number][] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 20; page += 1) {
-    const authorization = yield* input
-      .signBuyer(searchOwner, false)
-      .pipe(Effect.mapError(() => new Error('Discovery governance history: authorization unavailable')));
-    const body = yield* HttpBody.json(cursor === undefined ? { limit: 100 } : { cursor, limit: 100 });
-    const response = yield* HttpClient.post(`${input.ownerBaseUrl(searchOwner)}/reads/search-configuration-revisions`, {
-      body,
-      headers: {
-        authorization: Redacted.value(authorization),
-        'x-correlation-id': randomUUID(),
-        'x-ontos-composition-revision': input.compositionRevision,
-      },
-    }).pipe(Effect.mapError(() => new Error('Discovery governance history: transport failure')));
-    if (response.status !== 200) {
-      return yield* Effect.fail(new Error(`Discovery governance history: HTTP ${response.status}`));
-    }
-    const decoded = yield* response.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(ConfigurationRevisionsPageSchema)),
+    const raw = yield* readOwner(
+      input,
+      'search-configuration-revisions',
+      cursor === undefined ? { limit: 100 } : { cursor, limit: 100 },
+    );
+    const decoded = yield* Schema.decodeUnknownEffect(ConfigurationRevisionsPageSchema)(raw).pipe(
       Effect.mapError(() => new Error('Discovery governance history: invalid page')),
     );
     activations.push(...decoded.items.filter((item) => item.kind === 'ACTIVATION'));

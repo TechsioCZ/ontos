@@ -91,6 +91,7 @@ const listedIds = (answers: readonly string[]) =>
 
 /** I1: B inherits the Tenant change, A keeps its override, and A's own configuration stays out of B. */
 const verifyLayering = Effect.fnUntraced(function* verifyLayering<R>(input: Input, controls: Controls<R>) {
+  yield* Effect.logInfo('D26 scenario I1/I8: Tenant layering');
   const firstBefore = yield* observeDiscovery(input.first, firstQuestions);
   const secondBefore = yield* observeDiscovery(input.second, secondQuestions);
   if (!separated(input, firstBefore, secondBefore)) {
@@ -115,6 +116,7 @@ export const runDiscoveryLayering = Effect.fnUntraced(function* runDiscoveryLaye
   controls: Controls<R>,
 ) {
   const { firstBefore, secondAfter: secondOld } = yield* verifyLayering(input, controls);
+  yield* Effect.logInfo('D26 scenario G5: activation during a rebuild');
   // G5: B's activation races A's rebuild. A never changes; B is always one whole configuration.
   let secondNew: readonly string[] = [];
   const during = Effect.gen(function* during() {

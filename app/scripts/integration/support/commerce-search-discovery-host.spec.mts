@@ -479,21 +479,23 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   if (secondProductId === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture: missing the second storefront Products'));
   }
-  const governance = { compositionRevision, ownerBaseUrl, signBuyer };
+  const current = { languageTag: slice.languageTag, storefrontAppId: slice.storefrontAppId };
+  const governance = { compositionRevision, current, ownerBaseUrl, signBuyer };
   const first = { ...governance, storefrontAppId: slice.storefrontAppId };
   const { bearer: merchandisingBearer } = yield* mintDiscoveryGuestClient(guest);
-  // The first storefront's draft is at 9 and its generation at 7 after the synonym retirement.
+  yield* Effect.logInfo('D26 scenario I7/I8: merchandising and rollback');
   yield* runDiscoveryMerchandising(
     { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
     {
-      activate: (rules) => activateDiscoveryMerchandising(first, rules, { expectedDraftVersion: 9, generation: 7 }),
+      activate: (rules) => activateDiscoveryMerchandising(first, rules),
       history: readDiscoveryActivations(governance),
       previous,
-      rollback: (source) => rollbackDiscoveryStorefront(first, source, 8),
+      rollback: (source) => rollbackDiscoveryStorefront(first, source),
     },
   );
 
   // A second Guest-only storefront of the same seller, with its own client, Market and Czech lane.
+  yield* Effect.logInfo('D26 scenario I1/I8 and G5: second storefront, Tenant layering, activation during rebuild');
   const extra = yield* host.extraStorefront;
   const secondAppId = randomUUID();
   const { storefrontRegistrationId } = yield* registerStorefront({ ...host, storefront: extra }, secondAppId);
@@ -511,12 +513,11 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   const firstGuest = yield* mintDiscoveryGuestClient(guest);
   const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
   const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
-  const fresh = { expectedDraftVersion: 0, generation: 0 };
   return yield* runDiscoveryLayering(
     { first: firstGuest, second: secondGuest, synonymProductId: pinnedProductId },
     {
-      activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }, fresh),
-      activateTenant: activateDiscoveryOptions(governance, { kind: 'TENANT' }, { defaultSort: 'TITLE_ASC' }, fresh),
+      activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }),
+      activateTenant: activateDiscoveryOptions(governance, { kind: 'TENANT' }, { defaultSort: 'TITLE_ASC' }),
       rebuildFirst: (during) =>
         Effect.gen(function* rebuildFirst() {
           const reconciled = yield* requestSlice(host, 'RECONCILE', slice);
@@ -1081,6 +1082,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   if (renamedProductId === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture: missing the notice Product'));
   }
+  yield* Effect.logInfo('D26 scenario G2/G3: owner notice intake and redelivery');
   const { bearer: noticeBearer } = yield* mintDiscoveryGuestClient(guest);
   yield* runDiscoveryNotice(
     {
@@ -1120,6 +1122,7 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
     },
   );
   // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
+  yield* Effect.logInfo('D26 scenario G4: synonym retirement');
   const { bearer: synonymBearer } = yield* mintDiscoveryGuestClient(guest);
   let retirement: DiscoveryActivation | undefined;
   yield* runDiscoverySynonymRetirement(

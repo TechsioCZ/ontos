@@ -75,6 +75,7 @@ const capabilityKeys = [
   'commerce.search.search-merchandising-draft.save',
   'commerce.search.tenant-search-configuration.activate',
   'commerce.search.search-configuration-revisions.read',
+  'commerce.search.search-configuration-current.read',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',
   'commerce.catalog.product-type.create',
