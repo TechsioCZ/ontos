@@ -43,7 +43,7 @@ import type {
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Exit, Logger, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -71,6 +71,7 @@ import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
+import { withGuestTiming } from '../../src/query/guest-timing.ts';
 import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
 import type { GroupRoutineReads } from '../../src/query/group-readers.ts';
 import {
@@ -279,8 +280,10 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 interface CatalogState {
   catchUp: readonly string[] | undefined;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  categoryDelayMs?: number;
   categoryReads: number;
   contentReads: number;
+  oldestImpactAt?: number;
   withdrawDuringGroupRead?: boolean;
   withdrawDuringVerification?: boolean;
 }
@@ -751,7 +754,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     }
   };
   const catchUpImpacts = (productIds: readonly string[]) => ({
-    oldestImpactAt: DateTime.toEpochMillis(now),
+    oldestImpactAt: catalogState.oldestImpactAt ?? DateTime.toEpochMillis(now),
     productIds: productIds.filter((productId) => catalogState.catchUp?.includes(productId) === true),
   });
   const withheld = new Set(
@@ -778,7 +781,11 @@ const fixture = Effect.fnUntraced(function* fixture({
               if (resealDuringCoverage) {
                 serving.sealRevision = 2n;
               }
-              if (stale) {
+              if (
+                stale ||
+                (catalogState.oldestImpactAt !== undefined &&
+                  DateTime.toEpochMillis(validFrom) >= catalogState.oldestImpactAt + 300_000)
+              ) {
                 return { _tag: 'Ok', value: { status: 'STALE' } } as const;
               }
               const validUntil = DateTime.min(until, guestBoundary);
@@ -871,8 +878,11 @@ const fixture = Effect.fnUntraced(function* fixture({
       },
       groups: {
         categories: () =>
-          Effect.sync(() => {
+          Effect.gen(function* readCategories() {
             catalogState.categoryReads += 1;
+            if (catalogState.categoryDelayMs !== undefined) {
+              yield* TestClock.adjust(catalogState.categoryDelayMs);
+            }
             if (catalogState.withdrawDuringGroupRead === true) {
               catalogState.categories = [];
               catalogState.catchUp = [id('5')];
@@ -2906,6 +2916,43 @@ describe('storefront fast path', () => {
     ).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('times Guest admission and lane only on the cold request, but page and release on both', () =>
+    Effect.gen(function* guestTiming() {
+      const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+      const memo = yield* makeMemo;
+      const entries: unknown[] = [];
+      const logger = Logger.make((options) => {
+        const { annotations, message } = Logger.formatStructured.log(options);
+        if (message === 'Commerce Search guest timing') {
+          entries.push(annotations);
+        }
+      });
+      const read = () =>
+        answer(selected, operations.full, memo).pipe(
+          withGuestTiming(selected.context.scope, 'full'),
+          Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+        );
+      const cold = yield* yield* read();
+      const warm = yield* yield* read();
+      const shared = {
+        correlationId: id('f'),
+        operation: 'full',
+        pageCalls: 1,
+        pageMillis: expect.any(Number),
+        releaseCalls: 1,
+        releaseMillis: expect.any(Number),
+        totalMillis: expect.any(Number),
+      };
+      expect(entries).toStrictEqual([
+        { ...shared, admissionMillis: expect.any(Number), laneMillis: expect.any(Number) },
+        shared,
+      ]);
+      expect(JSON.stringify([cold, warm])).not.toMatch(
+        /(?:page|release)Calls|(?:admission|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
+      );
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect(
     'decides the page live with Assortment when its policy moved past the seal, dropping what it withholds',
     () =>
@@ -2916,6 +2963,35 @@ describe('storefront fast path', () => {
         // Only a successful live owner decision needs a second fence before release, not a coverage call.
         expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow', 'fence']);
       }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('hides a Product withdrawn by Catalog while live Assortment admits the entire page', () =>
+    Effect.gen(function* withdrawDuringDecision() {
+      const selected = yield* fixture({ liveDecision: 'admits-all', policyEpoch: '2' });
+      selected.catalogState.withdrawDuringVerification = true;
+      const result = yield* yield* answer(
+        selected,
+        () => runProductListing({ ...listing, pageSize: 2 }, selected.listingOptions, selected.context),
+        yield* makeMemo,
+      );
+      // The changed source epoch must restart the whole page, not reuse the original Catalog observation.
+      expect(selected.events.slice(0, 7)).toEqual([
+        'generations',
+        'call:guest',
+        'lane',
+        'page',
+        'fence',
+        'call:decideNow',
+        'fence',
+      ]);
+      expect(selected.requests).toHaveLength(2);
+      expect(result).toMatchObject({
+        facets: { state: 'unavailable' },
+        products: { hits: [expect.objectContaining({ title: 'Table 0' })] },
+        state: 'results',
+      });
+      expect(result).not.toHaveProperty('products.total');
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect.each(['fast', 'coverage', 'live'] as const)(
@@ -3123,6 +3199,30 @@ describe('storefront fast path', () => {
           }
         }
       }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('returns to coverage only when Catalog catch-up expires during group reads', () =>
+    Effect.gen(function* catchUpDuringGroups() {
+      for (const delay of [undefined, 1000]) {
+        const selected = yield* fixture({ catchUp: [id('5')], states: groupStates });
+        const { catalogState, context, events, options } = selected;
+        catalogState.oldestImpactAt = DateTime.toEpochMillis(yield* DateTime.now) - 299_500;
+        if (delay !== undefined) {
+          catalogState.categoryDelayMs = delay;
+        }
+        const readers = storefrontGroupReaders(context);
+        const result = yield* answer(selected, () => runFullSearch(query, options, context, readers), yield* makeMemo);
+        expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
+        expect(events).toContain('fence');
+        if (delay === undefined) {
+          expect(events).not.toContain('call:coverage');
+          expect(yield* result).toMatchObject({ products: { hits: [{ title: 'Table 0' }] } });
+        } else {
+          expect(events).toContain('call:coverage');
+          expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        }
+      }
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect('stops a Storefront suspended while Assortment is deciding the page live', () =>

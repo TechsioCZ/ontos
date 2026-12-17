@@ -1449,14 +1449,18 @@ const expectGuestTiming = (entries: readonly unknown[], route: string, answer: G
   expect(entries).toEqual([
     {
       correlationId: pipelineId('f'),
+      laneMillis: expect.any(Number),
       operation: route,
       pageCalls: 1,
       pageMillis: expect.any(Number),
+      releaseCalls: 1,
       releaseMillis: expect.any(Number),
       totalMillis: expect.any(Number),
     },
   ]);
-  expect(JSON.stringify(answer)).not.toMatch(/pageCalls|(?:links|page|recheck|release|total)Millis/u);
+  expect(JSON.stringify(answer)).not.toMatch(
+    /(?:page|release)Calls|(?:admission|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
+  );
 };
 
 describe('storefront reads on the discovery pipeline', () => {

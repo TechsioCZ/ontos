@@ -11,6 +11,7 @@ import type { GuestAdmissionContext } from '../services/guest-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 import type { ReleasedPopulationReader } from './released-population.ts';
 import { QueryUnavailable } from './outcome.ts';
+import { timeGuestPhase } from './guest-timing.ts';
 import { queryUnavailable, readServingLane } from './slice-directory.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
@@ -170,7 +171,9 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
   if ((yield* Ref.get(verdict)) === 'current') {
     return yield* deferred;
   }
-  const admitted = yield* admitDiscoveryGuest(languageTag, context, requestedMarketId);
+  const admitted = yield* admitDiscoveryGuest(languageTag, context, requestedMarketId).pipe(
+    timeGuestPhase('admission'),
+  );
   const read = yield* Ref.get(lane);
   const ambiguous =
     key.value.marketId === undefined &&
@@ -236,7 +239,8 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
   }
   const key =
     retail === undefined
-      ? (context.deferredAdmission?.key ?? (yield* admitDiscoveryGuest(languageTag, context, requestedMarketId)))
+      ? (context.deferredAdmission?.key ??
+        (yield* admitDiscoveryGuest(languageTag, context, requestedMarketId).pipe(timeGuestPhase('admission'))))
       : {
           channel: retail.channel,
           languageTag: retail.languageTag,
@@ -257,6 +261,7 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
       ),
     )
     .pipe(
+      (transaction) => (retail === undefined ? transaction.pipe(timeGuestPhase('lane')) : transaction),
       Effect.catchIf(
         Schema.is(TransactionAborted),
         Effect.fnUntraced(function* mapAbort(failure) {

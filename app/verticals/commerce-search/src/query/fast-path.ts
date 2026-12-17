@@ -28,6 +28,7 @@ import type {
   VerifiedDiscoveryRelease,
 } from './release.ts';
 import { decideLivePage } from './live-decision.ts';
+import { timeGuestPhase } from './guest-timing.ts';
 import { catalogSourceStamp, decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
 
@@ -199,7 +200,7 @@ const admissionStands = (
  * Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
  */
 const decideStorefrontFence = (
-  fence: StorefrontFenceObservation,
+  fence: StorefrontFenceObservation & { readonly catalog: ReturnType<typeof decodeGuestSearchFenceRow> },
   admission: AdmissionMemo,
   { catalogBasis, productRefs, seal }: DiscoveryReleaseEvidence,
   now: DateTime.Utc,
@@ -209,7 +210,7 @@ const decideStorefrontFence = (
   if (policyEpoch === undefined) {
     return undecidedOwners;
   }
-  const row = Option.getOrUndefined(decodeGuestSearchFenceRow(fence.catalog));
+  const row = Option.getOrUndefined(fence.catalog);
   if (row === undefined) {
     return undecidedOwners;
   }
@@ -307,7 +308,7 @@ const makeAlone = Effect.fnUntraced(function* makeAlone<A, E, R>(
   if (whileMade !== undefined) {
     return whileMade;
   }
-  yield* Deferred.await(other.value);
+  yield* Deferred.await(other.value).pipe(timeGuestPhase('memoWait'));
   const again = yield* reread;
   return Option.isSome(again) ? again : yield* make;
 });
@@ -344,7 +345,7 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
     const made: AdmissionMemo = { admitted, at: now, generations: generations.value };
     yield* Ref.update(slot.memos, (memos) => ({ ...memos, admissions: withEntry(memos.admissions, slot.key, made) }));
     return Option.some(made);
-  });
+  }).pipe(timeGuestPhase('admission'));
   const cached = yield* kept;
   if (Option.isNone(cached)) {
     return yield* makeAlone(slot, { make, part: 'admission', reread: kept });
@@ -401,6 +402,7 @@ const laneOf = Effect.fnUntraced(function* laneOf(
   const make = context
     .transaction((services, { operationAt }) => readServedLane(services, admitted, context.scope, operationAt))
     .pipe(
+      timeGuestPhase('lane'),
       Effect.option,
       Effect.tap((read) =>
         Option.isSome(read)
@@ -508,7 +510,9 @@ const makeHandle = ({
     const observed = yield* Effect.exit(
       context.transaction(
         Effect.fnUntraced(function* readFenceAndGroups(services: FastServices) {
-          const fence = yield* observeStorefrontFence(services, evidence);
+          const observedFence = yield* observeStorefrontFence(services, evidence);
+          // Decode only this statement's facts. Re-evaluate the verdict against the clock after group reads.
+          const fence = { ...observedFence, catalog: decodeGuestSearchFenceRow(observedFence.catalog) };
           const checkedAt = yield* DateTime.now;
           const decision =
             groupReads === undefined ? undefined : decideStorefrontFence(fence, admission, evidence, checkedAt);
@@ -525,7 +529,7 @@ const makeHandle = ({
             yield* groupReads.read(services);
             // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
             if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
-              const before = catalogSourceStamp(decodeGuestSearchFenceRow(fence.catalog));
+              const before = catalogSourceStamp(fence.catalog);
               const after = yield* services.storefrontFence.catalogStamp();
               if (Option.isNone(before) || Option.isNone(after)) {
                 return yield* new TransactionAborted({ reason: 'owner_unavailable' });
