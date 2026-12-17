@@ -6,7 +6,8 @@ import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Clock, DateTime, Effect, Option, Result, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Schema } from 'effect';
+import type { Result } from 'effect';
 import {
   guestDiscoveryEvidenceType,
   guestDiscoveryOwner,
@@ -21,12 +22,14 @@ import type { MarketBootstrapResolutionResponse } from '../../shared/apis/market
 import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market-bootstrap-resolution.ts';
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
 import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
-import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
+import type { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
 import {
   askEligibleMarketTuples,
   checkMarketBootstrapScope,
+  loadPolicyInOwnTransaction,
   resolveMarketBootstrap,
 } from './market-bootstrap-resolution.read.ts';
+import type { MarketBootstrapPolicyLoad } from './market-bootstrap-resolution.read.ts';
 import {
   finishGuestDiscoveryPhase,
   timeGuestDiscoveryPhase,
@@ -158,23 +161,21 @@ const openOwnerTransaction = Effect.fn('GuestStorefrontDiscoveryContextRead.open
 });
 
 /**
- * The policy read in the owner transaction, for exactly the seller it was read for. Eligibility naming any other
- * seller set contradicts the restriction the request carried, so it cannot be verified and fails closed.
+ * The policy for the eligible sellers: the one read in the owner transaction when they are exactly the signed seller
+ * it was read for, which the seller-restricted Market request leads to. Any other seller set is read as before, in
+ * its own owner transaction, so the outcome never depends on which seller set Market answered.
  */
-const policyReadFor =
-  (sellerId: string, policy: Option.Option<PolicyRead>) =>
-  (sellerIds: readonly string[]): Effect.Effect<PolicyRead> =>
-    Effect.succeed(
-      Option.isSome(policy) && sellerIds.length === 1 && sellerIds[0] === sellerId
-        ? policy.value
-        : Result.fail(
-            new MarketBootstrapDependencyUnavailable({
-              dependency: 'POLICY',
-              reason: 'The Market owner named sellers outside the signed seller restriction',
-              retryable: true,
-            }),
-          ),
-    );
+const policyFor =
+  (
+    context: GuestStorefrontDiscoveryContextRunContext,
+    evaluatedAt: DateTime.Utc,
+    sellerId: string,
+    policy: Option.Option<PolicyRead>,
+  ): MarketBootstrapPolicyLoad =>
+  (sellerIds) =>
+    Option.isSome(policy) && sellerIds.length === 1 && sellerIds[0] === sellerId
+      ? Effect.succeed(policy.value)
+      : loadPolicyInOwnTransaction(context, evaluatedAt)(sellerIds).pipe(timeGuestDiscoveryPhase('transaction'));
 
 const registryUnavailableStage = (kind: 'UNAVAILABLE' | 'UNVERIFIABLE', leg: 'initial' | 'recheck') => {
   if (kind === 'UNVERIFIABLE') {
@@ -313,10 +314,9 @@ const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.ad
 );
 
 /**
- * One owner transaction (enrollment, and the bootstrap policy when no market is named), then the first Registry leg
- * and Market eligibility side by side, then the Market resolution, then the second Registry leg. A first Registry
- * leg that is not CURRENT ends the read at once and the eligibility call with it; its answer is never used. No call
- * runs while the transaction is open.
+ * One owner transaction (enrollment, and the bootstrap policy when no market is named), then the first Registry leg,
+ * then Market eligibility and resolution, then the second Registry leg. A first Registry leg that is not CURRENT ends
+ * the read before any other owner is asked. No call runs while the transaction is open.
  */
 const admitGuest = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function* run(
   input: GuestStorefrontDiscoveryContextRequest,
@@ -342,6 +342,17 @@ const admitGuest = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function
     return denied();
   }
 
+  const storefront = yield* readCurrentStorefront(input, context, evaluatedAt).pipe(
+    timeGuestDiscoveryPhase('registry'),
+  );
+  if (storefront.kind !== 'CURRENT') {
+    if (storefront.kind === 'DENIED') {
+      return denied();
+    }
+    yield* logDiscoveryFailure(scope, registryUnavailableStage(storefront.kind, 'initial'));
+    return unavailable();
+  }
+
   const bootstrap = yield* bootstrapRequest(input, sellerId);
   if (Option.isNone(bootstrap)) {
     return denied();
@@ -349,32 +360,15 @@ const admitGuest = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function
   yield* checkMarketBootstrapScope(bootstrap.value, scope);
 
   // Market receives the public Guest class, never a shopper, service-principal ID or session.
-  const opening = yield* Effect.all(
-    [
-      readCurrentStorefront(input, context, evaluatedAt).pipe(
-        timeGuestDiscoveryPhase('registry'),
-        Effect.flatMap((initial) => (initial.kind === 'CURRENT' ? Effect.succeed(initial) : Effect.fail(initial))),
-      ),
-      askEligibleMarketTuples(bootstrap.value, context, evaluatedAt).pipe(timeGuestDiscoveryPhase('eligible')),
-    ],
-    { concurrency: 2 },
-  ).pipe(Effect.result);
-  if (Result.isFailure(opening)) {
-    const refused = opening.failure;
-    if (refused.kind === 'DENIED') {
-      return denied();
-    }
-    yield* logDiscoveryFailure(scope, registryUnavailableStage(refused.kind, 'initial'));
-    return unavailable();
-  }
-  const [storefront, eligible] = opening.success;
-
+  const eligible = yield* askEligibleMarketTuples(bootstrap.value, context, evaluatedAt).pipe(
+    timeGuestDiscoveryPhase('eligible'),
+  );
   const { result } = yield* resolveMarketBootstrap(
     bootstrap.value,
     context,
     evaluatedAt,
     eligible,
-    policyReadFor(sellerId, policy),
+    policyFor(context, evaluatedAt, sellerId, policy),
   ).pipe(timeGuestDiscoveryPhase('resolve'));
   if (result.marketResolution.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {
     yield* logDiscoveryFailure(scope, marketUnavailableStage(result));

@@ -4,11 +4,12 @@ import { Clock, Context, Effect, Metric, Option, Ref, References, Schema } from 
 
 /**
  * The phases of one Guest discovery admission, in the order the read reaches them:
- * - `transaction`: the read's one owner transaction, from asking for it until it returned (pool wait, BEGIN, Core's
- *   fence, authority, scope and clock statements, the owner rule, the body and COMMIT).
+ * - `transaction`: the read's owner transaction, from asking for it until it returned (pool wait, BEGIN, Core's
+ *   fence, authority, scope and clock statements, the owner rule, the body and COMMIT). A second one opens only when
+ *   Market names other sellers than the signed one; its time is added here and inside `resolve`.
  * - `transactionOpen`: the part of `transaction` before its body started (all of the above but the body and COMMIT).
  * - `policy`: the body's Current Market bootstrap policy statement.
- * - `registry`, `eligible`: the first Registry leg and the Market eligibility call, which run side by side.
+ * - `registry`: the first Registry leg; `eligible`: the Market eligibility call after it.
  * - `resolve`: the Market resolution; `recheck`: the second Registry leg.
  */
 const phases = ['transaction', 'transactionOpen', 'policy', 'registry', 'eligible', 'resolve', 'recheck'] as const;
