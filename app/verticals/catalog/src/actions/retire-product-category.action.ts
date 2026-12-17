@@ -15,17 +15,19 @@ import { captureCatalogActionResult } from '../persistence/catalog-action-result
 import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
-  categoryEventPayload,
+  categoryChangeNotice,
+  categoryDomainEvents,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
   mutationFailure,
   recordCategoryAccess,
-  recordCategoryEvent,
+  recordCategoryChange,
 } from './product-category-action-support.ts';
+import { createRetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 
 export type { RetireProductCategoryPayload } from '../../shared/actions/retire-product-category.ts';
 
-const domainEvents = { 'commerce.catalog.product-category-retired.v1': RetireProductCategoryResultSchema } as const;
+const domainEvents = categoryDomainEvents;
 
 export const handleRetireProductCategory = Effect.fn('RetireProductCategoryAction.handle')(
   function* handleRetireProductCategory(
@@ -57,11 +59,10 @@ export const handleRetireProductCategory = Effect.fn('RetireProductCategoryActio
     yield* context.recordAuditEvidence({ reason: payload.reason });
     yield* recordCategoryAccess(context, outcome.category.categoryRef.resourceId);
     if (outcome.changed) {
-      yield* recordCategoryEvent(
+      yield* recordCategoryChange(
         context,
-        'commerce.catalog.product-category-retired.v1',
-        outcome.category.categoryRef.resourceId,
-        categoryEventPayload(result),
+        categoryChangeNotice(context.scope.tenantId, 'RETIRED', result),
+        createRetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage,
       );
     }
     return result;
@@ -145,4 +146,9 @@ export const retireProductCategoryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
+export { createRetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxTopic } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export type { RetireProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayload } from './retire-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>
