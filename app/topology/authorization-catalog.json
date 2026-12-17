@@ -14169,6 +14169,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.market-catalog.b2b-projection-market-tuple.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "b2b-projection-market-tuple",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.api.b2b-projection-market-tuple",
+            "moduleKey": "commerce.market-catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.market-catalog.guest-projection-market-tuple.read",
             "kind": "read",
             "modes": [

@@ -11,6 +11,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { ActivateMarketActionApi } from './apis/activate-market-action.ts';
 import { AssociateStorefrontActionApi } from './apis/associate-storefront-action.ts';
 import { AssortmentFixtureMarketAssociationApi } from './apis/assortment-fixture-market-association.ts';
+import { B2bProjectionMarketTupleApi } from './apis/b2b-projection-market-tuple.ts';
 import { CreateMarketActionApi } from './apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './apis/current-market-catalog.ts';
 import { EligibleMarketTuplesApi } from './apis/eligible-market-tuples.ts';
@@ -57,6 +58,7 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(ActivateMarketActionApi)
   .addHttpApi(AssociateStorefrontActionApi)
   .addHttpApi(AssortmentFixtureMarketAssociationApi)
+  .addHttpApi(B2bProjectionMarketTupleApi)
   .addHttpApi(CreateMarketActionApi)
   .addHttpApi(CurrentMarketCatalogApi)
   .addHttpApi(EligibleMarketTuplesApi)

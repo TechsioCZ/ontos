@@ -28,7 +28,14 @@ import {
   storefrontAssociationRevisions,
   storefrontAssociations,
 } from '../../src/database/schema.ts';
-import { marketResolutionPersistenceForScope } from '../../src/persistence/market-resolution-persistence.ts';
+import {
+  b2bProjectionMarketPersistenceForScope,
+  guestProjectionMarketPersistenceForScope,
+  marketResolutionPersistenceForScope,
+} from '../../src/persistence/market-resolution-persistence.ts';
+import { B2bProjectionMarketTupleRequestSchema } from '../../shared/apis/b2b-projection-market-tuple.ts';
+import { resolveB2bProjectionMarketTuple } from '../../src/services/b2b-projection-market-tuple.ts';
+import { resolveGuestProjectionMarketTuple } from '../../src/services/guest-projection-market-tuple.ts';
 
 const tenantId = randomUUID();
 const otherTenantId = randomUUID();
@@ -100,6 +107,39 @@ const readSnapshot = (runtime: MarketCatalogTestDatabase, request: typeof Eligib
         readVerifiedGatewayCompositionRevision(scope),
       );
       return yield* persistence.load(request);
+    }),
+  );
+
+/** The exact projection tuple of `market` on `appId`, as the seller-scoped Customer Context build reads it. */
+const projectionRequest = (appId: string, market: string) =>
+  Schema.decodeUnknownSync(B2bProjectionMarketTupleRequestSchema)({
+    languageTag: 'cs-CZ',
+    marketRef: {
+      moduleId: 'commerce.market-catalog',
+      resourceId: market,
+      resourceType: 'commerce.market-catalog.market',
+      tenantId,
+    },
+    sellingLegalEntityRef: sellerRef(tenantId, sellerId),
+    storefrontRef: { appId, tenantId },
+  });
+
+const readProjection = (
+  runtime: MarketCatalogTestDatabase,
+  channel: 'B2B' | 'B2C',
+  request: ReturnType<typeof projectionRequest>,
+) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* readProjectionTuple() {
+      const scope = { ...scopeOf(tenantId), legalEntityId: sellerId };
+      const ownerTransaction = yield* installOperationalScope(transaction, scope);
+      const persistence = yield* (
+        channel === 'B2B' ? b2bProjectionMarketPersistenceForScope : guestProjectionMarketPersistenceForScope
+      )(ownerTransaction, scope, readVerifiedGatewayCompositionRevision(scope));
+      const snapshot = yield* persistence.load(request);
+      return channel === 'B2B'
+        ? resolveB2bProjectionMarketTuple(request, snapshot)
+        : resolveGuestProjectionMarketTuple(request, snapshot);
     }),
   );
 
@@ -475,6 +515,48 @@ it.live('certifies B2B Market eligibility exactly as B2C and leaves every B2C an
         expect(answer.before_change).not.toContain('guestPredicateCoveredToObservation');
         expect(answer.after_without_coverage).toBe(answer.before_change);
       }
+
+      // The B2B projection routine gives the discovery build the recorded B2B tuple at the statement instant, and the
+      // Guest routine keeps answering with the B2C association of the same Market only.
+      const b2bProjection = yield* readProjection(runtime, 'B2B', projectionRequest(b2bShop, marketId));
+      expect(b2bProjection).toMatchObject({
+        outcome: 'B2B_PROJECTION_MARKET_TUPLE_CURRENT',
+        tuple: {
+          associationRef: { resourceId: b2bAssociationId },
+          channel: 'B2B',
+          marketRef: { resourceId: marketId },
+        },
+      });
+      const guestProjection = yield* readProjection(runtime, 'B2C', projectionRequest(b2bShop, marketId));
+      expect(guestProjection).toMatchObject({
+        outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+        tuple: { channel: 'B2C' },
+      });
+      expect(guestProjection).not.toMatchObject({ tuple: { associationRef: { resourceId: b2bAssociationId } } });
+      for (const [appId, market] of [
+        [b2cShop, marketId],
+        [removedShop, marketId],
+        [b2bShop, b2cOnlyMarketId],
+      ] as const) {
+        expect(yield* readProjection(runtime, 'B2B', projectionRequest(appId, market))).toMatchObject({
+          cause: 'ASSOCIATION_MISSING',
+          outcome: 'B2B_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+        });
+      }
+      // The routine answers only the seller the operation is scoped to.
+      const foreignSeller = yield* runtime
+        .transaction((transaction) =>
+          Effect.gen(function* readForeignSeller() {
+            yield* installOperationalScope(transaction, { ...scopeOf(tenantId), legalEntityId: sellerId });
+            return yield* transaction.execute(
+              sql`select payload from commerce_market_catalog.read_b2b_projection_market_snapshot(
+                ${tenantId}::uuid, ${otherSellerId}::uuid, ${b2bShop}
+              )`,
+            );
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(foreignSeller).toBeDefined();
     }),
   ),
 );
