@@ -517,7 +517,13 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           productFacets: [facet(color, [green]), facet(size, [small])],
           title: 'F',
         },
-        { categories: [metricGroup], id: 'fails-both', members: [variant('gs', green, small, 100)], title: 'E' },
+        {
+          categories: [metricGroup],
+          id: 'fails-both',
+          members: [variant('gs', green, small, 100), variant('ym', 'yellow', medium, 200)],
+          productFacets: [facet(size, [small])],
+          title: 'E',
+        },
       ]);
       const request = fixture.requestOf({
         counts: [
@@ -540,7 +546,8 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       // Two-selections (red L, blue M) joins either expansion, never the base category count.
       // Shared-alternatives also joins blue and L. Its product green needs the blue M path,
       // and its product S needs the red L path: retaining only one failure bit loses a count.
-      // Fails-both has only green S and cannot join either expansion.
+      // Yellow M keeps fails-both eligible only for color. Green S fails both filters,
+      // so its size bit must not make product S count; yellow is not a requested choice.
       for (const page of [first, second]) {
         expect(page.total).toBe(2);
         expect(page.counts).toEqual([

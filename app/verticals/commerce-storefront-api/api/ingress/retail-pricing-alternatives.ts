@@ -139,8 +139,7 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
     purchasingContext.currencyResolution.currencyCode !== currencyCode ||
     view.channelId !== 'B2C' ||
     view.marketId !== marketId ||
-    view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
-    new Set(handoffs.map((handoff) => handoff.evidence.membership.attestationId)).size !== handoffs.length
+    view.sellingLegalEntityId !== channel.sellingLegalEntityId
   ) {
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
@@ -310,10 +309,12 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
   const { retailPricing } = listing;
   const { catalog, context: discovery, validUntil } = retailPricing;
   const cutoff = DateTime.min(deadline.value, validUntil);
+  const { handoffs } = catalog.pricing;
   if (
     !matchesDiscovery(discovery, channel, retail, languageTag) ||
     DateTime.isGreaterThan(discovery.evaluatedAt, start) ||
-    catalog.pricing.handoffs.length === 0 ||
+    handoffs.length === 0 ||
+    new Set(handoffs.map(({ evidence }) => evidence.membership.attestationId)).size !== handoffs.length ||
     !catalogRetailSearchPricingCurrent(catalog, start)
   ) {
     return yield* unavailable();

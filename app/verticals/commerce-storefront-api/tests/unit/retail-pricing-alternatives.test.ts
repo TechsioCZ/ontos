@@ -320,7 +320,7 @@ const run = (
     };
   });
 
-it.effect('refuses duplicate original Catalog attestations before asking Pricing', () =>
+it.effect('refuses duplicate original Catalog attestations before any customer or Market delegation', () =>
   Effect.gen(function* duplicateOriginal() {
     const duplicate = verified(
       decodeResponse({
@@ -331,9 +331,10 @@ it.effect('refuses duplicate original Catalog attestations before asking Pricing
         })),
       }),
     );
-    const { grants, result } = yield* run(issued, undefined, duplicate);
+    const { calls, grants, result } = yield* run(issued, undefined, duplicate);
     expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-    expect(grants).not.toContain('customer:pricing');
+    expect(grants).toEqual([]);
+    expect(calls).toEqual([]);
   }),
 );
 
