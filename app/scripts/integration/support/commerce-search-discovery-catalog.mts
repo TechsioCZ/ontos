@@ -115,7 +115,7 @@ const sameProduct = Schema.toEquivalence(CatalogSearchProductRefSchema);
 const sameVariant = Schema.toEquivalence(VariantRefSchema);
 const unexpected = (action: string) => Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));
 
-const catalogActions =
+export const catalogActions =
   (access: DiscoveryCatalogAccess) =>
   <A, I>(
     action: Parameters<typeof runDiscoveryOwnerAction>[0],

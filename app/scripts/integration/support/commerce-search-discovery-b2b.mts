@@ -7,6 +7,7 @@ import type { Redacted } from 'effect';
 
 import { askDiscovery } from './commerce-search-discovery-answers.mts';
 import type { DiscoveryQuestion, DiscoveryRoute } from './commerce-search-discovery-answers.mts';
+import { verifyB2bPublicGroups } from './commerce-search-discovery-b2b-groups.mts';
 import { seedDiscoveryCompanyProducts } from './commerce-search-discovery-catalog.mts';
 import {
   callDiscoveryAsPerson,
@@ -251,7 +252,7 @@ const startJourney = Effect.fnUntraced(function* startJourney(host: Host) {
     client().pipe(Effect.flatMap((guest) => asBuyer(guest, session, company, slice.marketId)));
   return { buyer, client, host, lanes, prepared, settle };
 });
-type Journey = Effect.Success<ReturnType<typeof startJourney>>;
+export type Journey = Effect.Success<ReturnType<typeof startJourney>>;
 
 /** Companies A and B get their indexes; B's buyer and a Guest are recorded before A's private Product exists. */
 const enrolFirstCompanies = Effect.fnUntraced(function* enrolFirstCompanies(journey: Journey) {
@@ -421,7 +422,7 @@ const lateCompany = Effect.fnUntraced(function* lateCompany(journey: Journey, al
   ) {
     return yield* Effect.fail(failure("C's buyer does not find exactly C's Products"));
   }
-  return yield* Effect.void;
+  return c;
 });
 
 const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
@@ -432,7 +433,8 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   yield* movedPolicy(journey, alfa);
   yield* switchCompany(journey, alfa);
   yield* revokeGrant(journey, before.grantA, alfa);
-  yield* lateCompany(journey, alfa);
+  const c = yield* lateCompany(journey, alfa);
+  yield* verifyB2bPublicGroups(journey, { alfa, c });
 });
 
 export const runB2bDiscovery = Effect.gen(function* runB2bDiscovery() {
