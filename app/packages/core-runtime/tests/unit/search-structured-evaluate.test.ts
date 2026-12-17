@@ -2150,3 +2150,72 @@ describe('connector words of a role', () => {
     ).toBe(true);
   });
 });
+
+const tiers = (hits: readonly { readonly id: string; readonly tier?: string | undefined }[]) =>
+  hits.map(({ id, tier }) => [id, tier]);
+
+describe('leading title', () => {
+  const leadingProfile = { ...morphologyProfile, leadingTitle: true as const };
+  const chairs = ['Barové židle', 'Dětské židle', 'Židle kancelářské', 'Židle', 'Židle barové'] as const;
+
+  it.effect('ranks a title that begins with the query first inside its tier, then by title', () =>
+    Effect.gen(function* leadingOrder() {
+      const leading = builtSnapshotWithProfile(leadingProfile, ...chairs);
+      // The exact title keeps its tier above every leading title.
+      expect(tiers(yield* lexicalHits(leading, 'židle', { prefix: false }))).toEqual([
+        ['d4', 'exact_title'],
+        ['d5', 'direct'],
+        ['d3', 'direct'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+      ]);
+      // Without the option, direct hits tie on the field score and order by title.
+      expect(tiers(yield* lexicalHits(builtSnapshot(...chairs), 'židle', { prefix: false }))).toEqual([
+        ['d4', 'exact_title'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+        ['d5', 'direct'],
+        ['d3', 'direct'],
+      ]);
+      // The last query word leads by word prefix only while word prefix is on.
+      const inflected = builtSnapshotWithProfile(leadingProfile, 'Barové židle', 'Židlemi židle');
+      expect(hitIds(yield* lexicalHits(inflected, 'židle', { prefix: false }))).toEqual(['d1', 'd2']);
+      expect(hitIds(yield* lexicalHits(inflected, 'židle'))).toEqual(['d2', 'd1']);
+      const office = builtSnapshotWithProfile(leadingProfile, 'Kancelářské židle', 'Židle kancelářské');
+      expect(hitIds(yield* lexicalHits(office, 'zidle kanc'))).toEqual(['d2', 'd1']);
+      expect(hitIds(yield* lexicalHits(builtSnapshot('Kancelářské židle', 'Židle kancelářské'), 'zidle kanc'))).toEqual(
+        ['d1', 'd2'],
+      );
+    }),
+  );
+
+  it.effect('counts a connector-joined title token as its words when a role indexes connector words', () =>
+    Effect.gen(function* leadingConnector() {
+      const roles = morphologyProfile.roles.map((role) =>
+        role.key === 'title' ? { ...role, connectorWords: true as const } : role,
+      );
+      const [first, ...rest] = roles;
+      const connectorLeading = {
+        ...leadingProfile,
+        roles: first === undefined ? morphologyProfile.roles : ([first, ...rest] as const),
+      };
+      const labels = ['Dětské svetry', 'Mikiny/svetry dětské', 'Svetry'];
+      expect(
+        tiers(yield* lexicalHits(builtSnapshotWithProfile(connectorLeading, ...labels), 'svetry', { prefix: false })),
+      ).toEqual([
+        ['d3', 'exact_title'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+      ]);
+      expect(
+        hitIds(yield* lexicalHits(builtSnapshotWithProfile(connectorLeading, ...labels), 'mikiny', { prefix: false })),
+      ).toEqual(['d2']);
+      const leadingWords = yield* lexicalHits(
+        builtSnapshotWithProfile(connectorLeading, 'Svetry a mikiny', 'Mikiny/svetry'),
+        'mikiny',
+        { prefix: false },
+      );
+      expect(hitIds(leadingWords)).toEqual(['d2', 'd1']);
+    }),
+  );
+});

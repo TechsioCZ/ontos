@@ -36,6 +36,7 @@ import type {
   StructuredIndexDocument,
   StructuredIndexMember,
   StructuredIndexNumber,
+  StructuredLeadingTitle,
   StructuredRoleSpan,
   TsQueryLexemeNode,
   TsQueryNode,
@@ -94,6 +95,27 @@ export const structuredTitleKey = (text: string): string =>
   tokenizeLexicalText(text)
     .map(({ normalized }) => normalized)
     .join(TITLE_KEY_SEPARATOR);
+
+/** The connector characters a non-URL token joins its words with (`tokenizeLexicalText`). */
+export const STRUCTURED_CONNECTORS = '-_@./:';
+const CONNECTOR_PATTERN = /[-_@./:]/gu;
+
+/**
+ * The key a leading-title test compares: the title key, or, when connector words count, the title
+ * key with every connector replaced by a space (SQL: `translate(title_key, connectors, spaces)`).
+ */
+export const structuredLeadingKey = (titleKey: string, connectorWords: boolean): string =>
+  connectorWords ? titleKey.replaceAll(CONNECTOR_PATTERN, TITLE_KEY_SEPARATOR) : titleKey;
+
+/** Whether a document title key leads with the query (`StructuredLeadingTitle`). */
+export const structuredLeadingTitleHolds = (titleKey: string, leading: StructuredLeadingTitle): boolean => {
+  const text = structuredLeadingKey(titleKey, leading.connectorWords);
+  return (
+    text === leading.key ||
+    text.startsWith(`${leading.key}${TITLE_KEY_SEPARATOR}`) ||
+    (leading.prefix && text.startsWith(leading.key))
+  );
+};
 
 type StructuredKeyId = Parameters<typeof structuredId36>[0];
 

@@ -7,6 +7,7 @@ import {
   decideCoreSearchOccurrences,
 } from '../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
+import { structuredLeadingTitleHolds } from './build.ts';
 import { structuredCodeHasPrefix } from './code-prefix.ts';
 import {
   compareCoreSearchDecimal,
@@ -31,6 +32,7 @@ import type {
 } from './contracts.ts';
 import {
   STRUCTURED_KEY_SEPARATOR,
+  STRUCTURED_LEADING_TITLE_SCORE,
   STRUCTURED_MAX_ADJUSTMENT,
   STRUCTURED_TIER_SCORE_STEP,
   STRUCTURED_UNPINNED_ORDER,
@@ -775,6 +777,14 @@ const bestTier = (
 
 const negatedScore = (score: number): string => String(score === 0 ? 0 : -score);
 
+/** `STRUCTURED_LEADING_TITLE_SCORE` for a visible title that leads with the query, else 0. */
+const leadingScore = (compiled: CompiledStructuredQuery, document: StructuredIndexDocument): number =>
+  compiled.leadingTitle !== undefined &&
+  document.titleHidden !== true &&
+  structuredLeadingTitleHolds(document.titleKey, compiled.leadingTitle)
+    ? STRUCTURED_LEADING_TITLE_SCORE
+    : 0;
+
 const UUID_VARIANT = '8';
 const UUID_VERSION = '8';
 
@@ -820,7 +830,7 @@ const rank = (
     const score = fieldScore(order, compiled, document, textLevel);
     const tierBase =
       tier === undefined ? 0 : (LAST_TIER_POSITION - order.priorities.indexOf(tier)) * STRUCTURED_TIER_SCORE_STEP;
-    const ordinary = tierBase + score + rankAdjustment(order, result);
+    const ordinary = tierBase + leadingScore(compiled, document) + score + rankAdjustment(order, result);
     const pin = protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result);
     return {
       ...base,

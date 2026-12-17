@@ -323,6 +323,14 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
   exactTitle: Schema.Boolean,
   formatVersion: Schema.Literal(2),
   language: Schema.Literals(STRUCTURED_LANGUAGES),
+  /**
+   * Inside a tier, a hit whose title begins with the query ranks before the weighted field score:
+   * the title's first words equal the query's tokens, the last one by word prefix when the request
+   * enables word prefix (two code points at least). When a role indexes `connectorWords`, a
+   * connector-joined token of the title and of the query counts as its words. Absent (the only
+   * other spelling) leaves the order as it was.
+   */
+  leadingTitle: Schema.optionalKey(Schema.Literal(true)),
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
   roles: Schema.NonEmptyArray(
     Schema.Struct({

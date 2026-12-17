@@ -116,11 +116,14 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
   });
 
 const entry = (term: string) => ({ facet: color, payload: `catalog:${term}`, term });
-const fixtureEffect = (facetDictionaryBinding?: string, connectorWords = false) =>
+const fixtureEffect = (
+  facetDictionaryBinding?: string,
+  profileOptions: { readonly connectorWords?: true; readonly leadingTitle?: true } = {},
+) =>
   installSearchTestAuthority().pipe(
     Effect.andThen(
       structuredFixture({
-        connectorWords,
+        ...profileOptions,
         facetDictionaryBinding,
         makeCoreSearchProjectionStoreLive,
         makeCoreSearchStructuredStoreLive,
@@ -150,7 +153,7 @@ const colorMember = (key: string) =>
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
   suite.effect('matches every word of a connector-joined title the same way in both stores', () =>
     Effect.gen(function* connectorWords() {
-      const fixture = yield* fixtureEffect(undefined, true);
+      const fixture = yield* fixtureEffect(undefined, { connectorWords: true });
       const { lexicalOf, memory, postgres, product, relevance, requestOf, scope } = fixture;
       yield* seedStores(fixture, [
         product('c1', 'Mikiny/svetry'),
@@ -176,6 +179,35 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       ] as const;
       for (const [query, options, expected] of cases) {
         const request = requestOf({ lexical: lexicalOf(query, { ...options, prefix: false }), order: relevance });
+        const actual = yield* postgres.structuredStore.queryPage(request, scope);
+        expect(comparable(actual), query).toEqual(comparable(yield* memory.structuredStore.queryPage(request, scope)));
+        expect(ids(actual), query).toEqual(expected);
+      }
+    }),
+  );
+
+  suite.effect('ranks a leading title first inside its tier the same way in both stores', () =>
+    Effect.gen(function* leadingTitle() {
+      const fixture = yield* fixtureEffect(undefined, { connectorWords: true, leadingTitle: true });
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('c1', 'Barové židle'),
+        product('c2', 'Dětské židle'),
+        product('c3', 'Židle kancelářské'),
+        product('c4', 'Židle'),
+        product('c5', 'Židlemi židle'),
+        product('c6', 'Mikiny/svetry dětské'),
+        product('c7', 'Dětské svetry'),
+        product('c8', 'Svetry/mikiny'),
+      ]);
+      const cases = [
+        ['židle', { prefix: false }, ['c4', 'c3', 'c1', 'c2', 'c5']],
+        ['židle', { prefix: true }, ['c4', 'c3', 'c5', 'c1', 'c2']],
+        ['svetry', { prefix: false }, ['c8', 'c7', 'c6']],
+        ['mikiny', { prefix: false }, ['c6', 'c8']],
+      ] as const;
+      for (const [query, options, expected] of cases) {
+        const request = requestOf({ lexical: lexicalOf(query, options), order: relevance });
         const actual = yield* postgres.structuredStore.queryPage(request, scope);
         expect(comparable(actual), query).toEqual(comparable(yield* memory.structuredStore.queryPage(request, scope)));
         expect(ids(actual), query).toEqual(expected);
