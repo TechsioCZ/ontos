@@ -47,10 +47,11 @@ try {
   const originalStat = fs.stat, originalExists = fs.pathExists;
   fs.stat = (...args) => { if (args[0] === filename) stats++; return originalStat(...args); };
   fs.pathExists = (...args) => { if (args[0] === filename + '.br' || args[0] === filename + '.gz') probes++; return originalExists(...args); };
+  const responders = createStaticExtensionResponders(parseServerRuntimeExtensionsEnv());
   const app = new Hono();
   app.use('*', core.createStaticMiddleware({
     pwd: directory, routes: [], output: {}, html: {}, server: {},
-    ...createStaticExtensionResponders(parseServerRuntimeExtensionsEnv()),
+    ...responders,
   }));
   const request = (name, encoding) => app.request(name, { headers: { 'accept-encoding': encoding } });
   const first = await request('/static/asset.js', 'identity');
@@ -80,6 +81,18 @@ try {
     header() {}, body() { throw Error('must not serve an escaped path'); },
   }, { filename: path.join(outside, 'private.txt'), kind: 'static', root: directory });
   assert.equal(escaped, null);
+  if (optimized) {
+    let syntheticStats = 0;
+    fs.stat = () => { syntheticStats++; return Promise.resolve({ isFile: () => true, size: 1 }); };
+    assert.equal(typeof responders.stat, 'function');
+    const synthetic = index => responders.stat(path.join(directory, 'bounded', String(index) + '.js'));
+    for (let index = 0; index < 8193; index++) await synthetic(index);
+    const afterFill = syntheticStats;
+    await synthetic(8192);
+    assert.equal(syntheticStats, afterFill);
+    await synthetic(0);
+    assert.equal(syntheticStats, afterFill + 1);
+  }
   console.log(JSON.stringify({ stats, probes, passed: true }));
 } finally {
   await rm(directory, { force: true, recursive: true });

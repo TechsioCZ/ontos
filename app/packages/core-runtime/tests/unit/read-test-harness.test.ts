@@ -139,7 +139,7 @@ const composedScope = trustVerifiedGatewayPrincipalContext(scope, compositionRev
 const composedInvocation = { ...invocation, principal: composedScope };
 
 /** Synthetic Shell constructor definitions, captured before constructing the runtime under test. */
-const shellDefinitions = (onLoad: () => void) => {
+const shellDefinitions = (onLoad: () => void, searchVersion: '1' | '2' = '2') => {
   const make = (key: string, role: 'api' | 'search') =>
     defineRead(
       {
@@ -167,7 +167,7 @@ const shellDefinitions = (onLoad: () => void) => {
         readKey: key,
         resultSchema: Schema.String,
         // OntOS Search is the version-2 system read; the other Shell reads are version 1.
-        schemaVersion: role === 'search' ? '2' : '1',
+        schemaVersion: role === 'search' ? searchVersion : '1',
       },
       () =>
         Effect.sync(() => {
@@ -198,11 +198,15 @@ it.layer(NodeCrypto.layer)('read test harness', (suite) => {
         'wrong-fifth',
         'extra-field',
         'wrong-build',
+        'wrong-search-version',
       ] as const) {
         let calls = 0;
-        const definitions = shellDefinitions(() => {
-          calls += 1;
-        });
+        const definitions = shellDefinitions(
+          () => {
+            calls += 1;
+          },
+          control === 'wrong-search-version' ? '1' : '2',
+        );
         const recreated = shellDefinitions(() => {
           calls += 1;
         });

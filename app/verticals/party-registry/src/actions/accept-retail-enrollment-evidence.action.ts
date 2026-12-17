@@ -12,9 +12,9 @@ import {
 import { PartyEvidenceInsufficient, PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../../shared/domain/matching-contracts.ts';
 import { PartyRefSchema } from '../../shared/resources/party.ts';
+import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
 import { acceptRetailEnrollmentEvidence } from '../services/party-matching-persistence.service.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
-import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
 
 const PARTY_REGISTRY_MODULE_ID = 'party.registry' as const;
 

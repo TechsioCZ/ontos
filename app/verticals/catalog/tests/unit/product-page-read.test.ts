@@ -199,7 +199,7 @@ describe('Catalog product page admission and SQL', () => {
       selectors: [],
     });
     expect(descriptor.legalEntityScope).toBe('optional');
-    // The question the read asks for RETIRED targets a declaration no workload is admitted to.
+    // Product detail admits no workload after retirement of the Commerce Search title projection.
     expect(productDetailRead.descriptor.accessDeclaration?.key).toBe(detailCapability);
     expect(productDetailRead.descriptor.accessWorkload).toBeUndefined();
   });

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ActionTransactionError,
   defineDatabaseIdentityEnrollment,
+  DatabaseIdentityEnrollmentContext,
   ActiveApplicationCompositionUnavailableError,
   ContextAccess,
   GatewayAssertionRedemptionService,
@@ -118,6 +119,8 @@ import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
+
+import { OntosSearchCorpus } from '../../api/ontos-search/corpus.ts';
 import { GENERATED_OWNER, createGeneratedOwnerFixture } from './generated-owner-fixture.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
@@ -1188,6 +1191,24 @@ it.live(
         },
       ],
     });
+    const directSearchB = yield* directShellSearch.search(
+      { ...principalB1, correlationId: randomUUID(), legalEntityId: entityB1 },
+      'searchable',
+    );
+    expect(directSearchB.results.map(({ ref, title }) => ({ ref, title }))).toEqual([
+      { ref: { ...resourceRef, tenantId: tenantB }, title: 'B1 searchable' },
+    ]);
+    // The explicit gateway probe and both tenant-specific Shell probes each dispatch a search.
+    expect(providerAttempts).toEqual(['owner-search', 'search', 'search', 'search']);
+    const searchFactoryLayer = OntosSearchFactoryLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(OntosSearchCorpus, {
+            forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
+          }),
+        ),
+      ),
+    );
     const shellDefinitionsLayer = createShellGovernedReadDefinitionsLayer(
       gateway,
       {
@@ -1205,7 +1226,7 @@ it.live(
         ),
       },
       (transaction) => makeTenantModuleStateService({ executor: transaction }),
-    );
+    ).pipe(Layer.provide(searchFactoryLayer));
     const shellLayer = Layer.unwrap(
       Effect.gen(function* makeFixtureShellReads() {
         const definitions = yield* ShellGovernedReadDefinitions;
@@ -1237,9 +1258,11 @@ it.live(
       }),
     ).pipe(
       Layer.provide(shellDefinitionsLayer),
+      Layer.provide(searchFactoryLayer),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(CoreDatabase, runtimeDatabase),
+          Layer.succeed(DatabaseIdentityEnrollmentContext, GENERATED_OWNER_DATABASE_IDENTITIES),
           Layer.succeed(AccessDecisionGate, accessGate),
           Layer.succeed(ContextAccess, contextAccess),
           Layer.succeed(TenantModuleStateService, moduleStates),
@@ -1317,7 +1340,14 @@ it.live(
       );
     };
     // Only the explicit gateway and direct Shell probes search the generated owner.
-    expect(providerAttempts).toEqual(['owner-search', 'search', 'search', ...resourceAttempts, ...resourceAttempts]);
+    expect(providerAttempts).toEqual([
+      'owner-search',
+      'search',
+      'search',
+      'search',
+      ...resourceAttempts,
+      ...resourceAttempts,
+    ]);
     expectFreshProviderAttempts();
     capturedLogs.length = 0;
     const beforeForgedAttempts = providerAttempts.length;

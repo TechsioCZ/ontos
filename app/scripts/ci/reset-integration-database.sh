@@ -25,3 +25,18 @@ LEFT JOIN pg_roles role ON role.oid = acl.grantee
 WHERE d.datname = :'baseline'
 \gexec
 SQL
+
+# The memory datastore retains mutation history even after tuples are deleted (SpiceDB memdb has no GC).
+# Match the task's fresh PostgreSQL state with the same fresh authorization bootstrap; other lanes stay intact.
+spice="ontos-ci-spicedb-$worker"
+docker stop "$spice" >/dev/null
+docker start "$spice" >/dev/null
+for ((attempt = 0; attempt < 60; attempt++)); do
+  if docker exec "$spice" /usr/local/bin/grpc_health_probe -addr=localhost:50051 \
+    -tls -tls-ca-cert=/tls/cert.pem >/dev/null 2>&1; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "::error::Integration worker $worker authorization datastore did not become ready."
+exit 1

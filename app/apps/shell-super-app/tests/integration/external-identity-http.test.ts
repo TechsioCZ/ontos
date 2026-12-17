@@ -452,6 +452,17 @@ const makeServer = (
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
     };
     const dependencies = Layer.mergeAll(
+      enrolledModuleCredentials(
+        channel === undefined
+          ? []
+          : [
+              {
+                appId: edgeAppId,
+                providerKeyId: edgeProviderKeyId,
+                release: { buildMarker: edgeBuildMarker, compositionRevision },
+              },
+            ],
+      ),
       Layer.succeed(ActionRuntime, scopedActionRuntime),
       Layer.succeed(ApiKeyService, apiKeyService),
       Layer.succeed(ExternalIdentityHttpConfigurationService, deploymentConfiguration),

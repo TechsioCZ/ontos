@@ -18,7 +18,7 @@ const policiesFor = (table: PgTable) => [
   ...identityPolicies.filter((descriptor) => descriptor.table === table).map(({ policy }) => policy),
 ];
 
-it('Core Search rebuild floors are tenant/resource-scoped and cannot be deleted by runtime', () => {
+it('Core Search rebuild floors include the writer projection slice and cannot be deleted by runtime', () => {
   const rebuilds = getTableConfig(searchProjectionRebuilds);
   expect(rebuilds.enableRLS).toBe(true);
   expect(rebuilds.primaryKeys[0]?.columns.map(({ name }) => name)).toEqual([

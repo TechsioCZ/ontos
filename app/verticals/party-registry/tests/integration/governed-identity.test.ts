@@ -1,3 +1,5 @@
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import { PgClient } from '@effect/sql-pg';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import {
@@ -22,7 +24,7 @@ import {
   registerTestGatewayScopeGrant,
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Exit, Layer, Option, Redacted, Predicate, Schema } from 'effect';
@@ -68,7 +70,6 @@ import {
 } from '../../src/db/schema.ts';
 import { partiesRead, PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
-import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 const testAuthenticationNamespaceId = 'test.party.better-auth.v1';
@@ -128,7 +129,7 @@ const historyOf = <Fact>(detail: { readonly factHistory?: readonly Fact[] }): re
 const resultingOf = <Fact>(detail: { readonly resultingAssertion?: Option.Option<Fact> }) =>
   Option.getOrNull(detail.resultingAssertion ?? Option.none());
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((suite) => {
   suite.effect(
     'governed Party identity uses real PostgreSQL and SpiceDB for explicit identity review, recovery and temporal authorization',
     () =>

@@ -78,7 +78,7 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
 };
 
 describe('Commerce Market Catalog current read workload admission', () => {
-  it('declares the reviewed storefront and source-read workloads beside the preserved human declaration and Pricing actor', () => {
+  it('declares the reviewed workloads, preserved human declaration and explicit module callers', () => {
     const { descriptor } = currentMarketCatalogRead;
     expect(descriptor.accessWorkload).toEqual({
       reason:

@@ -103,6 +103,15 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
         expect([sellerA, sellerB]).toContain(scope.legalEntityId);
         expect(params).toContain(tenantId);
       };
+      if (
+        sql ===
+        'select "projection_token" from "core"."access_projection_tokens" where "core"."access_projection_tokens"."tenant_id" = $1'
+      ) {
+        scoped();
+        expect(params).toEqual([tenantId]);
+        // This fixture has no persisted projection token; Core must ask a fully consistent engine snapshot.
+        return Option.some(Effect.succeed([]));
+      }
       if (sql.startsWith('select "kind" from "core"."principals"')) {
         expect(scope.tenantId).toBe(tenantId);
         // Core reads the kind by tenant and principal, inside the installed tenant scope.
@@ -245,6 +254,7 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
         Layer.succeed(DecisionCheck, {
           checkBulk: (items, atLeastAsFresh) =>
             Effect.sync(() => {
+              expect(atLeastAsFresh).toBeUndefined();
               expect(input.transactionOpen()).toBe(false);
               expect(atLeastAsFresh).toBeUndefined();
               const subject = { id: principalId, type: 'principal' };

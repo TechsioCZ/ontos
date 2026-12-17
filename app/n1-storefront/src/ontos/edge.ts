@@ -116,7 +116,7 @@ export const storefrontRequest = (
 ) => {
   const shopper = request.shopper ?? {};
   const base = HttpClientRequest.make(request.method)(
-    `${config.shellUrl}${STOREFRONT_API_PATH}${request.path}`,
+    `${config.storefrontApiUrl ?? config.shellUrl}${STOREFRONT_API_PATH}${request.path}`,
   ).pipe(
     HttpClientRequest.setHeaders(
       Record.getSomes({

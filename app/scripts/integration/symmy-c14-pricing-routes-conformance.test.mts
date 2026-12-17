@@ -1,5 +1,7 @@
 import { withFixtureStaffWriters } from '../../packages/core-runtime/src/testing/staff-writers.ts';
 import { randomUUID } from 'node:crypto';
+import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
 import { makeOwnedSystemPriceGroupReaderWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
@@ -37,6 +39,7 @@ const waitUntil = Effect.fn('InternalC14PricingRoutes.waitUntil')(function* wait
   }
 });
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),

@@ -30,6 +30,7 @@ import {
 import { ShellResourceServicesFactoryLive } from '../../api/modules/shell-resources.ts';
 import { ResourceRefSchema } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { unusedOntosSearchFactoryLive } from '../support/ontos-search-double.ts';
 
 const ownerModuleId = 'sample.records';
 const resourceType = 'sample.records.record';
@@ -218,6 +219,7 @@ const runResource = Effect.fn('ResourcePresentationTest.run')(
           ShellCompositionFactoryLive,
           UnsearchedOntosSearchLive,
           ShellResourceServicesFactoryLive,
+          unusedOntosSearchFactoryLive,
         ),
       ),
     );

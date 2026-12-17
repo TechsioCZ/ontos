@@ -642,7 +642,7 @@ type AccessGraph = Effect.Success<ReturnType<typeof openAccessGraph>>;
 
 const ownerAllowedOverlay = { authorize: () => Effect.succeed('allowed' as const) };
 
-const openRuntimes = (platform: E2ePlatform, graph: AccessGraph) =>
+const openRuntimes = (platform: E2ePlatform, graph: AccessGraph, compositionRevision: string) =>
   Effect.gen(function* openRuntimeServices() {
     const crypto = yield* SecureRandom.SecureRandom;
     const boundGate = yield* bindLiveAccessGate.pipe(Effect.provideContext(graph.context));
@@ -657,7 +657,7 @@ const openRuntimes = (platform: E2ePlatform, graph: AccessGraph) =>
         moduleEntrypointGateway: openModuleEntrypointGateway,
         moduleStateGate: openModuleStateGate,
         ownerAuthorizationOverlay: ownerAllowedOverlay,
-        resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
+        resolveCompositionRevision: () => Effect.succeed(compositionRevision),
       },
     );
     const reads = platform.makeReadRuntime(
@@ -945,7 +945,7 @@ export const withMediaE2eWorld = <Value, Failure>(
         commands.tenantScope,
         [...roster.actors.values()].filter((actor) => actor.name !== 'owner'),
       );
-      const runtimes = yield* openRuntimes(platform, graph);
+      const runtimes = yield* openRuntimes(platform, graph, composition.composition.revision);
 
       const principals = new Map<string, TrustedPrincipalContext>();
       for (const actor of [...roster.actors.values(), ...foreignRoster.actors.values()]) {

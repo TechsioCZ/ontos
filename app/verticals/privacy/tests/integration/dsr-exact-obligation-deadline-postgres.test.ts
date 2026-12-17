@@ -1,4 +1,6 @@
 import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   ActiveApplicationCompositionSnapshotSchema,
@@ -26,8 +28,6 @@ import {
   TrustedPrincipalContextSchema,
   OntosModuleDeploymentContractSchema,
   makeActiveApplicationCompositionService,
-  DATABASE_POOLS,
-  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,

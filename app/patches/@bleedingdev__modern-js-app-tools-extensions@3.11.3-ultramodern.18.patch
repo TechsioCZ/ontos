@@ -1,0 +1,264 @@
+diff --git a/dist/cjs/module-federation-config/inspect.js b/dist/cjs/module-federation-config/inspect.js
+index eb8b3d11f74d7d9e11941579d82f70e7be6e5e6c..d04c4e688bb9e1fc409efbe786a6843442ca8b4f 100644
+--- a/dist/cjs/module-federation-config/inspect.js
++++ b/dist/cjs/module-federation-config/inspect.js
+@@ -59,7 +59,64 @@ function extractExposes(configPath, value) {
+     };
+     throw new Error(`Cannot statically extract Module Federation exposes from ${configPath}; use a literal exposes object or string array.`);
+ }
+-function extractDtsSettings(configPath, value, exposes) {
++function resolveEffectCompilerTag(source, value, parseModule) {
++    if (typeof value !== 'string') return;
++    const module = parseModule(source);
++    const expressionModule = parseModule(`const __compiler_selection = ${value};`);
++    if (expressionModule.program.body.length !== 1) return;
++    const expressionDeclaration = expressionModule.program.body[0];
++    if (expressionDeclaration.type !== 'VariableDeclaration' || expressionDeclaration.declarations.length !== 1) return;
++    const resolvers = new Set();
++    const constants = new Map();
++    for (const statement of module.program.body) {
++        if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type' &&
++            statement.source.value === '@modern-js/app-tools-extensions/config') {
++            for (const specifier of statement.specifiers) {
++                if (specifier.type !== 'ImportSpecifier' || specifier.importKind === 'type') continue;
++                const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : specifier.imported.value;
++                if (imported === 'resolveEffectTsrsCompiler' || imported === 'resolveEffectTsgoCompiler') {
++                    resolvers.add(specifier.local.name);
++                }
++            }
++        }
++        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
++        if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
++        for (const binding of declaration.declarations) {
++            if (binding.id.type === 'Identifier' && binding.init) {
++                constants.set(binding.id.name, binding.init);
++            }
++        }
++    }
++    const resolve = (node, seen = new Set()) => {
++        let expression = node;
++        while (expression && (expression.type === 'TSAsExpression' || expression.type === 'TSSatisfiesExpression' ||
++            expression.type === 'TSNonNullExpression' || expression.type === 'TSTypeAssertion' ||
++            expression.type === 'ParenthesizedExpression')) expression = expression.expression;
++        if (expression?.type === 'Identifier') {
++            if (seen.has(expression.name) || !constants.has(expression.name)) return;
++            seen.add(expression.name);
++            return resolve(constants.get(expression.name), seen);
++        }
++        if (expression?.type !== 'CallExpression' || expression.optional ||
++            expression.callee.type !== 'Identifier' || !resolvers.has(expression.callee.name) ||
++            expression.arguments.length !== 1) return;
++        const options = expression.arguments[0];
++        if (options?.type !== 'ObjectExpression' || options.properties.length !== 1) return;
++        const property = options.properties[0];
++        if (property?.type !== 'ObjectProperty' || property.computed || property.shorthand) return;
++        const key = property.key.type === 'Identifier' ? property.key.name :
++            property.key.type === 'StringLiteral' ? property.key.value : undefined;
++        const origin = property.value;
++        if (key !== 'from' || origin.type !== 'MemberExpression' || origin.computed || origin.optional ||
++            origin.object.type !== 'MetaProperty' || origin.object.meta.name !== 'import' ||
++            origin.object.property.name !== 'meta' || origin.property.type !== 'Identifier' ||
++            origin.property.name !== 'url') return;
++        // Existing inspection tag: a proven Effect compiler, never the spelling of a local binding.
++        return 'effect-tsgo';
++    };
++    return resolve(expressionDeclaration.declarations[0].init);
++}
++function extractDtsSettings(configPath, value, exposes, moduleSource) {
+     if ('false' === value) {
+         if (exposes.length > 0) throw new Error(`Module Federation DTS cannot be disabled for exposed app ${configPath}.`);
+         return {};
+@@ -71,7 +128,7 @@ function extractDtsSettings(configPath, value, exposes) {
+     if (generateTypes?.hasSpread) throw new Error(`Cannot statically extract Module Federation generateTypes settings from ${configPath}; use a literal generateTypes object.`);
+     const compilerInstanceSource = generateTypes?.properties.get('compilerInstance');
+     return {
+-        compilerInstance: (0, external_object_literal_js_namespaceObject.parseLiteralString)(compilerInstanceSource) ?? ('tsgoCompilerInstance' === compilerInstanceSource ? 'effect-tsgo' : void 0),
++        compilerInstance: (0, external_object_literal_js_namespaceObject.parseLiteralString)(compilerInstanceSource) ?? resolveEffectCompilerTag(moduleSource, compilerInstanceSource, external_syntax_js_namespaceObject.parseConfigModule),
+         tsConfigPath: (0, external_object_literal_js_namespaceObject.parseLiteralString)(dts.properties.get('tsConfigPath'))
+     };
+ }
+@@ -90,7 +147,7 @@ function inspectModuleFederationConfigSource(source, appDir, configPath) {
+     return {
+         appDir,
+         configPath,
+-        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes),
++        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes, source),
+         exposePaths,
+         exposes,
+         hostOnlyNoExposes
+diff --git a/dist/esm/module-federation-config/inspect.mjs b/dist/esm/module-federation-config/inspect.mjs
+index 3a65d5c18213d0486176b8bbfc56d0ed7f141d8c..2195077c92e8bea2eb1f56e28ef2eaf459539b33 100644
+--- a/dist/esm/module-federation-config/inspect.mjs
++++ b/dist/esm/module-federation-config/inspect.mjs
+@@ -25,7 +25,64 @@ function extractExposes(configPath, value) {
+     };
+     throw new Error(`Cannot statically extract Module Federation exposes from ${configPath}; use a literal exposes object or string array.`);
+ }
+-function extractDtsSettings(configPath, value, exposes) {
++function resolveEffectCompilerTag(source, value, parseModule) {
++    if (typeof value !== 'string') return;
++    const module = parseModule(source);
++    const expressionModule = parseModule(`const __compiler_selection = ${value};`);
++    if (expressionModule.program.body.length !== 1) return;
++    const expressionDeclaration = expressionModule.program.body[0];
++    if (expressionDeclaration.type !== 'VariableDeclaration' || expressionDeclaration.declarations.length !== 1) return;
++    const resolvers = new Set();
++    const constants = new Map();
++    for (const statement of module.program.body) {
++        if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type' &&
++            statement.source.value === '@modern-js/app-tools-extensions/config') {
++            for (const specifier of statement.specifiers) {
++                if (specifier.type !== 'ImportSpecifier' || specifier.importKind === 'type') continue;
++                const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : specifier.imported.value;
++                if (imported === 'resolveEffectTsrsCompiler' || imported === 'resolveEffectTsgoCompiler') {
++                    resolvers.add(specifier.local.name);
++                }
++            }
++        }
++        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
++        if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
++        for (const binding of declaration.declarations) {
++            if (binding.id.type === 'Identifier' && binding.init) {
++                constants.set(binding.id.name, binding.init);
++            }
++        }
++    }
++    const resolve = (node, seen = new Set()) => {
++        let expression = node;
++        while (expression && (expression.type === 'TSAsExpression' || expression.type === 'TSSatisfiesExpression' ||
++            expression.type === 'TSNonNullExpression' || expression.type === 'TSTypeAssertion' ||
++            expression.type === 'ParenthesizedExpression')) expression = expression.expression;
++        if (expression?.type === 'Identifier') {
++            if (seen.has(expression.name) || !constants.has(expression.name)) return;
++            seen.add(expression.name);
++            return resolve(constants.get(expression.name), seen);
++        }
++        if (expression?.type !== 'CallExpression' || expression.optional ||
++            expression.callee.type !== 'Identifier' || !resolvers.has(expression.callee.name) ||
++            expression.arguments.length !== 1) return;
++        const options = expression.arguments[0];
++        if (options?.type !== 'ObjectExpression' || options.properties.length !== 1) return;
++        const property = options.properties[0];
++        if (property?.type !== 'ObjectProperty' || property.computed || property.shorthand) return;
++        const key = property.key.type === 'Identifier' ? property.key.name :
++            property.key.type === 'StringLiteral' ? property.key.value : undefined;
++        const origin = property.value;
++        if (key !== 'from' || origin.type !== 'MemberExpression' || origin.computed || origin.optional ||
++            origin.object.type !== 'MetaProperty' || origin.object.meta.name !== 'import' ||
++            origin.object.property.name !== 'meta' || origin.property.type !== 'Identifier' ||
++            origin.property.name !== 'url') return;
++        // Existing inspection tag: a proven Effect compiler, never the spelling of a local binding.
++        return 'effect-tsgo';
++    };
++    return resolve(expressionDeclaration.declarations[0].init);
++}
++function extractDtsSettings(configPath, value, exposes, moduleSource) {
+     if ('false' === value) {
+         if (exposes.length > 0) throw new Error(`Module Federation DTS cannot be disabled for exposed app ${configPath}.`);
+         return {};
+@@ -37,7 +94,7 @@ function extractDtsSettings(configPath, value, exposes) {
+     if (generateTypes?.hasSpread) throw new Error(`Cannot statically extract Module Federation generateTypes settings from ${configPath}; use a literal generateTypes object.`);
+     const compilerInstanceSource = generateTypes?.properties.get('compilerInstance');
+     return {
+-        compilerInstance: parseLiteralString(compilerInstanceSource) ?? ('tsgoCompilerInstance' === compilerInstanceSource ? 'effect-tsgo' : void 0),
++        compilerInstance: parseLiteralString(compilerInstanceSource) ?? resolveEffectCompilerTag(moduleSource, compilerInstanceSource, parseConfigModule),
+         tsConfigPath: parseLiteralString(dts.properties.get('tsConfigPath'))
+     };
+ }
+@@ -56,7 +113,7 @@ function inspectModuleFederationConfigSource(source, appDir, configPath) {
+     return {
+         appDir,
+         configPath,
+-        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes),
++        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes, source),
+         exposePaths,
+         exposes,
+         hostOnlyNoExposes
+diff --git a/dist/esm-node/module-federation-config/inspect.mjs b/dist/esm-node/module-federation-config/inspect.mjs
+index c1256233eaa53534c8b66b42c8d6aef661d59cb9..3f248819725404c6b159dd48f0fe5781eb54857b 100644
+--- a/dist/esm-node/module-federation-config/inspect.mjs
++++ b/dist/esm-node/module-federation-config/inspect.mjs
+@@ -26,7 +26,64 @@ function extractExposes(configPath, value) {
+     };
+     throw new Error(`Cannot statically extract Module Federation exposes from ${configPath}; use a literal exposes object or string array.`);
+ }
+-function extractDtsSettings(configPath, value, exposes) {
++function resolveEffectCompilerTag(source, value, parseModule) {
++    if (typeof value !== 'string') return;
++    const module = parseModule(source);
++    const expressionModule = parseModule(`const __compiler_selection = ${value};`);
++    if (expressionModule.program.body.length !== 1) return;
++    const expressionDeclaration = expressionModule.program.body[0];
++    if (expressionDeclaration.type !== 'VariableDeclaration' || expressionDeclaration.declarations.length !== 1) return;
++    const resolvers = new Set();
++    const constants = new Map();
++    for (const statement of module.program.body) {
++        if (statement.type === 'ImportDeclaration' && statement.importKind !== 'type' &&
++            statement.source.value === '@modern-js/app-tools-extensions/config') {
++            for (const specifier of statement.specifiers) {
++                if (specifier.type !== 'ImportSpecifier' || specifier.importKind === 'type') continue;
++                const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : specifier.imported.value;
++                if (imported === 'resolveEffectTsrsCompiler' || imported === 'resolveEffectTsgoCompiler') {
++                    resolvers.add(specifier.local.name);
++                }
++            }
++        }
++        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
++        if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
++        for (const binding of declaration.declarations) {
++            if (binding.id.type === 'Identifier' && binding.init) {
++                constants.set(binding.id.name, binding.init);
++            }
++        }
++    }
++    const resolve = (node, seen = new Set()) => {
++        let expression = node;
++        while (expression && (expression.type === 'TSAsExpression' || expression.type === 'TSSatisfiesExpression' ||
++            expression.type === 'TSNonNullExpression' || expression.type === 'TSTypeAssertion' ||
++            expression.type === 'ParenthesizedExpression')) expression = expression.expression;
++        if (expression?.type === 'Identifier') {
++            if (seen.has(expression.name) || !constants.has(expression.name)) return;
++            seen.add(expression.name);
++            return resolve(constants.get(expression.name), seen);
++        }
++        if (expression?.type !== 'CallExpression' || expression.optional ||
++            expression.callee.type !== 'Identifier' || !resolvers.has(expression.callee.name) ||
++            expression.arguments.length !== 1) return;
++        const options = expression.arguments[0];
++        if (options?.type !== 'ObjectExpression' || options.properties.length !== 1) return;
++        const property = options.properties[0];
++        if (property?.type !== 'ObjectProperty' || property.computed || property.shorthand) return;
++        const key = property.key.type === 'Identifier' ? property.key.name :
++            property.key.type === 'StringLiteral' ? property.key.value : undefined;
++        const origin = property.value;
++        if (key !== 'from' || origin.type !== 'MemberExpression' || origin.computed || origin.optional ||
++            origin.object.type !== 'MetaProperty' || origin.object.meta.name !== 'import' ||
++            origin.object.property.name !== 'meta' || origin.property.type !== 'Identifier' ||
++            origin.property.name !== 'url') return;
++        // Existing inspection tag: a proven Effect compiler, never the spelling of a local binding.
++        return 'effect-tsgo';
++    };
++    return resolve(expressionDeclaration.declarations[0].init);
++}
++function extractDtsSettings(configPath, value, exposes, moduleSource) {
+     if ('false' === value) {
+         if (exposes.length > 0) throw new Error(`Module Federation DTS cannot be disabled for exposed app ${configPath}.`);
+         return {};
+@@ -38,7 +95,7 @@ function extractDtsSettings(configPath, value, exposes) {
+     if (generateTypes?.hasSpread) throw new Error(`Cannot statically extract Module Federation generateTypes settings from ${configPath}; use a literal generateTypes object.`);
+     const compilerInstanceSource = generateTypes?.properties.get('compilerInstance');
+     return {
+-        compilerInstance: parseLiteralString(compilerInstanceSource) ?? ('tsgoCompilerInstance' === compilerInstanceSource ? 'effect-tsgo' : void 0),
++        compilerInstance: parseLiteralString(compilerInstanceSource) ?? resolveEffectCompilerTag(moduleSource, compilerInstanceSource, parseConfigModule),
+         tsConfigPath: parseLiteralString(dts.properties.get('tsConfigPath'))
+     };
+ }
+@@ -57,7 +114,7 @@ function inspectModuleFederationConfigSource(source, appDir, configPath) {
+     return {
+         appDir,
+         configPath,
+-        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes),
++        dts: extractDtsSettings(configPath, properties.properties.get('dts'), exposes, source),
+         exposePaths,
+         exposes,
+         hostOnlyNoExposes

@@ -1,5 +1,4 @@
 import { NodePath } from '@effect/platform-node';
-import type { GeneratorCore } from '@modern-js/codesmith';
 import { Effect, FileSystem, Option, Path, Predicate, Result, Schema } from 'effect';
 import { format } from 'oxfmt';
 import { parseSync } from 'oxc-parser';
@@ -1971,7 +1970,7 @@ export const createOrAcceptGeneratedMutationEffect = (
         .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to read generated business file ${filePath}`, cause))),
       formatGeneratedMutationContent(filePath, content),
     ]);
-    if (current === expected || acceptsCurrent(current)) {
+    if (current.replaceAll('\r\n', '\n') === expected.replaceAll('\r\n', '\n') || acceptsCurrent(current)) {
       return Option.none();
     }
     return yield* scaffoldFailure(`refusing to overwrite existing business file: ${filePath}`);
@@ -2089,44 +2088,6 @@ export const ensureUniqueMutationPaths = (mutations: readonly Mutation[]): void 
     paths.add(mutation.path);
   }
 };
-
-export const applyMutationPlanEffect = <Result,>(
-  core: GeneratorCore,
-  plan: ScaffoldPlan<Result>,
-): Effect.Effect<Result, ScaffoldFailure, FileSystem.FileSystem> =>
-  Effect.gen(function* applyMutationPlanProgram() {
-    ensureUniqueMutationPaths(plan.mutations);
-    for (const mutation of plan.mutations) {
-      const relative = nodePath.relative(core.outputPath, mutation.path);
-      if (relative.startsWith(`..${nodePath.sep}`) || relative === '..' || nodePath.isAbsolute(relative)) {
-        return yield* scaffoldFailure(`Codesmith mutation escapes its output root: ${mutation.path}`);
-      }
-    }
-    const writes = yield* Effect.forEach(
-      plan.mutations.filter((mutation): mutation is WriteMutation => mutation.kind !== 'delete'),
-      (mutation) =>
-        formatGeneratedMutationContent(mutation.path, mutation.content).pipe(
-          Effect.map((content) => ({ ...mutation, content })),
-        ),
-    );
-    const deletions = plan.mutations.filter((mutation): mutation is DeleteMutation => mutation.kind === 'delete');
-    yield* Effect.forEach(
-      writes,
-      (mutation) =>
-        Effect.tryPromise({
-          catch: (cause) => scaffoldFailure(`Codesmith failed to write ${mutation.path}`, cause),
-          try: async () =>
-            await core.output.fs(nodePath.relative(core.outputPath, mutation.path), mutation.content, 'utf-8'),
-        }).pipe(Effect.uninterruptible),
-      { concurrency: 'unbounded', discard: true },
-    );
-    const fileSystem = yield* FileSystem.FileSystem;
-    yield* Effect.forEach(deletions, (mutation) => fileSystem.remove(mutation.path), {
-      concurrency: 'unbounded',
-      discard: true,
-    }).pipe(Effect.mapError((cause) => scaffoldFailure('Codesmith failed to delete an artifact', cause)));
-    return plan.result;
-  });
 
 const dedentGeneratedSlotBody = (slotBody: string): string => {
   const lines = slotBody.split('\n');

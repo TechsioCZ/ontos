@@ -13,7 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import diagnosticsChannel from 'node:diagnostics_channel';
 
-// Exercise the installed patch, not a second implementation of the framework middleware.
+// Exercise the installed framework, not a second implementation of its middleware.
 const fromTools = createRequire(import.meta.resolve('@modern-js/app-tools'));
 const fromServer = createRequire(fromTools.resolve('@modern-js/prod-server'));
 const nodeEntry = fromServer.resolve('@modern-js/server-core/node');
@@ -56,6 +56,14 @@ try {
     distDirectory: directory,
     middlewares: [],
     renderMiddlewares: [],
+    renderResources: {
+      // Lazy is production-only: development must keep its per-request resources even with this setting.
+      loading: mode === 'eager' ? 'eager' : 'lazy',
+      onBundleLoad: ({ filepath, requestPath }) => {
+        const started = performance.now();
+        return outcome => bundleSamples.push({ filepath, requestPath, outcome, durationMs: performance.now() - started });
+      },
+    },
     routes: [{ bundle: 'bundles/index.js', entryName: 'index', entryPath: 'index.html', isSSR: true, urlPath: '/' }],
   });
   let prepare;
@@ -69,9 +77,8 @@ try {
   if (mode === 'lazy') {
     assert.equal(globalThis.ontosRenderLoads, undefined);
     assert.equal(globalThis.ontosLoaderLoads, undefined);
-    // Lazy resources mount as render middlewares only: inject-server-manifest and inject-html.
-    assert.equal(context.middlewares.length, 0);
-    assert.equal(context.renderMiddlewares.length, 2);
+    assert.deepEqual(context.middlewares, []);
+    assert.deepEqual(context.renderMiddlewares.map(({ name }) => name), ['inject-server-manifest', 'inject-html']);
     // The production render plugin mounts these after the BFF and static responders.
     const { Hono } = fromTools('hono');
     const app = new Hono();
@@ -99,11 +106,12 @@ try {
     assert.equal(globalThis.ontosOtherRenderLoads, undefined);
   } else {
     assert.equal(context.renderMiddlewares.length, 0);
-    assert.equal(context.middlewares.length, 2);
+    assert.deepEqual(context.middlewares.map(({ name }) => name), ['inject-server-manifest', 'inject-html']);
+    assert.equal(bundleSamples.length, mode === 'development' ? 0 : 2);
   }
   const requests = Array.from({ length: 3 }, () => {
     const values = new Map();
-    return { get: (key) => values.get(key), req: { path: '/' }, set: (key, value) => values.set(key, value) };
+    return { req: { path: '/document' }, get: (key) => values.get(key), set: (key, value) => values.set(key, value) };
   });
   const handlers = mode === 'lazy' ? context.renderMiddlewares : context.middlewares;
   for (const { handler } of handlers) {
@@ -111,6 +119,11 @@ try {
   }
   if (mode !== 'development') assert.equal(globalThis.ontosRenderLoads, 1);
   assert.equal(globalThis.ontosLoaderLoads, mode === 'development' ? 3 : 1);
+  assert.equal(bundleSamples.length, mode === 'development' ? 6 : 2);
+  assert.ok(bundleSamples.every(sample => sample.triggerPath === (mode === 'eager' ? '<startup>' : '/document') && sample.outcome === 'loaded' && sample.durationMs >= 0));
+  assert.deepEqual(new Set(bundleSamples.map(sample => sample.filepath)), new Set([
+    path.join(directory, 'bundles/index.js'), path.join(directory, 'bundles/index-server-loaders.js'),
+  ]));
   assert.equal(requests[0].get('serverManifest').renderBundles.index.owner, 'fixture');
   assert.equal(requests[0].get('serverManifest').loaderBundles.index.fixture, true);
   if (mode === 'development') {
@@ -123,7 +136,7 @@ try {
       : await import(pathToFileURL(path.join(readerRoot, 'dist/esm-node/node/fileReader.mjs')).href);
     await reader.fileReader.reset();
     const values = new Map();
-    const freshRequest = { get: key => values.get(key), req: { path: '/' }, set: (key, value) => values.set(key, value) };
+    const freshRequest = { req: { path: '/document' }, get: key => values.get(key), set: (key, value) => values.set(key, value) };
     await handlers.find(middleware => middleware.name === 'inject-html').handler(freshRequest, async () => {});
     assert.equal(Object.values(freshRequest.get('templates'))[0], '<html>updated template</html>');
   } else {

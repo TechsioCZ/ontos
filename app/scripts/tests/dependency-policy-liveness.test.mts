@@ -1,4 +1,5 @@
-import { globSync, readFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -267,21 +268,56 @@ const publishedPeers = Schema.decodeUnknownSync(
     }),
   ),
 );
-const installedOptionalPeer: OptionalPeerProbe = (parent, child) => {
-  const scope = path.join(appRoot, 'node_modules/.pnpm');
+const installedOptionalPeer = (
+  parent: SelectorPart,
+  child: string,
+  scope = path.join(appRoot, 'node_modules/.pnpm'),
+): boolean => {
   const prefix = parent.name.replace('/', '+');
-  return globSync(`${prefix}@${parent.version}*/node_modules/${parent.name}/package.json`, { cwd: scope }).some(
-    (manifest) => {
-      const pkg = publishedPeers(readFileSync(path.join(scope, manifest), 'utf-8'));
-      return (
-        pkg.name === parent.name &&
-        pkg.version === parent.version &&
-        pkg.peerDependencies?.[child] !== undefined &&
-        pkg.peerDependenciesMeta?.[child]?.optional === true
-      );
-    },
-  );
+  // pnpm can truncate the version in store directory names; the manifest below proves exact identity.
+  return globSync(`${prefix}@*/node_modules/${parent.name}/package.json`, { cwd: scope }).some((manifest) => {
+    const pkg = publishedPeers(readFileSync(path.join(scope, manifest), 'utf-8'));
+    return (
+      pkg.name === parent.name &&
+      pkg.version === parent.version &&
+      pkg.peerDependencies?.[child] !== undefined &&
+      pkg.peerDependenciesMeta?.[child]?.optional === true
+    );
+  });
 };
+
+it.effect('checks optional peers by manifest identity in a shortened pnpm store directory', () =>
+  Effect.gen(function* checkShortenedStoreDirectory() {
+    const scope = yield* Effect.acquireRelease(
+      Effect.sync(() => mkdtempSync(path.join(os.tmpdir(), 'ontos-peer-store-'))),
+      (directory) => Effect.sync(() => rmSync(directory, { force: true, recursive: true })),
+    );
+    const parent = { name: '@scope/host', version: '1.2.3' };
+    const child = '@typescript/native-preview';
+    const manifestPath = path.join(
+      scope,
+      '@scope+host@_28a74c772d1e34684f0c30092698ec73',
+      'node_modules/@scope/host/package.json',
+    );
+    mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const manifest = {
+      ...parent,
+      peerDependencies: { [child]: '^7.0.0-0' },
+      peerDependenciesMeta: { [child]: { optional: true } },
+    };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(installedOptionalPeer(parent, child, scope)).toBe(true);
+    expect(installedOptionalPeer({ ...parent, version: '1.2.4' }, child, scope)).toBe(false);
+    expect(installedOptionalPeer(parent, 'missing-peer', scope)).toBe(false);
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, name: '@scope/counterfeit' }));
+    expect(installedOptionalPeer(parent, child, scope)).toBe(false);
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...manifest, peerDependenciesMeta: { [child]: { optional: false } } }),
+    );
+    expect(installedOptionalPeer(parent, child, scope)).toBe(false);
+  }).pipe(Effect.scoped),
+);
 
 const readManifests = (lockSource: string): Manifests =>
   Object.fromEntries(

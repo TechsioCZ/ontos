@@ -3403,6 +3403,18 @@ const guardedPoolEdits = {
       guardImport,
       "import { refuseInsideDatabaseTransaction } from './transaction-io-guard.ts';import { guardPoolAcquisition } from './foreign-guard.ts';",
     ),
+  'foreign pool observer': (source: string) =>
+    replaceOnce(
+      source,
+      'observeDatabasePool(session.pool)(client.poolStats)',
+      'foreignObserver(session.pool)(client.poolStats)',
+    ),
+  'foreign pool statistics': (source: string) =>
+    replaceOnce(
+      source,
+      'observeDatabasePool(session.pool)(client.poolStats)',
+      'observeDatabasePool(session.pool)(foreign.poolStats)',
+    ),
   'injected codec options': (source: string) =>
     replaceOnce(
       source,
@@ -3583,11 +3595,18 @@ it.effect.each([
       : coreDb;
     const clientFile = nodePath.join(db, 'client.ts');
     const poolFile = nodePath.join(db, 'pool-configuration.ts');
-    const original = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'client.ts'), 'utf-8'));
+    const original = (yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'client.ts'), 'utf-8'))).replaceAll(
+      '\r\n',
+      '\n',
+    );
     const clientSource = guardedPoolEdit(name)?.(original) ?? original;
-    let poolSource = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'pool-configuration.ts'), 'utf-8'));
+    let poolSource = (yield* Effect.tryPromise(() =>
+      readFile(nodePath.join(coreDb, 'pool-configuration.ts'), 'utf-8'),
+    )).replaceAll('\r\n', '\n');
     poolSource = poolConfigurationEdit(name)(poolSource);
-    let errorSource = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, 'connection-error.ts'), 'utf-8'));
+    let errorSource = (yield* Effect.tryPromise(() =>
+      readFile(nodePath.join(coreDb, 'connection-error.ts'), 'utf-8'),
+    )).replaceAll('\r\n', '\n');
     if (name === 'counterfeit error native') {
       errorSource = errorSource.replace("from 'effect'", "from 'counterfeit'");
     }
@@ -3623,7 +3642,9 @@ it.effect.each([
       [nodePath.join(db, 'foreign-guard.ts'), foreignGuardSource],
     ]);
     for (const guard of coreDatabaseGuardFiles) {
-      const source = yield* Effect.tryPromise(() => readFile(nodePath.join(coreDb, `${guard}.ts`), 'utf-8'));
+      const source = (yield* Effect.tryPromise(() =>
+        readFile(nodePath.join(coreDb, `${guard}.ts`), 'utf-8'),
+      )).replaceAll('\r\n', '\n');
       const edited = guardModuleEdit(name, guard)?.(source) ?? source;
       snapshot.set(
         nodePath.join(db, `${guard}.ts`),
@@ -3777,6 +3798,9 @@ const reachedHelperIdentity = 'reached helper identity';
 const reachedDeferredOverride = 'reached helper deferred override';
 const editedPoolConfiguration = 'pool configuration with a search_path startup parameter';
 const sqlRootConfigSource = (source: string, name: string, variant: string): string => {
+  if (name === 'client' && ['foreign pool observer', 'foreign pool statistics'].includes(variant)) {
+    return guardedPoolEdit(variant)?.(source) ?? source;
+  }
   if (name === 'pool-configuration' && variant === editedPoolConfiguration) {
     return poolConfigurationEdits[editedPoolConfiguration](source);
   }
@@ -3794,6 +3818,8 @@ const sqlRootConfigSource = (source: string, name: string, variant: string): str
 
 it.effect.each([
   'native',
+  'foreign pool observer',
+  'foreign pool statistics',
   'cycle',
   'fake Schema',
   'foreign pipe',
@@ -3815,7 +3841,7 @@ it.effect.each([
     const snapshot = sources();
     for (const name of ['client', 'pool-configuration', 'connection-error', 'config', ...coreDatabaseGuardFiles]) {
       const file = nodePath.join(app, `packages/core-runtime/src/db/${name}.ts`);
-      const source = yield* Effect.tryPromise(() => readFile(file, 'utf-8'));
+      const source = (yield* Effect.tryPromise(() => readFile(file, 'utf-8'))).replaceAll('\r\n', '\n');
       snapshot.set(file, sqlRootConfigSource(source, name, variant));
     }
     const acquisition = 'Effect.gen(function*(){return yield* CoreDatabase})';
@@ -3847,14 +3873,14 @@ it.effect.each([
       .replace("import { Layer } from 'effect';", "import {Effect,Layer} from 'effect';")
       .replace(
         "import {provider} from '../src/producer.ts';",
-        `import {CoreDatabaseLive,CoreDatabase,CoreDatabasePool,DATABASE_POOLS} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.mergeAll(Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'}),Layer.succeed(CoreDatabasePool,DATABASE_POOLS.ownerRequest));`,
+        `import {CoreDatabaseLive,CoreDatabase,CoreDatabasePool,DATABASE_POOLS} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.mergeAll(Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',expectedRole:'ontos_runtime'}),Layer.succeed(CoreDatabasePool,DATABASE_POOLS.ownerRequest));`,
       )
       .replace('Layer.provide(provider)', 'Layer.provide(CoreDatabaseLive.pipe(Layer.provide(fixtureConfig)))');
     snapshot.set(
       rootFile,
       variant === 'cycle'
         ? composed.replace(
-            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'})",
+            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',expectedRole:'ontos_runtime'})",
             'Layer.effect(DatabaseConfig,Effect.gen(function*(){return yield* CoreDatabase}))',
           )
         : composed,

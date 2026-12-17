@@ -105,6 +105,12 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     requestHash: '',
     status: 'received' as const,
   };
+  const installScriptedScope = (values: readonly unknown[]) => {
+    const [scopedTenantId, scopedLegalEntityId] = values;
+    if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
+      installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
+    }
+  };
   const query = Effect.fn('TaxProductionRuntimeTest.query')(function* scriptedQuery(
     statement: string,
     values: readonly unknown[],
@@ -135,13 +141,27 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       ownerStatements.push(text);
       return yield* sqlFailure(new Error('TAX owner persistence is outside this authorization test'));
     }
-    // A session-setting role installs its scope and reads back the connected role in one statement.
-    if (text === installAndReadScopeSql) {
-      const [scopedTenantId, scopedLegalEntityId] = values;
-      if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
-        installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
-      }
-      return [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
+    const installScopeSql =
+      "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)";
+    if (text === installScopeSql || text === installAndReadScopeSql) {
+      installScriptedScope(values);
+      return text === installScopeSql
+        ? []
+        : [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
+    }
+    // The governed owner opener reads its trusted time beside the already installed scope.
+    if (
+      text ===
+      "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id, statement_timestamp() as operation_at"
+    ) {
+      return [
+        {
+          legal_entity_id: installed.legalEntityId,
+          operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))),
+          role: 'ontos_runtime',
+          tenant_id: installed.tenantId,
+        },
+      ];
     }
     if (text.includes('application_composition_authority')) {
       return [{ phase: 'active', revision: snapshot.composition.revision, subscriptionsJson: [], unexpired: true }];
@@ -151,10 +171,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       return [{ isolation, role: 'ontos_runtime' }];
     }
     if (text.startsWith("select set_config('ontos.tenant_id', $1, true)")) {
-      const [scopedTenantId, scopedLegalEntityId] = values;
-      if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
-        installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
-      }
+      installScriptedScope(values);
       return [];
     }
     if (text.includes("current_setting('ontos.tenant_id', true)")) {
@@ -287,11 +304,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       const permitted = yield* makeProductionComposition([sellerA], 'none');
       const permittedFailure = yield* createTaxRule(permitted, sellerA);
       expect(permitted.unsupportedStatements).toEqual([]);
+      expect(
+        Predicate.isTagged(permittedFailure, 'TaxGovernancePersistenceUnavailable'),
+        permitted.statements.join('\n'),
+      ).toBe(true);
       // Authorization passed and the TAX handler reached its owner persistence; the scripted
       // database then refuses owner SQL, which surfaces as a TAX domain failure, not an authz one.
       expect(permitted.ownerStatements.length).toBeGreaterThan(0);
       expect(permitted.permissionDenials).toEqual([]);
-      expect(Predicate.isTagged(permittedFailure, 'TaxGovernancePersistenceUnavailable')).toBe(true);
       // The gate asked the Action's own capability in the selected Selling Legal Entity's scope (O7),
       // twice on purpose: the runner re-decides while holding the shared access fence, and both answers
       // name the same seller, so the fence never moves the decision to another scope.

@@ -9,9 +9,15 @@ import { Socket } from 'effect/socket';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
 import { DatabaseConfigLive, loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
-import { CoreAdminDatabaseLive, CoreDatabase, CoreDatabaseLive } from '../../src/db/client.ts';
+import {
+  CoreAdminDatabaseLive,
+  CoreDatabase,
+  CoreDatabaseLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+} from '../../src/db/client.ts';
 import { SHARED_RUNTIME_IDENTITY, SHELL_GATEWAY_ISSUER_IDENTITY } from '../../src/db/database-identities.ts';
-import { CoreDatabasePool, DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import { configureDatabasePool } from '../../src/db/pool-configuration.ts';
 import { SESSION_ROLE_MISMATCH_REASON, verifySessionRoleOnFirstUse } from '../../src/db/session-identity.ts';
 
 class RuntimeDatabaseIdentity extends Context.Service<RuntimeDatabaseIdentity, string>()(

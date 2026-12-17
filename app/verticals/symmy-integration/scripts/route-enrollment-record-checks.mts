@@ -3,7 +3,8 @@
  * `pg_get_constraintdef`. PostgreSQL stores a CHECK as its analysed expression, not its source text, and prints it
  * without pretty-printing: every comparison, null test, `= ANY` and AND or OR group in parentheses of its own, an IN list
  * as `= ANY (ARRAY[...])`, a literal compared with a text column as `'...'::text`, and a BETWEEN as its `>=` and `<=`
- * comparisons in an AND group of their own. The grouping is part of the predicate, so it is compared as printed.
+ * comparisons in an AND group of their own. Re-parsing that printed text during restore flattens the first BETWEEN
+ * group into the outer AND. Only these two exact spellings of the complete text check are equivalent here.
  */
 export const ROUTE_ENROLLMENT_RECORD_CHECKS = [
   [
@@ -29,8 +30,17 @@ export const ROUTE_ENROLLMENT_RECORD_CHECKS = [
 export const MEMBERSHIP_RESERVATION_WHEN =
   " WHEN (((new.effect #>> '{intent,_tag}'::text[]) = 'CustomerGroupMembership'::text)) EXECUTE FUNCTION ";
 
+const [, [, canonicalTextCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
+const restoredTextCheck = canonicalTextCheck.replace(
+  'CHECK ((((char_length(stated_operator_ref) >= 1) AND (char_length(stated_operator_ref) <= 200))',
+  'CHECK (((char_length(stated_operator_ref) >= 1) AND (char_length(stated_operator_ref) <= 200)',
+);
+
 /**
- * A printed constraint definition with only what the printing leaves free made uniform: runs of whitespace.
- * Parentheses, operators, identifiers, literals and casts stay as printed; none of these column names needs quoting.
+ * Normalize whitespace and the exact PostgreSQL restore spelling of the complete text check. No arbitrary
+ * parentheses are removed: every bound, operator, identifier, literal and cast must still match exactly.
  */
-export const normalizeConstraintDefinition = (definition: string): string => definition.replaceAll(/\s+/gu, ' ').trim();
+export const normalizeConstraintDefinition = (definition: string): string => {
+  const normalized = definition.replaceAll(/\s+/gu, ' ').trim();
+  return normalized === restoredTextCheck ? canonicalTextCheck : normalized;
+};

@@ -17,6 +17,7 @@ const TRANSITIVE_DB_REQUIREMENT_REASON = 'transitive global database capability 
 const BILLING_TABLE_SOURCE_PATH = 'verticals/billing/src/database/table.ts';
 const PACKAGE_MANIFEST_NAME = 'package.json';
 const PACKAGE_ROOT_SOURCE_EXPORT = './src/index.ts';
+const CORE_RUNTIME_PACKAGE_NAME = '@app/core-runtime';
 
 const optionalOwnerFactory = (serviceBody: string, factoryBody: string, binding = '') => `
 interface Port {
@@ -1262,7 +1263,7 @@ return {read:()=>read?.(scope),query:()=>tx.select()};
       Object.entries({
         'packages/core-runtime/package.json': JSON.stringify({
           exports: { '.': PACKAGE_ROOT_SOURCE_EXPORT, './access/enforcement': './src/access/enforcement.ts' },
-          name: '@app/core-runtime',
+          name: CORE_RUNTIME_PACKAGE_NAME,
         }),
         'packages/core-runtime/src/access/enforcement.ts':
           "export { readScopedOriginalActionInvocation } from './facts.ts';",
@@ -1296,7 +1297,7 @@ it.live('preserves global capability taint after proving the exact Shell issuer 
       Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-db-registered-issuer-'))),
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
     );
-    const proofPath = yield* Path.Path.pipe(Effect.provide(Path.layer));
+    const proofPath = yield* Path.Path.pipe(Effect.provide(NodeServices.layer));
     const helper = 'apps/shell-super-app/api/auth/evidence.ts';
     const shared = 'packages/shared-contracts/src/index.ts';
     const core = 'packages/core-runtime/src/db/client.ts';
@@ -1329,7 +1330,7 @@ const runtime=makeRuntime(...argumentsTuple);
 export default runtime;`,
       'packages/core-runtime/package.json': JSON.stringify({
         exports: { './db/client': './src/db/client.ts' },
-        name: '@app/core-runtime',
+        name: CORE_RUNTIME_PACKAGE_NAME,
       }),
       'packages/core-runtime/src/db/client.ts': 'export class CoreDatabase {}',
       'packages/shared-contracts/package.json': JSON.stringify({
@@ -1567,5 +1568,115 @@ it.live('excludes only canonical materialized runtime output while enforcing aut
     expect(
       yield* Effect.tryPromise(() => readFile(path.join(root, '.zerops/runtime/promotion/api/index.js'), 'utf-8')),
     ).toBe(compiledJavaScript);
+  }),
+);
+
+it.live('proves the actual Core staff writer binding without admitting raw transaction results', () =>
+  Effect.gen(function* staffWriterBindingProof() {
+    const root = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-db-staff-binding-'))),
+      (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
+    );
+    expect(path.dirname(root)).toBe(path.resolve(os.tmpdir()));
+    const coreSource = yield* Effect.tryPromise(() =>
+      readFile(
+        path.resolve(import.meta.dirname, '../../packages/core-runtime/src/search/foundation/staff-first-build.ts'),
+        'utf-8',
+      ),
+    );
+    const prefix = `import type { ScopedTransactionExecutor as Executor, OperationalScope } from '@app/core-runtime';
+import { Effect } from 'effect';
+import { withStaffWriterOf as bind } from '@app/core-runtime/search/foundation/staff-first-build';
+`;
+    const consumer = `${prefix}export const services=(tx:Executor,scope:OperationalScope)=>({write:()=>bind(tx,Effect.succeed('written'))});`;
+    const rawResult = coreSource.replace('operation.pipe(', 'Effect.succeed(transaction).pipe(');
+    const rawWriter = coreSource.replace('writers.forTransaction(transaction)', 'Effect.succeed(transaction)');
+    expect(rawResult).not.toBe(coreSource);
+    expect(rawWriter).not.toBe(coreSource);
+    const aliasedProducer = coreSource
+      .replace('Context, Duration, Effect,', 'Context as Environment, Duration, Effect as NativeEffect,')
+      .replaceAll(/\bContext\./gu, 'Environment.')
+      .replaceAll(/\bEffect\./gu, 'NativeEffect.');
+    const cases = [
+      { consumer, name: 'actual-core-binding', producer: coreSource, rejected: false },
+      { consumer, name: 'aliased-core-binding', producer: aliasedProducer, rejected: false },
+      { consumer, name: 'unregistered-core-publisher', producer: coreSource, rejected: true },
+      {
+        consumer: consumer.replace("Effect.succeed('written')", 'Effect.succeed(tx)'),
+        name: 'raw-operation',
+        producer: coreSource,
+        rejected: true,
+      },
+      {
+        consumer: consumer.replace("Effect.succeed('written')", 'Effect.succeed({tx})'),
+        name: 'raw-operation-field',
+        producer: coreSource,
+        rejected: true,
+      },
+      { consumer, name: 'raw-core-result', producer: rawResult, rejected: true },
+      { consumer, name: 'raw-core-writer', producer: rawWriter, rejected: true },
+      {
+        consumer: consumer.replace(
+          '(tx:Executor,scope:OperationalScope)',
+          '(tx:Executor,scope:OperationalScope,bind:unknown)',
+        ),
+        name: 'shadowed-consumer',
+        producer: coreSource,
+        rejected: true,
+      },
+      {
+        consumer: consumer.replace('import { withStaffWriterOf as bind }', 'import type { withStaffWriterOf as bind }'),
+        name: 'type-only-consumer',
+        producer: coreSource,
+        rejected: true,
+      },
+      {
+        consumer,
+        name: 'mutated-core-namespace',
+        producer: `${coreSource}\nCoreSearchStaffWriters.pipe = (body:unknown) => body;`,
+        rejected: true,
+      },
+      {
+        consumer,
+        name: 'escaped-core-tag',
+        producer: `${coreSource}\nunknownReceiver(CoreSearchStaffWriter);`,
+        rejected: true,
+      },
+      { consumer, name: 'mutated-core-effect', producer: `${coreSource}\nEffect.flatMap = unsafe;`, rejected: true },
+    ];
+    const results = [];
+    for (const scenario of cases) {
+      const directory = path.join(root, scenario.name);
+      const producerPath =
+        scenario.name === 'unregistered-core-publisher'
+          ? 'src/search/foundation/unregistered.ts'
+          : 'src/search/foundation/staff-first-build.ts';
+      const files = {
+        [`packages/core-runtime/${producerPath}`]: scenario.producer,
+        'packages/core-runtime/package.json': JSON.stringify({
+          exports: { '.': PACKAGE_ROOT_SOURCE_EXPORT, './search/foundation/staff-first-build': `./${producerPath}` },
+          name: CORE_RUNTIME_PACKAGE_NAME,
+        }),
+        'packages/core-runtime/src/index.ts':
+          'export interface ScopedTransactionExecutor { readonly scope: unknown; }\nexport interface OperationalScope { readonly tenantId: string; }\n',
+        'verticals/binding/src/actions/apply.action.ts':
+          "import {services} from '../services/bind.ts';\nexport const handler=services;\n",
+        'verticals/binding/src/services/bind.ts': scenario.consumer,
+      };
+      yield* Effect.tryPromise(() =>
+        Promise.all(
+          Object.entries(files).map(async ([file, contents]) => {
+            await mkdir(path.dirname(path.join(directory, file)), { recursive: true });
+            await writeFile(path.join(directory, file), contents);
+          }),
+        ),
+      );
+      const violations = yield* checkDatabaseAccessBoundaries(directory).pipe(Effect.provide(NodeServices.layer));
+      results.push({
+        name: scenario.name,
+        rejected: violations.some((violation) => violation.reason === TRANSITIVE_DB_REQUIREMENT_REASON),
+      });
+    }
+    expect(results).toEqual(cases.map(({ name, rejected }) => ({ name, rejected })));
   }),
 );

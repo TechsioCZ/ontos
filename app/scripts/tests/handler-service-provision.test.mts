@@ -82,6 +82,64 @@ export default makeFixtureRuntime(readPortLive);
 `;
 
 it.live(
+  'counts request middleware provisions without borrowing its build-only services',
+  () =>
+    Effect.gen(function* requestMiddlewareServices() {
+      for (const provides of ['ActionPort', 'ReadPort']) {
+        const source = fixtureApi
+          .replace(
+            'export const makeFixtureRuntime',
+            `
+const actionRequestMiddleware = HttpRouter.middleware<{ provides: ${provides} }>()(
+  Effect.succeed((request) => Effect.provideService(request, ${provides}, { value: 'provided' })),
+  { global: true },
+).pipe(Layer.provide(Layer.succeed(ActionPort, { value: 'build-only' })));
+export const makeFixtureRuntime`,
+          )
+          .replace(
+            'actionsLive.pipe(Layer.provide(readPortLive))',
+            'actionsLive.pipe(Layer.provide(readPortLive), Layer.provide(actionRequestMiddleware))',
+          )
+          .replace(/\n {4}transport: .*\n/u, '\n');
+        const root = yield* fixtureWorkspace({
+          [API_ROOT]: source,
+          'verticals/fixture/tsconfig.json': fixtureTsconfig,
+        });
+        const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
+        expect(gaps.map(({ reason }) => reason)).toEqual(provides === 'ActionPort' ? [] : [missingActionPortReason]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  120_000,
+);
+
+it.live(
+  'checks native defineEffectBff layers and still reports an unprovided handler service',
+  () =>
+    Effect.gen(function* nativeBffAssembly() {
+      for (const complete of [true, false]) {
+        const native = fixtureApi
+          .replace('Layer } from', 'Layer, defineEffectBff } from')
+          .replace('return assembleEffectBffRuntime({', 'return defineEffectBff({')
+          .replace('handlers: handlersLive,', 'layer: HttpApiBuilder.layer(api).pipe(Layer.provide(handlersLive)),')
+          .replace(/\n {4}transport: .*\n/u, '\n');
+        const source = complete
+          ? native.replace(
+              'actionsLive.pipe(Layer.provide(readPortLive))',
+              "actionsLive.pipe(Layer.provide(readPortLive), Layer.provide(Layer.succeed(ActionPort, { value: 'act' })))",
+            )
+          : native;
+        const root = yield* fixtureWorkspace({
+          [API_ROOT]: source,
+          'verticals/fixture/tsconfig.json': fixtureTsconfig,
+        });
+        const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
+        expect(gaps.map(({ reason }) => reason)).toEqual(complete ? [] : [missingActionPortReason]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  120_000,
+);
+
+it.live(
   'reports each handler group service and transport request requirement that no Layer on its path provides',
   () =>
     Effect.gen(function* testEffect() {

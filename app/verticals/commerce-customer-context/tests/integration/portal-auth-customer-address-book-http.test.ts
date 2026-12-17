@@ -8,6 +8,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+
 import {
   bindGatewayPrincipalVerifier,
   makeGatewayPrincipalVerifierLayer,
@@ -316,6 +317,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
       },
     };
     const services = Layer.mergeAll(
+      UnrecordedStaffWritersLive,
       Layer.succeed(ActionRuntime, actionRuntime),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
       Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),

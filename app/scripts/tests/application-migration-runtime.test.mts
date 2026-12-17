@@ -537,10 +537,12 @@ it.effect(
     Effect.gen(function* savedReplyWorkerGrant() {
       const fs = yield* FileSystem.FileSystem;
       const sql = yield* fs.readFileString(
-        new URL(
-          '../../packages/core-runtime/drizzle/20261118203150_action-committed-reply/migration.sql',
-          import.meta.url,
-        ).pathname,
+        fileURLToPath(
+          new URL(
+            '../../packages/core-runtime/drizzle/20261118203150_action-committed-reply/migration.sql',
+            import.meta.url,
+          ),
+        ),
       );
       const statements = sql.split(statementBreakpoint).map((statement) => statement.trim());
       const addColumn = statements.findIndex((statement) => statement.includes('ADD COLUMN "committed_reply_json"'));

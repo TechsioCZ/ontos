@@ -16,6 +16,36 @@ const valid = {
 };
 
 describe("N1 identity isolation", () => {
+  it.effect(
+    "accepts a separate local Storefront API origin without changing the token issuer",
+    () =>
+      Effect.gen(function* separateLocalEdge() {
+        const config = yield* readConfiguration({
+          ...valid,
+          ONTOS_SHELL_URL: "http://localhost:3020",
+          ONTOS_STOREFRONT_API_URL: "http://127.0.0.1:4134/",
+        });
+        expect(config).toMatchObject({
+          shellUrl: "http://localhost:3020",
+          storefrontApiUrl: "http://127.0.0.1:4134",
+        });
+      }),
+  );
+  for (const address of [
+    "",
+    "https://user:secret@example.com",
+    "https://example.com/other",
+    originOf("http", "external.example"),
+  ]) {
+    it.effect(`rejects unsafe Storefront API origin ${address}`, () =>
+      Effect.gen(function* rejectUnsafeEdge() {
+        const error = yield* Effect.flip(
+          readConfiguration({ ...valid, ONTOS_STOREFRONT_API_URL: address }),
+        );
+        expect(error.field).toBe("ONTOS_STOREFRONT_API_URL");
+      }),
+    );
+  }
   it.effect("never borrows another storefront's credentials or seller defaults", () =>
     Effect.gen(function* rejectsMissingClient() {
       const error = yield* Effect.flip(

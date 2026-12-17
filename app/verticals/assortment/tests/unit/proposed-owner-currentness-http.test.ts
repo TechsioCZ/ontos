@@ -313,6 +313,7 @@ it('matches the millisecond UTC predicate emitted by read_current_market_catalog
     'utf-8',
   );
   const marketReadSql = migration
+    .replaceAll('\r\n', '\n')
     .split('function commerce_market_catalog.read_current_market_catalog(')[1]
     ?.split('$$;')[0];
   expect(marketReadSql).toContain(

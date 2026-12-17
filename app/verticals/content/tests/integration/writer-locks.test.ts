@@ -1,3 +1,9 @@
+import {
+  authoringServicesIn,
+  makeContentDatabase,
+  nativeServices,
+  principalId,
+} from '../support/persistence.fixture.ts';
 import { SubjectKeySchema } from '@app/content-contracts/subject';
 import { Deferred, Effect, Fiber, Option } from 'effect';
 import { sql } from 'drizzle-orm';
@@ -9,12 +15,6 @@ import type { DeterminationKey } from '../../src/services/selection-determinatio
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel } from '../support/model.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
-import {
-  authoringServicesIn,
-  makeContentDatabase,
-  nativeServices,
-  principalId,
-} from '../support/persistence.fixture.ts';
 
 /*
  * A writer holds its row to commit while it waits for the Tenant's change position, and a writer holding that position

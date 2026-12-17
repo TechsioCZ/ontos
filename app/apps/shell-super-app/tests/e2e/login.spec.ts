@@ -903,6 +903,8 @@ test('switches tenant by pointer, fully reloads, and persists the selected conte
   ]);
   const switchResponse = await switchResponsePromise;
   expect(switchResponse.status()).toBe(200);
+  // The navigation commits before Zag has hydrated the new document's controls.
+  await waitForInteractiveAccountMenu(page);
   await expect(page.getByRole('combobox', { name: 'Current tenant' })).toContainText(
     authentication.tenants.second.name,
   );
@@ -914,6 +916,7 @@ test('switches tenant by pointer, fully reloads, and persists the selected conte
   );
 
   await page.reload();
+  await waitForInteractiveAccountMenu(page);
   await expect(page.getByRole('combobox', { name: 'Current tenant' })).toContainText(
     authentication.tenants.second.name,
   );

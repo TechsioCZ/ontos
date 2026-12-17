@@ -2,8 +2,8 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   TASKS_CAPABILITY_KEY,
-  accessAdminTemplateLayer,
-  withAccessAdminCase,
+  accessAdminReadCaseLayer,
+  withAccessAdminReadCase,
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { Persona } from '../support/access-admin-real-gate-fixture.ts';
 import {
@@ -14,11 +14,11 @@ import {
 } from './access-admin-real-gate.fixture.ts';
 import type { Where } from './access-admin-real-gate.fixture.ts';
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 seconds' })(
+it.layer(accessAdminReadCaseLayer, { excludeTestServices: true, timeout: '120 seconds' })(
   'the real access gate',
   (suite) => {
     suite.effect('a delegate acts inside its delegated company only', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* delegatedAdministration() {
           const [companyA, companyB] = accessCase.companies;
           const inside = yield* accessCase.decide({
@@ -40,7 +40,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('an unreachable engine is UNAVAILABLE, never DENIED (O48)', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* unavailableEngine() {
           const answer = yield* accessCase.decideUnavailable({
             declarationKey: SHELL_READ_DECLARATION,
@@ -55,9 +55,9 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('another tenant is decided against its own authority', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* tenantIsolation() {
-          // The foreign owner is a real owner — of the other tenant. The same declaration asked with
+          // The foreign owner is a real owner of the other tenant. The same declaration asked with
           // this tenant's scope must not answer from that authority.
           const own = yield* accessCase.decide({ declarationKey: SPINE_DECLARATION, persona: 'foreignOwner' });
           expect(own.outcome).toBe('ALLOWED');
@@ -69,7 +69,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('a company role decides in its own company only, and an expired tenant row holds nothing', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* seededPeopleIntent() {
           const [companyA, companyB] = accessCase.companies;
           const ask = (persona: Persona, legalEntityId: string | undefined) =>
@@ -84,7 +84,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('admitting and ending a membership is decided by administration of that scope', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* membershipWriteDecisions() {
           const [companyA, companyB] = accessCase.companies;
           const tenant: Where = { scope: 'tenant' };

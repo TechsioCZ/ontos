@@ -1,3 +1,21 @@
+import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  ContextAccessLive,
+  CorePersistenceLive,
+  DatabaseConfig,
+  DatabaseIdentityEnrollmentContext,
+  ReadRuntime,
+  makeReadRuntimeLive,
+  decodeDatabaseDriverFailure,
+  findPostgresFailure,
+  OntosModuleDeploymentContractSchema,
+  TenantModuleStateServiceLive,
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  makeContextPermissionRelationshipMutationLive,
+  parseDatabaseConfig,
+} from '@app/core-runtime';
 import type { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts';
 import type { CurrentPricingDecisionEvaluationFactoryService } from '../../src/services/current-pricing-decision-evaluation.service.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../../src/integrations/material-evidence-owner-final-fence.ts';
@@ -6,7 +24,7 @@ import { currentPricingDecisionRead } from '../../src/api/current-pricing-decisi
 import { sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { isSqlError } from 'effect/sql/SqlError';
-import { CoreDatabasePool, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { CurrentPricingDecisionSubjectAuthority } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
@@ -45,22 +63,6 @@ import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-ca
 import { pricingExternalOwnerEvidenceValidationService } from '../../src/services/external-owner-evidence-validation.service.ts';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
-import {
-  ContextAccessLive,
-  CorePersistenceLive,
-  DatabaseConfig,
-  DatabaseIdentityEnrollmentContext,
-  ReadRuntime,
-  makeReadRuntimeLive,
-  decodeDatabaseDriverFailure,
-  findPostgresFailure,
-  OntosModuleDeploymentContractSchema,
-  TenantModuleStateServiceLive,
-  TrustedPrincipalContextSchema,
-  defineDatabaseIdentityEnrollment,
-  makeContextPermissionRelationshipMutationLive,
-  parseDatabaseConfig,
-} from '@app/core-runtime';
 import type { OperationalScope, ReadEvidencePersistenceError, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   ModuleEntrypointGatewayLive,
@@ -73,7 +75,7 @@ import {
   makeActiveApplicationCompositionLayer,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -514,7 +516,7 @@ const declaredMarketPrerequisite1225 = (payload: PricingCurrentMarketEvidenceReq
 /** Node runs an inline TypeScript ES module program with the workspace's source imports. */
 const NODE_TYPESCRIPT_MODULE = ['--experimental-strip-types', '--input-type=module'];
 const catalogBuildIdentitySchema = Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String });
-const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuildIdentity')(
+export const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuildIdentity')(
   function* currentIdentity() {
     // Resolve independently from the actual workspace and generation metadata, never from the description being checked.
     const program = `import { Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
@@ -569,7 +571,7 @@ const observeShellSourceFederation = Effect.fn('PublicPricingReadHarness.shellSo
   const program = `import { createRequire } from 'node:module';
     import { readFileSync } from 'node:fs';
     import { Schema } from 'effect';
-    import { createSharedRuntimeConfig } from './module-federation.shared.ts';
+    import { createSharedRuntimeConfig, resolveUiKitShare } from './module-federation.shared.ts';
     const require = createRequire(process.cwd() + '/apps/shell-super-app/package.json');
     const version = (name) => Schema.decodeUnknownSync(Schema.Struct({ version: Schema.NonEmptyString }))(
       require(name + '/package.json')).version;
@@ -584,7 +586,7 @@ const observeShellSourceFederation = Effect.fn('PublicPricingReadHarness.shellSo
       '@modern-js/runtime': version('@modern-js/runtime'),
       '@tanstack/react-router': dependencies['@tanstack/react-router'],
       react: version('react'), 'react-dom': version('react-dom')
-    });
+    }, { role: 'host', uiKit: resolveUiKitShare(new URL('./apps/shell-super-app/module-federation.config.ts', import.meta.url).href) });
     process.stdout.write(JSON.stringify({ name: shell.moduleFederation.name, exposes: [],
       shared: Object.entries(sharing).map(([name, { requiredVersion, singleton }]) => ({ name, requiredVersion, singleton }))
     }));`;
@@ -2069,6 +2071,13 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
       }),
       (value) => value.close().pipe(Effect.orDie),
     );
+    // Product Actions use the real staff writers, which require Core's normal corpus provisioning.
+    yield* provisionFixtureStaffSearch({
+      principalId: fixture.manager.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot: composition,
+      tenantId: fixture.tenantId,
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));
     const runtimeIdentityMatches = yield* fixture.prepareOwner(
       (_transaction, scope) =>
         Effect.succeed(scope.tenantId === fixture.tenantId && scope.principalId === fixture.manager.principalId),
@@ -2920,6 +2929,9 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     } as const;
   }).pipe(
     Effect.mapError((cause) => {
+      if (Schema.is(WholeCandidateReceiverTestUnavailable)(cause)) {
+        return cause;
+      }
       const detail = hasReason(cause) ? `:${cause.reason.slice(0, 600)}` : '';
       return unavailable(`harness-start:${cause._tag}${detail}`);
     }),

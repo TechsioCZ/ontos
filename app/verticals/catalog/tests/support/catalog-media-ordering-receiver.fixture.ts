@@ -7,6 +7,8 @@ import {
   ContextAccess,
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   GatewayAssertionRedemptionService,
@@ -26,8 +28,6 @@ import {
   validateActiveApplicationCompositionSnapshot,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
-  DATABASE_POOLS,
-  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,

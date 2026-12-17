@@ -197,6 +197,19 @@ it.effect('keeps the source create immutable while Czech localized facts change 
     yield* withSourceTransaction(
       (statement, params) => {
         if (statement.includes('from "catalog"."products"')) {
+          if (
+            statement.startsWith('select "description", "lifecycle_state", "name", "product_id", "current_revision"')
+          ) {
+            return Effect.succeed([
+              {
+                description: result.product.description ?? null,
+                lifecycleState: result.product.lifecycle,
+                name: result.product.name ?? null,
+                productId,
+                revision: result.product.revision,
+              },
+            ]);
+          }
           // The mutation locks the owner; the localized read only checks its existence.
           if (statement.startsWith('select "description", "lifecycle_state", "name"')) {
             // The Product's staff search entry is rewritten from the Product as the change left it.

@@ -42,7 +42,8 @@ import {
   CustomerProfileOrganizationIcoFactsHistoricalIdentitySchema,
 } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
 import { randomUUID } from 'node:crypto';
-import { registerSystemWorkload } from '@app/core-runtime';
+import { registerSystemWorkload, makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { observeAcceptedEffectIdNativeFixture } from '@app/symmy-integration/testing/accepted-effect-native';
@@ -87,6 +88,7 @@ import { makeOrganizationSourceCustomerOwnerFixture } from './organization-sourc
 import { customerWorkerKey } from './symmy-c14-customer-rules.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),

@@ -1,11 +1,15 @@
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import type { Cause } from 'effect';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeContextPermissionRelationshipMutationLive } from '@app/core-runtime';
+import {
+  DatabaseIdentityEnrollmentContext,
+  defineDatabaseIdentityEnrollment,
+  makeContextPermissionRelationshipMutationLive,
+} from '@app/core-runtime';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
@@ -51,6 +55,7 @@ import { PricingPurposeEquivalenceForbiddenProblemSchema } from '../../shared/ap
 import { QuantityBasisCompatibilityForbiddenProblemSchema } from '../../shared/apis/quantity-basis-compatibility.ts';
 import { CatalogMediaCurrentForbiddenProblemSchema } from '../../shared/apis/catalog-media-current.ts';
 import { deriveActualCatalogCompositionSnapshot } from '../support/actual-catalog-composition.fixture.ts';
+import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import {
   WholeCandidateCatalogCommandSchema,
   WholeCandidateCatalogProducedSchema,
@@ -145,6 +150,12 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       }),
       (value) => value.close().pipe(Effect.orDie),
     );
+    yield* provisionFixtureStaffSearch({
+      principalId: fixture.manager.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot: composition,
+      tenantId: fixture.tenantId,
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));
     const permissions = yield* makeContextPermissionRelationshipMutationLive();
     const principal = { principalId: fixture.manager.principalId, tenantId: fixture.tenantId };
     const targets = [
@@ -179,6 +190,10 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     yield* fs.makeDirectory(directory, { recursive: true });
     const artifact = `${directory}${yield* nextId}.mjs`;
     yield* Effect.addFinalizer(() => fs.remove(artifact, { force: true }).pipe(Effect.orDie));
+    const buildLiterals = yield* Effect.all({
+      buildMarker: Schema.encodeEffect(Schema.fromJsonString(Schema.String))(ultramodernDeliveryUnit.buildMarker),
+      sourceRevision: Schema.encodeEffect(Schema.fromJsonString(Schema.String))(ultramodernDeliveryUnit.sourceRevision),
+    });
     const build = yield* ChildProcess.make(
       'mise',
       [
@@ -192,6 +207,8 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
         '--platform=node',
         '--format=esm',
         '--packages=external',
+        `--define:ULTRAMODERN_BUILD_MARKER=${buildLiterals.buildMarker}`,
+        `--define:ULTRAMODERN_SOURCE_REVISION=${buildLiterals.sourceRevision}`,
         `--outfile=${artifact}`,
       ],
       { cwd: appRoot, stderr: 'pipe', stdout: 'pipe' },

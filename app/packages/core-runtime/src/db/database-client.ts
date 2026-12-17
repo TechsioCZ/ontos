@@ -6,6 +6,7 @@ import { SqlClient, SqlError } from 'effect/sql';
 import type { SqlConnection } from 'effect/sql';
 
 import type { DatabasePoolConfiguration } from './pool-configuration.ts';
+import { guardPoolAcquisition, refuseInsideDatabaseTransaction } from './transaction-io-guard.ts';
 
 /** The host owns the registry; each owner scope retains only the pool it uses. */
 export interface DatabasePoolRegistry {
@@ -170,13 +171,17 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
  * process with the same connection identity and pool settings draws from one native pool, which stays open while any
  * of their scopes is open; otherwise the client owns its pool, as `PgClient.make` does. A session that holds state
  * past one transaction, such as a session advisory lock, takes `PgClient.make` directly and never joins a shared pool.
+ * Opening a pool and checking out a connection both refuse a second pool inside a governed transaction.
  */
-export const openDatabaseClient = (
+export const openDatabaseClient = Effect.fn('DatabaseClient.openDatabaseClient')(function* openDatabaseClient(
   configuration: DatabasePoolConfiguration,
-): Effect.Effect<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> =>
-  configuration.processShared
+): Effect.fn.Return<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> {
+  yield* refuseInsideDatabaseTransaction('pool-acquisition', 'PostgreSQL connection pool');
+  const client = yield* configuration.processShared
     ? DatabasePools.pipe(
         Effect.flatMap((registry) => registry.acquire(configuration)),
         Effect.flatMap((pool) => clientOnSharedPool(pool, configuration.maxConnections)),
       )
     : PgClient.make(configuration);
+  return guardPoolAcquisition(client);
+});

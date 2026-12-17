@@ -12,8 +12,6 @@ import {
   makeActionRuntimeLive,
   makeDatabaseIdentityEnrollmentLive,
   parseDatabaseConfig,
-  DATABASE_POOLS,
-  CoreDatabasePool,
 } from '@app/core-runtime';
 import type {
   ActionRuntimeService,
@@ -525,7 +523,7 @@ export const serve = Effect.scoped(
       catch: () => unavailable('module-credential-enrolment-import'),
       try: async () => await import('@app/core-runtime/auth/module-credentials'),
     });
-    const { CoreDatabase } = yield* Effect.tryPromise({
+    const { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } = yield* Effect.tryPromise({
       catch: () => unavailable('core-database-import'),
       try: async () => await import('@app/core-runtime/db/client'),
     });

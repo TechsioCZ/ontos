@@ -1,10 +1,11 @@
 import {
+  DATABASE_POOLS,
   defineDatabaseIdentityEnrollment,
   TrustedPrincipalContextSchema,
   loadDatabaseConnectionPair,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair, ScopedTransactionExecutor } from '@app/core-runtime';
-import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';

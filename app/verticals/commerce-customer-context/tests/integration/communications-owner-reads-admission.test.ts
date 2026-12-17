@@ -39,7 +39,7 @@ import {
 } from '../support/counterparty-invitation-acceptance.ts';
 import type { CounterpartyInvitationRealm } from '../support/counterparty-invitation-acceptance.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
-import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
+import { CommerceAuthSha256, makeCommerceAuthSha256, commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { portalAuthIssuanceSourceRead } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { portalAuthProtectedReleaseRead } from '../../src/api/portal-auth-protected-release.read.ts';
 import {
@@ -386,6 +386,7 @@ const world = Effect.gen(function* admissionWorld() {
         },
       ),
       CommerceAuthenticationNamespaceRegistryLive,
+      commerceAuthSha256Live.pipe(Layer.provide(NodeCrypto.layer)),
       NodeCrypto.layer,
     ).pipe(Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(FIXTURE_DATABASE_IDENTITY_ENROLLMENT))),
   );

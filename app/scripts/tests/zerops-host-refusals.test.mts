@@ -7,8 +7,8 @@ import { TestClock, TestConsole } from 'effect/testing';
 
 import { hostApplication, hostControlApplication } from '../zerops/app-host.mts';
 import { loggableRoute, makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceProcesses, PROCESS_PORT_STRIDE } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
-import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
 
 /** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;

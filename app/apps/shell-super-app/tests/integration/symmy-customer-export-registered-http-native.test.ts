@@ -36,8 +36,8 @@ import {
 } from '@app/privacy/testing/source-processing-native';
 import { ProfileExportContentScopes } from '@app/privacy-contracts/source-processing-eligibility';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import {
   grantTestTenantOwnerAccess,
   grantTestTenantRoleAccess,

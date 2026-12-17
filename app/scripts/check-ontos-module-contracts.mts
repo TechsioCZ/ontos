@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeServices, NodeRuntime } from '@effect/platform-node';
-import { Effect, Equal, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { Effect, Equal, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
 import type { PlatformError } from 'effect/PlatformError';
 import { parseSync, Visitor } from 'oxc-parser';
 import type { Argument, Expression } from 'oxc-parser';
@@ -24,7 +24,9 @@ import { buildInstalledModuleCatalog } from '../packages/core-runtime/src/module
 import { coreSystemModuleDeclarations } from '../packages/core-runtime/src/modules/core-system-workloads.ts';
 import type { InstalledDeploymentContractInput } from '../packages/core-runtime/src/modules/catalog.ts';
 import type { OntosModuleDeploymentContract } from '../packages/core-runtime/src/modules/manifest.ts';
-import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
+import { deriveOntosModuleRelease } from './generate-ontos-module-contract.mts';
+import { moduleContractArtifactBuildMarker } from './module-contract-artifact-identity.mts';
+import { readCompiledNodeDeliveryIdentity } from './ontos-shell-runtime-contract.ts';
 import {
   registeredWorkloadCallerIssues,
   registeredWorkloadCallInventoryIssues,
@@ -343,7 +345,12 @@ const validateOwner = (filePath: string, markers: readonly string[]) =>
     return moduleId;
   });
 
-const validateEmittedContract = (verticalDirectory: string, target: string, expected: OntosModuleDeploymentContract) =>
+export const validateEmittedContract = (
+  verticalDirectory: string,
+  target: string,
+  expected: OntosModuleDeploymentContract,
+  sourceRevision: string,
+) =>
   Effect.gen(function* validateGeneratedContract() {
     const fileSystem = yield* FileSystem.FileSystem;
     const publicDirectory = path.join(verticalDirectory, target, 'public');
@@ -368,7 +375,23 @@ const validateEmittedContract = (verticalDirectory: string, target: string, expe
     ) {
       yield* failure(`${contractPath} identity does not match its generated owner metadata`);
     }
-    if (!Equal.equals(contract, expected)) {
+    const compiled =
+      target === 'dist' && sourceRevision === 'workspace'
+        ? yield* readCompiledNodeDeliveryIdentity(verticalDirectory, expected.deployment.appId)
+        : Option.none();
+    const expectedArtifact = {
+      ...expected,
+      deployment: {
+        ...expected.deployment,
+        buildMarker: moduleContractArtifactBuildMarker({
+          compiledIdentity: Option.getOrUndefined(compiled),
+          derivedBuildMarker: expected.deployment.buildMarker,
+          nodeTarget: target === 'dist',
+          sourceRevision,
+        }),
+      },
+    };
+    if (!Equal.equals(contract, expectedArtifact)) {
       yield* failure(`${contractPath} is stale relative to its authored module contract`);
     }
     if (/sourcePath|importPath|exportPath|registrationPath|handlerPath|migrationPath/u.test(serialized)) {
@@ -685,10 +708,11 @@ const checkVertical = (workspaceRoot: string, vertical: TopologyVertical, contra
     if (!contractUrl.endsWith(ONTOS_MODULE_CONTRACT_PATH)) {
       return yield* failure(`${appId} development module-contract URL is invalid`);
     }
-    const derived = yield* deriveOntosModuleDeploymentContract({
+    const release = yield* deriveOntosModuleRelease({
       vertical: verticalName,
       workspaceRoot,
     }).pipe(Effect.mapError((cause) => failure(`${appId} authored module contract could not be derived`, cause)));
+    const derived = release.contract;
     if (declaration !== undefined) {
       yield* validateSplitContributionMarkers(declaration.content, verticalName, derived);
     }
@@ -697,8 +721,8 @@ const checkVertical = (workspaceRoot: string, vertical: TopologyVertical, contra
     }
     yield* validateSystemWorkloadRegistrations(verticalDirectory, appId, derived);
     yield* Effect.all([
-      validateEmittedContract(verticalDirectory, 'dist', derived),
-      validateEmittedContract(verticalDirectory, 'dist-cloudflare', derived),
+      validateEmittedContract(verticalDirectory, 'dist', derived, release.sourceRevision),
+      validateEmittedContract(verticalDirectory, 'dist-cloudflare', derived, release.sourceRevision),
     ]);
     return {
       contract: derived,

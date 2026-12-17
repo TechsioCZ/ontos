@@ -23,7 +23,7 @@ import { partyRegistryRegistration } from '../../vertical.registration.ts';
  *
  * - `identity` admits the relayed person without any Party Registry Permission. Of those operations, the customer
  *   reaches only `contact-point-counterparty-link`, which answers TIED or NOT_TIED and no contact value:
- *   `counterparty-read`, `party-match` and `create-party` refuse a Commerce Portal session themselves (Customer
+ *   `counterparty-read`, `party-match`, `create-party` and `accept-retail-enrollment-evidence` refuse a Commerce Portal session themselves (Customer
  *   Context asks them as staff or as its Storefront workload, never as the customer).
  * - `rights` asks the person's own Party Registry Permission, which a shop customer does not hold.
  */

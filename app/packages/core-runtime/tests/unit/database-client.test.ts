@@ -349,14 +349,14 @@ it.live('serves twelve owners from the process budget and queues another checkou
     const leases = yield* Effect.forEach(Array.from({ length: 12 }), () =>
       Effect.gen(function* reserveForOwner() {
         const scope = yield* Scope.fork(parent);
-        const client = yield* ownerClient(url, parent);
+        const client = yield* ownerClient(url, parent, { maxConnections: 12 });
         yield* client.reserve.pipe(Scope.provide(scope));
         return scope;
       }),
     );
     expect(fake.sessions).toHaveLength(12);
 
-    const next = yield* ownerClient(url, parent);
+    const next = yield* ownerClient(url, parent, { maxConnections: 12 });
     const acquired = yield* Deferred.make<boolean>();
     const started = yield* Deferred.make<boolean>();
     yield* Effect.scoped(

@@ -20,7 +20,17 @@ it.layer(NodeServices.layer)('historical Contacts replay', (suite) => {
       expect(selected.map(({ name, sql }) => ({ name, sql }))).toEqual(
         planned.migrations.map(({ name, sql }) => ({ name, sql })),
       );
-      expect(selected).toHaveLength(9);
+      expect(selected.map(({ name }) => name)).toEqual([
+        '20260813194916_supreme_famine',
+        '20260817102325_open_omega_red',
+        '20260901102631_rename-crm-database-identity',
+        '20260902144828_sticky_maverick',
+        '20260905112323_furry_dormammu',
+        '20261020063912_contacts-gateway-scope-rls',
+        '20261027230000_contacts-migration-equivalence',
+        '20261209174746_gateway-assertion-redemption-sweep',
+        '20261209174747_commerce-search-convergence',
+      ]);
       expect(selected.map(({ name }) => name)).not.toContain('20261024090301_contacts-gateway-scope-rls');
       const routineCreations = selected
         .flatMap(({ sql }) => sql)

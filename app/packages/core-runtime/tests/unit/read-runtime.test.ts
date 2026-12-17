@@ -4161,7 +4161,7 @@ it.effect('rejects recreated Core Reads, wrong receiver builds and every mismatc
 );
 
 /** Controlled constructor definitions; the Shell integration exercises the real production factory. */
-const shellHostDefinitions = (onHandler: () => void, attest = false) => {
+const shellHostDefinitions = (onHandler: () => void, attest = false, searchVersion: '1' | '2' = '2') => {
   const make = (key: string, role: 'api' | 'search') =>
     defineRead(
       {
@@ -4183,7 +4183,7 @@ const shellHostDefinitions = (onHandler: () => void, attest = false) => {
         readKey: key,
         resultSchema: Schema.String,
         // OntOS Search is the version-2 system read; the other Shell reads are version 1.
-        schemaVersion: role === 'search' ? '2' : '1',
+        schemaVersion: role === 'search' ? searchVersion : '1',
       },
       () => {
         onHandler();
@@ -4212,14 +4212,19 @@ it.effect('admits only captured Shell definitions at the actual authoritative Sh
       'foreign',
       'wrong-build',
       'wrong-revision',
+      'wrong-search-version',
       'no-authority',
       'no-receiver',
       'denied',
     ] as const) {
       let handlers = 0;
-      const definitions = shellHostDefinitions(() => {
-        handlers += 1;
-      });
+      const definitions = shellHostDefinitions(
+        () => {
+          handlers += 1;
+        },
+        false,
+        control === 'wrong-search-version' ? '1' : '2',
+      );
       const recreated = shellHostDefinitions(() => {
         handlers += 1;
       }).composition;

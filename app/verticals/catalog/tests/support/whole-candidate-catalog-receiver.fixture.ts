@@ -34,6 +34,9 @@ import {
   OperationalScopeResolverLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { CoreDatabase } from '@app/core-runtime/db/client';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { catalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 import {
   ActiveApplicationCompositionSnapshotSchema,
   makeActiveApplicationCompositionLayer,
@@ -324,7 +327,15 @@ const wholeCandidateCatalogRuntime = Effect.fn('WholeCandidateCatalog.runtime')(
     Layer.provide(NodeCrypto.layer),
     Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
   );
-  return Layer.mergeAll(actions, reads, namespace);
+  return Layer.mergeAll(
+    actions,
+    reads,
+    namespace,
+    CoreSearchStaffWritersLive({
+      registrations: catalogStaffSearchDeployment,
+      writerModuleKey: productStaffIndexUnit.writerModuleKey,
+    }),
+  );
 });
 
 const runOwnerAction = <

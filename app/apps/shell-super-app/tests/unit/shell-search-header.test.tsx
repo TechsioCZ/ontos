@@ -60,6 +60,30 @@ const readySuggestions = (query = 'dvorak'): ShellSearchSuggestionsState => ({
   status: 'ready',
 });
 
+test.live('the bar keeps a result without a destination as text and leaves keyboard focus in the field', () =>
+  Effect.gen(function* suggestionWithoutPage() {
+    const unlinked = hit('party.registry', 'party.registry.counterparty', 'No record page');
+    yield* renderBar(
+      <ShellSearchBar
+        moduleLabel={moduleLabel}
+        onDismissSuggestions={noop}
+        onSearch={noop}
+        onValueChange={noop}
+        SuggestionLink={ShellRouteLink}
+        suggestions={{ groups: groupShellSearchSuggestions([unlinked]), query: 'customer', status: 'ready' }}
+        value="customer"
+      />,
+    );
+    const field = screen.getByRole('searchbox', { name: 'Search' });
+    fireEvent.focus(field);
+    expect(screen.getByText('No record page')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'No record page' })).toBeNull();
+    field.focus();
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(field);
+  }),
+);
+
 afterEach(cleanup);
 
 const suggestionsBff = (suggestions: NonNullable<ShellBffScript['suggestions']> = () => Effect.succeed(answer)) => {

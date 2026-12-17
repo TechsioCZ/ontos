@@ -16,7 +16,7 @@ export default defineConfig({
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
   testEnvironment: 'node',
   tools: { swc },
 });

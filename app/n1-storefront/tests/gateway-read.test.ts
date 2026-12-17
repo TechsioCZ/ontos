@@ -79,6 +79,43 @@ const scenario = (
 };
 
 describe("governed read recovery", () => {
+  it.effect(
+    "keeps token exchange at Shell and sends governed reads to the configured Storefront API",
+    () => {
+      const calls: Request[] = [];
+      const requests: Request[] = [];
+      const relay = edgeFetch(() => Response.json({ message: "edge owner result" }), calls);
+      const fetch: typeof globalThis.fetch = (url, init) => {
+        requests.push(new Request(url, init));
+        return relay(url, init);
+      };
+      return Effect.gen(function* separateEdgeRead() {
+        const result = yield* readStorefront(
+          {
+            ...config,
+            clientId: "separate-edge-read-client",
+            storefrontApiUrl: "http://127.0.0.1:4134",
+          },
+          "/catalog-reads/market-catalog",
+          { at: "2026-01-01" },
+          Schema.Struct({ message: Schema.String }),
+        );
+        expect(result).toEqual({ message: "edge owner result" });
+        expect(calls.map((request) => request.url)).toEqual([
+          `http://127.0.0.1:4134${STOREFRONT_API_PATH}/catalog-reads/market-catalog`,
+        ]);
+        expect(requests.map((request) => request.url)).toEqual([
+          `https://shell.example${TOKEN_PATH}`,
+          `http://127.0.0.1:4134${STOREFRONT_API_PATH}/catalog-reads/market-catalog`,
+        ]);
+        expect(requests[0]?.headers.get("authorization")).toMatch(/^Basic /u);
+        expect(calls[0]?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+      }).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+    },
+  );
   it.effect.each([409, 503])(
     "reissues the combined read after declared read admission HTTP %s",
     (status) =>

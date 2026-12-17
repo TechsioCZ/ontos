@@ -65,7 +65,7 @@ it('reaches module releases only through the guarded module transport', () => {
   ).toEqual([]);
 });
 
-it('creates the Core connection pool only behind the pool guard', () => {
+it('keeps raw Core PostgreSQL constructors inside the guarded client factories', () => {
   expect(
     sourcesMatching(
       ['packages/core-runtime/src'],

@@ -202,6 +202,8 @@ it.live('accepts the reviewed Privacy notice-presentation GET companion only as 
       ...manifests,
       ...(yield* readPricingSourceTree(root, PRIVACY_VERTICAL_PATH)),
       ...(yield* readPublishedContractPackages(root)),
+      // Approval/readiness factories must be traced through their real public Core exports as proof data.
+      ...(yield* readPricingSourceTree(root, 'packages/core-runtime')),
     ]);
     const shared = 'verticals/privacy/shared/api.ts';
     const contractFile = 'verticals/privacy/shared/apis/notice-presentation.ts';
@@ -210,6 +212,8 @@ it.live('accepts the reviewed Privacy notice-presentation GET companion only as 
     expect(hasCompleteGeneratedModuleApiSeam(sources, shared, 'privacy', diagnostics), diagnostics.join('\n')).toBe(
       true,
     );
+    const withoutPlatform = new Map([...sources].filter(([file]) => !file.startsWith('packages/core-runtime/src/')));
+    expect(hasCompleteGeneratedModuleApiSeam(withoutPlatform, shared, 'privacy')).toBe(false);
     const contract = sources.get(contractFile) ?? '';
     const server = sources.get(serverFile) ?? '';
     expect(contract).toContain("HttpApiEndpoint.get('present'");

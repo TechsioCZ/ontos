@@ -9,7 +9,7 @@ export default defineConfig({
     {
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
       testEnvironment: 'node',
       testTimeout: 30_000,
@@ -18,10 +18,10 @@ export default defineConfig({
     {
       include: ['tests/unit/**/*.test.{ts,tsx}'],
       name: 'unit',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       testEnvironment: 'node',
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
 });

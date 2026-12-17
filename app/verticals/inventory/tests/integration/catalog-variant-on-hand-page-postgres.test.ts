@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 
 import {
   CorePersistenceLive,
+  CoreDatabasePool,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
@@ -11,7 +12,6 @@ import {
   parseDatabaseConfig,
   TrustedPrincipalContextSchema,
   DATABASE_POOLS,
-  CoreDatabasePool,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import {

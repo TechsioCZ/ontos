@@ -44,6 +44,7 @@ import { ResolvedModuleTargetSchema, ResolveModuleTargetPayloadSchema } from '..
 import type { ResolveModuleTargetPayload } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
+import { unusedOntosSearchFactoryLive } from '../support/ontos-search-double.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { tenantModuleTargetTestCarrier } from '../support/tenant-module-target-carrier.ts';
 
@@ -287,6 +288,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
         ShellCompositionFactoryLive,
         UnsearchedOntosSearchLive,
         ShellResourceServicesFactoryLive,
+        unusedOntosSearchFactoryLive,
       ),
     ),
   );
@@ -416,6 +418,7 @@ describe('tenant-only module target admission', () => {
               ShellCompositionFactoryLive,
               UnsearchedOntosSearchLive,
               ShellResourceServicesFactoryLive,
+              unusedOntosSearchFactoryLive,
             ),
           ),
         );

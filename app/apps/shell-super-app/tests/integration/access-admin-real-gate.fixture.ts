@@ -30,7 +30,7 @@ import type { AccessAdminCase, DeclarationQuestion } from '../support/access-adm
  * the next addition to the approval scenarios below.
  */
 
-export const adminCapabilityKeys = (accessCase: AccessAdminCase) =>
+export const adminCapabilityKeys = (accessCase: Pick<AccessAdminCase, 'declarations'>) =>
   [...accessCase.declarations.values()]
     .filter((declaration) => declaration.kind === 'admin')
     .map((declaration) => declaration.key);

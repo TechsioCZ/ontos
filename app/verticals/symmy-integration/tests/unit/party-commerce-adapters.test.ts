@@ -3044,6 +3044,31 @@ describe('current qualified Group Definition before first Membership write', () 
       }
     }).pipe(asSymmyWorker),
   );
+  it.effect('settles no organization assignment from an empty receipt', () =>
+    Effect.gen(function* emptyOrganizationReceipt() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+      peer.membershipReceipt.succeed(
+        Schema.decodeUnknownSync(CustomerGroupMembershipSourceReceiptResponseSchema)({
+          ...organizationMembershipReceipt,
+          items: [],
+        }),
+      );
+      const adapter = yield* membershipAdapter;
+      const recovered = yield* adapter.recover(
+        yield* withOriginalRequest({
+          ...input(),
+          effect: organizationMembershipEffect,
+          legalEntityId: sellingLegalEntityId,
+          routeKey: 'customerGroupCustomersBatch',
+        }),
+      );
+      expect(recovered.status).toBe('unavailable');
+      expect(peer.membershipReceipt.sent).toHaveLength(1);
+      expect(peer.groupDefinition.sent).toHaveLength(0);
+      expect(peer.membership.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
   it.effect('reads no receipt for a pinned command whose request hash is not the original one', () =>
     Effect.gen(function* foreignIntentHash() {
       reset();

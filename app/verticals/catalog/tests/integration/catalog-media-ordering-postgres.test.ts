@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { catalogReceiverBuildProcess } from '../support/actual-catalog-composition.fixture.ts';
 import {
   MediaOrderingNativeFailure,
   mediaOrderingFailure,
@@ -235,25 +236,15 @@ const bundleReceiver = Effect.fn('MediaOrderingNative.bundleReceiver')(function*
   yield* fs.makeDirectory(cache, { recursive: true });
   const artifact = path.join(cache, `${yield* nextId}.mjs`);
   yield* Effect.addFinalizer(() => fs.remove(artifact, { force: true }).pipe(Effect.orDie));
-  const child = yield* ChildProcess.make(
-    path.join(appRoot, 'node_modules/esbuild/bin/esbuild'),
-    [
-      path.join(directory, 'tests/support/catalog-media-ordering-receiver.fixture.ts'),
-      '--bundle',
-      '--platform=node',
-      '--format=esm',
-      '--packages=external',
-      `--define:ULTRAMODERN_BUILD_MARKER=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(identity.buildMarker)}`,
-      `--define:ULTRAMODERN_SOURCE_REVISION=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(identity.sourceRevision)}`,
-      `--outfile=${artifact}`,
-    ],
+  const child = yield* catalogReceiverBuildProcess(
+    path.join(directory, 'tests/support/catalog-media-ordering-receiver.fixture.ts'),
+    artifact,
+    directory,
     {
-      cwd: directory,
-      env: { APP_ENV_PATH: '/dev/null' },
-      extendEnv: false,
-      stderr: 'pipe',
-      stdin: 'ignore',
-      stdout: 'pipe',
+      ULTRAMODERN_BUILD_MARKER: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(identity.buildMarker),
+      ULTRAMODERN_SOURCE_REVISION: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(
+        identity.sourceRevision,
+      ),
     },
   );
   const [code] = yield* Effect.all([child.exitCode, Stream.runDrain(child.stderr), Stream.runDrain(child.stdout)], {

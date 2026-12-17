@@ -10,7 +10,7 @@ export default defineConfig({
       include: ['tests/integration/**/*.test.ts'],
       maxConcurrency: 2,
       name: 'integration',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
       testEnvironment: 'node',
       testTimeout: 30_000,
@@ -19,7 +19,7 @@ export default defineConfig({
     {
       include: ['tests/unit/**/*.test.ts'],
       name: 'unit',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       testEnvironment: 'node',
       // Four times the slowest unit test without its own budget, 3_530 ms in gates runs 43616061381
       // and 43844802542. The silent 5000 ms Rstest default left that test only 1.4x headroom.
@@ -27,6 +27,6 @@ export default defineConfig({
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
 });
 /* jscpd:ignore-end */

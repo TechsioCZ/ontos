@@ -16,12 +16,14 @@ import { ProductActionInvocationIdSchema, ProductSchema } from '@app/catalog/dom
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import type { OntosModuleDeploymentContract } from '@app/core-runtime';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
 import { bootstrapInternalC14PriceInputFacts } from '@app/pricing/testing/c14-price-input-bootstrap';
-import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { SymmyEffectOutcomeSchema, SymmyItemOutcomeSchema } from '@app/shared-contracts/symmy';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
@@ -350,6 +352,7 @@ it.live(
         const catalogRecoveryRequirementKey = yield* catalogRecoveryRequirementFor(symmy, catalogRecoveryProvider);
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
           compositionSnapshot: snapshot,
+          databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
           mode: 'schema-only',
           purpose: fixturePurpose,
         });
@@ -1079,7 +1082,14 @@ it.live(
           pricingUrl: `http://127.0.0.1:${pricingPort}/pricing-api`,
           shell,
           tenantId,
-        });
+        }).pipe(
+          Effect.provide(
+            CoreSearchStaffWritersLive({
+              registrations: catalog.manifest.publicSurface.staffSearch ?? [],
+              writerModuleKey: catalog.manifest.module.id,
+            }),
+          ),
+        );
         expect(readiness.selection).toEqual({
           productRef: readyCreated.productRef,
           variantRef: readyCreated.initialVariantRef,

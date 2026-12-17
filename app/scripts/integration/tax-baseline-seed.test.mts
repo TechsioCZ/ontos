@@ -65,6 +65,7 @@ import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../pa
 import { ActionRepository } from '../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../packages/core-runtime/src/actions/runtime.ts';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+
 import { buildApplicationCompositionCatalog } from '../../packages/core-runtime/src/modules/application-composition-catalog.ts';
 import { bindAccessGate } from '../../packages/core-runtime/src/operations/access-gate.ts';
 import { inertAccessEnforcementPorts } from '../../packages/core-runtime/src/testing/access-gate.ts';
@@ -146,7 +147,9 @@ const makeCapabilityGate = (companyIds: readonly string[], grants: Set<string>) 
       : seamRefusal('deny.insufficient_grant');
   const listed = (input: ListGateInput) => {
     const decision = answer(input);
-    return decision.outcome === 'ALLOWED' ? { decision, predicate: { groups: [] } } : { decision };
+    return decision.outcome === 'ALLOWED'
+      ? { decision, predicate: { groups: [] }, unsupportedDimensions: [] }
+      : { decision, unsupportedDimensions: [] };
   };
   const gate: AccessDecisionService = {
     decide: (input) => Effect.succeed(answer(input)),

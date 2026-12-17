@@ -1108,8 +1108,9 @@ it.effect('fails the hints when the first batch cannot decide a key, although as
       Effect.provide(inspection.layer),
       Effect.flip,
     );
-    // Never a description with alpha silently missing from run: the whole description is unavailable (503).
+    // An incomplete authority snapshot cannot publish hints with a silently missing module.
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
+    expect(flakyReads).toBe(2);
     flakyReads = 0;
     const authority = yield* loadActingAuthority(scope, {
       actingKind: 'human',
@@ -1122,6 +1123,7 @@ it.effect('fails the hints when the first batch cannot decide a key, although as
       Effect.flip,
     );
     expect(Predicate.isTagged(authority, 'ConnectionUnavailable')).toBe(true);
+    expect(flakyReads).toBe(2);
   }),
 );
 

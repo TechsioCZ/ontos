@@ -1,6 +1,6 @@
 import type { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Effect, FileSystem, Order } from 'effect';
-import { makeActiveApplicationCompositionService } from '@app/core-runtime';
+import { Array as EffectArray, Effect, FileSystem, Order, Schema } from 'effect';
+import { makeActiveApplicationCompositionService, OntosDeploymentIdentitySchema } from '@app/core-runtime';
 
 import type { RegisteredActionOwnerV2 } from '../../../packages/core-runtime/src/access/approvals/registered-action-source-v2.ts';
 import type { CoreDatabaseExecutor } from '../../../packages/core-runtime/src/db/types.ts';
@@ -29,10 +29,16 @@ const APP_ROOT = new URL('../../../', import.meta.url).pathname;
 export const publishActualCatalogOwnerComposition = Effect.fn('IntegrationFixture.publishCatalogOwner')(
   function* publishActualCatalogOwnerComposition(executor: CoreDatabaseExecutor) {
     const snapshot: ActiveApplicationCompositionSnapshot = yield* deriveActualCatalogCompositionSnapshot(APP_ROOT);
+    // The source projection already verifies this release against the SDK identity. Bind the runner
+    // to that published owner; its uncompiled generated artifact still carries a workspace marker.
+    const expectedDeployment = yield* Schema.decodeUnknownEffect(OntosDeploymentIdentitySchema)(
+      snapshot.composition.modules.find(({ deployment }) => deployment.appId === ultramodernDeliveryUnit.appId)
+        ?.deployment,
+    );
     yield* publishTestApplicationCompositionAuthority(executor, snapshot);
     const owner: RegisteredActionOwnerV2 = {
       applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-      expectedDeployment: ultramodernDeliveryUnit,
+      expectedDeployment,
       ownerRegistration: catalogBackendRegistration,
     };
     const owners: readonly RegisteredActionOwnerV2[] = [owner];

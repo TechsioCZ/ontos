@@ -536,7 +536,7 @@ const hidingReview = (proposalId: string): (typeof AgentProposalQueueModuleRevie
 
 /**
  * Opens the case's runtime database as stage's Shell opens it: over the process-shared pool registry
- * (`ONTOS_DATABASE_POOL_SHARED=true`), capped at stage's six connections, every checkout recorded as a lease span.
+ * (`ONTOS_DATABASE_POOL_SHARED=true`), capped at this case's six connections, every checkout recorded as a lease span.
  */
 const sharedPoolDatabase = Effect.fn('test.sharedPoolDatabase')(function* sharedPoolDatabase(
   runtime: DatabaseConnectionPair['runtime'],

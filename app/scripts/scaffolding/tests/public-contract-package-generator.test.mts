@@ -46,7 +46,8 @@ const readSourceTree = async (relativeDirectory: string, sources: Map<string, st
       if (entry.isDirectory()) {
         await readSourceTree(relativePath, sources);
       } else if (entry.isFile() && (relativePath.endsWith('.json') || relativePath.endsWith('.ts'))) {
-        sources.set(relativePath, await readFile(path.join(appRoot, relativePath), 'utf-8'));
+        const source = await readFile(path.join(appRoot, relativePath), 'utf-8');
+        sources.set(relativePath, source.replaceAll('\r\n', '\n'));
       }
     }),
   );

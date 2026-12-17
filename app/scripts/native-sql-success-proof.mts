@@ -354,11 +354,11 @@ const coreDatabaseExports = new Map([
 /**
  * Security fence: guarded Core pool. The proofs do not close the guard modules' own code (Proxy traps, session
  * state, the shared-pool registry); they trust it only as the exact reviewed source. Each digest is SHA-256 over the
- * module's source text, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
+ * module's source text with checkout line endings normalized to LF, so any change (a no-op guard, a skipped role query, injected codecs, an appended statement,
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  ['database-client.ts', 'd2cebf926a033f2d5f8038c5ffd748d1b54390f440d0faa07a5af04440424469'],
+  ['database-client.ts', 'f16577efbfa3c4e80938f57b2767f15ee883e703f003d4f97b824d19d23fc827'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '4458949cd8fd162895635fd3414ed0b2bd8521ec9e400f33d77aefca7657df3b'],
 ]);
@@ -390,7 +390,7 @@ export const isReviewedCoreDatabaseModule = (
   }
   let matches = reviewedSources.get(module.program);
   if (matches === undefined) {
-    matches = createHash('sha256').update(module.source).digest('hex') === reviewed;
+    matches = createHash('sha256').update(module.source.replaceAll('\r\n', '\n')).digest('hex') === reviewed;
     reviewedSources.set(module.program, matches);
   }
   return matches;

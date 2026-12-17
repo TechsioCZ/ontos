@@ -1,0 +1,33 @@
+diff --git a/dist/cjs/ultramodern-workspace/module-federation/reexport-module.cjs b/dist/cjs/ultramodern-workspace/module-federation/reexport-module.cjs
+index e5742b5ae925fea708bc00195c6bd9e2c9d77dd8..64c9927cf765e877c5ade0dc9956f0fb48701d15 100644
+--- a/dist/cjs/ultramodern-workspace/module-federation/reexport-module.cjs
++++ b/dist/cjs/ultramodern-workspace/module-federation/reexport-module.cjs
+@@ -73,5 +73,5 @@ function createUltramodernBuildArtifactJson(scope, app) {
+     }, null, 2)}\n`;
+ }
+ function createUltramodernBuildModule(_scope, app, includeUiMarker = (0, external_descriptors_cjs_namespaceObject.appEmitsBrowserUi)(app)) {
+-    return `import buildArtifact = require('./ultramodern-build.json');
++    return `import buildArtifact from './ultramodern-build.json' with { type: 'json' };
+ import { resolveUltramodernBuildArtifact } from '@modern-js/backend-federation-contracts';
+diff --git a/dist/esm/ultramodern-workspace/module-federation/reexport-module.js b/dist/esm/ultramodern-workspace/module-federation/reexport-module.js
+index 4b9146dea43cbc2f890571be1104f0a0bc8883dc..acf92aad0512506a655e4ccacf6c332a312ddb17 100644
+--- a/dist/esm/ultramodern-workspace/module-federation/reexport-module.js
++++ b/dist/esm/ultramodern-workspace/module-federation/reexport-module.js
+@@ -37,5 +37,5 @@ function createUltramodernBuildArtifactJson(scope, app) {
+     }, null, 2)}\n`;
+ }
+ function createUltramodernBuildModule(_scope, app, includeUiMarker = appEmitsBrowserUi(app)) {
+-    return `import buildArtifact = require('./ultramodern-build.json');
++    return `import buildArtifact from './ultramodern-build.json' with { type: 'json' };
+ import { resolveUltramodernBuildArtifact } from '@modern-js/backend-federation-contracts';
+diff --git a/dist/esm-node/ultramodern-workspace/module-federation/reexport-module.js b/dist/esm-node/ultramodern-workspace/module-federation/reexport-module.js
+index 6fdae6885d115b7ece039f4adcac32de7813a49f..a3188fbe3a88ae4d261a10ee1abd75929ac39fb3 100644
+--- a/dist/esm-node/ultramodern-workspace/module-federation/reexport-module.js
++++ b/dist/esm-node/ultramodern-workspace/module-federation/reexport-module.js
+@@ -38,5 +38,5 @@ function createUltramodernBuildArtifactJson(scope, app) {
+     }, null, 2)}\n`;
+ }
+ function createUltramodernBuildModule(_scope, app, includeUiMarker = appEmitsBrowserUi(app)) {
+-    return `import buildArtifact = require('./ultramodern-build.json');
++    return `import buildArtifact from './ultramodern-build.json' with { type: 'json' };
+ import { resolveUltramodernBuildArtifact } from '@modern-js/backend-federation-contracts';

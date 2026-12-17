@@ -129,7 +129,17 @@ const scriptedRows = (statement: string): readonly object[] => {
     ];
   }
   if (statement.includes('statement_timestamp()')) {
-    return [{ operation_at: DateTime.toDateUtc(operationTime) }];
+    return [
+      {
+        legal_entity_id: '',
+        operation_at: DateTime.toDateUtc(operationTime),
+        role: 'ontos_runtime',
+        tenant_id: tenantId,
+      },
+    ];
+  }
+  if (statement === 'select current_user::text as role') {
+    return [{ role: 'ontos_runtime' }];
   }
   // A session-setting role installs its scope and reads back the connected role in one statement.
   if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {

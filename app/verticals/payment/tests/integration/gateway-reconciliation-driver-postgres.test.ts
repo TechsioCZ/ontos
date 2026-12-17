@@ -4,13 +4,13 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   ActiveApplicationCompositionService,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   OntosModuleDeploymentContractSchema,
   defineDatabaseIdentityEnrollment,
   makeActiveApplicationCompositionService,
   makeDatabaseIdentityEnrollmentLive,
-  DATABASE_POOLS,
-  CoreDatabasePool,
 } from '@app/core-runtime';
 import type {
   ActionRuntimeService,

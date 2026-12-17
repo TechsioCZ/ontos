@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 import { NodeFileSystem } from '@effect/platform-node';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
@@ -18,9 +20,9 @@ const migrationRoot = new URL('../../drizzle/', import.meta.url);
 /** Every checked-in migration's SQL, in migration order. */
 const migrations = Effect.gen(function* readTaxMigrations() {
   const fileSystem = yield* FileSystem.FileSystem;
-  const folders = EffectArray.sort(yield* fileSystem.readDirectory(migrationRoot.pathname), Order.String);
+  const folders = EffectArray.sort(yield* fileSystem.readDirectory(fileURLToPath(migrationRoot)), Order.String);
   const sources = yield* Effect.forEach((folder: string) =>
-    fileSystem.readFileString(new URL(`${folder}/migration.sql`, migrationRoot).pathname),
+    fileSystem.readFileString(fileURLToPath(new URL(`${folder}/migration.sql`, migrationRoot))),
   )(folders);
   return sources.join('\n');
 });

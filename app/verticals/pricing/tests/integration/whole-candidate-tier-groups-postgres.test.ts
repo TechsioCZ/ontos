@@ -69,6 +69,7 @@ import {
 import { authorizationSetFor } from '../unit/support/issue-779-line-value.fixture.ts';
 import {
   defineDatabaseIdentityEnrollment,
+  DatabaseIdentityEnrollmentContext,
   makeDatabaseIdentityEnrollmentLive,
   ContextAccessLive,
   CorePersistenceLive,
@@ -106,7 +107,7 @@ import {
   makeActiveApplicationCompositionLayer,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import {
@@ -1590,7 +1591,7 @@ const observeShellSourceFederation = Effect.fn('WholeCandidate.shellSourceFedera
   const program = `import { createRequire } from 'node:module';
     import { readFileSync } from 'node:fs';
     import { Schema } from 'effect';
-    import { createSharedRuntimeConfig } from './module-federation.shared.ts';
+    import { createSharedRuntimeConfig, resolveUiKitShare } from './module-federation.shared.ts';
     const require = createRequire(process.cwd() + '/apps/shell-super-app/package.json');
     const version = (name) => Schema.decodeUnknownSync(Schema.Struct({ version: Schema.NonEmptyString }))(
       require(name + '/package.json')).version;
@@ -1605,7 +1606,7 @@ const observeShellSourceFederation = Effect.fn('WholeCandidate.shellSourceFedera
       '@modern-js/runtime': version('@modern-js/runtime'),
       '@tanstack/react-router': dependencies['@tanstack/react-router'],
       react: version('react'), 'react-dom': version('react-dom')
-    });
+    }, { role: 'host', uiKit: resolveUiKitShare(new URL('./apps/shell-super-app/module-federation.config.ts', import.meta.url).href) });
     process.stdout.write(JSON.stringify({ name: shell.moduleFederation.name, exposes: [],
       shared: Object.entries(sharing).map(([name, { requiredVersion, singleton }]) => ({ name, requiredVersion, singleton }))
     }));`;
@@ -1869,6 +1870,13 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       }),
       (value) => value.close().pipe(Effect.orDie),
     );
+    // Product Actions use the real staff writers, which require Core's normal corpus provisioning.
+    yield* provisionFixtureStaffSearch({
+      principalId: fixture.manager.principalId,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      snapshot: composition,
+      tenantId: fixture.tenantId,
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])));
     const runtimeIdentityMatches = yield* fixture.prepareOwner(
       (_transaction, scope) =>
         Effect.succeed(scope.tenantId === fixture.tenantId && scope.principalId === fixture.manager.principalId),

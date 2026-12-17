@@ -1,7 +1,6 @@
+import { DATABASE_POOLS } from '@app/core-runtime';
 import { Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
-
-import { DATABASE_POOLS } from '@app/core-runtime';
 
 import { makePartyDatabase } from '../../src/db/client.ts';
 

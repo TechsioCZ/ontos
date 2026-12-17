@@ -232,7 +232,7 @@ const harnessFor = Effect.fn('SdkKernelEndToEnd.harness')(function* harnessFor(
     access: options.access ?? 'allowed',
     applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
     compositionRevision: revision,
-    executeOwnerQuery: () => Effect.die('The read runs no owner SQL'),
+    executeOwnerQuery: ({ sql }) => Effect.die(`The read runs no owner SQL: ${sql}`),
     expectedDeployment: deployment,
     moduleCallRoute: options.route ?? routeAnswering(restrictedAnswer),
     operationTime,

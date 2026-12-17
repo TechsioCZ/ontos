@@ -62,7 +62,7 @@ const resolveKey = (key: string, steps: readonly Step[], installApp: readonly St
       if (CACHE_ACTION.test(source.uses ?? '')) {
         return resolveKey(String(source.with?.['key'] ?? ''), steps, installApp);
       }
-      // The install action names the TS-Go cache in its own `typescript-build` step.
+      // The install action names the tsrs cache in its own `typescript-build` step.
       if (source.uses === './.github/actions/install-app' && output === 'typescript-build-key') {
         return installApp.find((candidate) => candidate.id === 'typescript-build')?.run ?? whole;
       }

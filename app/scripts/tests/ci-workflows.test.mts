@@ -1239,7 +1239,8 @@ it('restores same-run Node metadata only for unit rows that execute public contr
     'Unit Tests (Shell 1/2)',
     'Unit Tests (Shell 2/2)',
     'Unit and Component Tests (Catalog, Commerce Customer Context, and Inventory)',
-    'Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)',
+    'Unit and Component Tests (Pricing)',
+    'Unit and Component Tests (Market Catalog, Privacy, and Symmy)',
   ]);
   for (const row of job.strategy.matrix.include) {
     const [unitCommand] = row.commands.split('\n');
@@ -1267,6 +1268,8 @@ it('restores same-run Node metadata only for unit rows that execute public contr
 const WEIGHTED_UNIT_LINE =
   /^pnpm --filter (?<filter>\.\/[a-z/-]+) exec bash "\$PWD\/scripts\/ci\/rstest-weighted-shard\.sh" (?<shard>\d+\/\d+) unit$/u;
 
+const SINGLE_WORKER_UNIT_LINE = /^pnpm --filter (?<filter>\.\/[a-z/-]+) run test:unit --pool\.maxWorkers 1$/u;
+
 it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
   const { scripts } = readRootScripts();
   // The shards run exactly what the root script runs, split by package.
@@ -1291,6 +1294,13 @@ it('runs the root unit and component tests of every workspace package in exactly
       expect(rest).toEqual([]);
       weighted.set(filter, entry);
       return [];
+    }
+    const serial = SINGLE_WORKER_UNIT_LINE.exec(unit ?? '')?.groups;
+    if (serial !== undefined) {
+      const filter = serial['filter'] ?? '';
+      expect(component).toBe(`pnpm --filter ${filter} --if-present run test:component`);
+      expect(rest).toEqual([]);
+      return [[filter]];
     }
     if (unit === undefined || !unit.endsWith(' run test:unit')) {
       return [];
@@ -1634,7 +1644,9 @@ const APP_ROOT_URL = new URL('../../', import.meta.url);
 const integrationFiles = (directory: string, suffix: string): readonly string[] =>
   readdirSync(new URL(directory, APP_ROOT_URL), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(suffix))
-    .map((entry) => path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)));
+    .map((entry) =>
+      path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)).split(path.sep).join('/'),
+    );
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
   './apps/shell-super-app': ['apps/shell-super-app/tests/integration/agent-entities-replay.test.ts'],
@@ -1724,6 +1736,46 @@ const shardFamilies = (tasks: readonly string[]) => {
   }
   return families;
 };
+
+/** The scheduler's root:k/n tasks are hash partitions of the selected root files, not filenames. */
+const completeRootPartitions = (tasks: readonly string[], files: number): boolean => {
+  const parsed = tasks.map((task) => /^root:(?<index>[1-9]\d*)\/(?<count>[1-9]\d*)$/u.exec(task)?.groups);
+  const count = Number(parsed[0]?.['count']);
+  return (
+    parsed.length > 0 &&
+    count <= files &&
+    parsed.length === count &&
+    parsed.every((part) => part?.['count'] === String(count) && Number(part['index']) <= count) &&
+    new Set(parsed.map((part) => part?.['index'])).size === count
+  );
+};
+
+it('covers every root integration file outside whole-owner proofs through complete bounded partitions', () => {
+  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
+  expect(
+    completeRootPartitions(
+      tasks.filter((task) => task.startsWith('root:')),
+      familyFiles('root').length,
+    ),
+  ).toBe(true);
+});
+
+it('refuses missing, duplicate, inconsistent, empty and out-of-range root partitions', () => {
+  expect(completeRootPartitions(['root:1/2', 'root:2/2'], 3)).toBe(true);
+  for (const tasks of [
+    [],
+    ['root:1/2'],
+    ['root:1/2', 'root:1/2'],
+    ['root:1/2', 'root:2/3'],
+    ['root:1/2', 'root:3/2'],
+    ['root:0/2', 'root:2/2'],
+    ['root:1/0'],
+    ['root:scripts/integration/example.test.mts'],
+  ]) {
+    expect(completeRootPartitions(tasks, 3), tasks.join(',')).toBe(false);
+  }
+  expect(completeRootPartitions(['root:1/2', 'root:2/2'], 1)).toBe(false);
+});
 
 // Rstest sorts a family's files by hash and gives shard k of n its k-th slice. A row list that misses a
 // k, repeats one or names more shards than files would silently skip or fail files, so every family's
@@ -3514,10 +3566,13 @@ it.effect('executes the composite lint action itself and reports findings for ev
         { cwd: directory },
       );
       mkdirSync(path.join(directory, 'app/node_modules/.bin'), { recursive: true });
-      symlinkSync(
-        path.join(sourceRepository, 'app/node_modules/.bin/lefthook'),
-        path.join(directory, 'app/node_modules/.bin/lefthook'),
-      );
+      // The fixture has no toolchain config. Link the installed native hook binary so its mise
+      // invocation cannot accidentally select a different Node from the operator's PATH.
+      const hookBinary = execFileSync(process.execPath, ['-p', "require('lefthook/get-exe.js').getExePath()"], {
+        cwd: path.join(sourceRepository, 'app'),
+        encoding: 'utf-8',
+      }).trim();
+      symlinkSync(hookBinary, path.join(directory, 'app/node_modules/.bin/lefthook'));
       const changedPaths = path.join(directory, CHANGED_PATHS_FILE);
       writeFileSync(changedPaths, 'app/docs/README.md\0deleted.md\0');
       for (const shard of ['1', '2', '3', 'docs', 'proof']) {
@@ -3546,7 +3601,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
           }
         }
         expect(status, `shard ${shard}: ${output}`).toBe(1);
-        expect(output.match(/GLOBAL_FINDING/gu)).toHaveLength(1);
+        expect(output.match(/GLOBAL_FINDING/gu), output).toHaveLength(1);
         if (shard === 'proof') {
           expect(output).not.toContain('FILE_FINDING');
         } else {

@@ -51,6 +51,8 @@ import { provesTaggedMiddlewareContext } from './tagged-middleware-context-proof
 import { provesErrorOnlyGlobalMiddleware } from './error-only-global-middleware-proof.mts';
 import { hasClosedNativeObjectNamespace } from './scoped-proof-custody.mts';
 
+const corePoolConfigurationModule = 'pool-configuration.ts';
+
 export interface NativeSqlRuntimeProofEnvironment {
   readonly imports: ReadonlyMap<string, ReadonlyMap<string, PgDecoderImportEdge>>;
 }
@@ -8058,7 +8060,7 @@ class FactoryResolver {
       init?.type === 'YieldExpression' &&
       init.delegate &&
       init.argument?.type === 'CallExpression' &&
-      this.coreDatabaseImport(module, init.argument.callee, 'configureDatabasePool', 'pool-configuration.ts');
+      this.coreDatabaseImport(module, init.argument.callee, 'configureDatabasePool', corePoolConfigurationModule);
     return (
       call.arguments.length === 1 &&
       !call.optional &&
@@ -8069,26 +8071,61 @@ class FactoryResolver {
         this.coreDatabaseImport(module, call.callee, 'openDatabaseClient', 'database-client.ts'))
     );
   }
-  /**
-   * Security fence: guarded Core pool. Inside Core's `db/client.ts`, the pinned pool configuration's
-   * `observeDatabasePool(settings)` and its application to the acquired client's `poolStats` only report the pool.
-   */
-  guardedCorePoolObservation(module: Module, call: CallExpression): boolean {
-    const observer = unwrap(call.callee);
-    const [stats] = call.arguments;
-    const statsNode = stats === undefined || stats.type === 'SpreadElement' ? undefined : unwrap(stats);
-    const observes = (candidate: CallExpression) =>
-      candidate.arguments.length === 1 &&
-      !candidate.optional &&
-      this.coreDatabaseImport(module, candidate.callee, 'observeDatabasePool', 'pool-configuration.ts');
+  static corePoolStatisticsBinding(module: Module, expression: Expression): Binding | undefined {
+    const node = unwrap(expression);
+    if (node.type !== 'MemberExpression' || node.computed || node.optional || propertyName(node) !== 'poolStats') {
+      return undefined;
+    }
+    const receiver = unwrap(node.object);
+    const binding = receiver.type === 'Identifier' ? bindingAt(module, receiver.name, receiver) : undefined;
+    return binding?.kind === 'const' && stable(module, binding) ? binding : undefined;
+  }
+  static corePoolAcquisitionBranches(binding: Binding): readonly Expression[] | undefined {
+    const init = binding.init === undefined ? undefined : unwrap(binding.init);
+    const acquired =
+      init?.type === 'YieldExpression' && init.delegate && init.argument !== null ? unwrap(init.argument) : undefined;
+    const callee = acquired?.type === 'CallExpression' ? unwrap(acquired.callee) : undefined;
+    const pool =
+      callee?.type === 'MemberExpression' && propertyName(callee) === 'pipe' ? unwrap(callee.object) : undefined;
+    return pool?.type === 'ConditionalExpression' ? [pool.consequent, pool.alternate] : undefined;
+  }
+  /** The statistics Effect is read from the same immutable client the guarded native acquisitions produce. */
+  guardedCorePoolStatistics(module: Module, expression: Expression): boolean {
+    const binding = FactoryResolver.corePoolStatisticsBinding(module, expression);
+    const branches = binding === undefined ? undefined : FactoryResolver.corePoolAcquisitionBranches(binding);
+    return (
+      branches !== undefined &&
+      branches.every((branch) => {
+        const call = unwrap(branch);
+        return call.type === 'CallExpression' && this.guardedCorePoolAcquisition(module, call);
+      })
+    );
+  }
+  /** Creating the pinned native sampler only constructs its callback; it acquires no connection. */
+  guardedCorePoolObserverFactory(module: Module, call: CallExpression): boolean {
     return (
       !call.optional &&
-      (observes(call) ||
-        (observer.type === 'CallExpression' &&
-          observes(observer) &&
-          call.arguments.length === 1 &&
-          statsNode?.type === 'MemberExpression' &&
-          propertyName(statsNode) === 'poolStats'))
+      call.arguments.length === 1 &&
+      call.arguments[0]?.type !== 'SpreadElement' &&
+      this.coreDatabaseImport(module, call.callee, 'observeDatabasePool', corePoolConfigurationModule)
+    );
+  }
+  /** Core's reviewed native sampler consumes only pool statistics; an owner look-alike never receives this proof. */
+  guardedCorePoolObservation(module: Module, call: CallExpression): boolean {
+    const factory = unwrap(call.callee);
+    const [statistics] = call.arguments;
+    return (
+      this.guardedCorePoolObserverFactory(module, call) ||
+      (!call.optional &&
+        call.arguments.length === 1 &&
+        statistics !== undefined &&
+        statistics.type !== 'SpreadElement' &&
+        factory.type === 'CallExpression' &&
+        !factory.optional &&
+        factory.arguments.length === 1 &&
+        factory.arguments.every((argument) => argument.type !== 'SpreadElement') &&
+        this.coreDatabaseImport(module, factory.callee, 'observeDatabasePool', corePoolConfigurationModule) &&
+        this.guardedCorePoolStatistics(module, statistics))
     );
   }
   /**

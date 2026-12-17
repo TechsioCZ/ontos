@@ -64,6 +64,7 @@ import { shellAuthenticationFrameworkLive } from './shell-authentication.ts';
 import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service.ts';
 import { loadModuleCredentialEnrolment } from '@app/core-runtime/auth/module-credentials';
 import { CoreDatabase } from '@app/core-runtime/db/client';
+
 import { GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from '../../api/auth/authentication-namespace-registry.ts';

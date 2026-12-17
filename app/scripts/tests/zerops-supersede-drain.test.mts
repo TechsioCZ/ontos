@@ -33,6 +33,7 @@ import { TestClock, TestConsole } from 'effect/testing';
 import { hostApplication, PUBLIC_PORT_FINISH_BUDGET, PUBLIC_PORT_FORCE_CLOSE_AFTER } from '../zerops/app-host.mts';
 import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceProcesses, PROCESS_PORT_STRIDE } from '../zerops/http-processes.mts';
 import {
   APP_SERVICE_HOSTNAME,
   containerBoot,
@@ -47,7 +48,6 @@ import {
   restartMayPublish,
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
-import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
 
 /** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;

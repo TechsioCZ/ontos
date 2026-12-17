@@ -1,4 +1,5 @@
-import { ActionRuntime } from '@app/core-runtime';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS, ActionRuntime } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -28,8 +29,6 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
-import { DATABASE_POOLS } from '@app/core-runtime/db/client';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -197,7 +196,7 @@ const makeAtomicityFixture = Effect.fn('RetailEnrollmentAtomicity.fixture')(func
   };
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(services, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((suite) => {
   suite.effect('native late phone failure rolls back CUSTOMER context, email, domain events and Core outbox', () =>
     Effect.gen(function* lateContactRollback() {
       const fixture = yield* makeAtomicityFixture();

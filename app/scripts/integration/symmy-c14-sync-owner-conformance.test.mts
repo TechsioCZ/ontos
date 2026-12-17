@@ -1,4 +1,6 @@
 import { executeSourceStockPositionResolutionWithAuthorization } from '@app/inventory/api/client';
+import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import {
   SourceStockPositionResolutionRequestSchema,
   SourceStockPositionResolutionResponseSchema,
@@ -74,6 +76,7 @@ import {
 import { recordSymmyRetentionPolicies } from './support/symmy-route-data-fixture.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),

@@ -59,12 +59,23 @@ const makeRuntime = Effect.fn('LegalEntityDetailAccessSuite.makeRuntime')(functi
 ) {
   const database = {
     executor: yield* makeTestDatabase((text) => {
+      if (
+        text === 'select transaction_timestamp() as operation_at' ||
+        text === 'select statement_timestamp() as operation_at'
+      ) {
+        return Effect.succeed([{ operation_at: operationAt }]);
+      }
       if (text.includes("current_setting('transaction_isolation')")) {
         return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
       }
       // A session-setting role installs its scope and reads back the connected role in one statement.
-      if (text === installAndReadScopeSql) {
-        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
+      if (
+        text === installAndReadScopeSql ||
+        text === `${installAndReadScopeSql}, statement_timestamp() as operation_at`
+      ) {
+        return Effect.succeed([
+          { legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId },
+        ]);
       }
       if (text.includes('legal_entities')) {
         return Effect.succeed([{ legalName: 'Example Manufacturing', status: 'active', welcome: null }]);

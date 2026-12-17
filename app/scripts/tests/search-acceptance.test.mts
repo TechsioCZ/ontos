@@ -16,6 +16,7 @@ import {
   commerceAcceptanceInventoryHRevision,
   commerceAcceptanceScenariosH,
   coreAcceptanceScenariosH,
+  coreSqlFiles,
   commerceSqlSuite,
   coreSqlSuite,
   missingEvidence,
@@ -50,9 +51,9 @@ const recordedArg = 'RECORDED_ARG';
 const fixtureMismatch = 'FIXTURE_MISMATCH';
 const knownMissing = 'Scenario evidence conflicts with a known missing prerequisite.';
 
-const invoke = (args: readonly string[], env: Record<string, string | undefined> = {}) =>
+const invoke = (args: readonly string[], env: Record<string, string | undefined> = {}, entry = script) =>
   collectToolingProcess(
-    ChildProcess.make(process.execPath, [script, ...args], {
+    ChildProcess.make(process.execPath, [entry, ...args], {
       cwd: appRoot,
       env,
       extendEnv: true,
@@ -180,12 +181,17 @@ const proofFixture = (
     return { args: [...inputs, scenarioFlag, key], evidenceFile, inputs, manifestFile, scenario: key };
   });
 
-const discoveryFixture = (directory: string, project: 'unit' | 'integration', withTestDirectory = true) =>
+const discoveryFixture = (
+  directory: string,
+  project: 'unit' | 'integration',
+  withTestDirectory = true,
+  fixtureRoot?: string,
+) =>
   Effect.gen(function* createDiscoveryFixture() {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const root = yield* fs.makeTempDirectoryScoped();
+    const root = fixtureRoot ?? (yield* fs.makeTempDirectoryScoped());
     const packageRoot = path.join(root, directory);
     const tests = path.join(packageRoot, 'tests', project);
     const config = path.join(packageRoot, 'rstest.config.ts');
@@ -201,17 +207,52 @@ const discoveryFixture = (directory: string, project: 'unit' | 'integration', wi
         );
       },
       createTestDirectory,
-      run: (options: Parameters<typeof runSearchAcceptance>[0]) =>
+      root,
+      run: (
+        options: Parameters<typeof runSearchAcceptance>[0],
+        spawn: typeof spawner.spawn = (command) => spawner.spawn(command),
+      ) =>
         runSearchAcceptance(options).pipe(
           Effect.provideService(Path.Path, { ...path, fromFileUrl: () => Effect.succeed(root) }),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
             ...spawner,
+            spawn,
             string: () => Effect.succeed(head),
           }),
         ),
       write: (file: string) => fs.writeFileString(path.join(tests, file), 'export {};'),
     };
   });
+
+// These files model discovery and child-process behavior, not an executed PostgreSQL acceptance proof.
+const coreSqlDiscovery = (root?: string) =>
+  Effect.gen(function* createCoreSqlDiscovery() {
+    const fixture = yield* discoveryFixture(coreDirectory, 'integration', true, root);
+    yield* fixture.configure([]);
+    yield* Effect.forEach([...coreSqlFiles, differentialFile, oracleFile, 'tenant-isolation.test.ts'], fixture.write, {
+      discard: true,
+    });
+    return fixture;
+  });
+
+const coreSqlCliFixture = Effect.gen(function* createCoreSqlCliFixture() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // Keep the copied CLI below the workspace so Node resolves the original installed dependencies.
+  const scratch = path.join(appRoot, '.scratch');
+  yield* fs.makeDirectory(scratch, { recursive: true });
+  const root = yield* fs.makeTempDirectoryScoped({ directory: scratch, prefix: 'search-runner-' });
+  const fixture = yield* coreSqlDiscovery(root);
+  const scripts = path.join(root, 'scripts');
+  yield* fs.makeDirectory(scripts);
+  const entry = path.join(scripts, 'search-acceptance.mts');
+  yield* fs.copyFile(script, entry);
+  yield* fs.copy(path.join(appRoot, 'scripts/search-evidence'), path.join(scripts, 'search-evidence'));
+  return {
+    ...fixture,
+    invoke: (args: readonly string[], env: Record<string, string | undefined>) => invoke(args, env, entry),
+  };
+});
 
 const scenarioRow = (result: Effect.Success<ReturnType<typeof runSearchAcceptance>>, scenario: string) =>
   result.rows.find((row) => searchEvidenceRowKey(row) === scenario);
@@ -551,9 +592,10 @@ describe('Search acceptance evidence runner', () => {
   it.effect('discovers focused Core integration files, and treats child status as suite-only', () =>
     runWithNode(
       Effect.gen(function* inspectChildFailure() {
+        const core = yield* coreSqlCliFixture;
         const env = { ...provisioned, ...(yield* recordingPnpm), ONTOS_RSTEST_JSON_REPORT: 'must-not-be-inherited' };
         const args = [scenarioFlag, coreSql];
-        const bad = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '7' });
+        const bad = yield* core.invoke(args, { ...env, PNPM_TEST_EXIT: '7' });
         expect(bad.status, bad.stderr).toBe(1);
         expect(bad.stderr).toContain(`RECORDED_ARG=tests/integration/${differentialFile}`);
         expect(bad.stderr).toContain('RECORDED_ARG=tests/integration/search-persistence.test.ts');
@@ -562,20 +604,31 @@ describe('Search acceptance evidence runner', () => {
         expect(bad.stderr).not.toContain('tenant-isolation.test.ts');
         const badOutput = yield* readOutput(bad.stdout);
         expect(badOutput.summaries).toContainEqual(suiteSummary(coreSqlSuite, fail));
-        const exited127 = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '127' });
+        const exited127 = yield* core.invoke(args, { ...env, PNPM_TEST_EXIT: '127' });
         expect(exited127.status, exited127.stderr).toBe(1);
         const exited127Output = yield* readOutput(exited127.stdout);
         expect(exited127Output.summaries).toContainEqual(suiteSummary(coreSqlSuite, fail));
-        const unavailable = yield* invoke(args, { ...env, PATH: '/usr/bin:/bin' });
+        const unavailable = yield* core.invoke(args, { ...env, PATH: '/usr/bin:/bin' });
         expect(unavailable.status, unavailable.stderr).toBe(1);
         const unavailableOutput = yield* readOutput(unavailable.stdout);
         expect(unavailableOutput.summaries).toContainEqual(suiteSummary(coreSqlSuite, blocked));
         expect(unavailableOutput.rows).toEqual(badOutput.rows);
-        const good = yield* invoke(args, env);
+        const good = yield* core.invoke(args, env);
         expect(good.status, good.stderr).toBe(0);
         const goodOutput = yield* readOutput(good.stdout);
         expect(goodOutput.rows.some(({ status }) => status === pass)).toBe(false);
         expect(goodOutput.summaries).toContainEqual(selectedSummary(notRun));
+        // Files on disk are insufficient: excluding the required producers must still block execution.
+        yield* core.configure(coreSqlFiles);
+        const excluded = yield* core.invoke(args, env);
+        expect(excluded.status).toBe(1);
+        expect(excluded.stderr).not.toContain(recordedArg);
+        expect(
+          (yield* readOutput(excluded.stdout)).rows.find((row) => searchEvidenceRowKey(row) === coreSql),
+        ).toMatchObject({
+          reasonCode: missingFile,
+          status: blocked,
+        });
       }),
     ),
   );
@@ -715,8 +768,9 @@ describe('Search acceptance evidence runner', () => {
   it.effect('reports missing CI provisioning without starting SQL, but still admits imported SQL proof', () =>
     runWithNode(
       Effect.gen(function* checkProvisioning() {
+        const core = yield* coreSqlCliFixture;
         const env = { ...unprovisioned, ...(yield* recordingPnpm) };
-        const result = yield* invoke([scenarioFlag, coreSql], env);
+        const result = yield* core.invoke([scenarioFlag, coreSql], env);
         expect(result.status).toBe(1);
         expect(result.stderr).not.toContain(recordedArg);
         const { rows, summaries } = yield* readOutput(result.stdout);
@@ -734,7 +788,7 @@ describe('Search acceptance evidence runner', () => {
         expect(summaries).toContainEqual({ id: 'sql', kind: 'summary', status: blocked });
         expect(summaries).toContainEqual(selectedSummary(blocked));
         const fixture = yield* proofFixture(coreSql);
-        const imported = yield* invoke(fixture.args, env);
+        const imported = yield* core.invoke(fixture.args, env);
         expect(imported.status, imported.stderr).toBe(0);
         expect(imported.stderr).not.toContain(recordedArg);
         expect((yield* readOutput(imported.stdout)).summaries).toContainEqual(selectedSummary(pass));
@@ -839,20 +893,23 @@ describe('Search acceptance evidence runner', () => {
   it.effect('fails execution when the selected oracle file is absent even if the focused child succeeds', () =>
     runWithNode(
       Effect.gen(function* checkMissingOracleExecution() {
+        const core = yield* coreSqlDiscovery();
         const fs = yield* FileSystem.FileSystem;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const result = yield* runSearchAcceptance({ ...defaultOptions, scenario: oracleScenario }).pipe(
-          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(provisioned))),
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: (name, options) =>
-              fs.readDirectory(name, options).pipe(Effect.map((files) => files.filter((file) => file !== oracleFile))),
-          }),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
-            ...spawner,
-            spawn: () => spawner.spawn(ChildProcess.make('true', [], { stdout: 'pipe' })),
-          }),
-        );
+        const result = yield* core
+          .run({ ...defaultOptions, scenario: oracleScenario }, () =>
+            spawner.spawn(ChildProcess.make('true', [], { stdout: 'pipe' })),
+          )
+          .pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(provisioned))),
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readDirectory: (name, options) =>
+                fs
+                  .readDirectory(name, options)
+                  .pipe(Effect.map((files) => files.filter((file) => file !== oracleFile))),
+            }),
+          );
         expect(result.diagnostics.find(({ id }) => id === coreSqlSuite)?.status).toBe('COMPLETED');
         expect(result.exitCode).toBe(1);
         const row = result.rows.find((candidate) => searchEvidenceRowKey(candidate) === oracleScenario);
@@ -865,15 +922,14 @@ describe('Search acceptance evidence runner', () => {
   it.effect('reports a signalled suite as failed without changing scenario evidence', () =>
     runWithNode(
       Effect.gen(function* checkSignalledSuite() {
+        const core = yield* coreSqlDiscovery();
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const run = (childCommand: string) =>
-          runSearchAcceptance({ ...defaultOptions, scenario: oracleScenario }).pipe(
-            Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(provisioned))),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
-              ...spawner,
-              spawn: () => spawner.spawn(ChildProcess.make('sh', ['-c', childCommand], { stdout: 'pipe' })),
-            }),
-          );
+          core
+            .run({ ...defaultOptions, scenario: oracleScenario }, () =>
+              spawner.spawn(ChildProcess.make('sh', ['-c', childCommand], { stdout: 'pipe' })),
+            )
+            .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(provisioned))));
         const completed = yield* run('exit 0');
         const signalled = yield* run('kill -TERM $$');
         expect(completed.exitCode).toBe(0);

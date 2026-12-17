@@ -39,7 +39,8 @@ const { scaffoldError, trySync } = createScaffoldErrorTools(
 
 const hasOwnedGeneratedMarkers = (source: string | undefined, requiredMarkers: readonly string[]): boolean =>
   source !== undefined &&
-  source.startsWith(`${ACTION_BOUNDARY_GENERATOR_HEADER}\n`) &&
+  (source.startsWith(`${ACTION_BOUNDARY_GENERATOR_HEADER}\n`) ||
+    source.startsWith(`${ACTION_BOUNDARY_GENERATOR_HEADER}\r\n`)) &&
   requiredMarkers.every((marker) => source.includes(marker));
 
 const readOptionalActionBoundarySource = (filePath: string) =>

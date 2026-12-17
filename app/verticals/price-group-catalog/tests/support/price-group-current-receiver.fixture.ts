@@ -14,6 +14,9 @@ import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } fro
 import {
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  OwnerDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
@@ -22,9 +25,6 @@ import {
   parseDatabaseConnectionPair,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
-  DATABASE_POOLS,
-  CoreDatabasePool,
-  OwnerDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -83,6 +83,7 @@ import {
   executeRetirePriceGroupWithAuthorization,
 } from '../../src/api/price-group-catalog-client.ts';
 import { PriceGroupCatalogDatabase, PriceGroupCatalogDatabaseLive } from '../../src/database/client.ts';
+
 import { CreatePriceGroupPayloadSchema } from '../../shared/actions/create-price-group.ts';
 import { CreatePriceGroupDefinitionRevisionPayloadSchema } from '../../shared/actions/create-price-group-definition-revision.ts';
 import { RetirePriceGroupPayloadSchema } from '../../shared/actions/retire-price-group.ts';
@@ -444,6 +445,7 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
     Layer.provide(Reactivity.layer),
     Layer.provide(databaseConfig),
+    Layer.provide(Reactivity.layer),
   );
   const handlers = Layer.mergeAll(
     createPriceGroupActionApiLive,

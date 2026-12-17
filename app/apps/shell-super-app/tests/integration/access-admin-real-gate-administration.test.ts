@@ -1,13 +1,13 @@
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { accessAdminReadCaseLayer, withAccessAdminReadCase } from '../support/access-admin-real-gate-fixture.ts';
 import { SPINE_DECLARATION, adminCapabilityKeys } from './access-admin-real-gate.fixture.ts';
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 seconds' })(
+it.layer(accessAdminReadCaseLayer, { excludeTestServices: true, timeout: '120 seconds' })(
   'the real access gate',
   (suite) => {
     suite.effect('a bootstrapped owner may run every published administration capability', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* ownerRunsAdministration() {
           const keys = adminCapabilityKeys(accessCase);
           expect(keys.length).toBeGreaterThan(0);
@@ -20,7 +20,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('a plain member of the tenant holds no administration capability', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* memberHoldsNothing() {
           const answer = yield* accessCase.decide({ declarationKey: SPINE_DECLARATION, persona: 'member' });
           expect(answer.outcome).toBe('DENIED');
@@ -29,7 +29,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('administration is decided in the tenant context, with no company selected', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* tenantContextAdministration() {
           // The negative control first: an ordinary member is refused in the same tenant context.
           const denied = yield* accessCase.decide({
@@ -50,7 +50,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('a company administrator holds its company-local role and nothing in the other company', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* companyLocalAdministration() {
           const [companyA, companyB] = accessCase.companies;
           const inside = yield* accessCase.decide({
@@ -73,7 +73,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('a suspended holder, an ended assignment and an agent hold nothing', () =>
-      withAccessAdminCase((accessCase) =>
+      withAccessAdminReadCase((accessCase) =>
         Effect.gen(function* revokedHolders() {
           for (const persona of ['suspended', 'expiredAssignment', 'agent'] as const) {
             const answer = yield* accessCase.decide({

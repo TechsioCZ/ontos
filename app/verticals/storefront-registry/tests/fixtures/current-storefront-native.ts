@@ -1,6 +1,7 @@
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import { Hex } from 'effect/encoding';
+
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { HttpApi } from 'effect/http-api';

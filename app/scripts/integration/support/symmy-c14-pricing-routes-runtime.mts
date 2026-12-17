@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -112,6 +113,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       [
         makeIsolatedNativeDatabaseFixture({
           compositionSnapshot: snapshot,
+          databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         }),
@@ -426,6 +428,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     return {
       admin,
       at,
+      catalogContract: catalog,
       catalogPort,
       environment,
       firstRecordId,

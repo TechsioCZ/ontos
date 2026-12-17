@@ -69,6 +69,13 @@ const fixture = (selectedCompany: string) =>
     const connection = testSqlConnection((query, params) => {
       const sql = query.trim().replaceAll(/\s+/gu, ' ');
       statements.push(sql);
+      if (
+        sql ===
+        "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id"
+      ) {
+        expect(params).toEqual([tenantId, selectedCompany]);
+        return Effect.succeed([{ legal_entity_id: selectedCompany, role: 'ontos_runtime', tenant_id: tenantId }]);
+      }
       if (sql === 'select current_user::text as role') {
         return Effect.succeed([{ role: 'ontos_runtime' }]);
       }

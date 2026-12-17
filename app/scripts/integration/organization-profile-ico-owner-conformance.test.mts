@@ -1,4 +1,5 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { CounterpartyPurchasingProfileRefSchema } from '@app/commerce-customer-context/resources/counterparty-purchasing-profile';
 import { FenceLegacyIcoAuthorityResultSchema } from '@app/party-registry/actions/fence-legacy-ico-authority';
 import { GatewayContextV2ClaimsSchema } from '@app/shared-contracts';
@@ -57,6 +58,7 @@ const failureSummarySchema = Schema.Struct({
 });
 const encodeFailureSummary = Schema.encodeSync(Schema.fromJsonString(failureSummarySchema));
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),

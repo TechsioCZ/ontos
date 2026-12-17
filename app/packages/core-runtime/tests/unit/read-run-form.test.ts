@@ -156,7 +156,7 @@ const answer = (statement: string): readonly object[] => {
     return [{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId }];
   }
   if (statement.includes('statement_timestamp()')) {
-    return [{ operation_at: operationAt }];
+    return [{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId }];
   }
   // A session-setting role installs its scope and reads back the connected role in one statement.
   if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
