@@ -1,3 +1,4 @@
+import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import {
   ClearRetailPaymentTermPreferenceViewRequestSchema,
   SetRetailPaymentTermPreferenceViewRequestSchema,
@@ -519,6 +520,50 @@ const listPage =
   (query: { readonly cursor?: string } = {}) =>
   (channel: StorefrontChannelRequestContext) =>
     answerList({ query }, channel).pipe(sealedWith);
+
+it.effect('bounds list and feed visibility to one batch per 50 distinct products and refuses over-delivery', () =>
+  Effect.gen(function* boundedVisibility() {
+    for (const size of [1, 100]) {
+      const ids = Array.from({ length: size }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`);
+      const subjects = ids.map((id) => catalog('product', id));
+      const visibility = (text: string) => {
+        const { productIds } = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema))(
+          text,
+        );
+        return disclosing(...productIds)();
+      };
+      const scripted = {
+        [contentChangesRead]: () =>
+          Response.json({
+            changes: subjects.map((subject, i) => selection(subject, i + 2)),
+            complete: true,
+            nextPosition: size + 1,
+          }),
+        [contentSetRead]: listed(subjects.map((subject) => unselected(subject, 'product-description'))),
+        [productListing]: visibility,
+      };
+      for (const limit of size === 1 ? [1] : [100, 99]) {
+        const list = yield* run((channel) => answerList({ query: { limit } }, channel).pipe(sealedWith), scripted);
+        const feed = yield* run((channel) => answerChanges({ query: { after: 1, limit } }, channel), scripted);
+        for (const { calls, result } of [list, feed]) {
+          if (size > limit) {
+            expect(result).toMatchObject({ problem: { code: 'CONTENT_UNAVAILABLE' } });
+            expect(calls).toHaveLength(1);
+          } else {
+            expect(calls.filter(({ url }) => url.endsWith(productListing)).map(({ body }) => body)).toStrictEqual(
+              size === 1 ? [{ productIds: ids }] : [{ productIds: ids.slice(0, 50) }, { productIds: ids.slice(50) }],
+            );
+            expect(result).toMatchObject({ answer: { complete: true } });
+          }
+        }
+        if (size <= limit) {
+          expect('answer' in list.result && list.result.answer.entries.length).toBe(size);
+          expect('answer' in feed.result && feed.result.answer.changes.length).toBe(size);
+        }
+      }
+    }
+  }),
+);
 
 /*
  * No owner states the Product of a Variant, so the edge cannot decide whether a Variant use is one the storefront shows

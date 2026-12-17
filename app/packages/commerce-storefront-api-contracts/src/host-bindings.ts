@@ -95,9 +95,11 @@ export const StorefrontPageQuerySchema = Schema.Struct({
   hintVariantId: Schema.optionalKey(variantId),
   homepageUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1847))),
   host: StorefrontHostBindingSchema.fields.host,
+  includeHomepage: Schema.optionalKey(Schema.Literal('true')),
   language: Schema.optionalKey(addressLanguage),
   marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
   path: Schema.optionalKey(addressPath),
+  productUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1055))),
   resource: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
   sellingLegalEntityId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('SellingLegalEntityId')))),
   variantId: Schema.optionalKey(variantId),
@@ -125,12 +127,10 @@ export const StorefrontAddressResponseSchema = Schema.Union([
     content: Schema.optionalKey(StorefrontContentSchema),
     disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
     homepage: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({
-          content: StorefrontContentSchema,
-          contentScope,
-        }),
-      ).check(Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES)),
+      Schema.Struct({
+        host: StorefrontHostBindingSchema.fields.host,
+        path: addressPath,
+      }),
     ),
     host: StorefrontHostBindingSchema.fields.host,
     language: addressLanguage,
@@ -139,6 +139,14 @@ export const StorefrontAddressResponseSchema = Schema.Union([
     product: Schema.optionalKey(StorefrontProductsDetailResponseSchema),
     revision: Schema.Int.check(Schema.isGreaterThan(0)),
     target: publicTarget,
+    texts: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          content: StorefrontContentSchema,
+          contentScope,
+        }),
+      ).check(Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES)),
+    ),
     variantId: Schema.optionalKey(variantId),
   }),
 ]);

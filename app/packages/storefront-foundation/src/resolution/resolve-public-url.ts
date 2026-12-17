@@ -298,6 +298,16 @@ export const registryPageLayer = Layer.unwrap(
       if (!Predicate.isTagged(answer, 'FOUND')) {
         return answer;
       }
+      if (input.target === 'homepage' && answer.homepage !== undefined) {
+        answer = {
+          _tag: 'FOUND',
+          ...answer.homepage,
+          disposition: 'CANONICAL',
+          language: answer.language,
+          revision: answer.revision,
+          target: { kind: 'HOMEPAGE' },
+        };
+      }
       const target = routeOf(profile, answer.target);
       if (
         input.target !== undefined &&

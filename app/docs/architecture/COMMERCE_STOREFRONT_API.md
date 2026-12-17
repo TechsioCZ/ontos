@@ -1339,7 +1339,9 @@ A known resource can instead be read with its host, language and stable resource
 The caller never needs to retrieve that reference from a discovery service.
 
 The response carries the authorized binding, market context and page. For a resolved market, a visible
-product or article includes the localized representation. A homepage carries its canonical identity.
+product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
+A product can include up to eight optional scoped notes. The page operation reuses the visible
+product and its variants to verify those notes and omits any it cannot verify.
 The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
 redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.
 An incomplete alternate set has no entries. A failed mandatory read is a typed failure.
@@ -1370,6 +1372,9 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
   `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+- Each hit carries a verified link or an explicit link-unavailable outcome. When Search supplies
+  no destination evidence, the edge reports `TEMPORARILY_UNAVAILABLE`. Each group holds at most 24
+  hits. An oversized group fails the request before any partial results reach the caller.
 - **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
   first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
   (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.

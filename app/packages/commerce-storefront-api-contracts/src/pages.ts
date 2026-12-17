@@ -41,7 +41,7 @@ export const PagesChannelApi = HttpApi.make('PagesChannelApi').add(
           ],
           positive: [edgeTest('pages', 'RD-07'), composed('host-bindings', 'ID-02', 'ID-03')],
           purpose:
-            'Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed. For a homepage, request up to 14 required texts with homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing texts hide the page. Unverified alternates are omitted.',
+            'Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed. For a homepage, request up to 14 required texts with homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing texts hide the page. For optional product texts use productUses with the same syntax (up to 8). Only verified texts appear in texts. Request includeHomepage=true for an optional breadcrumb destination verified in the same language and routing revision against the required homepage uses. Unverified alternates are omitted.',
         }),
       }),
     ),

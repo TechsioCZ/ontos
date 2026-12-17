@@ -1,3 +1,4 @@
+import { pageAnswer } from './page-answer.ts';
 import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
 import { Effect, Option, Schema } from 'effect';
 
@@ -83,6 +84,22 @@ export const visit = (
 const anonymous = (response: RawResponse) =>
   headerValues(response, 'set-cookie').length === 0 && headerValues(response, 'location').length === 0;
 
+const singleProductPage = (calls: readonly RelayedCall[], published: PublishedPage) => {
+  const answer = pageAnswer(calls[0]);
+  return check(
+    'one page read returns the localized product and its verified destinations',
+    calls.length === 1 &&
+      answer?.query.get('host') === published.host &&
+      answer.query.get('path') === published.path &&
+      answer.page.product?.productId === published.productId &&
+      answer.page.language === published.language &&
+      answer.page.canonicalUrl === urlOf(published) &&
+      answer.page.alternates?.status === 'COMPLETE',
+    urlOf(published),
+    `${String(calls.length)} calls, ${answer?.page.canonicalUrl ?? 'no canonical'}`,
+  );
+};
+
 const firstGuest: AcceptanceRunner = {
   id: 'E1-01',
   run: Effect.fn('E1.E1-01')(function* firstGuestPage(context) {
@@ -91,6 +108,7 @@ const firstGuest: AcceptanceRunner = {
     const checks: Check[] = [];
     for (const { language, preferredHost } of deployment.fixture.languages) {
       const published = publishedPage(context, MULTI, { language });
+      const mark = context.ownerCalls().length;
       const { artifact, response } = yield* visit(
         context,
         'E1-01',
@@ -99,6 +117,7 @@ const firstGuest: AcceptanceRunner = {
         `the published Product address of ${preferredHost} (${language})`,
       );
       artifacts.push(artifact);
+      checks.push(singleProductPage(context.ownerCalls().slice(mark), published));
       const facts = readPage(response.body);
       const name = yield* ownerName(context, deployment, published);
       const [product] = productsOf(facts);
@@ -505,7 +524,7 @@ const withoutCommerce: AcceptanceRunner = {
       artifacts.push(...failed.artifacts);
       checks.push(...failed.checks);
       const mark = context.ownerCalls().length;
-      const { artifact } = yield* visit(
+      const { artifact, response } = yield* visit(
         context,
         'E1-16',
         deployment,
@@ -513,17 +532,18 @@ const withoutCommerce: AcceptanceRunner = {
         `${language}: no Variant is chosen`,
       );
       artifacts.push(artifact);
-      const optional = context
-        .ownerCalls()
-        .slice(mark)
-        .filter(({ request }) => request.path.includes(`/contents/${PRODUCT_NOTE_USE_KEY}?`))
-        .map(({ response: answer }) => `${answer.status}`);
+      const calls = context.ownerCalls().slice(mark);
+      const answer = pageAnswer(calls[0]);
       checks.push(
         check(
-          `${language}: the page asked its optional block, was answered that nothing is selected and stayed a page`,
-          optional.length > 0 && optional.every((status) => status === '404'),
-          '404 for the block',
-          show(optional),
+          'the single product page read requested the optional note and omitted the absent selection',
+          calls.length === 1 &&
+            answer?.page.product?.productId === publishedPage(context, MULTI, { language }).productId &&
+            answer?.query.get('productUses')?.split(',').includes(`TENANT:${PRODUCT_NOTE_USE_KEY}`) === true &&
+            answer.page.texts?.some(({ content }) => content.useKey === PRODUCT_NOTE_USE_KEY) === false &&
+            response.status === 200,
+          'one complete page without the note',
+          `${String(calls.length)} calls, HTTP ${String(response.status)}`,
         ),
       );
     }

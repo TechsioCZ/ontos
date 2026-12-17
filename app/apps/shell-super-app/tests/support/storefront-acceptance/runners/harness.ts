@@ -66,6 +66,9 @@ export const recordEdge = Effect.fn('Harness.recordEdge')(function* recordEdge(
   answer: Answer,
   injection?: { readonly fault: string; readonly point: string },
 ) {
+  const caller = clientOf(context, deployment);
+  const statedToCaller =
+    path.startsWith('pages?') && caller !== undefined ? [caller.tenantId, caller.applicationUuid] : undefined;
   return yield* context.recorder.recordAnswer(
     id,
     {
@@ -75,7 +78,7 @@ export const recordEdge = Effect.fn('Harness.recordEdge')(function* recordEdge(
       port: Number(new URL(context.acceptance.world.edgeOrigin).port),
     },
     answer,
-    { caller: callerOf(context, deployment), injection, note },
+    { caller: callerOf(context, deployment), injection, note, statedToCaller },
   );
 });
 

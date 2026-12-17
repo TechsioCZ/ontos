@@ -1,3 +1,4 @@
+import { pageAnswer } from './page-answer.ts';
 import { Effect, Option } from 'effect';
 
 import { subjectOfBearer } from '../callers.ts';
@@ -115,7 +116,7 @@ const twoDeployments: AcceptanceRunner = {
       const reads = context
         .ownerCalls()
         .slice(mark)
-        .filter(({ request }) => request.path.includes('/storefront/v1/products/'));
+        .filter((call) => pageAnswer(call)?.page.product?.productId === page.productId);
       const [first] = reads;
       artifacts.push(artifact);
       if (first !== undefined) {
@@ -129,7 +130,7 @@ const twoDeployments: AcceptanceRunner = {
         statusIs(page.path, 200, response),
         check(
           `${id} read the Storefront API under the token of its own client and no other`,
-          subjects.size === 1 && subjects.has(own ?? ''),
+          reads.length === 1 && subjects.size === 1 && subjects.has(own ?? ''),
           'its own client',
           `${reads.length} reads, ${subjects.size} distinct clients`,
         ),

@@ -18,7 +18,8 @@ import {
 } from '@app/storefront-foundation/host/deployment';
 import { normalizeHost, StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
 import { categoryPageUnavailable, mediaDeliveryBlocked } from '@app/storefront-foundation/render';
-import { registryPageLayer } from '@app/storefront-foundation/resolution';
+import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
+import { registryPageLayer, resolutionOfOwnerFailure } from '@app/storefront-foundation/resolution';
 import { Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -77,34 +78,18 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
     visitor?.sellingLegalEntityId === profile.d24.sellingLegalEntityId && visitor !== undefined
       ? visitor
       : visitorSelection(profile.d24);
-  const page = { host: host.success, path: normalized.path, ...selection };
+  const notes = profile.contentUses.product.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
+  const base = { host: host.success, includeHomepage: 'true', path: normalized.path, ...selection } as const;
+  const page = notes.length === 0 ? base : { ...base, productUses: [...new Set(notes)].slice(0, 8).join(',') };
   const uses = profile.contentUses.homepage.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
   return uses.length === 0 ? page : { ...page, homepageUses: [...new Set(uses)].join(',') };
 };
-export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(function* serve(
-  context: GuardContext,
-  next: Parameters<typeof guardStorefrontRequest>[1],
+const fetchPage = Effect.fn('StorefrontServer.fetchPage')(function* fetchPage(
+  query: Exclude<ReturnType<typeof pageQuery>, number>,
+  profile: ConnectionValue['profile'],
 ) {
-  const { credentials, profile } = yield* StorefrontConnection;
-  const monitors = context.get('monitors');
-  if (monitors !== undefined) {
-    redactMonitors(monitors, [credentials.clientId, credentials.clientSecret]);
-  }
-  const request = context.req.raw;
-  if (
-    (request.method === 'GET' || request.method === 'HEAD') &&
-    exemptionOf(profile, new URL(request.url).pathname) === 'ASSET'
-  ) {
-    return yield* serveAsset(context, next);
-  }
-  const security = yield* StorefrontSecurity;
-  const refuse = (status: number) => Option.some(answer(context.req.raw.method, status, {}, security));
-  const query = pageQuery(profile, request);
-  if (Predicate.isNumber(query)) {
-    return refuse(query);
-  }
   const reader = yield* D24Reader;
-  const result = yield* reader
+  return yield* reader
     .read({
       call: (client) => client.pages.read({ query }),
       context: { application: profile.application, channel: profile.d24.channel },
@@ -115,8 +100,48 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
       withNewD24Page(4),
       Effect.timeoutOption('10 seconds'),
       Effect.map(Option.flatten),
-      Effect.orElseSucceed(() => Option.none()),
+      Effect.result,
     );
+});
+const pageFailureStatus = (error: OwnerFactsError) =>
+  Predicate.isTagged(error, 'OwnerConfigurationError') &&
+  error.ownerCode === 'STOREFRONT_NOT_CURRENT' &&
+  error.storefrontLifecycle === undefined
+    ? 404
+    : 503;
+const isAsset = (profile: ConnectionValue['profile'], request: Request) =>
+  (request.method === 'GET' || request.method === 'HEAD') &&
+  exemptionOf(profile, new URL(request.url).pathname) === 'ASSET';
+
+export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(function* serve(
+  context: GuardContext,
+  next: Parameters<typeof guardStorefrontRequest>[1],
+) {
+  const { credentials, profile } = yield* StorefrontConnection;
+  const monitors = context.get('monitors');
+  if (monitors !== undefined) {
+    redactMonitors(monitors, [credentials.clientId, credentials.clientSecret]);
+  }
+  const request = context.req.raw;
+  if (isAsset(profile, request)) {
+    return yield* serveAsset(context, next);
+  }
+  const security = yield* StorefrontSecurity;
+  const refuse = (status: number) => Option.some(answer(context.req.raw.method, status, {}, security));
+  const query = pageQuery(profile, request);
+  if (Predicate.isNumber(query)) {
+    return refuse(query);
+  }
+  const outcome = yield* fetchPage(query, profile);
+  if (Result.isFailure(outcome)) {
+    const { diagnostic } = resolutionOfOwnerFailure(outcome.failure);
+    yield* Effect.logWarning('Storefront page read failed', {
+      ownerCode: outcome.failure.ownerCode,
+      reason: diagnostic?.reason,
+    });
+    return outcome.failure.pipe(pageFailureStatus, refuse);
+  }
+  const result = outcome.success;
   if (Option.isNone(result)) {
     return refuse(503);
   }
