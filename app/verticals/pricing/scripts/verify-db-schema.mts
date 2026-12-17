@@ -22,6 +22,7 @@ interface InfrastructureRow {
   readonly action_receipt_principal_column_count: number;
   readonly action_receipt_principal_constraint_count: number;
   readonly append_only_policy_count: number;
+  readonly canonical_currency_set_routine_count: number;
   readonly canonical_support_exclusion_count: number;
   readonly canonical_support_legal_entity_column_count: number;
   readonly canonical_support_policy_count: number;
@@ -123,6 +124,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.acknowledgement_issuer_column_count === 1,
     row.acknowledgement_principal_binding_count === 1,
     row.append_only_policy_count === 62,
+    row.canonical_currency_set_routine_count === 1,
     row.canonical_support_exclusion_count === 1,
     row.canonical_support_legal_entity_column_count === 0,
     row.canonical_support_policy_count === 20,
@@ -175,7 +177,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.quantity_tier_table_count === 9,
     row.standing_policy_access_valid,
     row.standing_policy_insert_guard_count === 2,
-    row.routine_count === 138,
+    row.routine_count === 139,
     row.runtime_compatibility_membership_count === 0,
     row.runtime_support_helper_count === 2,
     row.routine_public_execute_count === 0,
@@ -905,6 +907,15 @@ const verification = Effect.gen(function* verifyPricingDatabase() {
                    coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))
                  ) as privilege where privilege.grantee = 0 and privilege.privilege_type = 'EXECUTE'
                )) as runtime_price_helper_count,
+           (select count(*)::integer
+              from pg_catalog.pg_proc as routine
+             where routine.oid = pg_catalog.to_regprocedure('pricing.canonical_currency_set_v1(jsonb)')
+               and routine.prorettype = 'jsonb'::regtype and not routine.proretset
+               and routine.prokind = 'f' and not routine.prosecdef and routine.provolatile = 'i'
+               and routine.proconfig = array['search_path=pg_catalog, pg_temp']::text[]
+               and has_function_privilege('pricing_management_routine_writer', routine.oid, 'EXECUTE')
+               and not has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE'))
+             as canonical_currency_set_routine_count,
            (select count(*)::integer
               from pg_catalog.pg_proc as routine
               join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace

@@ -152,7 +152,7 @@ export const ownerAction = <P extends OwnerActionPayload>(slug: string, payload:
   slug,
 });
 
-const makeOwnerClient = (
+export const ownerClientForSession = (
   target: SeedTarget,
   origin: string,
   cookie: string,
@@ -269,7 +269,13 @@ export const connectSeedClient = (
       Effect.flatMap(HttpClientResponse.schemaBodyJson(Composition)),
     );
     return {
-      ...makeOwnerClient(target, origin, Cookies.toCookieHeader(cookies), composition.compositionRevision, checkpoint),
+      ...ownerClientForSession(
+        target,
+        origin,
+        Cookies.toCookieHeader(cookies),
+        composition.compositionRevision,
+        checkpoint,
+      ),
       /** Ends this login session; use as the release of an acquired client so no seed session outlives its run. */
       signOut: shell('/shell-super-app-api/auth/sign-out', Empty, {}).pipe(Effect.asVoid),
     };

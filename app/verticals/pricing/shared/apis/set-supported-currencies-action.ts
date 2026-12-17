@@ -62,7 +62,7 @@ export const SetSupportedCurrenciesActionIneligibleProblemSchema = makeProblemDe
     code: Schema.Literals([
       'action_policy_denied',
       'supported_currencies_acknowledgement_mismatch',
-      'supported_currencies_launch_set_invalid',
+      'supported_currencies_set_invalid',
     ]),
   },
 );

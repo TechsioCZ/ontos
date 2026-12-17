@@ -438,9 +438,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
       ),
   );
 
-  suite.effect('enforces Launch exactly CZK without narrowing generalized currency storage', () =>
+  suite.effect('rejects malformed currency sets and reads back the governed set', () =>
     Effect.scoped(
-      Effect.gen(function* launchCurrencyAcceptance() {
+      Effect.gen(function* currencySetAcceptance() {
         const tenantId = yield* nextUuid;
         const principalId = yield* nextUuid;
         const identity = { correlationId: 'currency-support:launch', legalEntityId: yield* nextUuid, tenantId };
@@ -451,18 +451,24 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         yield* cleanupTenants(admin, [tenantId]);
         yield* Effect.addFinalizer(() => cleanupTenants(admin, [tenantId]).pipe(Effect.orDie));
 
-        for (const unsupported of [['EUR'], ['CZK', 'EUR']]) {
-          const outcome = yield* Schema.decodeUnknownEffect(OutcomeSchema)(
-            yield* setThrough(
-              runtime,
-              identity,
-              managementInput(yield* nextUuid, principalId, effectiveFrom, unsupported),
-            ),
+        for (const invalid of [[], ['ZZZ'], ['eur'], ['EUR', 'EUR']]) {
+          const attempt = yield* Effect.exit(
+            setThrough(runtime, identity, managementInput(yield* nextUuid, principalId, effectiveFrom, invalid)),
           );
-          expect(outcome).toEqual({ outcome: 'LAUNCH_CURRENCY_REJECTED' });
+          expect(Exit.isFailure(attempt)).toBe(true);
         }
         expect(yield* countTenantRows(admin, tenantId, 'roots')).toBe(0);
-        expect(yield* countTenantRows(admin, tenantId, 'values')).toBe(0);
+        const currencies = ['CZK', 'EUR'];
+        const command = {
+          ...managementInput(yield* nextUuid, principalId, effectiveFrom, currencies.toReversed()),
+          expectedState: { state: 'ABSENT' },
+        };
+        const applied = yield* setThrough(runtime, identity, command);
+        expect(yield* setThrough(runtime, identity, { ...command, supportedCurrencies: currencies })).toEqual(applied);
+        const read = yield* Schema.decodeUnknownEffect(CurrentReadSchema)(
+          yield* readThrough(runtime, identity, yield* databaseNow(admin)),
+        );
+        expect(read.current.supportedCurrencies).toEqual(currencies);
       }),
     ),
   );

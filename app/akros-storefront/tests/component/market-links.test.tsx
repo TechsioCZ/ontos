@@ -47,6 +47,8 @@ const storedCart = (priceMinor: number) =>
     version: 1,
   });
 
+const Price = () => <output>{useFormatPrice()(123)}</output>;
+
 const CartPrice = () => {
   const { cart, ready } = useCart();
   const formatPrice = useFormatPrice();
@@ -63,6 +65,21 @@ afterEach(() => {
 });
 
 describe("market links", () => {
+  it("requires a market and updates prices when only its currency changes", () => {
+    expect(() => render(<Price />)).toThrow("MarketProvider");
+    const view = render(
+      <MarketProvider market={slovak}>
+        <Price />
+      </MarketProvider>,
+    );
+    expect(view.container.textContent).toMatch(/1,23\s€/u);
+    view.rerender(
+      <MarketProvider market={{ ...slovak, currency: "CZK" }}>
+        <Price />
+      </MarketProvider>,
+    );
+    expect(view.container.textContent).toMatch(/1,23\s(?:CZK|Kč)/u);
+  });
   it("prefixes internal store links with the market locale", () => {
     render(
       <MarketProvider market={slovak}>

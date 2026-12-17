@@ -27,6 +27,8 @@ import { LiveChecks, PricingFields, pricingControls, pricingFields } from './mar
 import { MarketPricingFormSchema, configureMarketCommand, pricingFormOf, pricingIssues } from './market-form.ts';
 import type { MarketPricingForm } from './market-form.ts';
 import { failureText, useMarketText } from './market-ui.tsx';
+import { currencyTarget } from './currency-save.ts';
+import { currencyPolicyOwner } from './currency-policy-owner.ts';
 import { marketExceptionsData } from './page-data.ts';
 import { PriceListSetup } from './price-list-setup.tsx';
 import type { ExceptionsInput, MarketInput, WriteFailure, WriteOutcome } from './page-data.ts';
@@ -153,6 +155,53 @@ export const PriceListEditor = ({
     Effect.sync(() => {
       setFailure(outcome.ok ? null : outcome.reason);
     });
+  const [incomplete, setIncomplete] = useState(false);
+  const saveCurrencies = (
+    value: SectionDraft,
+    confirmed: SectionDraft,
+    expectedRevision: number,
+  ): Effect.Effect<DraftSaveResult<SectionDraft>> => {
+    const input = exceptions?.input;
+    if (
+      !input ||
+      input.marketId !== marketId ||
+      market.marketRef.tenantId !== input.tenantId ||
+      market.sellingLegalEntityRef.tenantId !== input.tenantId ||
+      market.sellingLegalEntityRef.resourceId !== input.legalEntityId ||
+      market.lifecycle !== 'ACTIVE' ||
+      !canManage ||
+      Object.keys(value.offers).length > 0
+    )
+      return Effect.succeed('failed');
+    const command = configureMarketCommand({
+      expectedRevision,
+      form: value.pricing,
+      marketCode: market.marketCode,
+      marketId,
+    });
+    return currencyPolicyOwner(command).pipe(
+      Effect.match({
+        onFailure: (reason): DraftSaveResult<SectionDraft> => {
+          setFailure(reason);
+          setIncomplete(reason === 'unavailable');
+          return reason === 'conflict' ? 'conflict' : 'failed';
+        },
+        onSuccess: (result): DraftSaveResult<SectionDraft> => {
+          setFailure(null);
+          if (result.status === 'proposed') return 'proposed';
+          setIncomplete(result.status !== 'verified');
+          if (result.status === 'reload') return 'conflict';
+          if (result.status === 'incomplete')
+            return {
+              confirmed: { ...confirmed, pricing: value.pricing },
+              revision: result.revision,
+              outcome: 'failed',
+            };
+          return result.revision;
+        },
+      }),
+    );
+  };
   const stepsOf = (serverOffersNow: Map<string, boolean>): SectionSteps => ({
     configure: (pricing, expectedRevision) =>
       commandOutcome(
@@ -183,7 +232,9 @@ export const PriceListEditor = ({
     });
   const record = useRecordDraft<SectionDraft, never>({
     equals: sameSectionDraft,
-    isValid: (value) => pricingIssues(value.pricing).length === 0,
+    isValid: (value, confirmed) =>
+      pricingIssues(value.pricing).length === 0 &&
+      (Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest) || Object.keys(value.offers).length === 0),
     // "Načíst aktuální verzi" re-reads the offers too, so a conflict shows the other person's offer change and the next
     // switch is checked against it.
     refresh:
@@ -191,7 +242,10 @@ export const PriceListEditor = ({
     revision: settings.revision,
     runtime: browserRuntime,
     save: (value, expectedRevision, confirmed) =>
-      saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision).pipe(Effect.tap(announce)),
+      (Boolean(value.currencyRequest) !== Boolean(confirmed.currencyRequest)
+        ? saveCurrencies(value, confirmed, expectedRevision)
+        : saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision)
+      ).pipe(Effect.tap(announce)),
     server: { offers: {}, pricing: pricingFormOf(settings) },
   });
   // Leaving the detail page with unsaved changes asks first; the dialog is the one question for this form.
@@ -217,10 +271,12 @@ export const PriceListEditor = ({
     });
   };
   const handleOffset = (offset: number) => exceptions?.onOffset(offset);
+  const base = record.confirmed;
+  const requested = Boolean(record.draft.currencyRequest) !== Boolean(base.currencyRequest);
   const exceptionsView =
     exceptions === undefined ? null : (
       <ExceptionsBlock
-        canManage={canManage}
+        canManage={canManage && !requested}
         input={exceptions.input}
         offeredByDefault={exceptions.offeredByDefault}
         offers={record.draft.offers}
@@ -257,6 +313,27 @@ export const PriceListEditor = ({
         <LiveChecks checking form={priceListForm} />
         <PricingFields form={priceListForm} prefix="market-pricing" size="sm" />
       </FormRoot>
+      {market.lifecycle === 'ACTIVE' &&
+        exceptions?.input.tenantId === currencyTarget.tenantId &&
+        exceptions.input.legalEntityId === currencyTarget.legalEntityId && (
+          <label>
+            <input
+              type="checkbox"
+              checked={requested}
+              disabled={
+                record.status === 'saving' ||
+                record.status === 'proposed' ||
+                (!requested && Object.keys(record.draft.offers).length > 0)
+              }
+              onChange={() => record.setDraft((current) => ({ ...current, currencyRequest: !current.currencyRequest }))}
+            />
+            {text('detail.assortment.currencyConsent', {
+              code: market.marketCode,
+              currency: record.draft.pricing.currency,
+            })}
+          </label>
+        )}
+      {incomplete && <StatusText status="error">{text('detail.assortment.currencyIncomplete')}</StatusText>}
       {exceptionsView}
       <SaveBar
         error={failure === null ? null : failureText(text, failure)}

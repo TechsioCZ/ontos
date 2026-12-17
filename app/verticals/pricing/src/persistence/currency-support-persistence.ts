@@ -231,7 +231,6 @@ export const CurrencySupportConflictReasonSchema = Schema.Literals([
   'BOUNDARY_CROSSED',
   'EXPECTED_CURRENT_MISMATCH',
   'IDEMPOTENCY_CONFLICT',
-  'LAUNCH_CURRENCY_REJECTED',
   'OVERLAPPING_SCHEDULE',
   'SCHEDULE_ACKNOWLEDGEMENT_STALE',
   'SCHEDULE_REVISION_STALE',
@@ -640,7 +639,6 @@ const conflictReason = { reason: Schema.optionalKey(CurrencySupportConflictReaso
 const SetCurrencySupportConflictPayloadSchema = Schema.Union([
   Schema.Struct({ ...conflictReason, outcome: Schema.Literal('CURRENT_STATE_CONFLICT') }),
   Schema.Struct({ ...conflictReason, outcome: Schema.Literal('EFFECTIVE_TIME_CONFLICT') }),
-  Schema.Struct({ ...conflictReason, outcome: Schema.Literal('LAUNCH_CURRENCY_REJECTED') }),
   Schema.Struct({ ...conflictReason, outcome: Schema.Literal('REVISION_CONFLICT') }),
   Schema.Struct({ ...conflictReason, outcome: Schema.Literal('SCHEDULE_ACKNOWLEDGEMENT_STALE') }),
   Schema.Struct({ ...conflictReason, outcome: Schema.Literal('SCHEDULE_CONFLICT') }),
@@ -672,7 +670,6 @@ const defaultConflictReason = (
   Match.value(outcome).pipe(
     Match.when('CURRENT_STATE_CONFLICT', () => 'EXPECTED_CURRENT_MISMATCH' as const),
     Match.when('EFFECTIVE_TIME_CONFLICT', () => 'BOUNDARY_CROSSED' as const),
-    Match.when('LAUNCH_CURRENCY_REJECTED', () => 'LAUNCH_CURRENCY_REJECTED' as const),
     Match.when('REVISION_CONFLICT', () => 'EXPECTED_CURRENT_MISMATCH' as const),
     Match.when('SCHEDULE_ACKNOWLEDGEMENT_STALE', () => 'SCHEDULE_ACKNOWLEDGEMENT_STALE' as const),
     Match.when('SCHEDULE_CONFLICT', () => 'SCHEDULE_REVISION_STALE' as const),
@@ -712,9 +709,7 @@ const acknowledgementMatchesCommand = (
     acknowledgement.intendedEffectivePeriod.effectiveFrom === command.intendedEffectivePeriod.effectiveFrom &&
     acknowledgement.intendedEffectivePeriod.effectiveTo === command.intendedEffectivePeriod.effectiveTo &&
     acknowledgement.intendedSupportedCurrencies.length === command.supportedCurrencies.length &&
-    acknowledgement.intendedSupportedCurrencies.every(
-      (currency, index) => currency === command.supportedCurrencies[index],
-    ) &&
+    acknowledgement.intendedSupportedCurrencies.every((currency) => command.supportedCurrencies.includes(currency)) &&
     futureMatches
   );
 };
@@ -752,9 +747,6 @@ const decodeSuccessResult = (
   value: typeof SetCurrencySupportSuccessPayloadSchema.Type,
   tenantId: string,
 ): Effect.Effect<SetSupportedCurrenciesV2Result, PersistenceFailure> => {
-  if (value.current.supportedCurrencies.length !== 1 || value.current.supportedCurrencies[0] !== 'CZK') {
-    return Effect.fail(unavailable('Currency Support routine returned a non-Launch Current set'));
-  }
   const refs = supportRefs(tenantId, value.supportId, value.current.supportRevisionId);
   const result = {
     changed: value.changed,
@@ -807,7 +799,7 @@ const decodeSuccessOutcome = (
           (currency, index) => currency === command.expectedState.current.supportedCurrencies[index],
         ) ||
         value.current.supportedCurrencies.length !== command.supportedCurrencies.length ||
-        !value.current.supportedCurrencies.every((currency, index) => currency === command.supportedCurrencies[index])))
+        !value.current.supportedCurrencies.every((currency) => command.supportedCurrencies.includes(currency))))
   ) {
     return Effect.fail(unavailable('Currency Support routine returned an inconsistent success outcome'));
   }
@@ -835,7 +827,6 @@ export const decodeSetCurrencySupportOutcome = (
     Match.discriminator('outcome')('APPLIED', (value) => decodeSuccessOutcome(value, command)),
     Match.discriminator('outcome')('CURRENT_STATE_CONFLICT', decodeConflictOutcome),
     Match.discriminator('outcome')('EFFECTIVE_TIME_CONFLICT', decodeConflictOutcome),
-    Match.discriminator('outcome')('LAUNCH_CURRENCY_REJECTED', decodeConflictOutcome),
     Match.discriminator('outcome')('REVISION_CONFLICT', decodeConflictOutcome),
     Match.discriminator('outcome')('SCHEDULE_ACKNOWLEDGEMENT_REQUIRED', (value) =>
       decodeAcknowledgementOutcome(value, command),
@@ -1064,7 +1055,7 @@ const acknowledgementWire = (command: SetCurrencySupportCommand) => {
     actingPrincipalId: acknowledgement.actingPrincipalId,
     fingerprint: acknowledgement.fingerprint,
     intendedEffectivePeriod: acknowledgement.intendedEffectivePeriod,
-    intendedSupportedCurrencies: acknowledgement.intendedSupportedCurrencies,
+    intendedSupportedCurrencies: acknowledgement.intendedSupportedCurrencies.toSorted(),
     presentedFuture: acknowledgement.presentedFuture.map((future) => ({
       effectiveFrom: future.effectivePeriod.effectiveFrom,
       effectiveTo: future.effectivePeriod.effectiveTo,
@@ -1088,7 +1079,7 @@ export const currencySupportCanonicalIdempotencyIntentWire = (command: SetCurren
   intendedEffectivePeriod: command.intendedEffectivePeriod,
   intent: command.intent,
   reason: command.reason,
-  supportedCurrencies: command.supportedCurrencies,
+  supportedCurrencies: command.supportedCurrencies.toSorted(),
 });
 export const currencySupportSetCommandWire = (command: SetCurrencySupportCommand) => {
   const wire = {

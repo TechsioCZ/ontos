@@ -1,5 +1,6 @@
 import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { CZK_MONEY, isStoreCurrency } from "@/lib/format";
+import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
+import { requireCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 
 export const orderStatuses = [
@@ -58,10 +59,11 @@ export interface CustomerOrder {
 }
 
 /** Amounts of a saved order are in the currency of the market it was placed in. */
-export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat =>
-  isStoreCurrency(order.market?.currency)
-    ? { currency: order.market.currency, locale: CZK_MONEY.locale }
-    : CZK_MONEY;
+export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat => ({
+  currency:
+    order.market === undefined ? currencyOf(order.market) : requireCurrency(order.market?.currency),
+  locale: "cs-CZ",
+});
 
 export const orderHref = (order: Pick<CustomerOrder, "id">) =>
   `/detail-objednavky?order=${encodeURIComponent(order.id)}`;

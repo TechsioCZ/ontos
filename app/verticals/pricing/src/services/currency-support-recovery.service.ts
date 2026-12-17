@@ -110,7 +110,7 @@ const held = (heldReason: CurrencySupportRecoveryHeldReason): CurrencySupportRec
 const duplicateValues = (values: readonly string[]): boolean => new Set(values).size !== values.length;
 
 /**
- * Produces the only allowed Launch recovery command from an explicit governed Tenant baseline.
+ * Produces a recovery command from an explicit governed Tenant baseline.
  * Legacy rows remain qualified history; their values are never unioned, intersected, or ranked.
  */
 export const planCurrencySupportRecovery = (
@@ -120,7 +120,7 @@ export const planCurrencySupportRecovery = (
   if (request.canonicalState !== 'ABSENT') {
     return held('CANONICAL_AUTHORITY_ALREADY_EXISTS');
   }
-  if (baseline.supportedCurrencies.length !== 1 || baseline.supportedCurrencies[0] !== 'CZK') {
+  if (!Schema.is(PricingNonEmptyCurrencyCodeSetSchema)(baseline.supportedCurrencies)) {
     return held('UNAUTHORIZED_CURRENCY_ACTIVATION');
   }
   if (legacyRecords.some((record) => record.tenantId !== baseline.tenantId)) {
@@ -146,7 +146,7 @@ export const planCurrencySupportRecovery = (
     intent: 'ESTABLISH_CURRENT',
     reason: baseline.reason,
     schemaVersion: '2',
-    supportedCurrencies: baseline.supportedCurrencies,
+    supportedCurrencies: baseline.supportedCurrencies.toSorted(),
   } satisfies SetSupportedCurrenciesV2Payload;
   const mappingByRef = new Map(legacyMappings.map((mapping) => [mapping.legacyRevisionRef, mapping]));
   const qualifiedLegacyHistory = legacyRecords.flatMap((record) => {
@@ -231,7 +231,7 @@ export type CurrencySupportRecoveryRollbackOutcome =
     };
 
 const sameCurrencies = (left: readonly string[], right: readonly string[]) =>
-  left.length === right.length && left.every((currency, index) => currency === right[index]);
+  left.length === right.length && left.toSorted().join(',') === right.toSorted().join(',');
 
 /** Looks up the original intent before retrying; a new idempotency key is never manufactured. */
 export const executeCurrencySupportRecovery = Effect.fn('CurrencySupportRecovery.execute')(function* execute(
