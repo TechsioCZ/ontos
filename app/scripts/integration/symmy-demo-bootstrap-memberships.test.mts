@@ -9,9 +9,10 @@
  *   of the customers route's Privacy authorization) and a group whose membership route the database materialized in
  *   the internal form, which refuses Symmy's documented membership body until the bootstrap ran.
  *
- * In both, the customers batch admits persons and an organization, and the group membership batch admits a person and
- * the organization as members of a group whose route the bootstrap upgraded or the database materialized; every job
- * completes all of its items. A member is read under the customers route's Privacy authorization, signed as the native
+ * In both, the customers batch admits persons and an organization, and the group membership route admits a person-only,
+ * an organization-only and a mixed batch, each in its own group (a failure names the member kind), into groups whose
+ * route the bootstrap upgraded or the database materialized; every job completes all of its items, the memberships are
+ * current in Commerce, and a replay of a batch answers the same completed job. A member is read under the customers route's Privacy authorization, signed as the native
  * Privacy receiver for the integration: the authorization the bootstrap records lists both.
  */
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
@@ -134,6 +135,7 @@ const group = (code: string, businessCode: string, name: string) => ({
 });
 const retailGroup = group('MALOOBCHOD', 'MO', 'Maloobchod');
 const wholesaleGroup = group('VELKOOBCHOD', 'VO', 'Velkoobchod');
+const partnerGroup = group('PARTNERI', 'PA', 'Partneři');
 
 const AcceptedSchema = Schema.Struct({
   jobId: Schema.String.pipe(Schema.brand('SymmyDemoJobId')),
@@ -148,6 +150,8 @@ const membersBody = (...customerIds: readonly string[]): SymmyPublicBody => ({
   customers: customerIds.map((customerId) => ({ customerId })),
 });
 const JobSchema = Schema.Struct({ status: Schema.String });
+/** A current Commerce membership of a member profile kind, managed by the ERP membership source. */
+const managed = (profileKind: string) => ({ manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind });
 const terminal: ReadonlySet<string> = new Set([
   'completed_all',
   'completed_partial',
@@ -463,8 +467,9 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     label: string,
     path: string,
     body: SymmyPublicBody,
+    idempotencyLabel: string = label,
   ) {
-    const response = yield* submit(path, `AKROS_${history.toUpperCase()}_${label}`, body);
+    const response = yield* submit(path, `AKROS_${history.toUpperCase()}_${idempotencyLabel}`, body);
     if (response.status !== 202) {
       return yield* unavailable(
         `${history}: ${label} returned ${response.status}: ${fixtureDiagnosticTail(yield* response.text)}; ${yield* diagnostics}`,
@@ -581,36 +586,48 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   // Symmy's documented customers: persons and an organization.
   yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, otherPerson, organization] });
   // The groups Symmy sends now get the ERP membership route at once.
-  yield* createGroups('GROUPS_AFTER_BOOT', history === 'stable' ? [wholesaleGroup] : [retailGroup, wholesaleGroup]);
-  for (const code of [retailGroup.code, wholesaleGroup.code]) {
+  yield* createGroups(
+    'GROUPS_AFTER_BOOT',
+    history === 'stable' ? [wholesaleGroup, partnerGroup] : [retailGroup, wholesaleGroup, partnerGroup],
+  );
+  for (const code of [retailGroup.code, wholesaleGroup.code, partnerGroup.code]) {
     const [route] = yield* membershipRoute(code);
     expect(route).toMatchObject({ fixtureIds: ['ERP_MEMBERSHIP_V1'], namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE });
   }
-  // Symmy's documented membership body: a person and an organization in one batch, and one more member.
-  yield* completeJob(
-    'RETAIL_MEMBERS',
-    `/customer-groups/${retailGroup.code}/customers/batch`,
-    membersBody(person.customerId, organization.customerId),
-  );
-  yield* completeJob(
-    'WHOLESALE_MEMBERS',
-    `/customer-groups/${wholesaleGroup.code}/customers/batch`,
-    membersBody(otherPerson.customerId),
-  );
-  expect(
-    yield* admin`select b.source_code as code, p.profile_kind as "profileKind",
+  /** The current Commerce memberships of one group: its member profile kinds, each managed by the ERP source. */
+  const members = (code: string) =>
+    admin<{ manager: string; profileKind: string }>`select p.profile_kind as "profileKind",
         m.management #>> '{manager,sourceNamespace}' as manager
       from commerce_customer_context.customer_group_memberships m
       join commerce_customer_context.customer_profiles p
         on p.tenant_id=m.tenant_id and p.customer_profile_id=m.customer_profile_id
       join commerce_customer_context.customer_group_definition_source_bindings b
         on b.tenant_id=m.tenant_id and b.customer_group_id=m.customer_group_id
-      where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' order by b.source_code, p.profile_kind`,
-  ).toEqual([
-    { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'COUNTERPARTY' },
-    { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
-    { code: wholesaleGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
-  ]);
+      where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' and b.source_code=${code} order by p.profile_kind`;
+  // Symmy's documented membership body, one member kind per batch so a refusal names the kind: persons only,
+  const personPath = `/customer-groups/${wholesaleGroup.code}/customers/batch`;
+  yield* completeJob('PERSON_MEMBERS', personPath, membersBody(otherPerson.customerId));
+  expect(yield* members(wholesaleGroup.code)).toEqual([managed('RETAIL')]);
+  // an organization only,
+  const organizationPath = `/customer-groups/${retailGroup.code}/customers/batch`;
+  yield* completeJob('ORGANIZATION_MEMBERS', organizationPath, membersBody(organization.customerId));
+  expect(yield* members(retailGroup.code)).toEqual([managed('COUNTERPARTY')]);
+  // and a person and an organization in one batch.
+  const mixedPath = `/customer-groups/${partnerGroup.code}/customers/batch`;
+  const mixedBody = membersBody(person.customerId, organization.customerId);
+  const mixed = yield* completeJob('MIXED_MEMBERS', mixedPath, mixedBody);
+  expect(yield* members(partnerGroup.code)).toEqual([managed('COUNTERPARTY'), managed('RETAIL')]);
+  // A replay of each batch answers its completed job again and changes no membership.
+  expect(yield* completeJob('MIXED_MEMBERS_REPLAY', mixedPath, mixedBody, 'MIXED_MEMBERS')).toBe(mixed);
+  for (const [label, path, body] of [
+    ['PERSON_MEMBERS', personPath, membersBody(otherPerson.customerId)],
+    ['ORGANIZATION_MEMBERS', organizationPath, membersBody(organization.customerId)],
+  ] as const) {
+    yield* completeJob(`${label}_REPLAY`, path, body, label);
+  }
+  expect(yield* members(wholesaleGroup.code)).toEqual([managed('RETAIL')]);
+  expect(yield* members(retailGroup.code)).toEqual([managed('COUNTERPARTY')]);
+  expect(yield* members(partnerGroup.code)).toEqual([managed('COUNTERPARTY'), managed('RETAIL')]);
   yield* worker.child.kill();
   return yield* Effect.void;
 });
