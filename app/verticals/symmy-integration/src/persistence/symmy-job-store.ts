@@ -50,6 +50,7 @@ import {
 import { prepareSymmyPartyCommerceRequestHash } from '../services/symmy-party-commerce-adapters.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
+import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import type { SymmyCustomerRows } from '../../shared/domain/symmy-customer-batch.ts';
 import {
@@ -1690,6 +1691,26 @@ const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute'
   return { route, template };
 });
 
+// Organization evidence is read directly from the plan, also by the previous release. Keep only the exact
+// business-only projections (including their named parents) inline, not personal siblings in the same batch.
+const compactJobPlan = Effect.fn('SymmyJobStore.compactJobPlan')(function* compactJobPlan(plan: SymmyPinnedJobPlan) {
+  const candidates = plan.items.flatMap(({ effects }) =>
+    effects.filter(
+      ({ ref: { operation } }) =>
+        operation.moduleId === 'party.registry' || operation.moduleId === 'commerce.customer-context',
+    ),
+  );
+  const evidence = yield* Effect.filter(
+    candidates,
+    (effect) => projectSymmyOrganizationAcceptedEffect(plan, effect).pipe(Effect.map(Option.isSome)),
+    { concurrency: 1 },
+  );
+  const ids = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(
+    evidence.map(({ ref }) => ref.effectId),
+  ).pipe(Effect.mapError(unavailable));
+  return sql`symmy_integration.compact_symmy_job_plan(${sql.param(plan, symmyImportJobs.executionPlan)}::jsonb, ${ids}::jsonb)`;
+});
+
 /**
  * Writes the planned effects of a newly admitted job. An ERP membership job binds each of its memberships to the
  * ledger order its own admission reserved; one whose customers the owner names no profile for pins no effect at all,
@@ -1963,10 +1984,7 @@ export const symmyJobStoreFactory = (
             })(preparedPlan).pipe(Effect.mapError(unavailable));
       const selection = yield* authorizeNewJob(plan, input.routeKey, admissionInvocationId, beforeInsert);
       // Authorize and write the same full effects. Only the asynchronous plan has a separate effect ledger.
-      const executionPlan =
-        plan === null
-          ? null
-          : sql`symmy_integration.compact_symmy_job_plan(${sql.param(plan, symmyImportJobs.executionPlan)}::jsonb)`;
+      const executionPlan = plan === null ? null : yield* compactJobPlan(plan);
       // The shared route lock retains the exact enrollment while typed effect bookkeeping is pinned.
       // All inserts, native Action receipt and outbox admission commit in the same Core operation.
       const [inserted] = yield* transaction

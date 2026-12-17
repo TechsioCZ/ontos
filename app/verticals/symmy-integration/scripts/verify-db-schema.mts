@@ -324,6 +324,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'symmy_source_selector_code',
   ];
   const noRuntime = new Set([
+    'restore_symmy_job_plan',
     'lock_membership_pin_authority',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',

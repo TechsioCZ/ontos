@@ -10,20 +10,20 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, symmy_
   END
 $$;
 --> statement-breakpoint
--- Only new asynchronous admissions use this representation. Keep the route, graph, order and unsupported items
--- intact; the existing erasure projection drops the digest along with the private source fields.
-CREATE FUNCTION symmy_integration.compact_symmy_job_plan(p_plan jsonb)
+-- The organization reader projects business evidence directly from the plan, including on application rollback.
+-- Admission supplies only the IDs accepted by that projection, never a whole item, route or customer batch.
+CREATE FUNCTION symmy_integration.compact_symmy_job_plan(p_plan jsonb, p_organization_effect_ids jsonb)
 RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
   SELECT jsonb_set(p_plan, '{items}', jsonb_agg(
     jsonb_set(item.value, '{effects}', coalesce((
-      SELECT jsonb_agg(symmy_integration.symmy_job_effect_pin(effect.value) ORDER BY effect.ordinality)
+      SELECT jsonb_agg(CASE WHEN p_organization_effect_ids ? (effect.value#>>'{ref,effectId}')
+        THEN effect.value ELSE symmy_integration.symmy_job_effect_pin(effect.value) END ORDER BY effect.ordinality)
       FROM jsonb_array_elements(item.value->'effects') WITH ORDINALITY AS effect(value, ordinality)
     ), '[]'::jsonb)) ORDER BY item.ordinality))
   FROM jsonb_array_elements(p_plan->'items') WITH ORDINALITY AS item(value, ordinality)
 $$;
 --> statement-breakpoint
--- Read the original, never resolved_effect. Missing, changed or misbound rows must not become accepted inputs
--- for either execution or organization evidence. Historical inline plans and tombstones already stand alone.
+-- Read the original, never resolved_effect. Historical inline plans and tombstones already stand alone.
 CREATE FUNCTION symmy_integration.restore_symmy_job_plan(p_tenant uuid, p_job uuid, p_plan jsonb)
 RETURNS jsonb LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
@@ -39,7 +39,10 @@ BEGIN
         AND e.effect_key = pin.value->>'effectKey'
     ), '[]'::jsonb)) ORDER BY item.ordinality)) INTO v_plan
   FROM jsonb_array_elements(p_plan->'items') WITH ORDINALITY AS item(value, ordinality);
-  IF symmy_integration.compact_symmy_job_plan(v_plan) IS DISTINCT FROM p_plan THEN
+  -- Compare inline effects in full and pins by digest, using the representation chosen at admission.
+  IF symmy_integration.compact_symmy_job_plan(v_plan,
+    jsonb_path_query_array(p_plan, '$.items[*].effects[*] ? (exists (@.intent)).ref.effectId')
+  ) IS DISTINCT FROM p_plan THEN
     RAISE EXCEPTION 'inconsistent Symmy job effect pin' USING ERRCODE = '22023';
   END IF;
   RETURN v_plan;
@@ -47,36 +50,38 @@ END;
 $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION symmy_integration.symmy_job_effect_pin(jsonb) FROM PUBLIC;
-REVOKE ALL ON FUNCTION symmy_integration.compact_symmy_job_plan(jsonb) FROM PUBLIC;
-REVOKE ALL ON FUNCTION symmy_integration.restore_symmy_job_plan(uuid, uuid, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION symmy_integration.compact_symmy_job_plan(jsonb, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION symmy_integration.restore_symmy_job_plan(uuid, uuid, jsonb) FROM PUBLIC, ontos_runtime;
 GRANT EXECUTE ON FUNCTION symmy_integration.symmy_job_effect_pin(jsonb) TO ontos_runtime;
-GRANT EXECUTE ON FUNCTION symmy_integration.compact_symmy_job_plan(jsonb) TO ontos_runtime;
-GRANT EXECUTE ON FUNCTION symmy_integration.restore_symmy_job_plan(uuid, uuid, jsonb) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION symmy_integration.compact_symmy_job_plan(jsonb, jsonb) TO ontos_runtime;
 --> statement-breakpoint
 -- Load the original admitted route, never a body-derived selector or current route substitution.
 CREATE OR REPLACE FUNCTION symmy_integration.read_symmy_job_execution(p_tenant uuid, p_job uuid)
 RETURNS TABLE(job jsonb, state text) LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
-DECLARE v_job symmy_integration.import_jobs%ROWTYPE;
 BEGIN
   IF p_tenant IS DISTINCT FROM nullif(current_setting('ontos.tenant_id', true), '')::uuid THEN
     RAISE EXCEPTION 'tenant scope mismatch' USING ERRCODE = '42501';
   END IF;
-  SELECT * INTO v_job FROM symmy_integration.import_jobs j WHERE j.tenant_id = p_tenant AND j.job_id = p_job;
-  IF NOT FOUND THEN RETURN QUERY SELECT NULL::jsonb, 'MISSING'::text; RETURN; END IF;
-  IF v_job.execution_plan IS NULL THEN RETURN QUERY SELECT NULL::jsonb, 'UNAVAILABLE'::text; RETURN; END IF;
-  RETURN QUERY SELECT jsonb_build_object(
-    'jobId', v_job.job_id, 'legalEntityId', v_job.legal_entity_id,
-    'lifecyclePolicy',v_job.lifecycle_policy,'mappingVersion', v_job.mapping_version, 'originalPrincipalId', v_job.principal_id,
-    'plan', symmy_integration.restore_symmy_job_plan(p_tenant, p_job, v_job.execution_plan),
-    'routeId', v_job.route_id, 'routeKey', v_job.route_key, 'routeRevision', v_job.route_revision,
-    'effects', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-      'effect', e.effect, 'outcome', e.outcome, 'ownerInvocationId',e.owner_invocation_id, 'ownerExecutorPrincipalId',e.owner_executor_principal_id, 'ownerRequestHash',e.owner_request_hash,'ownerAuthContextRef',e.owner_auth_context_ref, 'ownerReceipt',e.owner_receipt, 'resolvedEffect',e.resolved_effect,
-      'state', CASE WHEN e.state = 'attempting' AND e.lease_until <= clock_timestamp() THEN 'indeterminate' ELSE e.state END,
-      'version', e.version
-    ) ORDER BY e.item_id, e.effect_key) FROM symmy_integration.job_effects e
-      WHERE e.tenant_id = p_tenant AND e.job_id = p_job), '[]'::jsonb)
-  ), 'FOUND'::text;
+  -- Purge replaces the plan and the effect keys together. Read both sides from one statement snapshot.
+  RETURN QUERY
+  SELECT CASE WHEN j.execution_plan IS NOT NULL THEN jsonb_build_object(
+      'jobId', j.job_id, 'legalEntityId', j.legal_entity_id, 'lifecyclePolicy', j.lifecycle_policy,
+      'mappingVersion', j.mapping_version, 'originalPrincipalId', j.principal_id,
+      'plan', symmy_integration.restore_symmy_job_plan(p_tenant, p_job, j.execution_plan),
+      'routeId', j.route_id, 'routeKey', j.route_key, 'routeRevision', j.route_revision,
+      'effects', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+        'effect', e.effect, 'outcome', e.outcome, 'ownerInvocationId', e.owner_invocation_id,
+        'ownerExecutorPrincipalId', e.owner_executor_principal_id, 'ownerRequestHash', e.owner_request_hash,
+        'ownerAuthContextRef', e.owner_auth_context_ref, 'ownerReceipt', e.owner_receipt, 'resolvedEffect', e.resolved_effect,
+        'state', CASE WHEN e.state = 'attempting' AND e.lease_until <= clock_timestamp() THEN 'indeterminate' ELSE e.state END,
+        'version', e.version
+      ) ORDER BY e.item_id, e.effect_key) FROM symmy_integration.job_effects e
+        WHERE e.tenant_id = j.tenant_id AND e.job_id = j.job_id), '[]'::jsonb)
+    ) END,
+    CASE WHEN j.execution_plan IS NULL THEN 'UNAVAILABLE'::text ELSE 'FOUND'::text END
+  FROM symmy_integration.import_jobs j WHERE j.tenant_id = p_tenant AND j.job_id = p_job;
+  IF NOT FOUND THEN RETURN QUERY SELECT NULL::jsonb, 'MISSING'::text; END IF;
 END;
 $$;
 --> statement-breakpoint
