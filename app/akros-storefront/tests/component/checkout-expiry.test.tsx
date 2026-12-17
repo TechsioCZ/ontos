@@ -59,6 +59,8 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 /** What `/api/ontos/cart` answers: the owner confirms the cart at `quotedShipping`, or reports a new goods price. */
 let quoteMode: "confirmed" | "priceChanged" = "confirmed";
 let quotedShipping = 12_900;
+/** The next answers of `/api/ontos/orders`; afterwards an order is placed. */
+let orderReplies: (() => Response)[] = [];
 let shipping: ReturnType<typeof replies>;
 const navigated = await flightResponse("Navigated");
 
@@ -66,6 +68,7 @@ beforeEach(async () => {
   shipping = replies();
   quoteMode = "confirmed";
   quotedShipping = 12_900;
+  orderReplies = [];
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem(
@@ -140,13 +143,16 @@ beforeEach(async () => {
       });
     }
     if (pathname === "/api/ontos/orders") {
-      return Response.json({
-        orderId: "order-1",
-        orderNumber: "OBJ-1",
-        outcome: "PLACED",
-        totalMinor: 13_021,
-        totalVatMinor: 21,
-      });
+      return (
+        orderReplies.shift()?.() ??
+        Response.json({
+          orderId: "order-1",
+          orderNumber: "OBJ-1",
+          outcome: "PLACED",
+          totalMinor: 13_021,
+          totalVatMinor: 21,
+        })
+      );
     }
     return navigated.clone();
   });
@@ -433,5 +439,96 @@ describe("recap terms", () => {
     await network.idle();
     expect(orderPosts()).toEqual([]);
     expect(screen.getByRole("button", { name: cs.cart.quote.acceptPrices })).not.toBeNull();
+  });
+
+  it("replays a sent order whose answer was lost and ends on that one order, although the price changed since", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    orderReplies = [
+      () => new Response(null, { status: 502 }),
+      () =>
+        Response.json({
+          orderId: "order-1",
+          orderNumber: "OBJ-1",
+          outcome: "REPLAYED",
+          totalMinor: 13_021,
+          totalVatMinor: 21,
+        }),
+    ];
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    // The shipping price rises before the shopper confirms the uncertain order.
+    shipping.call(2).reply.resolve(methodsPage([raised]));
+    await refocus();
+    await network.idle();
+    await act(async () =>
+      screen.getByRole("button", { name: cs.checkout.unconfirmed.confirm }).click(),
+    );
+    await network.idle();
+    const [first, second] = await Promise.all(orderPosts().map(async (post) => await post.text()));
+    expect(orderPosts()).toHaveLength(2);
+    expect(second).toBe(first);
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+  });
+
+  it("takes an owner refusal of the shown shipping price to the new terms, then places one order under a new request", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    orderReplies = [
+      () =>
+        Response.json(
+          { issues: [{ code: "SHIPPING_PRICE_CHANGED", currentUnitPriceMinor: 14_900 }] },
+          { status: 409 },
+        ),
+    ];
+    // The owner changed the price after the pre-send read: it still says 129 Kč, the owner refuses.
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    shipping.call(2).reply.resolve(methodsPage([raised]));
+    quotedShipping = 14_900;
+    await act(async () => submitButton().click());
+    await network.idle();
+    await waitFor(() => expect(shippingChange()).not.toBeNull());
+    expect(submitDisabled()).toBe(true);
+    await act(async () =>
+      screen.getByRole("button", { name: cs.checkout.review.acceptTerms }).click(),
+    );
+    shipping.call(3).reply.resolve(methodsPage([raised]));
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    await act(async () => submitButton().click());
+    await network.idle();
+    const bodies = await Promise.all(
+      orderPosts().map(async (post) => JSON.parse(await post.text())),
+    );
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].clientRequestId).not.toBe(bodies[0].clientRequestId);
+    expect(bodies.map((body) => body.terms.shippingMinor)).toEqual([12_900, 14_900]);
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+  });
+
+  it("offers the new goods prices when the owner refuses the order for a changed goods price", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    orderReplies = [
+      () => {
+        // The cart check before sending confirmed; the goods price changed before the order arrived.
+        quoteMode = "priceChanged";
+        return Response.json(
+          { issues: [{ code: "PRICE_CHANGED", productId: "p" }] },
+          { status: 409 },
+        );
+      },
+    ];
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    shipping.call(2).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: cs.cart.quote.acceptPrices })).not.toBeNull(),
+    );
   });
 });

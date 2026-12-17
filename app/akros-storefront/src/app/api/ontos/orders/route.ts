@@ -110,35 +110,6 @@ const parseOrderBody = async (
   };
 };
 
-/**
- * Shipping or payment priced differently from what the shopper was shown: refused before the owner is asked, with the
- * current prices, in the owner's issue shape. The owner checks the shown shipping price again when it places the order.
- */
-const changedTermsOf = (
-  delivery: { priceMinor: number },
-  payment: { priceMinor: number },
-  terms: { paymentMinor: number; shippingMinor: number },
-) => [
-  ...(delivery.priceMinor === terms.shippingMinor
-    ? []
-    : [
-        {
-          code: "SHIPPING_PRICE_CHANGED",
-          currentUnitPriceMinor: delivery.priceMinor,
-          expectedUnitPriceMinor: terms.shippingMinor,
-        },
-      ]),
-  ...(payment.priceMinor === terms.paymentMinor
-    ? []
-    : [
-        {
-          code: "PAYMENT_PRICE_CHANGED",
-          currentUnitPriceMinor: payment.priceMinor,
-          expectedUnitPriceMinor: terms.paymentMinor,
-        },
-      ]),
-];
-
 const onlinePaymentRedirectUrl = (
   request: Request,
   order: ConfirmedOrder,
@@ -224,13 +195,6 @@ export const POST = async (request: Request) => {
     // Shipping configuration and admitted identity are resolved before accepting the browser payload.
     const { address, cart, clientRequestId, delivery, draft, payment, terms } =
       await parseOrderBody(request, t, lifetime, options);
-    const changedTerms = changedTermsOf(delivery, payment, terms);
-    if (changedTerms.length > 0) {
-      return Response.json(
-        { issues: changedTerms, message: t.server.orders.termsChanged },
-        { headers: responseHeaders, status: 409 },
-      );
-    }
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
     const snapshot = account
@@ -271,7 +235,8 @@ export const POST = async (request: Request) => {
       },
       shippingMethod: delivery.id,
       // Shipping method precedes the expected price in the idempotency payload. The price is the one the shopper was
-      // shown, so the owner refuses the order (SHIPPING_PRICE_CHANGED) if it changed after this route's read.
+      // shown: only the owner decides, after it looked up a replay of this request, and refuses another price
+      // (SHIPPING_PRICE_CHANGED). This route never refuses on its own read: a lost answer's retry must reach the replay.
       expectedShippingPriceMinor: terms.shippingMinor,
       lines: cart.lines.map((l) => {
         const customerGroupPrice = priced === undefined ? undefined : groupPriceClaimOf(priced, l);
@@ -300,6 +265,9 @@ export const POST = async (request: Request) => {
         .slice(0, 1000),
       // The selected payment method follows note in the idempotency payload.
       paymentMethod: payment.id,
+      // The payment fee the shopper was shown; the owner refuses another one (PAYMENT_PRICE_CHANGED) after its replay
+      // lookup, exactly like the shipping price.
+      expectedPaymentPriceMinor: terms.paymentMinor,
       // Append to the hashed payload only when supplied; never derive identifiers from the note.
       billingCompany: billingCompanyOf(draft),
     };

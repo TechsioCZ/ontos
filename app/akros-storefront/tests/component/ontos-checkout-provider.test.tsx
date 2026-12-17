@@ -483,8 +483,10 @@ describe("OntOS submission recovery", () => {
     expect(placed.clientRequestId).not.toBe(pending.clientRequestId);
     expect(placed.cart.lines[0].quantity).toBe(2);
     await settleBrowser();
-    // A refused shipping price also reads the cart again, so the recap shows the current terms to accept.
-    expect(quoteChecks).toBe(rejection === "SHIPPING_PRICE_CHANGED" ? 3 : 2);
+    // A refused shipping or goods price also reads the cart again, so the page offers the current prices to accept.
+    expect(quoteChecks).toBe(
+      ["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"].includes(rejection) ? 3 : 2,
+    );
     expect(requests).toHaveLength(rejection === "quote" ? 1 : 2);
   });
 

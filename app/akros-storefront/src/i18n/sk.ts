@@ -1169,6 +1169,7 @@ export const sk: Dictionary = {
       ownerRejected: (label: string) => `${label}: OntOS položku teraz neprijal.`,
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: objednajte násobky ${formatCount(step)} ${unit}.`,
+      paymentPriceChanged: (price: string) => `Cena platby sa zmenila na ${price}.`,
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: cena sa zmenila z ${previous} na ${current}. Potvrďte, prosím, novú cenu.`,
       priceChangedPlain: (label: string) =>
@@ -1214,8 +1215,6 @@ export const sk: Dictionary = {
       invalidPage: "Neplatná stránka.",
       invalidPayment: "Neplatný spôsob platby.",
       signIn: "Prihláste sa do svojho účtu.",
-      termsChanged:
-        "Cena dopravy alebo platby sa zmenila. Skontrolujte nové podmienky v súhrne objednávky a potvrďte ich.",
     },
     orderStatus: {
       invalid: "Neplatná požiadavka na stav objednávky.",

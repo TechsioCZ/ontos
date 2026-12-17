@@ -475,7 +475,8 @@ reason codes: the storefront words the code at the edge.
 - `src/ontos/owner-issues.ts` (new): `ownerIssueText(issue, line, t, money)` maps every owner code
   (`NOT_FOUND`, `NOT_AVAILABLE`, `NOT_OFFERED_IN_MARKET`, `VARIANT_REQUIRED`, `OUT_OF_STOCK`, `INSUFFICIENT_STOCK`,
   `AVAILABILITY_UNKNOWN`, `MINIMUM_QUANTITY`, `PACKAGE_QUANTITY`, `PRICE_UNAVAILABLE`, `PRICE_CHANGED`,
-  `SHIPPING_PRICE_CHANGED`, `MARKET_UNAVAILABLE`, anything new → `ownerRejected`) to `t.server.cart.*`. Prices are
+  `SHIPPING_PRICE_CHANGED`, `PAYMENT_PRICE_CHANGED`, `MARKET_UNAVAILABLE`, anything new → `ownerRejected`) to
+  `t.server.cart.*`. Prices are
   formatted in the market currency; the line label, unit, minimum and package come from the fresh catalog item
   (quote) or the cart line (order). The owner's `message` is never shown.
 - `src/ontos/quote.ts`: the dry-run issues use it (the BFF's own checks were already localized).

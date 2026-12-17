@@ -2908,6 +2908,23 @@ const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<
 
 const paymentFeeOf = (payment: OrderPayment | undefined) => payment?.priceMinor ?? 0;
 
+/** A payment fee the storefront did not expect, checked like the shipping price (after the replay lookup). */
+const paymentIssueOf = (
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  payment: OrderPayment | undefined,
+  market: OrderMarket | undefined,
+): StorefrontIssue | undefined => {
+  const priceMinor = paymentFeeOf(payment);
+  return value.expectedPaymentPriceMinor === undefined || value.expectedPaymentPriceMinor === priceMinor
+    ? undefined
+    : {
+        code: 'PAYMENT_PRICE_CHANGED',
+        currentUnitPriceMinor: priceMinor,
+        expectedUnitPriceMinor: value.expectedPaymentPriceMinor,
+        message: `Cena platby se změnila na ${money(priceMinor, currencyOf(market))}.`,
+      };
+};
+
 const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined =>
   method === undefined
     ? undefined
@@ -2992,6 +3009,20 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
 
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
   payment === undefined ? order : { ...order, payment };
+
+/** The order's payment, adding an issue when its fee is not the one the storefront expected. */
+const checkedStorefrontPayment = (
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  market: OrderMarket | undefined,
+  issues: StorefrontIssue[],
+): OrderPayment | undefined => {
+  const payment = storefrontPaymentOf(value.paymentMethod);
+  const paymentIssue = paymentIssueOf(value, payment, market);
+  if (paymentIssue !== undefined) {
+    issues.push(paymentIssue);
+  }
+  return payment;
+};
 
 const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(function* replayStorefrontOrder(
   replay: StoredOrder,
@@ -3093,7 +3124,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = storefrontPaymentOf(value.paymentMethod);
+  const payment = checkedStorefrontPayment(value, market, issues);
   const draftTotals = fullOrderTotals({ lines, payment, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.

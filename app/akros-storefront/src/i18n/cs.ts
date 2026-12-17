@@ -1168,6 +1168,7 @@ export const cs = {
       ownerRejected: (label: string) => `${label}: OntOS položku teď nepřijal.`,
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: objednejte násobky ${step} ${unit}.`,
+      paymentPriceChanged: (price: string) => `Cena platby se změnila na ${price}.`,
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: cena se změnila z ${previous} na ${current}. Potvrďte prosím novou cenu.`,
       priceChangedPlain: (label: string) =>
@@ -1213,8 +1214,6 @@ export const cs = {
       invalidPage: "Neplatná stránka.",
       invalidPayment: "Neplatný způsob platby.",
       signIn: "Přihlaste se ke svému účtu.",
-      termsChanged:
-        "Cena dopravy nebo platby se změnila. Zkontrolujte nové podmínky v souhrnu objednávky a potvrďte je.",
     },
     orderStatus: {
       invalid: "Neplatný dotaz na stav objednávky.",
