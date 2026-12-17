@@ -2598,6 +2598,7 @@ const seedMeasuredValue = Effect.fn('CatalogSearchSourcePostgres.seedMeasuredVal
 interface UnitRevisionFixture {
   readonly base?: { readonly numerator: string; readonly unitId: string };
   readonly effectiveFrom: string;
+  readonly effectiveTo?: string;
 }
 
 /** A merchant's own length Unit with its recorded revisions. */
@@ -2616,13 +2617,14 @@ const addLengthUnit = (
           unit,
           code,
         ]),
-        ...revisions.map(({ base, effectiveFrom }, index) =>
+        ...revisions.map(({ base, effectiveFrom, effectiveTo }, index) =>
           admin.unsafe(
             `insert into catalog.configuration_unit_revisions
-            (tenant_id, unit_id, revision, meaning, dimension, lifecycle_state, effective_from, reason, evidence_refs,
-             base_unit_id, base_unit_revision, base_numerator, base_denominator, action_invocation_id, acting_principal_id)
-            values ($1, $2, $3, $4, 'length', 'ACTIVE', $5::timestamptz, 'Merchant unit', array['merchant:unit'],
-             $6, $7, $8, $9, gen_random_uuid(), gen_random_uuid())`,
+            (tenant_id, unit_id, revision, meaning, dimension, lifecycle_state, effective_from, effective_to, reason,
+             evidence_refs, base_unit_id, base_unit_revision, base_numerator, base_denominator, action_invocation_id,
+             acting_principal_id)
+            values ($1, $2, $3, $4, 'length', 'ACTIVE', $5::timestamptz, $10::timestamptz, 'Merchant unit',
+             array['merchant:unit'], $6, $7, $8, $9, gen_random_uuid(), gen_random_uuid())`,
             [
               tenant,
               unit,
@@ -2633,6 +2635,7 @@ const addLengthUnit = (
               base === undefined ? null : 1,
               base?.numerator ?? null,
               base === undefined ? null : '1',
+              effectiveTo ?? null,
             ],
           ),
         ),
@@ -2711,10 +2714,11 @@ it.live(
       const { admin, principalId, runtime } = yield* setup();
       const tenant = yield* uuid;
       yield* addClassificationFence(admin, tenant);
-      const [measured, moved, left] = [yield* uuid, yield* uuid, yield* uuid];
+      const [measured, moved, left, lapsed] = [yield* uuid, yield* uuid, yield* uuid, yield* uuid];
       yield* addTitledProduct(admin, tenant, measured, 'Measured product');
       yield* addTitledProduct(admin, tenant, moved, 'Revised Unit, binding moved');
       yield* addTitledProduct(admin, tenant, left, 'Revised Unit, binding left');
+      yield* addTitledProduct(admin, tenant, lapsed, 'Revised Unit, later window expired');
       const scope = scopeFor(tenant, principalId);
       const valuesOf = (product: string) =>
         inTenant(runtime, scope, (transaction) =>
@@ -2773,6 +2777,18 @@ it.live(
         },
       ]);
       expect(yield* valuesOf(left)).toEqual([]);
+
+      // A later revision with a window that has expired still ended the earlier open revision, as
+      // ConfigurationUnitPersistence.readCurrent reads it: the Unit has no revision in force, so the
+      // binding on revision 1 publishes nothing, though no revision competes with it any more.
+      const windowed = yield* uuid;
+      yield* addLengthUnit(admin, tenant, windowed, 'windowed', [
+        { effectiveFrom: pastInstant },
+        { effectiveFrom: '2026-03-01T00:00:00Z', effectiveTo: '2026-04-01T00:00:00Z' },
+      ]);
+      const lapsedLength = yield* seedMeasuredValue(admin, tenant, lapsed, '80');
+      yield* addUnitBinding(admin, tenant, lapsedLength, 'mm', windowed, [{ state: 'BOUND', unitRevision: 1 }]);
+      expect(yield* valuesOf(lapsed)).toEqual([]);
     }).pipe(Effect.provide(services)),
   heavy,
 );
