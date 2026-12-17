@@ -179,6 +179,20 @@ const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: 
   return yield* Schema.encodeEffect(RouteLimitsSchema)(raised);
 });
 
+/**
+ * Party Registry serves requests only as its own database identity (PARTY_REGISTRY_REQUEST_IDENTITY): its tables
+ * admit that role, not the shared runtime role. Point the provisioned identity at this host's own database clone,
+ * as Party Registry's and the Symmy composed tests do.
+ */
+const partyDatabase = Effect.fnUntraced(function* partyDatabase(runtimeUrl: string) {
+  const clone = new URL(runtimeUrl);
+  const party = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')));
+  party.pathname = clone.pathname;
+  party.hostname = clone.hostname;
+  party.port = clone.port;
+  return { PARTY_REGISTRY_DATABASE_URL: party.href };
+});
+
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
   options: { readonly companies?: boolean } = {},
 ) {
@@ -237,14 +251,16 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
           };
     const configured =
       owner === customerContext ? { ...issuer, ...contextSettings, ...authority.portalEnvironment } : issuer;
+    const owned =
+      owner === parties ? { ...configured, ...(yield* partyDatabase(authority.environment.DATABASE_URL)) } : configured;
     const environment =
       owner === edge
         ? {
-            ...configured,
+            ...owned,
             ...edgeSettings,
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
-        : configured;
+        : owned;
     const { diagnostic, transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
