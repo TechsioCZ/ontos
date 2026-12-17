@@ -140,11 +140,14 @@ const expectedPolicies = lineList([
   ),
 ]);
 /** Every declared key and reference by definition, and every declared check by name. */
-const expectedConstraints = lineList(
+const expectedConstraints = new Set(
   tenantTableConfigs.flatMap((config) => [
     ...config.columns.flatMap(({ name, primary }) => (primary ? [`${config.name}:PRIMARY KEY (${name})`] : [])),
     ...config.primaryKeys.map(({ columns }) => `${config.name}:PRIMARY KEY (${columnNames(columns)})`),
-    ...config.uniqueConstraints.map(({ columns }) => `${config.name}:UNIQUE (${columnNames(columns)})`),
+    ...config.uniqueConstraints.map(
+      ({ columns, nullsNotDistinct }) =>
+        `${config.name}:UNIQUE ${nullsNotDistinct ? 'NULLS NOT DISTINCT ' : ''}(${columnNames(columns)})`,
+    ),
     ...config.foreignKeys.map((foreignKey) => {
       const reference = foreignKey.reference();
       const target = `${getTableConfig(reference.foreignTable).name}(${columnNames(reference.foreignColumns)})`;
@@ -152,6 +155,12 @@ const expectedConstraints = lineList(
     }),
     ...config.checks.map(({ name }) => `${config.name}:CHECK ${name}`),
   ]),
+);
+
+/** The Guest slice is B2C and names no company; a company slice is B2B and names exactly one. */
+const DISCOVERY_AUDIENCE_CHECK = normalizePredicate(
+  "CHECK (channel = 'B2C' and subject_class = 'GUEST' and counterparty_id is null)" +
+    " or (channel = 'B2B' and subject_class = 'COUNTERPARTY' and counterparty_id is not null)",
 );
 
 const verifyReplayTable = Effect.gen(function* verifyCommerceSearchReplayTable() {
@@ -389,52 +398,70 @@ const verifyRuntimePrivileges = Effect.fn('CommerceSearch.verifyRuntimePrivilege
 /**
  * Replay keys, the linear generation chain, kind-bound sections, revision-bound READY validations
  * and tenant-bound references: every declared constraint exists, is validated and nothing else does.
+ * The discovery slice natural key keeps NULLS NOT DISTINCT and its audience check ties channel,
+ * subject and company. A mismatch names each differing constraint.
  */
 const verifyLifecycleConstraints = Effect.gen(function* verifyCommerceSearchLifecycleConstraints() {
   const sql = yield* PgClient.PgClient;
-  const [result] = yield* sql<Verdict>`
-    with constraints as (
-      select relation.relname::text as table_name, constraint_record.conname::text as name,
-        constraint_record.contype as kind, constraint_record.convalidated as validated,
-        pg_get_constraintdef(constraint_record.oid) as definition
-      from pg_constraint as constraint_record
-        join pg_class as relation on relation.oid = constraint_record.conrelid
-        join pg_namespace as namespace on namespace.oid = relation.relnamespace
-      where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME}
-        and relation.relname <> 'gateway_assertion_redemptions'
-        and constraint_record.contype in ('c', 'f', 'p', 'u')
-    ), described as (
-      select table_name || ':' || case
-        when kind = 'c' then 'CHECK ' || name
-        else replace(definition, ${`${COMMERCE_SEARCH_SCHEMA_NAME}.`}, '')
-      end as line
-      from constraints
-    )
-    select (
-      ${expectedConstraints} = (select string_agg(line, chr(10) order by line collate "C") from described)
-      and not exists (select from constraints where not validated)
-      and 'configuration_activations,configuration_revisions,configuration_validations' = (
-        select string_agg(table_name, ',' order by table_name collate "C") from constraints
-        where kind = 'u' and definition = 'UNIQUE (tenant_id, action_invocation_id)'
-      )
-      and exists (
-        select from constraints
-        where name = 'commerce_search_configuration_activations_chain_ck'
-          and definition like '%previous_generation = (generation - 1)%'
-      )
-      and exists (
-        select from constraints
-        where name = 'commerce_search_configuration_activations_source_ck'
-          and definition like '%source_generation < generation%'
-      )
-      and 2 = (
-        select count(*) from constraints
-        where name like 'commerce_search_configuration_%_target_ck'
-          and definition like '%jsonb_build_object(%' and definition like '%IS TRUE%'
-      )
-    ) as valid
+  const constraints = yield* sql<{
+    readonly definition: string;
+    readonly kind: string;
+    readonly name: string;
+    readonly relation: string;
+    readonly validated: boolean;
+  }>`
+    select relation.relname::text as relation, constraint_record.conname::text as name,
+      constraint_record.contype::text as kind, constraint_record.convalidated as validated,
+      pg_get_constraintdef(constraint_record.oid) as definition
+    from pg_constraint as constraint_record
+      join pg_class as relation on relation.oid = constraint_record.conrelid
+      join pg_namespace as namespace on namespace.oid = relation.relnamespace
+    where namespace.nspname = ${COMMERCE_SEARCH_SCHEMA_NAME}
+      and relation.relname <> 'gateway_assertion_redemptions'
+      and constraint_record.contype in ('c', 'f', 'p', 'u')
   `;
-  return yield* requireValid(result, 'Commerce Search configuration lifecycle constraints mismatch');
+  const schemaPrefix = `${COMMERCE_SEARCH_SCHEMA_NAME}.`;
+  const described = new Set(
+    constraints.map(({ definition, kind, name, relation }) =>
+      [relation, kind === 'c' ? 'CHECK '.concat(name) : definition.replaceAll(schemaPrefix, '')].join(':'),
+    ),
+  );
+  const definitionOf = (name: string) => constraints.find((constraint) => constraint.name === name)?.definition ?? '';
+  const replayKeyTables = commaList(
+    constraints.flatMap(({ definition, kind, relation }) =>
+      kind === 'u' && definition === 'UNIQUE (tenant_id, action_invocation_id)' ? [relation] : [],
+    ),
+  );
+  const targetChecks = constraints.filter(
+    ({ definition, name }) =>
+      /^commerce_search_configuration_.*_target_ck$/u.test(name) &&
+      definition.includes('jsonb_build_object(') &&
+      definition.includes('IS TRUE'),
+  );
+  const mismatches = [
+    ...[...expectedConstraints].flatMap((line) => (described.has(line) ? [] : [`missing ${line}`])),
+    ...[...described].flatMap((line) => (expectedConstraints.has(line) ? [] : [`unexpected ${line}`])),
+    ...constraints.flatMap(({ name, validated }) => (validated ? [] : [`not validated ${name}`])),
+    ...(replayKeyTables === 'configuration_activations,configuration_revisions,configuration_validations'
+      ? []
+      : [`replay keys on ${replayKeyTables}`]),
+    ...(definitionOf('commerce_search_configuration_activations_chain_ck').includes(
+      'previous_generation = (generation - 1)',
+    )
+      ? []
+      : ['commerce_search_configuration_activations_chain_ck definition']),
+    ...(definitionOf('commerce_search_configuration_activations_source_ck').includes('source_generation < generation')
+      ? []
+      : ['commerce_search_configuration_activations_source_ck definition']),
+    ...(targetChecks.length === 2 ? [] : [`${targetChecks.length} configuration target checks, expected 2`]),
+    ...(normalizePredicate(definitionOf('commerce_search_discovery_slices_audience_ck')) === DISCOVERY_AUDIENCE_CHECK
+      ? []
+      : ['commerce_search_discovery_slices_audience_ck definition']),
+  ];
+  return yield* requireValid(
+    { valid: mismatches.length === 0 },
+    `Commerce Search configuration lifecycle constraints mismatch: ${mismatches.join('; ')}`,
+  );
 });
 
 const verifyProjectionIndexes = Effect.gen(function* verifyCommerceSearchProjectionIndexes() {
