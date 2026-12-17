@@ -15,6 +15,7 @@ import { coreSearchStructuredCursorAfter } from '../../src/search/structured/con
 import type {
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequestInput,
+  CoreSearchTierMechanism,
 } from '../../src/search/structured/contracts.ts';
 import { installSearchTestAuthority } from '../support/search-authority.ts';
 import {
@@ -116,6 +117,35 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
     const page = yield* postgres.structuredStore.queryPage(requestOf({ order: priceOrder(direction, 'all') }), scope);
     expect(ids(page).at(-1)).toBe(unknownId);
   });
+
+/**
+ * Tier orders a shop may set other than the Core order, over queries of every lexical mechanism,
+ * an exact title, a word start that is also an inflection, and a historical code. Both stores must
+ * rank them alike and state the same reasons.
+ */
+const reorderedCorpus = ({ product }: StructuredFixture) => [
+  product('stated-exact', 'Stěna'),
+  product('stated-start', 'Stěnami'),
+];
+const reorderedPriorities: readonly (readonly CoreSearchTierMechanism[])[] = [
+  ['direct', 'synonym', 'exact_title', 'historical_code', 'morphology', 'typo'],
+  ['typo', 'morphology', 'synonym', 'historical_code', 'direct', 'exact_title'],
+];
+const reorderedRequests = ({ lexicalOf, relevance, requestOf }: StructuredFixture) =>
+  reorderedPriorities.flatMap((priorities) => [
+    ...[
+      lexicalOf('sten drzak', { morphology: true }),
+      lexicalOf('stěna', { morphology: true }),
+      lexicalOf('phnoe', { prefix: false, typo: true }),
+      lexicalOf('sofa', { synonym: true }),
+    ].map((lexical) => requestOf({ lexical, order: { ...relevance, priorities }, pageSize: 3 })),
+    requestOf({
+      codes: { compatibility: 'strict', prefix: false, probes: ['OLD-4', 'NEW-5'] },
+      lexical: lexicalOf('stěna', { morphology: true }),
+      order: { ...relevance, priorities },
+      pageSize: 3,
+    }),
+  ]);
 
 const entry = (term: string) => ({ facet: color, payload: `catalog:${term}`, term });
 const fixtureEffect = (
@@ -529,7 +559,12 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     Effect.gen(function* differential() {
       const fixture = yield* fixtureEffect();
       const { postgres, requestOf, scope } = fixture;
-      const documents = [...behaviorCorpus(fixture), ...seededCorpus(fixture, 1599), ...segmentedCorpus(fixture)];
+      const documents = [
+        ...behaviorCorpus(fixture),
+        ...seededCorpus(fixture, 1599),
+        ...segmentedCorpus(fixture),
+        ...reorderedCorpus(fixture),
+      ];
       yield* seedStores(fixture, documents);
       const query = (request: CoreSearchStructuredPageRequestInput) =>
         postgres.structuredStore.queryPage(request, scope);
@@ -546,6 +581,7 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           requestOf({ order: priceOrder(direction, 'all'), pageSize: 5 }),
         ),
         ...seededRequests(fixture, 261_599),
+        ...reorderedRequests(fixture),
       ];
       yield* Effect.all(
         firstPages.map((request, index) => comparePages(fixture, request, request, documents.length + 1, index)),
