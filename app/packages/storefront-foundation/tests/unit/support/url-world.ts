@@ -33,21 +33,6 @@ interface Place {
 export const canonicalRow = ({ path, revision = 1, target }: Place) => ({ path, revision, target });
 export const aliasRow = ({ path, target }: Place) => ({ path, revision: null, target });
 
-const wireTarget = (target: StorefrontRouteTarget) =>
-  Match.value(target).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      CONTENT: ({ contentRef, kind, pageUse, scope }) => ({
-        contentId: contentRef.resourceId,
-        contentScope: scope.kind,
-        kind,
-        useKey: pageUse.useKey,
-      }),
-      HOMEPAGE: ({ kind }) => ({ kind }),
-      PRODUCT: ({ kind, productRef }) => ({ kind, productId: productRef.resourceId }),
-      PRODUCT_CATEGORY: ({ categoryRef, kind }) => ({ categoryId: categoryRef.resourceId, kind }),
-    }),
-  );
-
 export const choices = Schema.decodeUnknownSync(StorefrontMarketChoicesSchema)([
   { marketId: '0198c000-0000-7000-8000-0000000000a2', sellingLegalEntityId: '0198c000-0000-7000-8000-0000000000a1' },
 ]);
@@ -77,12 +62,12 @@ interface WorldOptions extends Replies {
   readonly unavailable?: boolean;
 }
 
-const pageReply = (page: Schema.Json) =>
+const resourceReply = (resource: Readonly<Record<string, Schema.Json>>) =>
   json(200, {
     context: { channel: 'B2C', choices: [], ...resolvedMarket },
     hostRevision: 1,
     indexable: true,
-    page,
+    ...resource,
   });
 /** Script only the authenticated D24 wire. The deployed resolver makes and decodes each request. */
 export const world = (options: WorldOptions = {}) => {
@@ -101,11 +86,11 @@ export const world = (options: WorldOptions = {}) => {
         }
         const path = seen.url.searchParams.get('path') ?? decodeURIComponent(seen.url.pathname.split('/').at(-1) ?? '');
         if (path === options.gone) {
-          return pageReply({ _tag: 'GONE' });
+          return resourceReply({ _tag: 'GONE' });
         }
         const matched = options.addresses?.find((address) => address.path === path);
         if (options.hidden === true || matched === undefined) {
-          return pageReply({ _tag: 'UNKNOWN' });
+          return resourceReply({ _tag: 'UNKNOWN' });
         }
         const current =
           matched.revision === null
@@ -114,16 +99,22 @@ export const world = (options: WorldOptions = {}) => {
               )
             : matched;
         if (current === undefined || current.revision === null || current.target.kind === 'PRODUCT_CATEGORY') {
-          return pageReply({ _tag: 'UNKNOWN' });
+          return resourceReply({ _tag: 'UNKNOWN' });
         }
         const payload = Match.value(current.target).pipe(
           Match.discriminatorsExhaustive('kind')({
-            CONTENT: ({ contentRef }) => ({ content: content(10, { contentId: contentRef.resourceId }) }),
-            HOMEPAGE: () => ({}),
+            CONTENT: ({ contentRef, pageUse, scope }) => {
+              const article = {
+                content: content(10, { contentId: contentRef.resourceId, useKey: pageUse.useKey }),
+                contentScope: scope.kind,
+              };
+              return pageUse.subject === undefined ? article : { ...article, productId: pageUse.subject.resourceId };
+            },
+            HOMEPAGE: () => ({ entries: [] }),
             PRODUCT: ({ productRef }) => ({ product: detail(10, [], { productId: productRef.resourceId }) }),
           }),
         );
-        return pageReply({
+        return resourceReply({
           ...payload,
           _tag: 'FOUND',
           alternates: { entries: [], revision: current.revision, status: 'COMPLETE' },
@@ -133,7 +124,6 @@ export const world = (options: WorldOptions = {}) => {
           language: 'cs',
           path: current.path,
           revision: current.revision,
-          target: wireTarget(current.target),
         });
       },
     ],

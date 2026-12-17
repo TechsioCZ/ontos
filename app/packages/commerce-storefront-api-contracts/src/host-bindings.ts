@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Schema, SchemaTransformation, Struct, Predicate } from 'effect';
 import { StorefrontContentUseKeySchema, StorefrontContentSchema } from './product-content.ts';
 import { StorefrontExactQuantitySchema } from './price.ts';
 import {
@@ -282,8 +282,132 @@ const homepage = Schema.Struct({
 export type LocalizedProductResponse = typeof localizedProduct.Type;
 export type LocalizedArticleResponse = typeof localizedArticle.Type;
 export type HomepageResponse = typeof homepage.Type;
-export const LocalizedProductResponseSchema: Schema.Codec<LocalizedProductResponse, typeof localizedProduct.Encoded> =
-  localizedProduct;
-export const LocalizedArticleResponseSchema: Schema.Codec<LocalizedArticleResponse, typeof localizedArticle.Encoded> =
-  localizedArticle;
-export const HomepageResponseSchema: Schema.Codec<HomepageResponse, typeof homepage.Encoded> = homepage;
+
+// The storefront renderer uses a common routing model internally. Each HTTP resource
+// exposes only its own representation and derives its identity from the returned record.
+const metadata = [
+  'catalogLocale',
+  'context',
+  'hostRevision',
+  'indexable',
+  'variantParameter',
+  'xDefaultLanguage',
+] as const;
+const outcomes = [
+  Schema.TaggedStruct('UNKNOWN', shared),
+  Schema.TaggedStruct('GONE', shared),
+  Schema.Struct({ ...shared, ...redirect.fields }),
+] as const;
+const routed = { ...shared, ...routeFields };
+const productWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    homepage: found.fields.homepage,
+    navigationHint: found.fields.navigationHint,
+    product: StorefrontProductsDetailResponseSchema,
+    purchase: found.fields.purchase,
+    texts: found.fields.texts,
+    variantId: found.fields.variantId,
+  }),
+]);
+const articleWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    content: StorefrontContentSchema,
+    contentScope,
+    homepage: found.fields.homepage,
+    productId: article.fields.productId,
+  }),
+]);
+const collectionWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    entries: Schema.Array(Schema.Struct({ content: StorefrontContentSchema, contentScope })).check(
+      Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES),
+    ),
+  }),
+]);
+const outcome = (value: (typeof outcomes)[number]['Type']) => ({
+  ...Struct.pick(value, metadata),
+  page: Predicate.isTagged(value, 'REDIRECT') ? Struct.omit(value, metadata) : { _tag: value._tag },
+});
+export const LocalizedProductResponseSchema: Schema.Codec<LocalizedProductResponse, typeof productWire.Encoded> =
+  productWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(localizedProduct),
+      SchemaTransformation.transform({
+        decode: (value): LocalizedProductResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          return {
+            ...Struct.pick(value, metadata),
+            page: { ...Struct.omit(value, metadata), target: { kind: 'PRODUCT', productId: value.product.productId } },
+          };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          return { ...base, ...Struct.omit(page, ['target']) };
+        },
+      }),
+    ),
+  );
+export const LocalizedArticleResponseSchema: Schema.Codec<LocalizedArticleResponse, typeof articleWire.Encoded> =
+  articleWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(localizedArticle),
+      SchemaTransformation.transform({
+        decode: (value): LocalizedArticleResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          const { contentScope: scope, productId, ...row } = Struct.omit(value, metadata);
+          const target = {
+            contentId: value.content.contentId,
+            contentScope: scope,
+            kind: 'CONTENT' as const,
+            useKey: value.content.useKey,
+          };
+          return {
+            ...Struct.pick(value, metadata),
+            page: { ...row, target: productId === undefined ? target : { ...target, productId } },
+          };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          const { target, ...row } = page;
+          const item = { ...base, ...row, contentScope: target.contentScope };
+          return target.productId === undefined ? item : { ...item, productId: target.productId };
+        },
+      }),
+    ),
+  );
+export const HomepageResponseSchema: Schema.Codec<HomepageResponse, typeof collectionWire.Encoded> =
+  collectionWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(homepage),
+      SchemaTransformation.transform({
+        decode: (value): HomepageResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          const { entries, ...row } = Struct.omit(value, metadata);
+          return { ...Struct.pick(value, metadata), page: { ...row, target: { kind: 'HOMEPAGE' }, texts: entries } };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          const { texts, ...row } = Struct.omit(page, ['target']);
+          return { ...base, ...row, entries: texts ?? [] };
+        },
+      }),
+    ),
+  );

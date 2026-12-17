@@ -1356,7 +1356,7 @@ product or article includes the localized representation. A homepage carries its
 A product can include up to eight optional scoped notes. The product operation reuses the visible
 product and its variants to verify those notes and omits any it cannot verify.
 With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
-`page.purchase`. Pricing and Availability share one purchasing context and run concurrently.
+`purchase`. Pricing and Availability share one purchasing context and run concurrently.
 Either can return its own unverified outcome. A missing unit leaves purchase information absent.
 The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
 redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.

@@ -279,26 +279,22 @@
                 },
                 "status": "RESOLVED"
               },
-              "page": {
-                "_tag": "FOUND",
-                "disposition": "CANONICAL",
-                "host": "shop.example",
-                "language": "cs-CZ",
-                "path": "/",
-                "revision": 1,
-                "target": {
-                  "kind": "HOMEPAGE"
-                },
-                "alternates": {
-                  "entries": [],
-                  "revision": 1,
-                  "status": "COMPLETE"
-                },
-                "canonicalUrl": "https://shop.example/"
-              },
               "hostRevision": 1,
               "indexable": true,
-              "catalogLocale": "cs-CZ"
+              "catalogLocale": "cs-CZ",
+              "_tag": "FOUND",
+              "disposition": "CANONICAL",
+              "host": "shop.example",
+              "language": "cs-CZ",
+              "path": "/",
+              "revision": 1,
+              "alternates": {
+                "entries": [],
+                "revision": 1,
+                "status": "COMPLETE"
+              },
+              "canonicalUrl": "https://shop.example/",
+              "entries": []
             }
           }
         },
@@ -725,58 +721,51 @@
                 },
                 "status": "RESOLVED"
               },
-              "page": {
-                "_tag": "FOUND",
-                "disposition": "CANONICAL",
-                "host": "shop.example",
-                "language": "cs-CZ",
-                "path": "/pages/o-nas",
-                "revision": 1,
-                "target": {
-                  "kind": "CONTENT",
-                  "useKey": "about-us",
-                  "contentScope": "TENANT",
-                  "contentId": "44444444-4444-4444-8444-444444444444"
-                },
-                "alternates": {
-                  "entries": [],
-                  "revision": 1,
-                  "status": "COMPLETE"
-                },
-                "canonicalUrl": "https://shop.example/pages/o-nas",
-                "content": {
-                  "blocks": [
-                    {
-                      "blockId": "intro",
-                      "spans": [
-                        {
-                          "text": "Ukázkový text obsahu.",
-                          "type": "text"
-                        }
-                      ],
-                      "subjects": [],
-                      "type": "paragraph"
-                    }
-                  ],
-                  "changePosition": 42,
-                  "contentId": "44444444-4444-4444-8444-444444444444",
-                  "dependencies": {
-                    "assetRefs": [],
-                    "blockVariantIds": [],
-                    "hostKeys": [],
-                    "linkedTargets": []
-                  },
-                  "kind": "PAGE",
-                  "language": "cs-CZ",
-                  "revisionId": "55555555-5555-4555-8555-555555555555",
-                  "title": "O nás",
-                  "useKey": "about-us",
-                  "variantId": "66666666-6666-4666-8666-666666666666"
-                }
-              },
               "hostRevision": 1,
               "indexable": true,
-              "catalogLocale": "cs-CZ"
+              "catalogLocale": "cs-CZ",
+              "_tag": "FOUND",
+              "disposition": "CANONICAL",
+              "host": "shop.example",
+              "language": "cs-CZ",
+              "path": "/pages/o-nas",
+              "revision": 1,
+              "alternates": {
+                "entries": [],
+                "revision": 1,
+                "status": "COMPLETE"
+              },
+              "canonicalUrl": "https://shop.example/pages/o-nas",
+              "content": {
+                "blocks": [
+                  {
+                    "blockId": "intro",
+                    "spans": [
+                      {
+                        "text": "Ukázkový text obsahu.",
+                        "type": "text"
+                      }
+                    ],
+                    "subjects": [],
+                    "type": "paragraph"
+                  }
+                ],
+                "changePosition": 42,
+                "contentId": "44444444-4444-4444-8444-444444444444",
+                "dependencies": {
+                  "assetRefs": [],
+                  "blockVariantIds": [],
+                  "hostKeys": [],
+                  "linkedTargets": []
+                },
+                "kind": "PAGE",
+                "language": "cs-CZ",
+                "revisionId": "55555555-5555-4555-8555-555555555555",
+                "title": "O nás",
+                "useKey": "about-us",
+                "variantId": "66666666-6666-4666-8666-666666666666"
+              },
+              "contentScope": "TENANT"
             }
           }
         },
@@ -2969,40 +2958,34 @@
                 },
                 "status": "RESOLVED"
               },
-              "page": {
-                "_tag": "FOUND",
-                "disposition": "CANONICAL",
-                "host": "shop.example",
-                "language": "cs-CZ",
-                "path": "/products/ukazka",
-                "revision": 1,
-                "target": {
-                  "kind": "PRODUCT",
-                  "productId": "11111111-1111-4111-8111-111111111111"
-                },
-                "alternates": {
-                  "entries": [],
-                  "revision": 1,
-                  "status": "COMPLETE"
-                },
-                "canonicalUrl": "https://shop.example/products/ukazka",
-                "product": {
-                  "channel": "B2C",
-                  "locale": "cs-CZ",
-                  "name": "Ukázkový produkt",
-                  "notices": [],
-                  "productId": "11111111-1111-4111-8111-111111111111",
-                  "provenance": {
-                    "product": "commerce.catalog.api.customer-product-detail",
-                    "visibility": "commerce.assortment.api.storefront-product-visibility"
-                  },
-                  "variants": [],
-                  "visibilityContext": "PUBLIC"
-                }
-              },
               "hostRevision": 1,
               "indexable": true,
-              "catalogLocale": "cs-CZ"
+              "catalogLocale": "cs-CZ",
+              "_tag": "FOUND",
+              "disposition": "CANONICAL",
+              "host": "shop.example",
+              "language": "cs-CZ",
+              "path": "/products/ukazka",
+              "revision": 1,
+              "alternates": {
+                "entries": [],
+                "revision": 1,
+                "status": "COMPLETE"
+              },
+              "canonicalUrl": "https://shop.example/products/ukazka",
+              "product": {
+                "channel": "B2C",
+                "locale": "cs-CZ",
+                "name": "Ukázkový produkt",
+                "notices": [],
+                "productId": "11111111-1111-4111-8111-111111111111",
+                "provenance": {
+                  "product": "commerce.catalog.api.customer-product-detail",
+                  "visibility": "commerce.assortment.api.storefront-product-visibility"
+                },
+                "variants": [],
+                "visibilityContext": "PUBLIC"
+              }
             }
           }
         },

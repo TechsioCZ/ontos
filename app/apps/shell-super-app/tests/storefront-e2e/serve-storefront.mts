@@ -42,10 +42,10 @@ const edge = process.getBuiltinModule('node:http').createServer((request, respon
   } else if (path === '/api/storefront/v1/contents' && request.headers.authorization === 'Bearer fixture-only') {
     response.end(
       JSON.stringify({
+        _tag: 'UNKNOWN',
         context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
         hostRevision: 1,
         indexable: false,
-        page: { _tag: 'UNKNOWN' },
       }),
     );
   } else {

@@ -275,13 +275,13 @@ export const productWorld = ({
     language: seen.url.searchParams.get('language') ?? 'cs',
     useKey: seen.url.pathname.split('/').at(-1) ?? '',
   });
-  const reply = (page: Schema.Json) =>
+  const reply = (resource: Readonly<Record<string, Schema.Json>>) =>
     json(200, {
       hostRevision: 1,
       indexable: true,
       ...designation,
       context: documented('context.read', 200),
-      page,
+      ...resource,
     });
   const localizedProduct = (seen: SeenRequest, language: WorldLanguage, id: string) => {
     const product = documented(
@@ -362,7 +362,6 @@ export const productWorld = ({
           language: row.language,
           path: row.path,
           revision: 1,
-          target: row.target,
         };
 
         const entries = placed
@@ -390,6 +389,7 @@ export const productWorld = ({
               title: articleTitles.get(row.language) ?? 'Test article',
               useKey: 'about',
             }),
+            contentScope: row.target.contentScope,
           });
         }
         if (row.target.kind === 'HOMEPAGE') {
@@ -401,7 +401,7 @@ export const productWorld = ({
             }),
             contentScope: 'TENANT',
           }));
-          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, texts: homepage });
+          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, entries: homepage });
         }
         return reply({
           ...found,

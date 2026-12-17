@@ -59,7 +59,27 @@ const productAt = (path: string, host = 'obchod.example.cz') => `/products/${enc
 const articleAt = (path: string, host = 'obchod.example.cz') => `/contents/${encodeURIComponent(path)}?host=${host}`;
 const contentsAt = (path: string) => `/contents?host=obchod.example.cz&path=${encodeURIComponent(path)}`;
 const readHome = { channel: 'B2C', method: 'GET', path: contentsAt('/cs') } as const;
-const pageOf = (text: string) => {
+const decodeResource = Schema.decodeUnknownSync(
+  Schema.Struct({
+    _tag: Schema.Literals(['FOUND', 'UNKNOWN', 'GONE', 'REDIRECT']),
+    context: Schema.Struct({ channel: Schema.Literal('B2C') }),
+    hostRevision: Schema.Int,
+    indexable: Schema.Boolean,
+  }),
+);
+const decodeLocation = Schema.decodeUnknownSync(
+  Schema.Struct({
+    canonicalUrl: Schema.String,
+    disposition: Schema.String,
+    host: Schema.String,
+    language: Schema.String,
+    path: Schema.String,
+    revision: Schema.Int,
+  }),
+);
+
+/** Check the raw HTTP shape before any SDK decoding can synthesize internal routing fields. */
+const resourceOf = (text: string) => {
   const response = decodeJson(text);
   for (const key of [
     'binding',
@@ -70,17 +90,26 @@ const pageOf = (text: string) => {
     'storefrontApplicationId',
     'storefrontAppId',
     'tenantId',
+    'page',
+    'target',
   ]) {
     expect(response).not.toHaveProperty(key);
   }
-  const { page } = Schema.decodeUnknownSync(
-    Schema.Struct({ hostRevision: Schema.Int, indexable: Schema.Boolean, page: Schema.Json }),
-  )(response);
-  if (Predicate.isTagged(page, 'FOUND')) {
-    expect(page).toHaveProperty('canonicalUrl');
-    expect(page).toHaveProperty('alternates');
+  const resource = decodeResource(response);
+  if (Predicate.isTagged(resource, 'FOUND') || Predicate.isTagged(resource, 'REDIRECT')) {
+    decodeLocation(response);
   }
-  return page;
+  const payloads = ['content', 'entries', 'product'].filter((key) => Predicate.hasProperty(response, key));
+  if (Predicate.isTagged(resource, 'FOUND')) {
+    expect(response).toHaveProperty('alternates');
+    expect(payloads).toHaveLength(1);
+    if (Predicate.hasProperty(response, 'entries')) {
+      expect(response).not.toHaveProperty('texts');
+    }
+  } else {
+    expect(payloads).toStrictEqual([]);
+  }
+  return response;
 };
 const decodeCode = Schema.decodeUnknownSync(
   Schema.Struct({ code: Schema.String, storefrontLifecycle: Schema.optionalKey(Schema.String) }),
@@ -311,11 +340,22 @@ describe('address disclosure on the public wire', () => {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
         const answer = yield* wire.send({ ...readHome, path });
         expect(answer.status, answer.text).toBe(200);
-        expect(pageOf(answer.text)).toMatchObject({
+        const resource = resourceOf(answer.text);
+        expect(resource).toMatchObject({
           canonicalUrl: 'https://obchod.example.cz/cs/known',
           language: 'cs',
-          target,
         });
+        if (target.kind === 'PRODUCT') {
+          expect(resource).toMatchObject({ product: { productId } });
+        } else if (target.kind === 'CONTENT') {
+          expect(resource).toMatchObject({
+            content: { contentId: productId, useKey: 'about-us' },
+            contentScope: 'TENANT',
+          });
+          expect(resource).not.toHaveProperty('productId');
+        } else {
+          expect(resource).toHaveProperty('entries', []);
+        }
         const lookups = wire.calls.filter(({ body }) => Predicate.hasProperty(body, 'lookup'));
         expect(lookups).toHaveLength(1);
         expect(lookups[0]?.body).toMatchObject({ lookup: { language: 'cs', selector: { _tag: 'TARGET', reference } } });
@@ -365,7 +405,7 @@ describe('address disclosure on the public wire', () => {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
         const answer = yield* wire.send({ ...readHome, path: endpoint('/cs/alias') });
         expect(answer.status, answer.text).toBe(200);
-        expect(Predicate.isTagged(pageOf(answer.text), 'UNKNOWN')).toBe(true);
+        expect(Predicate.isTagged(resourceOf(answer.text), 'UNKNOWN')).toBe(true);
         expect(answer.text).not.toContain(productId);
       }
     }),
@@ -377,13 +417,15 @@ describe('address disclosure on the public wire', () => {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, scopedPageOwner, { addressAttempts });
         const answer = yield* wire.send({ ...readHome, path: articleAt('/cs/page') });
         expect(answer.status, answer.text).toBe(200);
-        expect(pageOf(answer.text)).toMatchObject({
+        expect(resourceOf(answer.text)).toMatchObject({
           alternates: {
             entries: addressAttempts === 49 ? assigned : [],
             revision: 7,
             status: addressAttempts === 49 ? 'COMPLETE' : 'LIMIT_REACHED',
           },
+          contentScope: 'TENANT',
           path: '/cs/page',
+          productId,
         });
         expect(wire.delegations).toHaveLength(addressAttempts);
       }
@@ -409,7 +451,7 @@ describe('address disclosure on the public wire', () => {
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, registryAnswering(bound({ address, routing })));
       const response = yield* wire.send(readHome);
-      expect(pageOf(response.text)).toMatchObject({
+      expect(resourceOf(response.text)).toMatchObject({
         alternates: { entries: [], revision: 7, status: 'LIMIT_REACHED' },
         path: '/cs',
       });
@@ -451,20 +493,20 @@ describe('address disclosure on the public wire', () => {
       };
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
       const lookup = () => wire.send({ ...readHome, path: productAt('/cs/produkt/vrtacka') });
-      expect(pageOf((yield* lookup()).text)).toMatchObject({
+      expect(resourceOf((yield* lookup()).text)).toMatchObject({
         alternates: { entries: [alternate], revision: 4, status: 'COMPLETE' },
         path: '/cs/produkt/vrtacka',
         product: { locale: 'cs-CZ', name: 'Test', productId },
       });
       translated = false;
       const hidden = yield* lookup();
-      expect(pageOf(hidden.text)).toMatchObject({
+      expect(resourceOf(hidden.text)).toMatchObject({
         alternates: { entries: [], revision: 4, status: 'COMPLETE' },
         path: '/cs/produkt/vrtacka',
       });
       expect(hidden.text).not.toContain(alternate.path);
       down = true;
-      expect(pageOf((yield* lookup()).text)).toMatchObject({
+      expect(resourceOf((yield* lookup()).text)).toMatchObject({
         alternates: { entries: [], revision: 4, status: 'UNAVAILABLE' },
         path: '/cs/produkt/vrtacka',
       });
@@ -479,7 +521,7 @@ describe('address disclosure on the public wire', () => {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
       for (const selector of ['/cs/favicon.ico', '/en/produkt/item']) {
         const answer = yield* wire.send({ ...readHome, path: productAt(selector, 'a.example.cz') });
-        expect(Predicate.isTagged(pageOf(answer.text), 'UNKNOWN')).toBe(true);
+        expect(Predicate.isTagged(resourceOf(answer.text), 'UNKNOWN')).toBe(true);
       }
       expect(
         wire.calls.every(
@@ -538,7 +580,7 @@ describe('address disclosure on the public wire', () => {
             if (down) {
               expect(codeOf(unknown.text)).toBe(codeOf(hidden.text));
             } else {
-              expect(Predicate.isTagged(pageOf(hidden.text), 'UNKNOWN')).toBe(true);
+              expect(Predicate.isTagged(resourceOf(hidden.text), 'UNKNOWN')).toBe(true);
               expect(unknown.text).toBe(hidden.text);
               const calls = wire.calls.map(({ pathname }) => pathname);
               expect(calls.slice(middle).toSorted()).toStrictEqual(calls.slice(start, middle).toSorted());
@@ -554,6 +596,22 @@ describe('address disclosure on the public wire', () => {
     }
   }
 });
+
+it.live('returns a gone resource directly with its host and market context', () =>
+  Effect.gen(function* gone() {
+    const owners = registryAnswering(
+      bound({ address: { _tag: 'GONE' }, routing: { indexable: true, languages: [route] } }),
+    );
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+    for (const path of [productAt('/cs/produkt/removed'), articleAt('/cs/clanky/removed'), contentsAt('/cs')]) {
+      const answer = yield* wire.send({ ...readHome, path });
+      expect(answer.status, answer.text).toBe(200);
+      const resource = resourceOf(answer.text);
+      expect(Predicate.isTagged(resource, 'GONE')).toBe(true);
+      expect(resource).toMatchObject({ hostRevision: 3, indexable: true });
+    }
+  }),
+);
 
 it.live('fails closed when the binding changes between admission and the Registry address answer', () =>
   Effect.gen(function* revision() {
@@ -618,7 +676,7 @@ it.live('returns the same identity and each exact translation from two independe
       const path = `/${language}/vrtacka`;
       const response = yield* wire.send({ ...readHome, path: productAt(path) });
       expect(response.status, response.text).toBe(200);
-      expect(pageOf(response.text)).toMatchObject({
+      expect(resourceOf(response.text)).toMatchObject({
         canonicalUrl: `https://obchod.example.cz${path}`,
         language,
         product: { locale, name, productId },
@@ -716,7 +774,7 @@ it.live('omits links from a different Registry revision even when the entire bat
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, { addressAttempts: 51 });
       const answer = yield* wire.send({ ...readHome, path: articleAt('/cs/page') });
       expect(answer.status).toBe(200);
-      expect(pageOf(answer.text)).toMatchObject({
+      expect(resourceOf(answer.text)).toMatchObject({
         content: {
           destinations: revision === 7 ? [{ productId: id, url: `https://${route.preferredHost}${path}` }] : [],
         },
@@ -811,9 +869,9 @@ it.live('composes exact homepage uses and checks translations before advertising
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
     const reply = yield* wire.send({ ...readHome, path: `${readHome.path}&uses=TENANT%3Aabout-us` });
     expect(reply.status, reply.text).toBe(200);
-    expect(pageOf(reply.text)).toMatchObject({
+    expect(resourceOf(reply.text)).toMatchObject({
       alternates: { entries: [{ language: 'sk' }], status: 'COMPLETE' },
-      texts: [{ content: { language: 'cs', useKey: 'about-us' }, contentScope: 'TENANT' }],
+      entries: [{ content: { language: 'cs', useKey: 'about-us' }, contentScope: 'TENANT' }],
     });
     expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/published-content'))).toHaveLength(2);
   }),
@@ -863,12 +921,12 @@ it.live('only returns a homepage breadcrumb pinned to the page revision', () =>
         path: `${productAt('/cs/produkt/item')}&includeHomepage=true`,
       });
       expect(answer.status).toBe(200);
-      const page = pageOf(answer.text);
-      expect(page).toMatchObject({ product: { productId }, revision: 7 });
+      const resource = resourceOf(answer.text);
+      expect(resource).toMatchObject({ product: { productId }, revision: 7 });
       if (revision === 7) {
-        expect(page).toMatchObject({ homepage: { host: route.preferredHost, path: '/cs' } });
+        expect(resource).toMatchObject({ homepage: { host: route.preferredHost, path: '/cs' } });
       } else {
-        expect(page).not.toHaveProperty('homepage');
+        expect(resource).not.toHaveProperty('homepage');
       }
     }
   }),
@@ -902,7 +960,7 @@ it.live('reuses the primary visibility decision for product notes and omits unav
       path: `${productAt('/cs/produkt/item')}&productUses=TENANT%3Aabout-us%2CTENANT%3Aoffline`,
     });
     expect(answer.status, answer.text).toBe(200);
-    expect(pageOf(answer.text)).toMatchObject({
+    expect(resourceOf(answer.text)).toMatchObject({
       product: { productId },
       texts: [{ content: { language: 'cs', useKey: 'about-us' }, contentScope: 'TENANT' }],
     });
@@ -934,7 +992,7 @@ it.live('releases only the verified redirect for a campaign outside its product 
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, campaignOwners);
     const answer = yield* wire.send({ ...readHome, path: contentsAt('/cs/spring') });
     expect(answer.status, answer.text).toBe(200);
-    const redirect = pageOf(answer.text);
+    const redirect = resourceOf(answer.text);
     expect(Predicate.isTagged(redirect, 'REDIRECT')).toBe(true);
     expect(redirect).toMatchObject({
       canonicalUrl: 'https://obchod.example.cz/cs/produkt/item',
@@ -989,9 +1047,9 @@ it.live('keeps the selected variant without quoting a purchase in an unknown uni
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, purchaseOwners);
     const answer = yield* wire.send(quoteFor(unmeasuredVariantId));
     expect(answer.status, answer.text).toBe(200);
-    const page = pageOf(answer.text);
-    expect(page).toMatchObject({ product: { productId }, variantId: unmeasuredVariantId });
-    expect(page).not.toHaveProperty('purchase');
+    const resource = resourceOf(answer.text);
+    expect(resource).toMatchObject({ product: { productId }, variantId: unmeasuredVariantId });
+    expect(resource).not.toHaveProperty('purchase');
     expect(wire.calls.some(({ pathname }) => pathname.endsWith('/reads/storefront-purchasing-context'))).toBe(false);
   }),
 );
@@ -1007,18 +1065,18 @@ it.live('retains the verified purchase fact when the other owner is unavailable'
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
       const answer = yield* wire.send(quoteFor(variantId));
       expect(answer.status, answer.text).toBe(200);
-      const page = pageOf(answer.text);
-      expect(page).toMatchObject({ product: { productId }, variantId });
+      const resource = resourceOf(answer.text);
+      expect(resource).toMatchObject({ product: { productId }, variantId });
       if (operation === 'current-pricing-decision') {
-        expect(page).toMatchObject({
+        expect(resource).toMatchObject({
           purchase: {
             availability: { availability: { outcome: 'AVAILABLE' } },
             price: { notices: [{ code: 'PRICE_TEMPORARILY_UNAVAILABLE' }], price: { outcome: 'INDETERMINATE' } },
           },
         });
-        expect(page).not.toHaveProperty('purchase.price.price.amount');
+        expect(resource).not.toHaveProperty('purchase.price.price.amount');
       } else {
-        expect(page).toMatchObject({
+        expect(resource).toMatchObject({
           purchase: {
             availability: {
               availability: { outcome: 'INDETERMINATE' },
@@ -1045,7 +1103,7 @@ it.live(
         hostRevision: 3,
         indexable: true,
       });
-      expect(pageOf(answer.text)).toMatchObject({
+      expect(resourceOf(answer.text)).toMatchObject({
         product: { productId },
         purchase: {
           availability: { availability: { ...exact, outcome: 'AVAILABLE' }, productId },

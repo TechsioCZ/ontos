@@ -114,7 +114,7 @@ const serving = Effect.gen(function* start() {
   };
   let enabled = true;
   const paths: string[] = [];
-  const pageReply = (page: Schema.Json) =>
+  const collectionReply = (result: Readonly<Record<string, Schema.Json>>) =>
     HttpServerResponse.json({
       catalogLocale: 'cs-CZ',
       context: {
@@ -125,7 +125,7 @@ const serving = Effect.gen(function* start() {
       },
       hostRevision: 1,
       indexable: false,
-      page,
+      ...result,
     });
   yield* owner.serve(
     HttpServerRequest.HttpServerRequest.use((request) =>
@@ -138,18 +138,18 @@ const serving = Effect.gen(function* start() {
         if (url.pathname.endsWith('/contents')) {
           const path = url.searchParams.get('path');
           if (!enabled) {
-            return yield* pageReply({ _tag: 'UNKNOWN' });
+            return yield* collectionReply({ _tag: 'UNKNOWN' });
           }
           if (path === '/cs/outage') {
             return HttpServerResponse.empty({ status: 503 });
           }
           if (path === '/cs/gone') {
-            return yield* pageReply({ _tag: 'GONE' });
+            return yield* collectionReply({ _tag: 'GONE' });
           }
           if (path !== null && !['/cs', '/cs/old', '/cs/promo'].includes(path)) {
-            return yield* pageReply({ _tag: 'UNKNOWN' });
+            return yield* collectionReply({ _tag: 'UNKNOWN' });
           }
-          return yield* pageReply({
+          return yield* collectionReply({
             _tag: 'FOUND',
             alternates: { entries: [], revision: 2, status: 'COMPLETE' },
             canonicalUrl: `http://${HOST}/cs`,
@@ -158,11 +158,11 @@ const serving = Effect.gen(function* start() {
                 ['/cs/promo', 'TEMPORARY'],
                 ['/cs/old', 'PERMANENT'],
               ]).get(path ?? '') ?? 'CANONICAL',
+            entries: [],
             host: HOST,
             language: 'cs-CZ',
             path: '/cs',
             revision: 2,
-            target: { kind: 'HOMEPAGE' },
           });
         }
         return HttpServerResponse.empty({ status: 404 });
