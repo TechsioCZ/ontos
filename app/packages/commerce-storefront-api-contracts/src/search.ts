@@ -471,17 +471,29 @@ export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Li
 /** Only an explicit Tenant or Storefront setting turns a group off; readiness never does. */
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal('disabled') });
 
+/**
+ * A priced question whose prices Pricing could not release now, whether it refused or failed: the verified Products are
+ * still answered, each without `prices`. Unknown, never zero, and no availability.
+ */
+export const StorefrontSearchPricingSchema = Schema.Struct({ state: Schema.Literal('unavailable') }).annotate({
+  description:
+    'Present only on a signed-in `retail.pricing: "one_unit"` answer whose prices could not be released now: the Products are the verified page, none has `prices`, and a missing price is unknown, never zero. Retry later for prices.',
+});
+export type StorefrontSearchPricing = typeof StorefrontSearchPricingSchema.Type;
+
 export const StorefrontProductSearchResultsSchema = Schema.Struct({
   items: Schema.Array(listingProduct).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
   ...productPageFields,
   facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
+  pricing: Schema.optionalKey(StorefrontSearchPricingSchema),
   sort: StorefrontSearchSortSchema,
   state: Schema.Literal('results'),
 }).check(
   Schema.makeFilter(
-    ({ items, nextCursor, total }) =>
+    ({ items, nextCursor, pricing, total }) =>
       items.every(({ prices }) => prices === undefined) ||
-      (nextCursor === undefined &&
+      (pricing === undefined &&
+        nextCursor === undefined &&
         total === items.length &&
         new Set(items.map((item) => item.productId)).size === items.length &&
         items.every(pricedSelectionMatches) &&
@@ -639,7 +651,7 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
           permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest such price over the Products that have a price for this customer; Products without one are left out. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). When Pricing alone refuses or fails, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`; a refused or failed customer, profile or discovery check is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest such price over the Products that have a price for this customer; Products without one are left out. A price order, a price range or the Price facet range without released prices answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
             `${companyPurpose} \`b2b\` never combines with \`retail\`.`,
         }),
         suggestions: publicRead({

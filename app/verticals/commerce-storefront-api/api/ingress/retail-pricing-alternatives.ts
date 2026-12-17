@@ -219,6 +219,18 @@ const matchesDiscovery = (
   discovery.retailProfileId === retail.retailProfileId &&
   discovery.languageTag === languageTag;
 
+/**
+ * Pricing alone released no price of this listing: its grant or call was refused or failed, it answered `incomplete` or
+ * `unavailable`, or its prices do not pair with what was asked within their windows. A refusal and an outage are the
+ * same here. Every gate that decides which Products the customer sees already held before Pricing was asked.
+ */
+export class RetailPricesUnavailable extends Schema.TaggedError<RetailPricesUnavailable>()('RetailPricesUnavailable', {
+  cause: Schema.optionalKey(Schema.Defect()),
+}) {}
+
+/** The refusal or failure of the Pricing step, kept as the cause of its typed outcome. */
+const pricesUnavailable = (cause: unknown) => Effect.fail(new RetailPricesUnavailable({ cause }));
+
 const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
   channel: StorefrontCustomerChannelContext,
   window: RetailReadWindow,
@@ -228,8 +240,8 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
     channel,
     window,
     Effect.suspend(() => channel.customer.delegate('pricing')),
-  );
-  return yield* retailHop(
+  ).pipe(Effect.catch(pricesUnavailable));
+  const answer = yield* retailHop(
     channel,
     window,
     callCustomerOwner(
@@ -241,7 +253,8 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
         { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
       ),
     ),
-  );
+  ).pipe(Effect.catch(pricesUnavailable));
+  return answer.kind === 'verified' ? answer : yield* new RetailPricesUnavailable();
 });
 
 const askPricing = Effect.fnUntraced(function* askPricing(
@@ -258,12 +271,9 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   }
   const request = yield* retailAlternativesRequest(channel, retailPricing, context, nowAtRequest);
   const answer = yield* dispatchPricing(channel, window, request);
-  if (answer.kind !== 'verified') {
-    return yield* unavailable();
-  }
   const released = pairReleasedPrices(request, answer, context, window);
   if (released === null) {
-    return yield* unavailable();
+    return yield* new RetailPricesUnavailable();
   }
   const { expires, pairs } = released;
   const checkedAt = yield* DateTime.now;

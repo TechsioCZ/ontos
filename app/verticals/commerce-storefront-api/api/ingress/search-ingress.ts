@@ -27,6 +27,7 @@ import {
 import type {
   StorefrontProductSearchRequest,
   StorefrontProductSearchResponse,
+  StorefrontProductSearchResults,
   StorefrontSearchAttributeFilter,
   StorefrontSearchCompany,
   StorefrontSearchAttributeValue,
@@ -57,6 +58,7 @@ import type { MatchReason } from '@app/commerce-search-contracts/domain/match-re
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
   StorefrontListingRequestSchema,
+  asksForPrice,
 } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { StorefrontSearchLink as StorefrontSearchLinkOfSearch } from '@app/commerce-search-contracts/domain/storefront-link';
 import type {
@@ -843,7 +845,19 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       languageTag,
       window.until,
       window,
-    );
+    ).pipe(Effect.catchTag('RetailPricesUnavailable', () => Effect.undefined));
+    if (priced === undefined) {
+      // Pricing decides no Product of the verified page, so the page stands without prices; a price order, a range or
+      // the Price facet range depends on them and has no honest answer, never one from a partial set of prices.
+      if (
+        asksForPrice(intent) ||
+        original.listing.retailPricing?.priceFacet !== undefined ||
+        !window.accepts(yield* Clock.currentTimeMillis)
+      ) {
+        return yield* unavailable();
+      }
+      return { kind: 'unpriced' as const, listing: original.listing, pairs: [], window };
+    }
     const renewed = yield* observe({ proof: original.proof, validUntil: priced.validUntil });
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
@@ -851,6 +865,24 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     return { ...priced, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
   },
 );
+
+/**
+ * The verified page with each Product's released prices, in their order and range; or, when Pricing alone could not
+ * release them, the same page without any price, stating that prices are unavailable.
+ */
+const retailAnswer = (
+  projected: StorefrontProductSearchResults,
+  kind: Effect.Success<ReturnType<typeof readVerifiedRetailListing>>['kind'],
+  pricing: Parameters<typeof orderRetailPrices>[1],
+  pairs: Parameters<typeof attachRetailPrices>[1],
+  payload: StorefrontProductSearchRequest,
+): StorefrontProductSearchResults | undefined => {
+  if (kind === 'unpriced') {
+    return { ...projected, pricing: { state: 'unavailable' } };
+  }
+  const attached = attachRetailPrices(projected, pairs);
+  return attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, payload);
+};
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
@@ -869,19 +901,18 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(listingRoute)) {
       return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
     }
-    const { listing, pairs, window } = yield* readVerifiedRetailListing(
+    const { kind, listing, pairs, window } = yield* readVerifiedRetailListing(
       payload,
       { ...channel, customer: channel.customer },
       channel.startedAtMillis + admitted.value.deadlineMillis,
     );
     const projected = yield* projectProductSearchAnswer(listing, channel);
-    const attached = projected.state === 'results' ? attachRetailPrices(projected, pairs) : undefined;
     const pricing = (listing.state === 'results' ? listing.retailPricing : undefined) ?? {};
-    const priced = attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, payload);
-    if (priced === undefined) {
+    const released = projected.state === 'results' ? retailAnswer(projected, kind, pricing, pairs, payload) : undefined;
+    if (released === undefined) {
       return yield* unavailable();
     }
-    const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(priced);
+    const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(released);
     if (!window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
     }

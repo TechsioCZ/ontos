@@ -1412,7 +1412,14 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
   `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
   `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no
-  availability.
+  availability. When the Pricing step alone releases no price (its grant or call is refused or fails, it answers
+  `incomplete` or `unavailable`, or its prices do not pair with what was asked), the edge answers the first verified
+  observation's Products without `prices[]` and with `pricing: { state: "unavailable" }`, without the renewed
+  observation, recorded as `PARTIAL` (`ontos_storefront_partial_total`). Every gate that decides which Products the
+  customer sees held before Pricing was asked; a refused or failed discovery proof, storefront or customer purchasing
+  context still refuses as before, and a price range, a price order or the Price facet range, which need the prices,
+  answer `CUSTOMER_DATA_UNAVAILABLE`: a Price facet is never bounded from a partial set of prices. A Pricing refusal
+  and outage give the same answer.
 - **Price range and price order** (E-PRICE-BASIS/A, #1687/#1696). Only that priced request accepts
   `filters.price` (`min`/`max`, inclusive) and `sort: PRICE_ASC | PRICE_DESC`; a Guest or unpriced one is
   `REQUEST_INVALID`. Search admits them only where the storefront's effective configuration offers them (a price

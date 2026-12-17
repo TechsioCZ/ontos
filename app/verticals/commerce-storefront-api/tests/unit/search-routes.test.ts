@@ -23,6 +23,10 @@ import {
 } from '@app/commerce-search-contracts/storefront-search';
 import { ModuleStateGateLive, TenantModuleStateService } from '@app/core-runtime';
 import {
+  CurrentPricingAlternativesForbiddenProblemSchema,
+  CurrentPricingAlternativesUnavailableProblemSchema,
+} from '@app/pricing-contracts/current-pricing-alternatives';
+import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
@@ -72,6 +76,8 @@ import {
   searchChannelEntrypoint,
 } from '../../api/ingress/search-ingress.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { failedRead, isFailedRead, pricingOutageScenario } from './search-pricing-outage.ts';
+import type { ListingRead } from './search-pricing-outage.ts';
 import { portalSession } from './storefront-wire-edge.ts';
 
 /** The default group order: what every storefront without an explicit order answers. */
@@ -166,7 +172,7 @@ type SearchAnswer =
 /** Scripted owner answers, changed before sending a request. */
 interface OwnerAnswers {
   failedExchange?: string;
-  listingReads?: Schema.JsonObject[];
+  listingReads?: ListingRead[];
   proof: Schema.JsonObject | 'network failure';
   /** Customer Context's answer for the selection the proof request names, when it depends on it. */
   proofFor?: (body: string) => Schema.JsonObject;
@@ -249,6 +255,12 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     ) {
       calls.push({ ...sent, kind: 'read' });
       const answer = answers.listingReads.shift();
+      if (isFailedRead(answer)) {
+        if (answer.answer === 'network failure') {
+          throw new TypeError(`connection reset: ${body}`);
+        }
+        return json(answer.answer.status, answer.answer.body);
+      }
       return answer === undefined ? new Response(null, { status: 404 }) : json(200, answer);
     }
     if (pathname === '/commerce-customer-context-api/reads/issue-storefront-discovery-proof') {
@@ -1266,6 +1278,164 @@ const expectRetailHops = (
   return requestId;
 };
 
+/** One priced Retail listing of one Product, a bare Variant and a package, as each owner answers it in turn. */
+const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh') => {
+  // `faceted`: a fresh renewal of a question with facets on a storefront that offers the Price facet.
+  const faceted = renewal === 'faceted';
+  const operationTime = new Date(frozenMillis).toISOString();
+  const validUntil = new Date(frozenMillis + 25_000).toISOString();
+  const wire = makeCatalogSearchPricingWire({
+    amount: '1',
+    assessedAt: DateTime.makeUnsafe(frozenMillis),
+    tenantId,
+    validUntil: DateTime.makeUnsafe(pricingLeaseEnd(operationTime)),
+  });
+  const { expectedBasis, group, id, response } = wire;
+  const marketId = id(12);
+  const buyerId = id(15);
+  const sellingLegalEntityId = '70000000-0000-4000-8000-000000000001';
+  const profileId = retail.retailProfileId;
+  const scope = {
+    channelId: 'B2C',
+    currencyCode: 'CZK',
+    marketId,
+    operationTime,
+    outcome: 'ISSUED',
+    sellingLegalEntityId,
+    validUntil,
+  };
+  const page = (seed: number) => ({
+    appliedSort: 'RELEVANCE',
+    ...(faceted ? { facets: { groups: [], state: 'ready' } } : undefined),
+    products: {
+      hits: [{ ...productHit, identity: { kind: 'product', productRef: wire.productRef } }],
+      total: { kind: 'exact', value: 1 },
+    },
+    retailPricing: {
+      catalog: {
+        kind: 'verified',
+        pricing: {
+          ...response,
+          handoffs: response.handoffs.map(({ evidence, ...handoff }, index) => ({
+            ...handoff,
+            evidence: { ...evidence, membership: { ...evidence.membership, attestationId: id(seed + index) } },
+          })),
+        },
+        selections: { basis: expectedBasis, kind: 'verified', products: [group] },
+      },
+      context: {
+        channel: 'B2C',
+        evaluatedAt: operationTime,
+        evidenceRef: `v1:${'a'.repeat(64)}`,
+        languageTag: locale,
+        marketId,
+        nextApplicabilityBoundary: validUntil,
+        principalId: buyerId,
+        retailProfileId: profileId,
+        sellingLegalEntityId,
+        storefrontAppId: 'shop-a',
+        storefrontApplicationId: id(13),
+        subject: { bindingId: id(14), kind: 'RETAIL', profileId },
+        tenantId,
+        visibility: 'PUBLIC',
+      },
+      ...(faceted
+        ? {
+            priceCohorts: [
+              { productRef: group.productRef, selections: group.selections.map(({ selection }) => selection) },
+            ],
+            priceFacet: true,
+          }
+        : undefined),
+      publication: 'b'.repeat(64),
+      validUntil,
+    },
+    state: 'results',
+  });
+  const purchasingContext = {
+    accessDecision: { decisionRef: 'access', decisionRevision: '1' },
+    actor: { kind: 'PRINCIPAL', principalId: buyerId },
+    commercialSettingsDecision: { decisionRef: 'settings', decisionRevision: '1' },
+    contextRef: 'context',
+    contextRevision: '1',
+    currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency', resolutionRevision: '1' },
+    subject: {
+      authorizationSubject: { kind: 'RETAIL' },
+      kind: 'PROFILE',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+    },
+  };
+  const original = page(20);
+  const renewed = page(renewal === 'replayed' ? 20 : 30);
+  const { handoffs } = original.retailPricing.catalog.pricing;
+  const purchases = handoffs.map((catalog) => ({
+    decision: {
+      commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
+      currencyCode: 'CZK',
+      lines: [
+        {
+          catalog,
+          occurrenceId: catalog.evidence.membership.attestationId,
+          pricingBasis: { quantity: '1', unitRef: wire.unitRef },
+        },
+      ],
+      monetaryBoundary: 'PRE_TAX',
+      operationTime,
+      purchasingContext,
+      tenantId,
+    },
+    subject: purchasingContext.subject,
+  }));
+  const prices = {
+    kind: 'verified',
+    prices: handoffs
+      .map((catalog, index) => ({
+        amount: index === 0 ? '12.50' : '25.75',
+        currencyCode: 'CZK',
+        monetaryBoundary: 'PRE_TAX',
+        nextApplicabilityBoundary: validUntil,
+        observedAt: operationTime,
+        occurrenceId: catalog.evidence.membership.attestationId,
+      }))
+      .toReversed(),
+  };
+  /** Proof, Search, storefront and customer purchasing contexts, then Pricing; renewal follows only released prices. */
+  const reads = (pricing: ListingRead, searched: Schema.JsonObject = original): ListingRead[] => [
+    issued,
+    searched,
+    { ...scope, marketContextRef: 'market' },
+    { ...scope, purchasingContext },
+    pricing,
+    { ...issued, discoveryProof: continuationProof },
+    renewed,
+  ];
+  const body = {
+    ...(faceted ? { facets: true } : undefined),
+    locale,
+    query: canary,
+    retail: { marketId, pricing: 'one_unit', retailProfileId: profileId },
+  };
+  return {
+    body,
+    buyerId,
+    handoffs,
+    marketId,
+    operationTime,
+    original,
+    prices,
+    profileId,
+    purchases,
+    reads,
+    renewed,
+    wire,
+  };
+};
+
 describe('Retail public Product listing', () => {
   it.effect.each(['fresh', 'replayed', 'faceted'] as const)(
     'spends eight attempts on signed one-unit pricing with %s renewal',
@@ -1275,149 +1445,11 @@ describe('Retail public Product listing', () => {
         const faceted = renewal === 'faceted';
         const edge = yield* makeEdge(Effect.void, 8);
         const { answers, calls } = edge.owners;
-        const operationTime = new Date(frozenMillis).toISOString();
-        const validUntil = new Date(frozenMillis + 25_000).toISOString();
-        const wire = makeCatalogSearchPricingWire({
-          amount: '1',
-          assessedAt: DateTime.makeUnsafe(frozenMillis),
-          tenantId,
-          validUntil: DateTime.makeUnsafe(pricingLeaseEnd(operationTime)),
-        });
-        const { expectedBasis, group, id, response } = wire;
-        const marketId = id(12);
-        const buyerId = id(15);
+        const priced = pricedListingScript(renewal);
+        const { buyerId, handoffs, marketId, operationTime, profileId, purchases, renewed, wire } = priced;
         expect(buyerId).not.toBe(principalId);
-        const sellingLegalEntityId = '70000000-0000-4000-8000-000000000001';
-        const profileId = retail.retailProfileId;
-        const scope = {
-          channelId: 'B2C',
-          currencyCode: 'CZK',
-          marketId,
-          operationTime,
-          outcome: 'ISSUED',
-          sellingLegalEntityId,
-          validUntil,
-        };
-        const page = (seed: number) => ({
-          appliedSort: 'RELEVANCE',
-          ...(faceted ? { facets: { groups: [], state: 'ready' } } : undefined),
-          products: {
-            hits: [{ ...productHit, identity: { kind: 'product', productRef: wire.productRef } }],
-            total: { kind: 'exact', value: 1 },
-          },
-          retailPricing: {
-            catalog: {
-              kind: 'verified',
-              pricing: {
-                ...response,
-                handoffs: response.handoffs.map(({ evidence, ...handoff }, index) => ({
-                  ...handoff,
-                  evidence: { ...evidence, membership: { ...evidence.membership, attestationId: id(seed + index) } },
-                })),
-              },
-              selections: { basis: expectedBasis, kind: 'verified', products: [group] },
-            },
-            context: {
-              channel: 'B2C',
-              evaluatedAt: operationTime,
-              evidenceRef: `v1:${'a'.repeat(64)}`,
-              languageTag: locale,
-              marketId,
-              nextApplicabilityBoundary: validUntil,
-              principalId: buyerId,
-              retailProfileId: profileId,
-              sellingLegalEntityId,
-              storefrontAppId: 'shop-a',
-              storefrontApplicationId: id(13),
-              subject: { bindingId: id(14), kind: 'RETAIL', profileId },
-              tenantId,
-              visibility: 'PUBLIC',
-            },
-            ...(faceted
-              ? {
-                  priceCohorts: [
-                    { productRef: group.productRef, selections: group.selections.map(({ selection }) => selection) },
-                  ],
-                  priceFacet: true,
-                }
-              : undefined),
-            publication: 'b'.repeat(64),
-            validUntil,
-          },
-          state: 'results',
-        });
-        const purchasingContext = {
-          accessDecision: { decisionRef: 'access', decisionRevision: '1' },
-          actor: { kind: 'PRINCIPAL', principalId: buyerId },
-          commercialSettingsDecision: { decisionRef: 'settings', decisionRevision: '1' },
-          contextRef: 'context',
-          contextRevision: '1',
-          currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency', resolutionRevision: '1' },
-          subject: {
-            authorizationSubject: { kind: 'RETAIL' },
-            kind: 'PROFILE',
-            profileRef: {
-              moduleId: 'commerce.customer-context',
-              resourceId: profileId,
-              resourceType: 'commerce.customer-context.retail-customer-profile',
-              tenantId,
-            },
-          },
-        };
-        const original = page(20);
-        const renewed = page(renewal === 'replayed' ? 20 : 30);
-        const { handoffs } = original.retailPricing.catalog.pricing;
-        const purchases = handoffs.map((catalog) => ({
-          decision: {
-            commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
-            currencyCode: 'CZK',
-            lines: [
-              {
-                catalog,
-                occurrenceId: catalog.evidence.membership.attestationId,
-                pricingBasis: { quantity: '1', unitRef: wire.unitRef },
-              },
-            ],
-            monetaryBoundary: 'PRE_TAX',
-            operationTime,
-            purchasingContext,
-            tenantId,
-          },
-          subject: purchasingContext.subject,
-        }));
-        answers.listingReads = [
-          issued,
-          original,
-          { ...scope, marketContextRef: 'market' },
-          {
-            ...scope,
-            purchasingContext,
-          },
-          {
-            kind: 'verified',
-            prices: handoffs
-              .map((catalog, index) => ({
-                amount: index === 0 ? '12.50' : '25.75',
-                currencyCode: 'CZK',
-                monetaryBoundary: 'PRE_TAX',
-                nextApplicabilityBoundary: validUntil,
-                observedAt: operationTime,
-                occurrenceId: catalog.evidence.membership.attestationId,
-              }))
-              .toReversed(),
-          },
-          { ...issued, discoveryProof: continuationProof },
-          renewed,
-        ];
-        const answer = yield* edge.send('search.list', {
-          body: {
-            ...(faceted ? { facets: true } : undefined),
-            locale,
-            query: canary,
-            retail: { marketId, pricing: 'one_unit', retailProfileId: profileId },
-          },
-          headers: signedHeaders,
-        });
+        answers.listingReads = priced.reads(priced.prices);
+        const answer = yield* edge.send('search.list', { body: priced.body, headers: signedHeaders });
         const proof = [customerAudience, 'issue-storefront-discovery-proof', 'customer'] as const;
         const search = [searchAudience, 'storefront-product-search', 'workload'] as const;
         const steps = [
@@ -1704,34 +1736,38 @@ describe('Retail public Product listing', () => {
     }),
   );
 
-  it.effect('asks Search for one-unit Retail pricing independently of Guest and refuses an unpriced page', () =>
-    Effect.gen(function* missingRetailPricing() {
-      const edge = yield* makeEdge(Effect.void, 8);
-      const { answers, calls, compositionRevision } = edge.owners;
-      answers.search = productAnswer('search.list', productHit);
-      const guest = yield* edge.send('search.list', { body: questionOf('search.list', canary) });
-      expect(guest.status).toBe(200);
-      calls.length = 0;
-      const answer = yield* edge.send('search.list', { body: pricedBody, headers: signedHeaders });
-      expect(kindsOf(calls)).toEqual([
-        'storefront-registry',
-        'registry',
-        'session',
-        customerAudience,
-        'proof',
-        searchAudience,
-        'search',
-      ]);
-      expectRetailHops(calls, compositionRevision, {}, discoveryProof, 'one_unit');
-      for (const { headers, url } of calls) {
-        expect(headerOf(headers, 'x-ontos-storefront-search-read')).toBeUndefined();
-        expect(JSON.stringify([headers, url])).not.toContain(discoveryProof);
-      }
-      expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
-      expect(answer.text).not.toContain(productId);
-      expect(answer.text).not.toContain('Drill');
-      expectPrivate(edge, answer);
-    }),
+  // Search priced no page here, so Pricing was never asked: this is no Pricing outage and stays a refusal.
+  it.effect(
+    'asks Search for one-unit Retail pricing independently of Guest and refuses a page Search did not price',
+    () =>
+      Effect.gen(function* missingRetailPricing() {
+        const edge = yield* makeEdge(Effect.void, 8);
+        const { answers, calls, compositionRevision } = edge.owners;
+        answers.search = productAnswer('search.list', productHit);
+        const guest = yield* edge.send('search.list', { body: questionOf('search.list', canary) });
+        expect(guest.status).toBe(200);
+        calls.length = 0;
+        const answer = yield* edge.send('search.list', { body: pricedBody, headers: signedHeaders });
+        expect(kindsOf(calls)).toEqual([
+          'storefront-registry',
+          'registry',
+          'session',
+          customerAudience,
+          'proof',
+          searchAudience,
+          'search',
+        ]);
+        expectRetailHops(calls, compositionRevision, {}, discoveryProof, 'one_unit');
+        for (const { headers, url } of calls) {
+          expect(headerOf(headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+          expect(JSON.stringify([headers, url])).not.toContain(discoveryProof);
+        }
+        expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+        expect(answer.text).not.toContain(productId);
+        expect(answer.text).not.toContain('Drill');
+        expect(recordsOf(edge.logs).at(-1)).toMatchObject({ outcomeCode: 'CUSTOMER_DATA_UNAVAILABLE' });
+        expectPrivate(edge, answer);
+      }),
   );
 
   it.effect('requires a customer session before requesting one-unit Retail pricing', () =>
@@ -1902,6 +1938,149 @@ describe('Retail public Product listing', () => {
       }),
   );
 });
+
+/** Pricing's own declared problem, as its published contract encodes it. */
+const pricingProblem = (status: 403 | 503): Schema.JsonObject => {
+  const problem = { detail: 'Refused by Pricing', status, title: 'Refused', type: 'about:blank' };
+  return decodeJsonObject(
+    status === 403
+      ? Schema.encodeUnknownSync(CurrentPricingAlternativesForbiddenProblemSchema)({
+          ...problem,
+          _tag: 'CurrentPricingAlternativesForbiddenProblem',
+        })
+      : Schema.encodeUnknownSync(CurrentPricingAlternativesUnavailableProblemSchema)({
+          ...problem,
+          _tag: 'CurrentPricingAlternativesUnavailableProblem',
+          retryable: true,
+        }),
+  );
+};
+const pricingDenied = failedRead({ body: pricingProblem(403), status: 403 });
+const pricingOutage = failedRead({ body: pricingProblem(503), headers: { 'retry-after': '30' }, status: 503 });
+/** Every way Pricing alone can release no price: refused, out, unreachable, its own declared states, or unpairable. */
+const pricingFailures = [
+  ['denied', pricingDenied],
+  ['outage', pricingOutage],
+  ['unreachable', failedRead('network failure')],
+  ['unavailable', { kind: 'unavailable' }],
+  ['incomplete', { kind: 'incomplete' }],
+] as const;
+
+/** The whole edge for one customer's priced listings, each read of every owner scripted per question. */
+const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
+  const edge = yield* makeEdge(Effect.void, 8);
+  const listing = pricedListingScript();
+  const ask = Effect.fnUntraced(function* ask(
+    reads: readonly ListingRead[],
+    body: Schema.JsonObject = listing.body,
+    refusedGrant?: string,
+  ) {
+    edge.owners.calls.length = 0;
+    edge.owners.answers.listingReads = [...reads];
+    if (refusedGrant === undefined) {
+      delete edge.owners.answers.failedExchange;
+    } else {
+      edge.owners.answers.failedExchange = refusedGrant;
+    }
+    const answer = yield* edge.send('search.list', { body, headers: signedHeaders });
+    expectPrivate(edge, answer, [
+      'grant-',
+      listing.buyerId,
+      '12.50',
+      ...listing.handoffs.map(({ evidence }) => evidence.membership.attestationId),
+    ]);
+    return { answer, called: kindsOf(edge.owners.calls), record: recordsOf(edge.logs).at(-1) };
+  });
+  return { ask, listing };
+});
+
+describe('Retail priced listing when Pricing alone releases no price', () => {
+  it.effect('answers the verified page without prices, identically whether Pricing refused or failed', () =>
+    Effect.gen(function* pricesUnavailable() {
+      const { ask, listing } = yield* pricedEdge();
+      const steps = ['storefront-registry', 'registry', 'session'];
+      const texts = new Set<string>();
+      for (const [, pricing] of pricingFailures) {
+        const { answer, called, record } = yield* ask(listing.reads(pricing));
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toStrictEqual({
+          items: [{ ...publicProduct, productId: listing.wire.productRef.resourceId }],
+          pricing: { state: 'unavailable' },
+          sort: 'RELEVANCE',
+          state: 'results',
+          total: 1,
+        });
+        // Never a renewed observation without prices to bracket, and never Pricing's delay.
+        expect(called).toEqual([
+          ...steps,
+          ...[customerAudience, searchAudience, customerAudience, customerAudience, 'pricing'].flatMap((audience) => [
+            audience,
+            'read',
+          ]),
+        ]);
+        expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
+        expect(record).toMatchObject({ outcomeClass: 'partial', outcomeCode: 'PARTIAL', status: 200 });
+        expect(record).not.toHaveProperty('failedOwner');
+        texts.add(answer.text);
+      }
+      const { answer, called } = yield* ask(listing.reads(listing.prices), listing.body, 'pricing');
+      expect(called.at(-1)).toBe('pricing');
+      texts.add(answer.text);
+      expect(texts.size).toBe(1);
+    }),
+  );
+
+  it.effect('refuses a price order, range or Price facet it cannot answer without prices, after asking Pricing', () =>
+    Effect.gen(function* priceQuestions() {
+      const { ask, listing } = yield* pricedEdge();
+      // A Price facet is never bounded from a partial set of prices, so it needs every price as a range does.
+      const faceted = pricedListingScript('faceted');
+      for (const [body, page] of [
+        [faceted.body, faceted.original],
+        [
+          { ...listing.body, sort: 'PRICE_ASC' },
+          { ...listing.original, appliedSort: 'PRICE_ASC' },
+        ],
+        [
+          { ...listing.body, sort: 'PRICE_DESC' },
+          { ...listing.original, appliedSort: 'PRICE_DESC' },
+        ],
+        [{ ...listing.body, filters: { price: { max: '500', min: '150' } } }, listing.original],
+      ] as const) {
+        for (const pricing of [pricingDenied, pricingOutage]) {
+          const { answer, called } = yield* ask(listing.reads(pricing, page), body);
+          expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+          expect(called.slice(-2)).toEqual(['pricing', 'read']);
+          expect(answer.text).not.toContain('Drill');
+          expect(answer.text).not.toContain(listing.wire.productRef.resourceId);
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses as before when the profile, the customer context or the discovery proof fails', () =>
+    Effect.gen(function* mandatoryGates() {
+      const { ask, listing } = yield* pricedEdge();
+      const scripted = listing.reads(pricingOutage);
+      const contexts = scripted.slice(0, 3);
+      for (const [reads, status, code] of [
+        [[{ outcome: 'DENIED' }], 403, 'PROFILE_ACCESS_DENIED'],
+        [[{ outcome: 'UNAVAILABLE', retryable: true }], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+        [[...scripted.slice(0, 2), { outcome: 'MARKET_UNAVAILABLE_FOR_SELECTION' }], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+        [[...contexts, { outcome: 'PROFILE_NOT_AVAILABLE' }], 403, 'PROFILE_ACCESS_DENIED'],
+        [[...contexts, { outcome: 'PROFILE_RECONCILIATION_REQUIRED' }], 409, 'PROFILE_RECONCILIATION_REQUIRED'],
+        [[...contexts, failedRead('network failure')], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+      ] as const) {
+        const { answer, called } = yield* ask(reads);
+        expect([answer.status, problemCode(answer.text)]).toEqual([status, code]);
+        expect(called).not.toContain('pricing');
+        expect(answer.text).not.toContain('Drill');
+      }
+    }),
+  );
+});
+
+pricingOutageScenario(pricedEdge, pricingDenied, pricingOutage);
 
 describe('Commerce Search routes: the answer', () => {
   it.effect.each(searchRouteKeys)('preserves only the exact choice released by Search (%s)', (route) =>

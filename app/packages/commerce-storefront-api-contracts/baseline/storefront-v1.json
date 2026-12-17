@@ -8679,6 +8679,18 @@
           "required": false,
           "type": "string"
         },
+        "200.pricing": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.pricing.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.sort": {
           "enum": [
             "PRICE_ASC",

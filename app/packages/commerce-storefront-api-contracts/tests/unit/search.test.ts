@@ -226,6 +226,20 @@ describe('Product listing display prices', () => {
     }
   });
 
+  it('states prices unavailable only on Products without any price, never beside one', () => {
+    const unavailable = { pricing: { state: 'unavailable' } };
+    const unpriced = { ...listing(product), ...unavailable };
+    expect(Option.getOrThrow(decode(unpriced))).toStrictEqual(unpriced);
+    for (const invalid of [
+      { ...listing({ ...product, prices: [] }), ...unavailable },
+      { ...listing({ ...product, prices: [price] }), ...unavailable },
+      { ...listing(product), pricing: { state: 'ready' } },
+      { ...listing(product), pricing: {} },
+    ]) {
+      expect(Option.isNone(decode(invalid))).toBe(true);
+    }
+  });
+
   it('counts the 30-price limit across products', () => {
     const prices = Array.from({ length: 31 }, (_, index) => ({
       ...price,

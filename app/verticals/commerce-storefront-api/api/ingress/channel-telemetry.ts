@@ -209,12 +209,16 @@ export const ownerFactsOf = (
 
 const noticed = { notices: Schema.optionalKey(Schema.Array(Schema.Struct({ code: noticeCode }))) };
 
-/** What a successful answer states it could not resolve: notices of its resources, or an unavailable section. */
+/**
+ * What a successful answer states it could not resolve: notices of its resources, an unavailable section, or prices a
+ * priced listing could not release.
+ */
 const decodeAnswerGaps = Schema.decodeUnknownOption(
   Schema.Struct({
     ...noticed,
     completeness: Schema.optionalKey(Schema.String),
     items: Schema.optionalKey(Schema.Array(Schema.Struct(noticed))),
+    pricing: Schema.optionalKey(Schema.Struct({ state: Schema.String })),
   }),
 );
 
@@ -227,7 +231,8 @@ export const answeredOutcome = <Answer>(
   if (notices.length > 0) {
     return { noticeCodes: [...new Set(notices.map(({ code }) => code))], outcomeCode: 'PARTIAL', status: 200 };
   }
-  return { outcomeCode: gaps?.completeness === 'PARTIAL' ? 'PARTIAL' : 'SUCCESS', status: 200 };
+  const partial = gaps?.completeness === 'PARTIAL' || gaps?.pricing?.state === 'unavailable';
+  return { outcomeCode: partial ? 'PARTIAL' : 'SUCCESS', status: 200 };
 };
 
 /*
@@ -245,6 +250,11 @@ const errorsTotal = Metric.counter('ontos_storefront_errors_total', {
 });
 const limitsReachedTotal = Metric.counter('ontos_storefront_limit_reached_total', {
   description: 'Requests the edge refused or ended at one of its limits, by route.',
+  incremental: true,
+});
+const partialsTotal = Metric.counter('ontos_storefront_partial_total', {
+  description:
+    'Requests the edge answered with a partial answer, such as Products without the prices asked for, by route.',
   incremental: true,
 });
 
@@ -267,6 +277,9 @@ const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: 
       outcomeClass === 'limit'
         ? Metric.update(Metric.withAttributes(limitsReachedTotal, { routeKey }), 1)
         : Effect.void,
+    ),
+    Effect.andThen(
+      outcomeClass === 'partial' ? Metric.update(Metric.withAttributes(partialsTotal, { routeKey }), 1) : Effect.void,
     ),
   );
 

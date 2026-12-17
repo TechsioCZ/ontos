@@ -1099,25 +1099,42 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
 );
 
 const unavailableListing = { code: 'CUSTOMER_DATA_UNAVAILABLE' };
+/** The verified page as the customer gets it when Pricing released no price: the same Product, none of its prices. */
+const pricesUnavailable = {
+  items: [
+    {
+      link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+      matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+      name: 'Drill',
+      productId: productRef.resourceId,
+    },
+  ],
+  pricing: { state: 'unavailable' },
+  sort: 'RELEVANCE',
+  state: 'results',
+  total: 1,
+};
 
-it.effect('refuses verified prices from another simultaneous discovery but accepts reordered matching prices', () =>
-  Effect.gen(function* crossRequest() {
-    const discovery = observedPage(0, 25_000, 0, 2000);
-    const foreign = yield* verifyCustomerListing(renewedPage, {
-      discovery,
-      rejectedPrices: listingPrices.toReversed(),
-    });
-    const failure = Option.getOrThrow(Result.getFailure(foreign.result));
-    expect(failure).toMatchObject(unavailableListing);
-    const matching = Result.getOrThrow((yield* verifyCustomerListing(renewedPage, { discovery })).result);
-    expect(matching.state === 'results' ? matching.items[0]?.prices : undefined).toStrictEqual([
-      { ...displayed, amount: '12.50' },
-      { ...displayed, amount: '25.75', packageId: optionRef.resourceId },
-    ]);
-    for (const { occurrenceId } of [...listingPrices, ...pricesForPage(discovery), ...pricesForPage(renewedPage)]) {
-      expect(JSON.stringify({ failure, matching })).not.toContain(occurrenceId);
-    }
-  }),
+it.effect(
+  'answers prices from another simultaneous discovery as unavailable but accepts reordered matching prices',
+  () =>
+    Effect.gen(function* crossRequest() {
+      const discovery = observedPage(0, 25_000, 0, 2000);
+      const foreign = yield* verifyCustomerListing(renewedPage, {
+        discovery,
+        rejectedPrices: listingPrices.toReversed(),
+      });
+      const degraded = Result.getOrThrow(foreign.result);
+      expect(degraded).toStrictEqual(pricesUnavailable);
+      const matching = Result.getOrThrow((yield* verifyCustomerListing(renewedPage, { discovery })).result);
+      expect(matching.state === 'results' ? matching.items[0]?.prices : undefined).toStrictEqual([
+        { ...displayed, amount: '12.50' },
+        { ...displayed, amount: '25.75', packageId: optionRef.resourceId },
+      ]);
+      for (const { occurrenceId } of [...listingPrices, ...pricesForPage(discovery), ...pricesForPage(renewedPage)]) {
+        expect(JSON.stringify({ degraded, matching })).not.toContain(occurrenceId);
+      }
+    }),
 );
 
 it.effect('returns only the exact bare Variant or package price after renewal', () =>
@@ -1208,41 +1225,45 @@ it.effect('checks the route cutoff again after both observations succeed, immedi
   }),
 );
 
-it.effect('refuses denied renewal, a removed package or a substituted price without Guest fallback', () =>
-  Effect.gen(function* customerRefusals() {
-    const denied = yield* verifyCustomerListing('denied');
-    expect(Option.getOrThrow(Result.getFailure(denied.result))).toMatchObject({ code: 'PROFILE_ACCESS_DENIED' });
-    const { retailPricing } = renewedPage;
-    const { catalog } = retailPricing;
-    const products = [{ ...group, selections: [bare.choice] }];
-    const changed = yield* verifyCustomerListing({
-      ...renewedPage,
-      retailPricing: {
-        ...retailPricing,
-        catalog: {
-          ...catalog,
-          pricing: { ...catalog.pricing, handoffs: catalog.pricing.handoffs.slice(0, 1), products },
-          selections: { ...catalog.selections, products },
+it.effect(
+  'refuses denied renewal or a removed package and answers a substituted price as unavailable, never as Guest',
+  () =>
+    Effect.gen(function* customerRefusals() {
+      const denied = yield* verifyCustomerListing('denied');
+      expect(Option.getOrThrow(Result.getFailure(denied.result))).toMatchObject({ code: 'PROFILE_ACCESS_DENIED' });
+      const { retailPricing } = renewedPage;
+      const { catalog } = retailPricing;
+      const products = [{ ...group, selections: [bare.choice] }];
+      const changed = yield* verifyCustomerListing({
+        ...renewedPage,
+        retailPricing: {
+          ...retailPricing,
+          catalog: {
+            ...catalog,
+            pricing: { ...catalog.pricing, handoffs: catalog.pricing.handoffs.slice(0, 1), products },
+            selections: { ...catalog.selections, products },
+          },
         },
-      },
-    });
-    expect(Option.getOrThrow(Result.getFailure(changed.result))).toMatchObject(unavailableListing);
-    const substituted = listingPrices.map((price, index) =>
-      index === 1 ? { ...price, occurrenceId: id(999) } : price,
-    );
-    const mismatch = yield* verifyCustomerListing(renewedPage, { rejectedPrices: substituted });
-    expect(Option.getOrThrow(Result.getFailure(mismatch.result))).toMatchObject(unavailableListing);
-  }),
+      });
+      expect(Option.getOrThrow(Result.getFailure(changed.result))).toMatchObject(unavailableListing);
+      const substituted = listingPrices.map((price, index) =>
+        index === 1 ? { ...price, occurrenceId: id(999) } : price,
+      );
+      const mismatch = yield* verifyCustomerListing(renewedPage, { rejectedPrices: substituted });
+      expect(Result.getOrThrow(mismatch.result)).toStrictEqual(pricesUnavailable);
+    }),
 );
 
-it.effect('stops before renewed discovery for malformed or unknown Pricing occurrences', () =>
+it.effect('stops before renewed discovery and releases no price for malformed or unknown Pricing occurrences', () =>
   Effect.gen(function* invalidOccurrences() {
     for (const occurrenceId of ['', id(999)]) {
       const response = listingPrices
         .toReversed()
         .map((price, index) => (index === 0 ? { ...price, occurrenceId } : price));
       const { result } = yield* verifyListing(renewedPage, { rejectedPrices: response });
-      expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
+      const unpriced = Result.getOrThrow(result);
+      expect(unpriced).toMatchObject({ kind: 'unpriced', pairs: [] });
+      expect(unpriced.listing.products).toStrictEqual(listing.products);
     }
   }),
 );
