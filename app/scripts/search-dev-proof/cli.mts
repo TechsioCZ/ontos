@@ -28,6 +28,7 @@ import {
 import { runStaffProof, signInAll } from './staff.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, runStorefrontProof } from './storefront.mts';
+import { runSuggestionGroupsProof } from './suggestion-groups.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -50,6 +51,7 @@ interface ProofOptions {
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
+  readonly wideQuery: Option.Option<string>;
 }
 
 class SearchDevProofFailed extends Schema.TaggedError<SearchDevProofFailed>()('SearchDevProofFailed', {
@@ -141,6 +143,16 @@ const runProof = (
       customers,
       timeout: Duration.seconds(options.companyTimeoutSeconds),
       token,
+    });
+    // After the configuration lifecycle restored the storefront, so the groups are judged on its own configuration.
+    enter('storefront');
+    yield* runSuggestionGroupsProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+      wideQuery: options.wideQuery,
     });
     // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
     enter('storefront');
@@ -283,6 +295,10 @@ const cli = Command.make(
       ),
       Flag.optional,
     ),
+    wideQuery: Flag.String('wide-query').pipe(
+      Flag.withDescription('A word that finds more published Demo Products than the Product suggestion limit'),
+      Flag.optional,
+    ),
   },
   (flags) =>
     Effect.gen(function* command() {
@@ -299,6 +315,7 @@ const cli = Command.make(
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
+        wideQuery: flags.wideQuery,
       });
     }),
 );

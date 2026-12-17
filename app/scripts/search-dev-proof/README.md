@@ -30,6 +30,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 | `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound. |
 | `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                       |
 | `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                             |
+| `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.              |
 
 ## What one run proves
 
@@ -182,7 +183,21 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
      revoked, both Products retired, both purchasing profiles archived and every portal session signed out; the
      Parties and Counterparties stay as inert records under the run word.
 
-10. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+10. **Suggestion groups and their limits** (`suggestion-groups.mts`, #1644), after the configuration lifecycle, on the
+    Storefront Client's storefront: demo-owner's effective autocomplete configuration is read first (limits and order
+    are judged as configured; anything but the default 5/2/2 in the order Products, Categories, Content is reported
+    BLOCKED, never FAIL; autocomplete turned off blocks the rest and seeds nothing). As demo-owner the run creates three
+    Categories (label approved, identity and label granted for guest display and matching) and three published Content
+    pages (each selected for its own run use), all carrying the run word `sada<token>`. Once the suggestions name them
+    (polled to the freshness bound), the suggestions and Full Search for that word must show: the groups in the
+    configured order with a zero-limit group left out; no Product row; and per group exactly the first
+    `min(limit, 3)` Full Search hits, the run's own, each once with its name, never more from room another group left
+    unused (a limit of 3 or more shows no cut and is BLOCKED). With `--wide-query`, the Product suggestions for that word
+    must be exactly the Product limit, each Product once, in its Full Search order; without it, or with too few
+    Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
+    retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
+
+11. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
@@ -192,4 +207,5 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
 
 Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted. The
-exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run.
+exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run; the suggestion-group
+Categories and pages are retired and withdrawn again, not deleted.
