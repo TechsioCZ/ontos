@@ -1095,6 +1095,161 @@ it.live(
   heavy,
 );
 
+/** The planner settings a measured read runs with. */
+const PlannerSchema = Schema.Literals(['forced index plans', "the planner's own settings"]);
+type Planner = typeof PlannerSchema.Type;
+
+/** `readsOf` with the planner's own settings instead of forced index plans. */
+const readsWith = (
+  planner: Planner,
+  runtime: Runtime,
+  scope: OperationalScope,
+  relations: readonly string[],
+  statement: ReturnType<typeof sql>,
+) =>
+  planner === 'forced index plans'
+    ? readsOf(runtime, scope, relations, statement)
+    : runtime.transaction((transaction) =>
+        Effect.gen(function* measuredDefaultRead() {
+          yield* installOperationalScope(transaction, scope);
+          const tuplesSoFar = transaction.execute<{ value: number }>(tuplesReadFrom(relations), 'objects');
+          const [before] = yield* tuplesSoFar;
+          const [row] = yield* transaction.execute<{ value: unknown }>(statement, 'objects');
+          const [after] = yield* tuplesSoFar;
+          return { tuples: (after?.value ?? Number.NaN) - (before?.value ?? Number.NaN), value: row?.value };
+        }),
+      );
+
+const populationTables = [
+  'catalog.product_categories',
+  'catalog.discovery_localized_labels',
+  'catalog.discovery_localized_label_revisions',
+  'catalog.discovery_field_grants',
+  'catalog.discovery_field_grant_revisions',
+];
+
+/**
+ * A Tenant of realistic size in one statement each: `count` public Categories, each with its label head, its
+ * approved revision and its three granted public uses, and `count` granted Product titles, every decision effective
+ * since `pastInstant`. Analysed afterwards, so the planner plans for this size.
+ */
+const populate = Effect.fn('CatalogSearchSourcePostgres.populate')(function* populate(
+  admin: Client,
+  tenant: string,
+  count: number,
+) {
+  yield* admin.withTransaction(
+    admin.unsafe(
+      `with category as (
+        insert into catalog.product_categories
+          (tenant_id, category_id, parent_category_id, name, created_by_action_invocation_id, created_by_principal_id)
+        select $1, gen_random_uuid(), null, 'Kategorie ' || n, gen_random_uuid(), gen_random_uuid()
+        from generate_series(1, $2::integer) as n
+        returning category_id
+      ), label as (
+        insert into catalog.discovery_localized_labels (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
+        select $1, gen_random_uuid(), $3, category.category_id, $4, 1 from category
+        returning label_id
+      ), label_revision as (
+        insert into catalog.discovery_localized_label_revisions
+          (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
+        select $1, label.label_id, 1, 'Kategorie', 'APPROVED', 'Search source proof', gen_random_uuid(), gen_random_uuid()
+        from label
+      ), granted as (
+        insert into catalog.discovery_field_grants
+          (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", attribute_definition_id, language, current_revision)
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', public_use.field, $3, category.category_id, null,
+          public_use."use", null, public_use.language, 1
+        from category cross join (values ('CATEGORY_IDENTITY', 'DISPLAY', null::text), ('CATEGORY_LABEL', 'DISPLAY', $4::text),
+          ('CATEGORY_LABEL', 'MATCH', $4::text)) as public_use(field, "use", language)
+        union all
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', 'PRODUCT_TITLE', $5, gen_random_uuid(), null, 'DISPLAY', null,
+          null, 1
+        from generate_series(1, $2::integer)
+        returning grant_id
+      )
+      insert into catalog.discovery_field_grant_revisions
+        (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
+      select $1, granted.grant_id, 1, 'GRANTED', $6::timestamptz, 'Search source proof', array[]::text[],
+        gen_random_uuid(), gen_random_uuid()
+      from granted`,
+      [tenant, count, categoryType, locale, productType, pastInstant],
+    ),
+  );
+  yield* admin.unsafe(`analyze ${populationTables.join(', ')}`);
+});
+
+/*
+ * D26 review finding 8: the hit check and the change read of a runner turn on a Tenant of 3,000 public Categories and
+ * 3,000 granted Product titles, analysed. Each read runs with forced index plans, as the plan gates, and with
+ * PostgreSQL's own settings, so it fails if PostgreSQL would not choose the keyed plan by itself. The change read's
+ * edge scan must not grow with the grant revisions outside the asked window.
+ */
+it.live(
+  "hit checks and edge scans read only the presented Categories and the asked window, also with the planner's own settings",
+  () =>
+    Effect.gen(function* realisticReads() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const presented = yield* seedPublicCategory(admin, tenant, 'Židle', 'none');
+      const population = 3000;
+      yield* populate(admin, tenant, population);
+      const epoch = yield* readsOf(
+        runtime,
+        scope,
+        [],
+        sql`select epoch::text as value from catalog.search_source_basis()`,
+      ).pipe(Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)));
+      const changes = sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint,
+        statement_timestamp() - interval '1 minute', 1000) as value`;
+      const gate = Effect.fnUntraced(function* gate(
+        planner: Planner,
+        read: { readonly allowed: number; readonly name: string; readonly statement: ReturnType<typeof sql> },
+      ) {
+        const measured = yield* readsWith(planner, runtime, scope, populationTables, read.statement);
+        expect(
+          measured.tuples,
+          `${read.name} read ${String(measured.tuples)} tuples of the Category population with ${planner}; allowed ${String(read.allowed)}`,
+        ).toBeLessThanOrEqual(read.allowed);
+        return measured.value;
+      });
+      const planners = PlannerSchema.literals;
+
+      for (const planner of planners) {
+        // One presented Category: its key, label and three grants, never the 3,000 others.
+        const hits = yield* gate(planner, {
+          allowed: 30,
+          name: 'public_category_hits',
+          statement: sql`select catalog.public_category_hits(${locale}, array[${presented}::uuid], array[1]::integer[],
+            0::bigint) as value`,
+        });
+        expect(hits).toMatchObject({ hits: [{ categoryId: presented, label: 'Židle' }] });
+        // No grant decision takes effect in the asked minute: the 15,000 revisions before it are not read.
+        expect(
+          yield* gate(planner, { allowed: 10, name: 'public_category_changes edge scan', statement: changes }),
+        ).toMatchObject({
+          categoryIds: [],
+        });
+      }
+
+      // One Category grant takes effect inside the window: the edge scan reads it, still not the population.
+      const edged = yield* uuid;
+      yield* addCategory(admin, tenant, edged, null);
+      const recent = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 10 }));
+      yield* addGrant(admin, tenant, categoryGrant(edged), recent);
+      for (const planner of planners) {
+        const answer = yield* gate(planner, {
+          allowed: 10,
+          name: 'public_category_changes edge scan',
+          statement: changes,
+        });
+        expect(answer).toMatchObject({ categoryIds: expect.arrayContaining([edged]) });
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
 /** The executed plan nodes of one function body statement, as the runtime role of `scope` plans it for a large Tenant. */
 const bodyPlanOf = (runtime: Runtime, scope: OperationalScope, input: Parameters<typeof explainFunctionBody>[1]) =>
   runtime.transaction((transaction) =>
