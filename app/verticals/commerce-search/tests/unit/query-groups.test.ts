@@ -767,6 +767,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         laneId,
         policyEpoch: '1',
         profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+        reclamation: null,
         releaseDeadline:
           releaseDeadlineMs === undefined
             ? null

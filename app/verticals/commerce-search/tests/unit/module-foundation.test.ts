@@ -1564,6 +1564,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                     laneId: pipelineLane,
                     policyEpoch: '1',
                     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+                    reclamation: null,
                     releaseDeadline: null,
                     sealRevision: 1n,
                     sliceBasisKey: pipelineBasisKey,

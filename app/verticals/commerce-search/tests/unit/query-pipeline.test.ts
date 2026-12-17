@@ -746,6 +746,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     policyEpoch: '1',
     profileFingerprint:
       settings.profileMismatch === true ? 'b'.repeat(64) : coreSearchStructuredProfileFingerprint(profile),
+    reclamation: null,
     releaseDeadline: releaseDeadline(now, settings.releaseAfter),
     sealRevision: 1n,
     sliceBasisKey: basisKey,

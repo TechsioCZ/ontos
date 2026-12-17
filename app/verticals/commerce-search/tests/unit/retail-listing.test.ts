@@ -304,6 +304,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     laneId,
     policyEpoch: policyGeneration,
     profileFingerprint,
+    reclamation: null,
     releaseDeadline: null,
     sealRevision: 1n,
     sliceBasisKey: `v1:${'a'.repeat(64)}`,

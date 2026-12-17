@@ -279,6 +279,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     laneId: liveId,
     policyEpoch: '1',
     profileFingerprint: fingerprint,
+    reclamation: null,
     releaseDeadline: settings.live === 'deadline' ? DateTime.toDateUtc(DateTime.add(now, { milliseconds: 1 })) : null,
     sealRevision: 1n,
     sliceBasisKey: digest,

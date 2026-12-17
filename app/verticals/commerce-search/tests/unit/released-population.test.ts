@@ -92,6 +92,7 @@ const lane = {
   attributeRoleBindings: {},
   laneId,
   profileFingerprint: 'd'.repeat(64),
+  reclamation: null,
   sealRevision: 2n,
   sliceId,
   state: 'SERVING',

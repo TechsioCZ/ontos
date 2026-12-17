@@ -761,6 +761,7 @@ const makeServing = (world: World) => {
       laneId,
       policyEpoch: world.baseSeal.policyEpoch,
       profileFingerprint: world.profileFingerprint,
+      reclamation: null,
       releaseDeadline: null,
       sealRevision: 0n,
       sliceBasisKey,

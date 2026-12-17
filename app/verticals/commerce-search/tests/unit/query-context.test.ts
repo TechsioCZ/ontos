@@ -116,6 +116,7 @@ const laneAt = (now: DateTime.Utc) => ({
   laneId: '22222222-2222-4222-8222-222222222222',
   policyEpoch: '1',
   profileFingerprint: digest,
+  reclamation: null,
   releaseDeadline: null,
   sealRevision: 1n,
   sliceBasisKey: digest,

@@ -451,6 +451,7 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       laneId,
       policyEpoch,
       profileFingerprint,
+      reclamation: null,
       releaseDeadline: null,
       sealRevision: movedSeal ? 2n : 1n,
       sliceBasisKey: basisKey,
