@@ -234,7 +234,8 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
   const count = request.facets === 'include' && enabled.length > 0;
   const filters = request.filters ?? {};
   const filtered = hasFilters(filters);
-  const metrics = enabled.some(({ key }) => key.kind === 'PRICE' || key.kind === 'AVAILABILITY');
+  // Core holds no customer price: the Price facet only admits a priced Retail range and never costs the counts.
+  const metrics = enabled.some(({ key }) => key.kind === 'AVAILABILITY');
   const empty: DiscoveryListingTerms = { counts: count ? unavailableCounts : [], filters: [], metricFilters: [] };
   if (!filtered && (!count || metrics)) {
     return { facetValues: [], listingTerms: empty, scopeId: null };

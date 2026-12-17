@@ -43,10 +43,13 @@ export interface RetailPriceOrderInput {
 /**
  * `ordered`: the Products that satisfy the range, in the requested price order (or Search's order without one).
  * `incomparable`: the known minima do not share one Unit and currency, so no single order or range can be claimed.
+ * `unpriced`: no Product of a nonempty answer has a provable minimum, so a price order or range would only restate
+ * identity order or an empty result that Pricing never backed.
  */
 export type RetailPriceOrder =
   | { readonly kind: 'ordered'; readonly productIds: readonly string[] }
-  | { readonly kind: 'incomparable' };
+  | { readonly kind: 'incomparable' }
+  | { readonly kind: 'unpriced' };
 
 /** Catalog identifiers are UUIDs, so `/` cannot occur inside one part. */
 const selectionKey = (productId: string, variantId: string, packageId?: string) =>
@@ -133,6 +136,9 @@ export const orderRetailListingByPrice = ({
   const bases = new Set([...metrics.values()].flatMap((metric) => (metric.kind === 'known' ? [metric.basis] : [])));
   if (bases.size > 1) {
     return incomparable;
+  }
+  if (metrics.size > 0 && bases.size === 0) {
+    return { kind: 'unpriced' };
   }
   const kept = [...metrics].filter(([, metric]) => inRange(metric, range));
   if (sort === undefined) {

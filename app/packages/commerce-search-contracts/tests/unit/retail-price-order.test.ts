@@ -119,3 +119,10 @@ it('refuses a Product or a selection price stated twice instead of choosing one 
   expect(order({ cohorts: [...cohorts, cohort(p, pCheap)], sort: 'PRICE_ASC' })).toEqual(incomparable);
   expect(order({ prices: [...prices, price(pCheap, '50')], sort: 'PRICE_ASC' })).toEqual(incomparable);
 });
+
+it('refuses to call a nonempty answer price-ordered when no Product has a provable minimum', () => {
+  for (const ask of [{ sort: 'PRICE_ASC' }, { range: { min: '0' } }] as const) {
+    expect(order({ ...ask, cohorts: [cohort(p), cohort(s, sOnly)] })).toEqual({ kind: 'unpriced' });
+  }
+  expect(order({ cohorts: [], sort: 'PRICE_DESC' })).toEqual(ordered());
+});

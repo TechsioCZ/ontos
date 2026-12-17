@@ -140,20 +140,21 @@ const discoveryLexiconRules = [
   },
 ] as const;
 const validate = 'validate-search-configuration';
+// The one explicit PRODUCT_LEVEL row: the alternative price/availability policy validates and serves too.
 const productsOnly = {
   autocompleteLimits: { categories: 0, content: 0, products: 1 },
   fullSearch: { categories: false, content: false },
   priceAvailabilityPolicy: 'PRODUCT_LEVEL',
   variantPolicy: 'BROAD_PRODUCT',
 } as const;
-// Listing price is not installed. Restore the lexical defaults without requiring price metrics.
+// The shipped defaults, MATCHING_SELECTIONS included: the installed listing price serves them.
 const lexicalDefaults = {
   autocompleteEnabled: true,
   autocompleteLimits: { categories: 2, content: 2, products: 5 },
   classWeights: { A: 1000, B: 400, C: 200, D: 100 },
   fullSearch: { categories: true, content: true, products: true },
   morphologyEnabled: true,
-  priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+  priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
   semanticEnabled: false,
   synonymsEnabled: true,
   tierOrder: ['exact_title', 'direct', 'morphology', 'synonym', 'typo', 'historical_code', 'semantic_only'],
@@ -163,10 +164,7 @@ const lexicalDefaults = {
   wordPrefixEnabled: true,
 } as const;
 // Content title is the only text the Content owner matches. With it off, the Content group must be off too.
-const unmatchableContent = {
-  fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-  priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-} as const;
+const unmatchableContent = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
 const policies = {
   contentField: { ...unmatchableContent, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
   defaults: lexicalDefaults,

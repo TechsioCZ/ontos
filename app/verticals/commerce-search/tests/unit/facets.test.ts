@@ -588,6 +588,33 @@ it.effect('resolves descriptive controlled and special filters only from the aut
   }),
 );
 
+const withFacet = (kind: 'PRICE' | 'AVAILABILITY') => ({
+  ...listingPolicy,
+  options: {
+    ...listingPolicy.options,
+    facetSelections: listingPolicy.options.facetSelections.map((entry) =>
+      entry.key.kind === kind ? { ...entry, enabled: true } : entry,
+    ),
+  },
+});
+
+it.effect('keeps facet counts where the Price facet only admits a priced range, but not under Availability', () =>
+  Effect.gen(function* priceFacetCounts() {
+    const valueRef = ref('controlled-attribute-value', 'd');
+    const mapped = yield* mapAuthorizedFacetValues(
+      { ...memberless, productValues: [valueFact({ kind: 'CONTROLLED', revision: 1, valueRef })] },
+      options,
+    );
+    // Core holds no customer price: a Guest listing on a storefront that offers the range keeps its counts.
+    const priced = yield* resolveLaneListing(listingRequest, withFacet('PRICE'), readDictionary(mapped));
+    expect(priced.listingTerms.counts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ facet: 'category' })]),
+    );
+    const stocked = yield* resolveLaneListing(listingRequest, withFacet('AVAILABILITY'), readDictionary(mapped));
+    expect(stocked.listingTerms.counts).toBe('unavailable');
+  }),
+);
+
 it.effect('withholds conflicting unit revisions and mismatched terms and refuses ambiguous filter roles', () =>
   Effect.gen(function* invalidDictionary() {
     const measured = yield* mapAuthorizedFacetValues(

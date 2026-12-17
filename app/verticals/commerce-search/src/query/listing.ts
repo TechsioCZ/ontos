@@ -51,6 +51,7 @@ import { RELEVANCE, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
 import { memberPolicy } from './variant-policy.ts';
+import { discoveryMemberKey } from '../projection/document/evidence.ts';
 import type { DiscoveryIntent } from './request.ts';
 import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
@@ -444,6 +445,13 @@ interface ExactSelection {
   readonly variantRef: Ref;
 }
 
+/**
+ * Whether Core matched this Variant. Core returns its stored member keys, which carry whether the Variant's identity
+ * may be shown; either kind is a matching member.
+ */
+const matchedVariant = (members: ReadonlySet<string>, variantRef: Ref) =>
+  members.has(discoveryMemberKey(variantRef, ['DISPLAY'])) || members.has(discoveryMemberKey(variantRef, []));
+
 /** Whether a Catalog selection is the exact target a code match released: the Variant itself, or that package. */
 const isExactSelection = ({ packageOption, variantRef }: PricedSelection, exact: ExactSelection) =>
   catalogSearchRefKey(variantRef) === catalogSearchRefKey(exact.variantRef) &&
@@ -485,7 +493,7 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
     const variants = matched.get(productRef.resourceId);
     const exactTarget = exact.get(productRef.resourceId);
     const relevant = selections.flatMap(({ selection }) =>
-      (members === 'all' || variants?.has(catalogSearchRefKey(selection.variantRef)) === true) &&
+      (members === 'all' || (variants !== undefined && matchedVariant(variants, selection.variantRef))) &&
       (compatibility === 'broad' || exactTarget === undefined || isExactSelection(selection, exactTarget))
         ? [selection]
         : [],
