@@ -87,13 +87,13 @@ const runProof = (
     const owner = staff.pipe(
       Option.flatMap((result) =>
         result.timedRecord.pipe(
-          Option.map(({ marker }) => ({ browser: result.owner, query: marker, revision: result.ownerRevision })),
+          Option.map((target) => ({ browser: result.owner, revision: result.ownerRevision, target })),
         ),
       ),
     );
     if (Option.isNone(owner)) {
       yield* record(
-        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'a run record to search for' }),
+        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'the seeded run Product to search for' }),
       );
     }
     if (Option.isNone(storefront)) {

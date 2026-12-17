@@ -1,15 +1,15 @@
 import { Effect, Option, Redacted } from 'effect';
 import { HttpClient } from 'effect/http';
 
-import { OntosSearchResponseSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { SEARCH_LOCAL_BUDGETS_MS } from '../search-local/timing.mts';
 import type { DevProofConfig } from './config.mts';
-import { decodeAnswer, exchange } from './http.mts';
+import { exchange } from './http.mts';
 import type { Exchange } from './http.mts';
 import { recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
-import { staffSearchRequest, typedPrefix } from './staff.mts';
-import type { StaffBrowser } from './staff.mts';
+import type { ProofRecord } from './seed.mts';
+import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
+import type { StaffBrowser, StaffSearchMode } from './staff.mts';
 import { edgeRequest, issueToken, productsOf, questionOf } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
@@ -17,7 +17,8 @@ import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
  * Sequential timings on DEV (rulings-perf.md budgets, the same the local harness uses): N requests per kind, each sent
  * after the previous answer arrived, no retries. The clock covers sending to the last byte of the answer as this
  * machine sees it, network included; a request that did not answer 200 with a body of the owner's schema counts as an
- * error and its time is kept. A kind passes when it had no error and even its slowest request met the budget.
+ * error and its time is kept. Staff answers must also contain the known run record. A kind passes when it had no
+ * error and even its slowest request met the budget.
  */
 
 const BUDGETS = {
@@ -78,7 +79,11 @@ const timeKind = (
 
 export interface TimingInput {
   readonly config: DevProofConfig;
-  readonly owner: Option.Option<{ readonly browser: StaffBrowser; readonly query: string; readonly revision: string }>;
+  readonly owner: Option.Option<{
+    readonly browser: StaffBrowser;
+    readonly revision: string;
+    readonly target: ProofRecord;
+  }>;
   readonly samples: number;
   readonly storefront: Option.Option<StorefrontProofResult>;
 }
@@ -86,13 +91,18 @@ export interface TimingInput {
 export const runTimings = (input: TimingInput) =>
   Effect.gen(function* timings() {
     if (Option.isSome(input.owner)) {
-      const { browser, query, revision } = input.owner.value;
-      const staff = (text: string) =>
-        staffSearchRequest(browser, revision, text).pipe(
-          Effect.map((answer) => ({ answer, ok: Option.isSome(decodeAnswer(OntosSearchResponseSchema, answer)) })),
+      const { browser, revision, target } = input.owner.value;
+      const staff = (mode: StaffSearchMode) => {
+        const query = mode === 'full' ? target.marker : typedPrefix(target.marker);
+        return staffSearchRequest(browser, revision, query, mode).pipe(
+          Effect.map((answer) => ({
+            answer,
+            ok: judgeStaffAnswer(mode, answer, target, 'visible', false, browser.account.tenantId).passes,
+          })),
         );
-      yield* timeKind('staff.full', input.samples, staff(query));
-      yield* timeKind('staff.suggestions', input.samples, staff(typedPrefix(query)));
+      };
+      yield* timeKind('staff.full', input.samples, staff('full'));
+      yield* timeKind('staff.suggestions', input.samples, staff('suggestions'));
     }
     if (Option.isNone(input.storefront)) {
       return;

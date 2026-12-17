@@ -42,13 +42,16 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    to no company, and the owner decided that demo-sales and demo-finance find every Party of the tenant (their tenant
    role "Vyhledávání Party pro Obchod a Finance") while demo-warehouse and demo-norole do not. The run's Party is judged
    on that requirement, and the explanation of each account's Party search must agree with it.
-4. **Staff search** (`POST /shell/search`): for every record (the run's and the `--existing-query` ones) and every
-   account, the full word (search page) and the word's prefix (as-you-type suggestions; staff search has one discovery
-   read). A person with LIST access (for a Party: the required visibility) finds it; a person without it, demo-norole and the other tenant get no hit, no count
-   and no suggestion (or a 401/403 refusal). The Party is renamed (new word found, old word gone) and the Project
-   archived (gone) through their owners; the very next search must show it, without polling. A run Market
-   (`market.mts`, no storefront association) is created and its retirement scheduled for tomorrow: staff search must
-   still find it today.
+4. **Staff search**: for every run and `--existing-query` record, each account sends the full word to
+   `POST /shell/search` and its prefix to `POST /shell/search-suggestions` with `purpose: "suggestions"`.
+   Both reads require HTTP 200 and their own response shape. A person with LIST access (for a Party: the required
+   visibility) must find the exact owner, resource type and ID in their tenant, even if the title is hidden. A person without access,
+   demo-norole and the other tenant must not receive that record. A documented 401/403 or legal-entity selection
+   409 can prove access denial, never freshness. The no-role account must receive no hits, suggestions, count
+   or continuation. The same applies to the other tenant for run markers. Foreign tenant references fail
+   either read. The owner must first find the Party and Project in both reads. After the Party rename (new word
+   found, old word gone) and Project archive (gone), both reads must reflect the change without polling. Both must
+   still find a run Market (`market.mts`, no storefront association) whose retirement is scheduled for tomorrow.
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
@@ -60,6 +63,6 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
-   machine, network included.
+   machine, network included. Each timed Staff answer must contain the seeded Product, not just return HTTP 200.
 
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.

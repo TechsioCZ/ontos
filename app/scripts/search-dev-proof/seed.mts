@@ -67,6 +67,7 @@ export const LIST_ACCESS = new Map<string, ListAccess>([
 export interface ProofRecord {
   readonly kind: 'category' | 'party' | 'product' | 'project';
   readonly marker: string;
+  readonly moduleId: string;
   readonly resourceId: string;
   readonly resourceType: string;
 }
@@ -230,6 +231,7 @@ const seedParty = (context: SeedContext, marker: string) =>
         record: {
           kind: 'party',
           marker,
+          moduleId: partyRef.moduleId,
           resourceId: partyRef.resourceId,
           resourceType: partyRef.resourceType,
         } satisfies ProofRecord,
@@ -261,6 +263,7 @@ const seedCategory = (context: SeedContext, marker: string) =>
           record: {
             kind: 'category',
             marker,
+            moduleId: category.categoryRef.moduleId,
             resourceId: category.categoryRef.resourceId,
             resourceType: category.categoryRef.resourceType,
           } satisfies ProofRecord,
@@ -342,6 +345,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
         record: {
           kind: 'product',
           marker,
+          moduleId: productRef.moduleId,
           resourceId: productRef.resourceId,
           resourceType: productRef.resourceType,
         } satisfies ProofRecord,
@@ -384,6 +388,7 @@ const seedProject = (context: SeedContext, marker: string) =>
         record: {
           kind: 'project',
           marker,
+          moduleId: 'projects.core',
           resourceId: projectId,
           resourceType: 'projects.project',
         } satisfies ProofRecord,
