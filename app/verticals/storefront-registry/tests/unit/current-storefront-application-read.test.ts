@@ -209,63 +209,118 @@ const guestOutcome = (
   );
 
 describe('Current Storefront Application governed owner read', () => {
-  it.effect('reads application applicability for a projection build without a pinned identity', () =>
-    Effect.gen(function* buildApplicationApplicability() {
-      const loads: unknown[] = [];
-      const application: CurrentStorefrontApplicationPersistence = {
-        load: (input) => {
-          loads.push(input);
-          return persistence(Option.some(active)).load(input);
-        },
-      };
-      const missing = yield* handleCurrentStorefrontApplication(request, context(application, buildScope, true)).pipe(
-        Effect.flip,
-      );
-      expect(missing).toBeInstanceOf(ReadPermissionDenied);
-      expect(loads).toEqual([]);
-      const result = yield* handleCurrentStorefrontApplication(request, context(application, workloadScope(), true));
-      expect(result.result).toMatchObject({
-        effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
-        nextApplicabilityBoundary: active.effectiveTo,
-        outcome: 'CURRENT',
-      });
-      expect(loads).toEqual([request]);
-      const disallowed = yield* handleCurrentStorefrontApplication(
-        request,
-        context(persistence(Option.some({ ...active, allowedChannels: ['B2B'] })), workloadScope(), true),
-      );
-      expect(disallowed.result.outcome).toBe('CHANNEL_NOT_ALLOWED');
-    }),
+  it.effect('reads B2C and B2B application applicability for a projection build without a pinned identity', () =>
+    Effect.forEach(
+      [
+        { channel: 'B2C', otherChannel: 'B2B' },
+        { channel: 'B2B', otherChannel: 'B2C' },
+      ] as const,
+      ({ channel, otherChannel }) =>
+        Effect.gen(function* buildApplicationApplicability() {
+          const input = { ...request, requestedChannel: channel };
+          const loads: unknown[] = [];
+          const application: CurrentStorefrontApplicationPersistence = {
+            load: (loaded) => {
+              loads.push(loaded);
+              return persistence(Option.some(active)).load(loaded);
+            },
+          };
+          const missing = yield* handleCurrentStorefrontApplication(input, context(application, buildScope, true)).pipe(
+            Effect.flip,
+          );
+          expect(missing).toBeInstanceOf(ReadPermissionDenied);
+          expect(loads).toEqual([]);
+          const result = yield* handleCurrentStorefrontApplication(input, context(application, workloadScope(), true));
+          // The build learns the application's existence and current facts; nothing about a company or a buyer.
+          expect(result.result).toEqual({
+            ...input,
+            allowedChannels: active.allowedChannels,
+            allowedOrigins: active.allowedOrigins,
+            effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
+            lifecycle: 'ACTIVE',
+            nextApplicabilityBoundary: active.effectiveTo,
+            observedAt: active.observedAt,
+            outcome: 'CURRENT',
+            ownerRevision: `storefront-application:${active.storefrontApplicationId}:r${active.revision}`,
+            storefrontApplicationId: active.storefrontApplicationId,
+          });
+          expect(loads).toEqual([input]);
+          const disallowed = yield* handleCurrentStorefrontApplication(
+            input,
+            context(persistence(Option.some({ ...active, allowedChannels: [otherChannel] })), workloadScope(), true),
+          );
+          expect(disallowed.result.outcome).toBe('CHANNEL_NOT_ALLOWED');
+        }),
+      { concurrency: 1, discard: true },
+    ),
   );
 
-  it.effect('denies foreign tenant, non-B2C, pinned identity and invalid build provenance before loading', () =>
+  it.effect('refuses an invalid build on B2B exactly as on B2C, before loading', () =>
     Effect.gen(function* rejectInvalidBuild() {
       const application: CurrentStorefrontApplicationPersistence = {
         load: () => Effect.die('Invalid build must not load application facts'),
       };
-      const pinned = {
-        ...request,
-        expectedStorefrontApplicationId: '66666666-6666-4666-8666-666666666666',
-      };
-      const inputs = [
-        { input: { ...request, tenantId: '33333333-3333-4333-8333-333333333333' }, scope: workloadScope() },
-        { input: { ...request, requestedChannel: 'B2B' as const }, scope: workloadScope() },
-        { input: pinned, scope: workloadScope() },
-        { input: request, scope: workloadScope({ sourceAppId: 'assortment' }) },
-        { input: request, scope: workloadScope({ sourceMode: 'admission' }) },
-        { input: request, scope: workloadScope({ recovery }) },
-        { input: request, scope: workloadScope({ jobKey: 'commerce.search.other-job' }) },
-        { input: request, scope: workloadScope({}, scope) },
-      ];
-      yield* Effect.forEach(
-        inputs,
-        ({ input, scope: invalidScope }) =>
-          handleCurrentStorefrontApplication(input, context(application, invalidScope, true)).pipe(
-            Effect.flip,
-            Effect.tap((failure) => Effect.sync(() => expect(failure).toBeInstanceOf(ReadPermissionDenied))),
+      const build =
+        'Projection applicability requires the seller-scoped Customer Context build workload and a discovery build channel';
+      const pin =
+        'Only the exact Assortment fixture or a staff Binding proof may pin the Storefront application identity';
+      const tenant = 'The requested Storefront Tenant is outside the trusted operational context';
+      const guest =
+        'Guest applicability requires the relayed managed storefront client, its signed seller and its signed Storefront';
+      interface InvalidBuild {
+        readonly admitted?: boolean;
+        readonly b2c?: string;
+        readonly name: string;
+        readonly overrides?: Readonly<Record<string, string>>;
+        readonly reason: string;
+        readonly scope: OperationalScope;
+      }
+      const cases = [
+        { admitted: false, name: 'claimWithoutAdmission', reason: build, scope: workloadScope() },
+        {
+          name: 'foreignTenant',
+          overrides: { tenantId: '33333333-3333-4333-8333-333333333333' },
+          reason: tenant,
+          scope: workloadScope(),
+        },
+        { name: 'noSeller', reason: build, scope: workloadScope({}, scope) },
+        { name: 'otherJob', reason: build, scope: workloadScope({ jobKey: 'commerce.search.other-job' }) },
+        { name: 'otherSource', reason: build, scope: workloadScope({ sourceAppId: 'assortment' }) },
+        {
+          name: 'otherWorkload',
+          reason: build,
+          scope: workloadScope({ workloadKey: 'commerce.search.discovery-projection' }),
+        },
+        {
+          name: 'pinned',
+          overrides: { expectedStorefrontApplicationId: '66666666-6666-4666-8666-666666666666' },
+          reason: pin,
+          scope: workloadScope(),
+        },
+        { name: 'recovery', reason: build, scope: workloadScope({ recovery }) },
+        { name: 'sessionWithoutWorkload', reason: build, scope: buildScope },
+        { name: 'sourceAdmission', reason: build, scope: workloadScope({ sourceMode: 'admission' }) },
+        // On B2C a storefront client's claim selects the Guest relay, which refuses it there; on B2B it reaches the
+        // build branch and is refused as a build. Neither reads anything.
+        { b2c: guest, name: 'storefrontClient', reason: build, scope: guestScope },
+      ] satisfies readonly InvalidBuild[];
+      const refusal = (channel: string, { admitted = true, overrides = {}, scope: invalidScope }: InvalidBuild) =>
+        handleCurrentStorefrontApplication(
+          requestOf({ ...overrides, requestedChannel: channel }),
+          context(application, invalidScope, admitted),
+        ).pipe(
+          Effect.flip,
+          Effect.map((failure) => (Schema.is(ReadPermissionDenied)(failure) ? failure.reason : 'NOT_DENIED')),
+        );
+      const refusals = yield* Effect.forEach(
+        cases,
+        (invalid) =>
+          Effect.all({ b2b: refusal('B2B', invalid), b2c: refusal('B2C', invalid) }).pipe(
+            Effect.map((reasons) => ({ ...reasons, name: invalid.name })),
           ),
         { concurrency: 1 },
       );
+      expect(refusals).toEqual(cases.map(({ b2c, name, reason }) => ({ b2b: reason, b2c: b2c ?? reason, name })));
     }),
   );
 
