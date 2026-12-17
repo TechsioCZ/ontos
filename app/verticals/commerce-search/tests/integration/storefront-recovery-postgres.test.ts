@@ -277,6 +277,7 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     });
   type Product = Effect.Success<ReturnType<typeof product>>;
 
+  let rebuilds = 0;
   /** Stage and activate one complete Core generation of a lane under its current fence. */
   const publishGeneration = Effect.fn('CommerceSearchTest.publishGeneration')(function* publishGeneration(
     laneId: string,
@@ -290,7 +291,9 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
       expectedInvalidationRevision: current.invalidationRevision,
       generationKey: crypto.randomUUID(),
     };
-    yield* store.rebuildGeneration({ ...target, kind: 'begin', rebuildVersion: crypto.randomUUID() }, worker);
+    // Core accepts only a positive decimal rebuild version; one counter keeps every unit's versions increasing.
+    rebuilds += 1;
+    yield* store.rebuildGeneration({ ...target, kind: 'begin', rebuildVersion: String(rebuilds) }, worker);
     const staged = yield* store.rebuildGeneration(
       { ...unit, documents, generationKey: target.generationKey, kind: 'stage', page: 0 },
       worker,
@@ -698,10 +701,11 @@ it.live(
       const seal = newSeal();
       yield* asOwners({ current: seal, movedSeal: 'STALE', notAdmitted: new Set() });
 
+      // The storefront serves before any configuration: activation needs an ACTIVE slice to assess.
+      const { laneId, sliceId } = yield* enrollSlice();
+      yield* serveLane(laneId, catalog, seal, 0);
       // Both synonyms are Current and serve the indexed Products.
       const first = yield* activateLexicon(0, current);
-      const { laneId, sliceId } = yield* enrollSlice();
-      yield* serveLane(laneId, catalog, seal, first);
       expect(yield* found('hoodie')).toEqual([[sweatshirtId], [sweatshirtId]]);
       expect(yield* found('jumper')).toEqual([[pulloverId], [pulloverId]]);
 
