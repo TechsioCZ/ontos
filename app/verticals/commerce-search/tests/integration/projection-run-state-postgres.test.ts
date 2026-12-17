@@ -26,6 +26,8 @@ import { sql } from 'drizzle-orm';
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
+import { groupUnitState } from '../../src/projection/groups/units.ts';
+import type { DesiredGroupUnit, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import {
   acknowledgeProjectionRequests,
@@ -1934,5 +1936,95 @@ it.live('replays write-ahead records exactly and refuses a wrong expected value 
       where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
     expect(yield* write('retirement', { retired: 1 }, { retired: 2 })).toBe(false);
     expect(yield* records()).toEqual({ base: advanced, retirement: { retired: 1 }, serving: { served: 1 } });
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
+ * D26 design section 4: a slice's group pointer only ever names a unit that serves. While the unit of the wanted
+ * profile builds, the slice keeps the unit it has (or none); a group the configuration no longer asks for loses its
+ * pointer; a unit retires only once nothing asks for it and no live slice points at it.
+ */
+it.live('points a serving slice only at a serving group unit and retires a unit only once nothing names it', () =>
+  Effect.gen(function* groupPointerProof() {
+    const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const seller = crypto.randomUUID();
+    const slice = crypto.randomUUID();
+    const lane = crypto.randomUUID();
+    const ops = laneOperations(first, seller);
+    expect(yield* ops.enroll(slice)).toEqual([{ sliceId: slice }]);
+    expect(yield* runner(first, seller, owner)).toEqual(applied);
+    expect(yield* ops.request(slice, lane, emptyBinding)).toEqual(applied);
+    expect(yield* claim(first, seller, lane, lane, owner)).toEqual([{ runId: lane }]);
+    expect(yield* ops.seal(lane, emptyBinding, owner, 0, 'groups')).toEqual(applied);
+    expect(yield* ops.promote(lane, emptyBinding)).toEqual(applied);
+
+    const desired = Effect.fnUntraced(function* desired(typo: boolean) {
+      const groupProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+        analyzer: { kind: 'none' },
+        exactTitle: true,
+        formatVersion: 2,
+        language: 'cs',
+        metrics: [],
+        roles: [{ key: 'c', typo, weightClass: 'A' }],
+      });
+      return {
+        analyzerIdentity: 'none',
+        group: 'CATEGORIES',
+        languageTag: 'cs',
+        profile: groupProfile,
+        profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+        storefrontAppId: 'sample-store',
+      } satisfies DesiredGroupUnit;
+    });
+    const current = yield* desired(false);
+    const successorProfile = yield* desired(true);
+    const [currentUnit, successorUnit] = [crypto.randomUUID(), crypto.randomUUID()];
+    const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>, runnerId = owner) =>
+      governed(seller, (invoker) => work(groupUnitState(invoker, runnerId)));
+    const serve = (unitId: string) =>
+      units((state) =>
+        state.serveUnit(
+          unitId,
+          {
+            coreActiveRevision: '1',
+            coreInvalidationRevision: '1',
+            coveredAtMs: DateTime.toEpochMillis(DateTime.makeUnsafe('2026-12-17T12:00:00.000Z')),
+            coveredPosition: '0',
+            nextEdgeMs: Option.none(),
+          },
+          Option.none(),
+          0,
+        ),
+      );
+    const pointer = () =>
+      admin<{ category: string | null }>`select category_unit_id::text as category
+        from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
+
+    // A requested unit that does not serve yet is never pointed at.
+    expect(yield* units((state) => state.requestUnit(current, currentUnit))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    yield* serve(currentUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
+
+    // A new group profile: the slice keeps the serving unit while the successor builds, and it does not retire.
+    expect(yield* units((state) => state.requestUnit(successorProfile, successorUnit))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
+    yield* serve(successorUnit);
+    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([currentUnit]);
+
+    // Only the live runner moves pointers; a group no longer asked for loses its pointer, then its unit retires.
+    expect(yield* units((state) => state.attachUnits([]), successor)).toEqual([]);
+    expect(yield* units((state) => state.retireUnits([]), successor)).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
+    expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );

@@ -583,6 +583,31 @@ describe('guest discovery context', () => {
     }),
   );
 
+  // D26 steps 6 and 7 build group units and point slices at them, but no storefront read follows a pointer until
+  // step 8: the directory and fence statements name neither a unit nor a pointer, so every answer stays as it was.
+  it.effect('reads no group unit or group pointer for a storefront answer', () =>
+    Effect.gen(function* checkGroupPointersUnread() {
+      const guest = guestAt(yield* testNow);
+      const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
+      const db = yield* recordingDatabase(statements);
+      const reads = { scope, select: db.select.bind(db) };
+      yield* makeSliceDirectory(reads).lookup(guest);
+      const fence = makeStorefrontFenceReads(reads);
+      const { laneId } = laneAt(guest.evaluatedAt);
+      const unit = yield* discoveryProjectionUnit({ laneId, tenantId });
+      const basis = { activeRevision: '9007199254740993', invalidationRevision: '0', scopeId: '23' };
+      yield* fence.observe(guest, laneId, { productIds: [principalId], sourceEpoch: '7' }, { basis, unit });
+      yield* fence.generations();
+      yield* fence.catalogStamp();
+      expect(statements).toHaveLength(4);
+      for (const { sql } of statements) {
+        for (const groupName of ['discovery_group_units', 'category_unit_id', 'content_unit_id']) {
+          expect(sql).not.toContain(groupName);
+        }
+      }
+    }),
+  );
+
   it.effect('fails closed without a current serving lane and diagnoses the exact reason', () =>
     Effect.gen(function* checkInvalidLanes() {
       const now = yield* testNow;

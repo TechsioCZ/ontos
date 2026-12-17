@@ -239,6 +239,8 @@ it.effect('reads a full legacy inventory and its exact Core pins from one seller
     expect(statement?.sql).toContain('"serving_lane_id"');
     expect(statement?.sql).toContain('"selling_legal_entity_id" =');
     expect(statement?.sql).toContain('"generation_key" =');
+    // No group unit or pointer reaches a storefront population until D26 step 8.
+    expect(statement?.sql).not.toMatch(/discovery_group_units|category_unit_id|content_unit_id/u);
     expect(statement?.params).toEqual(
       expect.arrayContaining([tenantId, legalEntityId, sliceId, laneId, activeGenerationKey, 2]),
     );
