@@ -98,6 +98,47 @@ The conversion fails, and writes nothing, when the sources hold no lexeme, when 
 lexemes share one folded form, or when a lexeme identity is longer than 300 characters. The loader
 applies the same checks, so data that the build accepts is data that loads.
 
+## Size and memory limits
+
+A data version must stay within `CS_LEXICON_LIMITS` in `cs-lexicon.ts`. The loader checks them
+from the counts alone, before it hashes or decodes anything, and the build reads its result back
+with the loader, so a source over a limit is refused with the limit it breaks and nothing is
+written. A lexicon is never cut down to fit.
+
+| Limit             | Value            | Refusal code       |
+| ----------------- | ---------------- | ------------------ |
+| Lexemes           | 1,000,000        | `lexeme-limit`     |
+| Data module text  | 32 Mi code units | `data-size-limit`  |
+| Folded forms      | 2,000,000        | `form-limit`       |
+| Form-lexeme pairs | 4,000,000        | `lexeme-id-limit`  |
+| Decoded lookup    | 64 MiB           | `index-size-limit` |
+| Lexemes per form  | 32               | `homonym-limit`    |
+| Lexeme identity   | 300 characters   | `lexeme-id`        |
+
+Memory of one loaded data version is its module text plus the decoded lookup. The lookup is four
+typed arrays and nothing per form: two bytes per code unit of the folded forms, eight bytes per
+form and four bytes per form-lexeme pair. Its size is measured on those arrays and reported as
+`coverage.indexBytes`; the seed takes 1,956 bytes. A process holds the current version and every
+superseded version that an active generation still resolves. Data that breaks a limit loads as
+unavailable with reason `cs-lexicon-<code>`, never as matching without morphology.
+
+## Dropping in a licensed dictionary
+
+Once the source is signed off (see above):
+
+1. Convert the source to the input format, one lexeme per line, negated forms in the fourth column.
+2. Build it into the next slot with `--coverage full`, normally with `--without-seed` after merging
+   the seed rows into the reviewed source. Run the formatter on the output.
+3. Import the new module in `live.ts` and append it to `CS_LEXICON_DATA_VERSIONS`.
+
+The new data version changes the analyzer identity, so every Czech scope gets a new structured
+profile fingerprint and its active generation is rebuilt, while the previous version keeps
+serving the generation in service. Remove the previous module once no active generation uses it.
+The unit tests run this path with a generated synthetic lexicon of more than 5,000 folded forms;
+no real dictionary is shipped.
+
+## Data version
+
 The data version is `<source date>.<first 8 hex digits of the SHA-256 of the coverage, lexeme
 identities, forms and postings>`. It is part of the analyzer identity and of the structured
 profile fingerprint, so new data needs a new generation, and a module edited by hand (including
