@@ -40,14 +40,17 @@ export const GET = async (request: Request) => {
     return Response.json({ message: t.missingEmail }, { status: 400 });
   }
   try {
+    const { legalEntityId, shellUrl } = getConfig();
     const params = new URLSearchParams([
       // The Shell's receipt source for storefront orders; any other value is rejected as invalid_query.
       ["source", "akros-order"],
       ["subjectNumber", orderNumber],
       ["recipient", email],
+      // Receipts are read in the company this storefront sells for, where its orders and their e-mails live.
+      ["legalEntityId", legalEntityId],
     ]);
     const upstream = await shellFetch(
-      `${getConfig().shellUrl}/shell-super-app-api/email/deliveries?${params.toString()}`,
+      `${shellUrl}/shell-super-app-api/email/deliveries?${params.toString()}`,
       {
         cache: "no-store",
         signal: AbortSignal.timeout(3000),

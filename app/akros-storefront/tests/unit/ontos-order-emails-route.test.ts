@@ -69,6 +69,7 @@ const disconnectDispatcher = async () => {
 
 describe("order e-mail status route", () => {
   it("returns only the allowed receipt fields from the dispatcher", async () => {
+    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "c0c78a3e-6e2a-57e0-9d0d-86253499fee7");
     const response = await get("OBJ-2026-0026");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
@@ -84,7 +85,7 @@ describe("order e-mail status route", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     await dispatcher.idle();
     expect(dispatcher.requests.map((request) => request.url)).toContain(
-      `${dispatcher.origin}/shell-super-app-api/email/deliveries?source=akros-order&subjectNumber=OBJ-2026-0026&recipient=pavel%40zakaznik.example`,
+      `${dispatcher.origin}/shell-super-app-api/email/deliveries?source=akros-order&subjectNumber=OBJ-2026-0026&recipient=pavel%40zakaznik.example&legalEntityId=c0c78a3e-6e2a-57e0-9d0d-86253499fee7`,
     );
   });
 

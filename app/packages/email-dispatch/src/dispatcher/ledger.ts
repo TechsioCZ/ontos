@@ -3,7 +3,6 @@
 // claim/finish/recoverInterrupted run inside inDeliveryScope and restate the scope in their predicates.
 import { PgClient } from '@effect/sql-pg';
 import { DateTime, Effect, Schema } from 'effect';
-import { AKROS_LEGAL_ENTITY_ID, DEMO_TENANT_ID } from './contract.ts';
 import type {
   DeliveryOutcome,
   EmailDeliverySource,
@@ -145,7 +144,7 @@ export const skipIneligibleRentReminder = Effect.fn('EmailLedger.skipIneligibleR
 
 /**
  * Who may read receipts: staff of one company (verified OntOS session → tenant + selected legal entity), or the
- * buyer of one order (order number + the e-mail address the order was placed with).
+ * buyer of one order of the storefront company that sold it (order number + the e-mail address it was placed with).
  */
 export type DeliveryReadScope =
   | {
@@ -154,7 +153,7 @@ export type DeliveryReadScope =
       readonly principalId: string;
       readonly tenantId: string;
     }
-  | { readonly kind: 'buyer'; readonly recipient: string };
+  | { readonly kind: 'buyer'; readonly legalEntityId: string; readonly recipient: string; readonly tenantId: string };
 
 /** Public receipts only: never selects the e-mail address or the message body. */
 export interface DeliveryReceiptQuery {
@@ -171,11 +170,8 @@ export const listDeliveries = Effect.fn('EmailLedger.listDeliveries')(function* 
     return [];
   }
   const sql = yield* PgClient.PgClient;
-  // A buyer reads the receipts of the storefront company only, matched by the address the order was placed with.
-  const scope =
-    query.scope.kind === 'company'
-      ? { legalEntityId: query.scope.legalEntityId, tenantId: query.scope.tenantId }
-      : { legalEntityId: AKROS_LEGAL_ENTITY_ID, tenantId: DEMO_TENANT_ID };
+  // A buyer reads the receipts of the selling storefront company only, matched by the address the order was placed with.
+  const scope = { legalEntityId: query.scope.legalEntityId, tenantId: query.scope.tenantId };
   const recipient = query.scope.kind === 'buyer' ? query.scope.recipient.trim().toLowerCase() : null;
   // Unused lists become '' so each query keeps one static shape. An empty id or number never identifies a subject (''
   // is the stored "number unknown"), so both are excluded below: an id-only query must not match every row whose

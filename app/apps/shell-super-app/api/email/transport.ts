@@ -1,5 +1,6 @@
 import { observeRuntimeJob } from '@app/core-runtime/observability/runtime-jobs';
 import type { DatabaseConfigError, DatabaseConnectionError } from '@app/core-runtime';
+import { STOREFRONT_ORDER_EMAIL_TENANTS } from '@app/email-dispatch/contract';
 import type { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
 import type { DeliveryReadScope, listDeliveries } from '@app/email-dispatch/deliveries';
 import { emailEnvironment, emailTransport } from '@app/email-dispatch/transport';
@@ -75,17 +76,23 @@ export const parseDeliveryQuery = (url: URL) => {
     return null;
   }
   const recipient = url.searchParams.get('recipient');
+  if (recipient === null) {
+    return { buyer: null, recipient, source, subjectIds, subjectNumbers };
+  }
+  // A buyer names the storefront company that sold the order; only storefront companies are readable this way.
+  const legalEntityId = url.searchParams.get('legalEntityId') ?? '';
+  const tenantId = STOREFRONT_ORDER_EMAIL_TENANTS.get(legalEntityId);
   if (
-    recipient !== null &&
-    (source !== 'akros-order' ||
-      subjectIds.length !== 0 ||
-      subjectNumbers.length !== 1 ||
-      recipient.length > 254 ||
-      !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(recipient.trim()))
+    tenantId === undefined ||
+    source !== 'akros-order' ||
+    subjectIds.length !== 0 ||
+    subjectNumbers.length !== 1 ||
+    recipient.length > 254 ||
+    !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(recipient.trim())
   ) {
     return null;
   }
-  return { recipient, source, subjectIds, subjectNumbers };
+  return { buyer: { legalEntityId, tenantId }, recipient, source, subjectIds, subjectNumbers };
 };
 
 /** No query/body token, no disabled-auth mode. Unconfigured dispatch fails closed. */
@@ -124,8 +131,9 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
   if (query === null) {
     return yield* Effect.fail(invalidReceiptQuery);
   }
+  const { buyer, ...selectors } = query;
   let scope: DeliveryReadScope;
-  if (query.recipient === null) {
+  if (buyer === null || selectors.recipient === null) {
     const auth = yield* AuthenticationService;
     const session = yield* auth.resolveShellContext(request.headers);
     yield* HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -141,7 +149,7 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
       tenantId: session.identity.tenantId,
     };
   } else {
-    scope = { kind: 'buyer', recipient: query.recipient };
+    scope = { kind: 'buyer', recipient: selectors.recipient, ...buyer };
   }
   if (
     query.source === 'facility-agenda' &&
@@ -151,7 +159,7 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
   ) {
     return yield* Effect.fail(receiptForbidden);
   }
-  const deliveries = yield* (yield* EmailDeliveryRequests).list({ ...query, scope });
+  const deliveries = yield* (yield* EmailDeliveryRequests).list({ ...selectors, scope });
   return yield* Schema.decodeEffect(EmailDeliveryReceiptsResponseSchema)({ deliveries });
 });
 
