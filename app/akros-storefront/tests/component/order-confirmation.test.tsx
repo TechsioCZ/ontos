@@ -307,7 +307,7 @@ const storeGuestReceipt = () =>
     }),
   );
 
-it.each(["PENDING", "FAILED"] as const)(
+it.each(["PENDING", "FAILED", "CANCELLED"] as const)(
   "offers a signed-in customer to pay an unpaid card order again (payment %s)",
   async (status) => {
     await act(async () => {
@@ -329,12 +329,35 @@ it.each(["PENDING", "FAILED"] as const)(
   },
 );
 
-it("offers no payment for a card payment that was paid or cancelled", async () => {
+it("offers no payment for a paid card payment, and says it is paid", async () => {
   await act(async () => {
-    render(<OrderConfirmation order={{ ...savedOrder, payment: cardPayment("CANCELLED") }} />);
+    render(<OrderConfirmation order={{ ...savedOrder, payment: cardPayment("PAID") }} />);
   });
   expect(screen.queryByRole("heading", { name: "Platba nebyla dokončena" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Zaplatit" })).toBeNull();
+  expect(screen.getByText(/Zaplaceno/u)).toBeDefined();
+});
+
+it("offers no payment for a cancelled order, even when its card payment was cancelled", async () => {
+  await act(async () => {
+    render(
+      <OrderConfirmation
+        order={{ ...savedOrder, payment: cardPayment("CANCELLED"), status: "CANCELLED" }}
+      />,
+    );
+  });
+  expect(screen.queryByRole("button", { name: "Zaplatit" })).toBeNull();
+});
+
+it("tells a guest whose card payment was cancelled on the gateway that it was not completed, and offers to pay", async () => {
+  statusPayment = { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "CANCELLED" };
+  storeGuestReceipt();
+  await act(async () => {
+    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  });
+  expect(await screen.findByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
+  expect(screen.getByText(/Platba zrušena/u)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Zaplatit" })).toBeDefined();
 });
 
 it("tells a guest the failed card payment was not completed and opens the gateway with the receipt's proof", async () => {

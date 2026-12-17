@@ -965,6 +965,72 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
       'payment-conflict',
     ).pipe(Effect.flip);
     expect(isConflict(conflict)).toBe(true);
+    // A second successful payment from another gateway session of a paid order is refused, never a double payment.
+    const secondPayment = yield* apply(
+      paid.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000009',
+      },
+      'payment-twice',
+    ).pipe(Effect.flip);
+    expect(isConflict(secondPayment)).toBe(true);
+    // The shopper cancels on the gateway, then pays from a fresh session: both attempts are on the order.
+    const cancelledAttempt = yield* apply(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'CANCELLED',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000002',
+      },
+      'payment-cancelled-attempt',
+    );
+    expect(EffectArray.getUnsafe(cancelledAttempt.state.orders, 0).payment?.status).toBe('CANCELLED');
+    const retried = yield* apply(
+      cancelledAttempt.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000003',
+      },
+      'payment-retry',
+    );
+    expect(retried.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_RECORDED', paymentStatus: 'PAID' });
+    const retriedOrder = EffectArray.getUnsafe(retried.state.orders, 0);
+    expect(retriedOrder.payment).toMatchObject({
+      providerRef: 'mock-00000000-0000-0000-0000-000000000003',
+      status: 'PAID',
+    });
+    expect(retriedOrder.history?.filter((entry) => entry.kind === 'PAYMENT')).toMatchObject([
+      { after: 'Platba zrušena', before: 'Platba čeká na provedení' },
+      { after: 'Platba zaplacena', before: 'Platba zrušena' },
+    ]);
+    // A failed attempt is retried the same way.
+    const failedAttempt = yield* apply(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'FAILED',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000004',
+      },
+      'payment-failed-attempt',
+    );
+    const afterFailure = yield* apply(
+      failedAttempt.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000005',
+      },
+      'payment-after-failure',
+    );
+    expect(EffectArray.getUnsafe(afterFailure.state.orders, 0).payment?.status).toBe('PAID');
     // Staff cancel an order still waiting for its card payment: a late gateway outcome records nothing.
     const cancelled = yield* apply(
       placed.state,

@@ -207,7 +207,7 @@ afterEach(async () => {
 });
 
 describe("opening the demo gateway again for a placed order", () => {
-  it.each(["PENDING", "FAILED"])(
+  it.each(["PENDING", "UNPAID", "FAILED", "CANCELLED"])(
     "signs a fresh session for a guest's unpaid card order (payment %s)",
     async (paymentStatus) => {
       held = storedOrder({ method: "ONLINE_GATEWAY", status: paymentStatus });
@@ -231,10 +231,13 @@ describe("opening the demo gateway again for a placed order", () => {
 
   it.each([
     ["a paid order", storedOrder({ method: "ONLINE_GATEWAY", status: "PAID" })],
-    ["a cancelled payment", storedOrder({ method: "ONLINE_GATEWAY", status: "CANCELLED" })],
     [
       "a cancelled order",
       storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" }, "CANCELLED"),
+    ],
+    [
+      "a cancelled order whose card payment was cancelled",
+      storedOrder({ method: "ONLINE_GATEWAY", status: "CANCELLED" }, "CANCELLED"),
     ],
     ["a cash on delivery order", storedOrder({ method: "CASH_ON_DELIVERY", status: "UNPAID" })],
     ["an order without a payment", storedOrder(null)],
