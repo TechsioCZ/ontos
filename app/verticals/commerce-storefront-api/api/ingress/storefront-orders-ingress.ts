@@ -1,5 +1,6 @@
 import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
+  AbandonStorefrontSubmissionCommandSchema,
   ApplyPlaceStorefrontOrderCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
@@ -55,17 +56,27 @@ const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerS
     : written.length === 0 && storefrontOrder.orderId === undefined;
 };
 
-/** A guest order names no customer; one that does names exactly the proven account and, if any, its Party. */
+/**
+ * A guest order names no customer; one that does names exactly the proven account and, if any, its Party. Settling a
+ * submission names the account its order may belong to: the same proof, so no client learns another customer's order.
+ */
 const admitCustomer = (
   { command }: PlaceStorefrontOrderPayload,
   request: HttpServerRequest.HttpServerRequest,
   channel: StorefrontPublicChangeChannelContext,
 ) => {
-  if (!Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command)) {
+  const named =
+    Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command) ||
+    Schema.is(AbandonStorefrontSubmissionCommandSchema)(command)
+      ? command
+      : undefined;
+  if (named === undefined) {
     return Effect.void;
   }
-  const namedAccount: string | undefined = command.customerAccountId;
-  const namedParty: string | undefined = command.partyId;
+  const namedAccount: string | undefined = named.customerAccountId;
+  const namedParty: string | undefined = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(named)
+    ? named.partyId
+    : undefined;
   if (namedAccount === undefined && namedParty === undefined) {
     return Effect.void;
   }

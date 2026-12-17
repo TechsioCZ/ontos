@@ -1,10 +1,12 @@
-import type { OperationOptions } from "@ontos/storefront-runtime";
+import type { Operation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { flow } from "effect/Function";
 import "server-only";
-import type { MarketReadOperation } from "./market";
-import { getActiveMarket } from "./active-market";
-import { storefrontRead } from "./gateway";
+import { portalCookie, readAccount } from "./account";
+import { getActiveMarket, marketReadsFor } from "./active-market";
+import { storefrontAction } from "./gateway";
+import { requestOrigin } from "./http";
+import { isConfirmedOrder, onlinePaymentRedirectUrl } from "./order-answer";
 
 /** The secret submission id this storefront generated for one order request (`sf-` + UUID). */
 const PlacementRequestSchema = Schema.Struct({
@@ -16,66 +18,61 @@ export const parsePlacementRequest = flow(
   Option.getOrNull,
 );
 
-const decodeReceipt = Schema.decodeUnknownOption(
-  Schema.Struct({
-    orders: Schema.Array(
-      Schema.Struct({
-        channel: Schema.optionalKey(Schema.String),
-        clientRequestId: Schema.optionalKey(Schema.String),
-        id: Schema.String,
-        market: Schema.optionalKey(Schema.Struct({ marketId: Schema.String })),
-        number: Schema.String,
-      }),
-    ),
-  }),
-);
+const isAbandoned = Schema.is(Schema.Struct({ outcome: Schema.Literal("ABANDONED") }));
 
-/** What the browser may learn of a placed order: only what its confirmation page needs. */
-export interface PlacedOrder {
-  orderId: string;
-  orderNumber: string;
-}
+/** What the browser may learn of a settled submission: only what its confirmation or payment needs. */
+export type Placement =
+  | { orderId: string; orderNumber: string; paymentRedirectUrl?: string; state: "placed" }
+  | { state: "not-placed" };
 
 /**
- * "Was the order of this exact submission placed?", answered by OntOS from the request id alone, never from the
- * request body: a body this server no longer accepts still gets a definite answer. Null when OntOS knows no storefront
- * order of this submission in the request's market (also for an id of another storefront or company); throws when
- * OntOS cannot answer.
+ * Settles a submission whose answer the browser lost, by its secret id alone, never by its request body: OntOS answers
+ * the order placed for it, or records the submission as abandoned under the same company write lock that places
+ * orders, so a send still on its way is refused and "not placed" is final. A customer's order is answered only to the
+ * signed-in customer (the edge checks the session). Throws when OntOS cannot answer or refuses to.
  */
-export const readPlacedOrder = async (
+export const settleSubmission = async (
+  request: Request,
   clientRequestId: string,
-  marketReads: MarketReadOperation,
-  options: OperationOptions = {},
-): Promise<PlacedOrder | null> => {
-  // The owner's guest receipt read: at most the one order whose secret submission id matches.
-  const [{ marketId }, raw] = await Promise.all([
-    getActiveMarket(marketReads),
-    storefrontRead(
-      "/merchandise/records",
-      {
-        view: {
-          includeCategories: false,
-          limit: 0,
-          orderClientRequestId: clientRequestId,
-          ordersLimit: 1,
-          storefront: true,
-        },
-      },
-      options,
-    ),
+  operation: Operation,
+  responseHeaders: Headers,
+): Promise<Placement> => {
+  const reads = { operation };
+  const [market, account] = await Promise.all([
+    getActiveMarket(marketReadsFor(operation)),
+    readAccount(requestOrigin(request), request.headers.get("cookie"), {
+      ...reads,
+      responseHeaders,
+    }),
   ]);
-  const receipt = Option.getOrUndefined(decodeReceipt(raw));
-  if (receipt === undefined || receipt.orders.length > 1) {
-    throw new Error("OntOS order receipt response is malformed");
+  const command =
+    account === null
+      ? { _tag: "AbandonStorefrontSubmission", clientRequestId }
+      : { _tag: "AbandonStorefrontSubmission", clientRequestId, customerAccountId: account.id };
+  // The command checks no catalog revision; the payload's revision is not read.
+  const answer = await storefrontAction(
+    "/orders",
+    { command, expectedRevision: 0 },
+    `sf-${clientRequestId}-settle`,
+    {
+      ...reads,
+      shopper: {
+        cookie: portalCookie(request.headers.get("cookie")),
+        origin: requestOrigin(request),
+      },
+    },
+  );
+  if (isAbandoned(answer)) {
+    return { state: "not-placed" };
   }
-  const [order] = receipt.orders;
-  if (
-    order === undefined ||
-    order.clientRequestId !== clientRequestId ||
-    order.channel !== "STOREFRONT" ||
-    order.market?.marketId !== marketId
-  ) {
-    return null;
+  if (!isConfirmedOrder(answer)) {
+    throw new Error("OntOS did not settle the submission");
   }
-  return { orderId: order.id, orderNumber: order.number };
+  const paymentRedirectUrl = onlinePaymentRedirectUrl(request, answer, market);
+  const placed = {
+    orderId: answer.orderId,
+    orderNumber: answer.orderNumber,
+    state: "placed",
+  } as const;
+  return paymentRedirectUrl === undefined ? placed : { ...placed, paymentRedirectUrl };
 };

@@ -580,8 +580,6 @@ export const sk: Dictionary = {
         "Cena tovaru alebo dopravy sa zmenila. Vráťte sa do košíka, overte aktuálne ceny a odošlite objednávku znova.",
       ownerRejected:
         "OntOS objednávku odmietol. Skontrolujte položky, množstvá a aktuálne ceny v košíku a odošlite objednávku znova.",
-      previousUnconfirmed:
-        "Predchádzajúca objednávka zatiaľ nebola potvrdená. Obnovte pôvodné položky a dodacie údaje a skúste odoslanie znova, alebo overte stav objednávky vo svojom účte. Zmenenú objednávku teraz nemožno odoslať.",
       priceChanged: "Cena sa zmenila – prijmite novú cenu v overení košíka a skúste to znova.",
       saveUnconfirmed:
         "Uloženie objednávky sa nepodarilo potvrdiť. Košík zostáva zachovaný. Skúste to znova; opakované odoslanie nevytvorí ďalšiu objednávku.",
@@ -660,6 +658,7 @@ export const sk: Dictionary = {
       netPrice: "Cena bez DPH",
       ontosNote:
         "Objednávka bude uložená do OntOS. Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      opening: "Objednávka je prijatá, otváram potvrdenie…",
       sending: "Odosielam do OntOS…",
       submit: "Odoslať objednávku",
       termsPayment: (from: string, to: string) => `Platba: ${from} → ${to}`,

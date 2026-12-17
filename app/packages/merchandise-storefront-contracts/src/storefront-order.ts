@@ -138,9 +138,22 @@ export const RecordStorefrontPaymentCommandSchema = Schema.TaggedStruct('RecordS
 });
 export type RecordStorefrontPaymentCommand = typeof RecordStorefrontPaymentCommandSchema.Type;
 
+/**
+ * Settles a submission whose answer the storefront lost: under the same company write lock that places orders, it answers
+ * the order placed for this `clientRequestId` (outcome REPLAYED) or, when there is none, records the submission as
+ * abandoned (outcome ABANDONED), so a later PlaceStorefrontOrder with that id is refused instead of placing a second
+ * order. An order of a customer account is answered only for that account.
+ */
+export const AbandonStorefrontSubmissionCommandSchema = Schema.TaggedStruct('AbandonStorefrontSubmission', {
+  clientRequestId: ApplyPlaceStorefrontOrderCommandSchema.fields.clientRequestId,
+  customerAccountId: ApplyPlaceStorefrontOrderCommandSchema.fields.customerAccountId,
+});
+export type AbandonStorefrontSubmissionCommand = typeof AbandonStorefrontSubmissionCommandSchema.Type;
+
 export const StorefrontOrderCommandSchema = Schema.Union([
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  AbandonStorefrontSubmissionCommandSchema,
 ]);
 export type StorefrontOrderCommand = typeof StorefrontOrderCommandSchema.Type;
 
@@ -151,7 +164,7 @@ export const StorefrontOrderResultSchema = Schema.Struct({
   market: Schema.optionalKey(StorefrontMarketSchema),
   orderId: Schema.optionalKey(OrderIdReferenceSchema),
   orderNumber: Schema.optionalKey(Schema.String),
-  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID', 'PAYMENT_RECORDED']),
+  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID', 'PAYMENT_RECORDED', 'ABANDONED']),
   payment: Schema.optionalKey(OrderPaymentSchema),
   paymentMinor: Schema.optionalKey(MinorAmountSchema),
   paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),

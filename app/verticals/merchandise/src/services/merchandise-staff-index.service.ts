@@ -96,6 +96,7 @@ const NOTHING: MerchandiseStaffTarget = { orderIds: [], productIds: [] };
 export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonly string[]): MerchandiseStaffTarget =>
   Match.value(command).pipe(
     Match.tagsExhaustive({
+      AbandonStorefrontSubmission: () => NOTHING,
       AiDecideChanges: () => ({ ...NOTHING, orderIds: ids }),
       AiProposeChanges: () => NOTHING,
       AiRevertBatch: () => ({ ...NOTHING, orderIds: ids }),

@@ -578,8 +578,6 @@ export const cs = {
         "Cena zboží nebo dopravy se změnila. Vraťte se do košíku, ověřte aktuální ceny a odešlete objednávku znovu.",
       ownerRejected:
         "OntOS objednávku odmítl. Zkontrolujte položky, množství a aktuální ceny v košíku a odešlete objednávku znovu.",
-      previousUnconfirmed:
-        "Předchozí objednávka zatím nebyla potvrzena. Obnovte původní položky a dodací údaje a zkuste odeslání znovu, nebo ověřte stav objednávky ve svém účtu. Změněnou objednávku nyní nelze odeslat.",
       priceChanged: "Cena se změnila – přijmout novou cenu v ověření košíku a zkusit znovu.",
       saveUnconfirmed:
         "Uložení objednávky se nepodařilo potvrdit. Košík zůstává zachovaný. Zkuste to znovu; opakované odeslání nevytvoří další objednávku.",
@@ -658,6 +656,7 @@ export const cs = {
       netPrice: "Cena bez DPH",
       ontosNote:
         "Objednávka bude uložena do OntOS. U platby kartou budete přesměrováni do testovací platební brány.",
+      opening: "Objednávka je přijatá, otevírám potvrzení…",
       sending: "Odesílám do OntOS…",
       submit: "Odeslat objednávku",
       termsPayment: (from: string, to: string) => `Platba: ${from} → ${to}`,

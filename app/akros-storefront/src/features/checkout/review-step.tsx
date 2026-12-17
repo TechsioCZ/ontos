@@ -58,6 +58,19 @@ const TermsChange = () => {
   );
 };
 
+/** Where the shopper follows the order: their account, or the e-mail a guest order goes to. */
+const ReviewFollowUp = () => {
+  const copy = useDictionary().checkout.review;
+  const { accountEmail, draft } = useCheckout();
+  return (
+    <StatusText size="sm">
+      {accountEmail !== null && accountEmail !== ""
+        ? copy.accountNote
+        : copy.guestNote(draft.email)}
+    </StatusText>
+  );
+};
+
 const submitReview = async (
   completeOrder: () => ReturnType<ReturnType<typeof useCheckout>["completeOrder"]>,
   onPlaced: (orderId: string, redirectUrl?: string) => void,
@@ -82,11 +95,11 @@ export const ReviewStep = () => {
   const copy = checkout.review;
   const { cart } = useCart();
   const {
-    accountEmail,
     completeOrder,
     draft,
     methods,
     paymentMethods,
+    sending: orderInFlight,
     storageError,
     submitted,
     termsChange,
@@ -145,8 +158,10 @@ export const ReviewStep = () => {
       }}
     >
       <section
+        aria-busy={orderInFlight}
         aria-labelledby="review-title"
         className="sf-checkout-panel sf-checkout-review-panel"
+        inert={orderInFlight}
       >
         <h1 className="sf-checkout-section-heading" id="review-title">
           {checkout.steps.summary}
@@ -221,6 +236,7 @@ export const ReviewStep = () => {
           as={StoreLink}
           className="sf-checkout-back"
           data-sf-checkout-action
+          disabled={orderInFlight}
           href="/kosik/dodaci-udaje"
           severity="secondary"
           size="sm"
@@ -245,7 +261,7 @@ export const ReviewStep = () => {
           >
             {sending ? copy.sending : copy.submit}
           </Button>
-          {blocked && (
+          {blocked && !orderInFlight && (
             <StatusText id="review-blocked" size="sm" status="error">
               {blockedReason()}
             </StatusText>
@@ -254,11 +270,7 @@ export const ReviewStep = () => {
             <StatusText role="note" size="sm">
               {copy.ontosNote}
             </StatusText>
-            <StatusText size="sm">
-              {accountEmail !== null && accountEmail !== ""
-                ? copy.accountNote
-                : copy.guestNote(draft.email)}
-            </StatusText>
+            <ReviewFollowUp />
             <Link as={StoreLink} href="/obchodni-podminky" size="current">
               {cs.header.terms}
             </Link>

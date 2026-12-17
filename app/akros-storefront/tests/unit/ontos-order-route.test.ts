@@ -1,6 +1,6 @@
 import type { CartLine } from "@/features/cart/cart-state";
 // @vitest-environment node
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
@@ -41,8 +41,26 @@ let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
-/** The storefront orders OntOS holds, by their secret submission id; null: OntOS cannot answer. */
-let placedOrders: Schema.JsonObject[] | null = [];
+/** How OntOS settles a submission (AbandonStorefrontSubmission); null: OntOS cannot answer. */
+let settlement: Schema.JsonObject | null = null;
+const decodeOwnerCommand = Schema.decodeUnknownOption(
+  Schema.Struct({ command: Schema.Struct({ _tag: Schema.String }) }),
+);
+const decodeCommandObject = Schema.decodeUnknownOption(
+  Schema.Struct({ command: Schema.JsonObject }),
+);
+/** OntOS's answer to AbandonStorefrontSubmission; null for any other command. */
+const settlementOf = (payload: OwnerCall["query"]) => {
+  if (
+    Option.getOrUndefined(decodeOwnerCommand(payload))?.command._tag !==
+    "AbandonStorefrontSubmission"
+  ) {
+    return null;
+  }
+  return settlement === null
+    ? new Response(null, { status: 503 })
+    : Response.json({ entityIds: [], storefrontOrder: settlement });
+};
 interface MockStorefrontOrder {
   orderId: string;
   orderNumber: string;
@@ -123,7 +141,7 @@ beforeEach(async () => {
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
   ownerRefusal = null;
-  placedOrders = [];
+  settlement = { issues: [], lines: [], outcome: "ABANDONED" };
   const placement = await import("@/app/api/ontos/orders/placement/route");
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
@@ -178,14 +196,6 @@ beforeEach(async () => {
           );
         }
         if (input.audience === "merchandise" && input.readName === "records") {
-          const submission = input.query.view?.orderClientRequestId;
-          if (submission !== undefined) {
-            if (placedOrders === null) {
-              return new Response(null, { status: 503 });
-            }
-            const orders = placedOrders.filter((order) => order.clientRequestId === submission);
-            return Response.json({ orders, products: [], revision: 7 }, { headers });
-          }
           if (input.query.view?.storefrontCustomerOrders !== undefined) {
             return Response.json(customerOrders, { headers });
           }
@@ -217,6 +227,10 @@ beforeEach(async () => {
             { headers },
           );
         }
+      }
+      const settled = path === actionPath ? settlementOf(owner.query) : null;
+      if (settled !== null) {
+        return settled;
       }
       if (path === actionPath && ownerRefusal !== null) {
         return Response.json({ storefrontOrder: { issues: ownerRefusal, outcome: "REJECTED" } });
@@ -732,33 +746,40 @@ describe("order messages follow the market language", () => {
   );
 });
 
-describe("verifying a sent order by its submission id", () => {
-  const placed = {
-    channel: "STOREFRONT",
-    clientRequestId,
-    id: "order-0001",
-    market: { marketId: testMarket.marketId },
-    number: "OBJ-2026-0022",
-  };
-  const askPlacement = async (id = clientRequestId) =>
-    await routeRequest("/api/ontos/orders/placement", {
-      body: JSON.stringify({ clientRequestId: id }),
-      headers: {
-        "content-type": "application/json",
-        origin: network.origin,
-        "x-akros-market-locale": "cs",
-      },
-      method: "POST",
-    });
+const askPlacement = async (id = clientRequestId) =>
+  await routeRequest("/api/ontos/orders/placement", {
+    body: JSON.stringify({ clientRequestId: id }),
+    headers: {
+      "content-type": "application/json",
+      origin: network.origin,
+      "x-akros-market-locale": "cs",
+    },
+    method: "POST",
+  });
+const settleCommands = async () => {
+  const calls = await actions();
+  return calls
+    .map((call) => Option.getOrUndefined(decodeCommandObject(call.query))?.command)
+    .filter((command) => command?._tag === "AbandonStorefrontSubmission");
+};
 
-  it("answers a stored request today's order route refuses: placed, with only what the confirmation needs", async () => {
+describe("settling a sent order by its submission id", () => {
+  it("answers a stored request today's order route refuses with the order OntOS placed for its id", async () => {
     // A request saved before a format change (no shown terms) is refused before the owner is asked...
     shownTerms = null;
     const refused = await submit();
     expect(refused.status).toBe(400);
     expect(await actions()).toHaveLength(0);
-    // ...but its submission id still gets a definite answer.
-    placedOrders = [{ ...placed, contact: { email: "tereza@example.cz" }, totalMinor: 13_425 }];
+    // ...but OntOS settles its submission id: here with the order it placed.
+    settlement = {
+      issues: [],
+      lines: [],
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "REPLAYED",
+      totalMinor: 13_425,
+      totalVatMinor: 2330,
+    };
     const response = await askPlacement();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
@@ -766,31 +787,44 @@ describe("verifying a sent order by its submission id", () => {
       orderNumber: "OBJ-2026-0022",
       state: "placed",
     });
-    await hasOwnerRead({
-      view: {
-        includeCategories: false,
-        limit: 0,
-        orderClientRequestId: clientRequestId,
-        ordersLimit: 1,
-        storefront: true,
+    // The signed-in shopper's account goes with the command: the edge admits it only for that session.
+    expect(await settleCommands()).toEqual([
+      { _tag: "AbandonStorefrontSubmission", clientRequestId, customerAccountId: account.id },
+    ]);
+  });
+  it("sends an unpaid online order found for the id on to its payment page, like a placed one", async () => {
+    settlement = {
+      issues: [],
+      lines: [],
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "REPLAYED",
+      payment: {
+        label: "Platba kartou (demo)",
+        method: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        status: "PENDING",
       },
+      totalMinor: 13_425,
+      totalVatMinor: 2330,
+    };
+    const response = await askPlacement();
+    const body = await response.json();
+    expect(body).toMatchObject({ orderId: "order-0001", state: "placed" });
+    const url = new URL(body.paymentRedirectUrl, network.origin);
+    expect(url.pathname).toBe("/cs/platba/mock");
+    expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
+      orderId: "order-0001",
+      totalMinor: 13_425,
     });
   });
-  it.each([
-    ["an unknown id", []],
-    [
-      "another market's order",
-      [{ ...placed, market: { marketId: "71000000-0000-4000-8000-000000000026" } }],
-    ],
-    ["a non-storefront order", [{ ...placed, channel: "SALES" }]],
-  ])("says not placed for %s", async (_case, orders: Schema.JsonObject[]) => {
-    placedOrders = orders;
+  it("says not placed only when OntOS fenced the id", async () => {
     const response = await askPlacement();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ state: "not-placed" });
   });
   it("never answers not placed when OntOS cannot answer, and refuses a malformed id", async () => {
-    placedOrders = null;
+    settlement = null;
     const outage = await askPlacement();
     expect(outage.status).toBeGreaterThanOrEqual(500);
     expect(await outage.json()).not.toHaveProperty("state");

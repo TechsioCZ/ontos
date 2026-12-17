@@ -14260,6 +14260,7 @@
         },
         "body.command._tag": {
           "enum": [
+            "AbandonStorefrontSubmission",
             "PlaceStorefrontOrder",
             "RecordStorefrontPayment"
           ],
@@ -14876,6 +14877,7 @@
         },
         "200.outcome": {
           "enum": [
+            "ABANDONED",
             "PAYMENT_RECORDED",
             "PLACED",
             "REJECTED",

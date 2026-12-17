@@ -51,7 +51,6 @@ class CartCheckError extends Error {
   override name = "CartCheckError";
 }
 const isCartCheckError = Schema.is(Schema.instanceOf(CartCheckError));
-const isOrderNotPlacedError = Schema.is(Schema.instanceOf(OrderNotPlacedError));
 const isCheckoutRequestRefusedError = Schema.is(Schema.instanceOf(CheckoutRequestRefusedError));
 type CheckoutErrors = Dictionary["checkout"]["errors"];
 
@@ -134,6 +133,8 @@ interface CheckoutContextValue {
   ready: boolean;
   /** Requests the lists again (the failed state's retry action). */
   retryMethods: () => void;
+  /** This page sent an order and waits for OntOS's answer: one in-progress state, nothing else to act on. */
+  sending: boolean;
   storageError: string;
   submitted: boolean;
   /** The chosen methods' prices changed since the shopper accepted them; no order is sent until they accept again. */
@@ -148,6 +149,8 @@ interface CheckoutState {
   accountReady: boolean;
   draft: CheckoutDraft;
   hydrated: boolean;
+  /** An order this page sent and still waits for; a placed one keeps it until its confirmation opens. */
+  sending: boolean;
   storageError: string;
   submitError?: string;
   submitted: boolean;
@@ -158,6 +161,8 @@ type CheckoutAction =
   | { type: "update"; update: DraftUpdate }
   | { error: string; type: typeof storageResultAction }
   | { error: string; type: typeof submitErrorAction }
+  | { type: "send" }
+  | { type: "send-ended" }
   | { type: "submitted" };
 
 const checkoutReducer = (state: CheckoutState, action: CheckoutAction): CheckoutState => {
@@ -179,6 +184,12 @@ const checkoutReducer = (state: CheckoutState, action: CheckoutAction): Checkout
     }
     case storageResultAction: {
       return state.storageError === action.error ? state : { ...state, storageError: action.error };
+    }
+    case "send": {
+      return { ...state, sending: true };
+    }
+    case "send-ended": {
+      return { ...state, sending: false };
     }
     case "submitted": {
       return { ...state, draft: createCheckoutDraft(), storageError: "", submitted: true };
@@ -547,13 +558,19 @@ const placementSchema = Schema.fromJsonString(
     Schema.Struct({
       orderId: Schema.String,
       orderNumber: Schema.String,
+      paymentRedirectUrl: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^\/(?!\/)[^\s]{1,2048}$/u)),
+      ),
       state: Schema.Literal("placed"),
     }),
     Schema.Struct({ state: Schema.Literal("not-placed") }),
   ]),
 );
 
-/** Asks OntOS whether the order of this submission id was placed; throws when it cannot tell. */
+/**
+ * Settles a submission by its id alone: OntOS answers its order, or fences the id so nothing is ever placed for it
+ * ("not placed" is final). Throws when OntOS cannot answer.
+ */
 const requestPlacement = async (clientRequestId: string, errors: CheckoutErrors) => {
   const response = await fetch("/api/ontos/orders/placement", {
     body: JSON.stringify({ clientRequestId }),
@@ -581,31 +598,75 @@ interface SentOrder {
  * submission id: the placed order, or a definite "not placed" that releases the submission. Only an answer nobody
  * can give (outage, timeout) leaves the submission unconfirmed.
  */
+type SettleInput = Pick<SubmitOrderInput, "errors" | "key" | "setHasUnconfirmedOrder" | "storage">;
+
+/** The order OntOS settled the submission with; a final "not placed" releases it (the next order is a new id). */
+const settleSubmission = async (
+  pending: PendingOrder,
+  { errors, key, setHasUnconfirmedOrder, storage }: SettleInput,
+): Promise<SentOrder> => {
+  const placement = await requestPlacement(pending.clientRequestId, errors);
+  if (placement.state === "placed") {
+    return placement;
+  }
+  storage.setItem(key, "null");
+  setHasUnconfirmedOrder(false);
+  throw new OrderNotPlacedError(errors.notPlaced);
+};
+
 const readSentOrder = async (
   response: Response,
   pending: PendingOrder,
-  {
-    errors,
-    key,
-    setHasUnconfirmedOrder,
-    storage,
-  }: Pick<SubmitOrderInput, "errors" | "key" | "setHasUnconfirmedOrder" | "storage">,
+  input: SettleInput,
 ): Promise<SentOrder> => {
   try {
-    return await readOrderResponse(response, errors);
+    return await readOrderResponse(response, input.errors);
   } catch (error) {
     if (!isCheckoutRequestRefusedError(error)) {
       throw error;
     }
   }
-  const placement = await requestPlacement(pending.clientRequestId, errors);
-  if (placement.state === "placed") {
-    return { orderId: placement.orderId, orderNumber: placement.orderNumber };
-  }
-  // The next order is a new submission with a new id; this one can never be placed any more.
+  return await settleSubmission(pending, input);
+};
+
+/** An answer that decides the submission: no recovery is needed after it. */
+const isFinalAnswer = Schema.is(
+  Schema.Union([Schema.instanceOf(CheckoutRejectionError), Schema.instanceOf(OrderNotPlacedError)]),
+);
+
+/** Clears the settled submission and keeps the guest's receipt for the confirmation page. */
+const placedOrderOf = (
+  result: SentOrder,
+  pending: PendingOrder,
+  {
+    accountEmail,
+    draft,
+    key,
+    setHasUnconfirmedOrder,
+    storage,
+  }: Pick<
+    SubmitOrderInput,
+    "accountEmail" | "draft" | "key" | "setHasUnconfirmedOrder" | "storage"
+  >,
+): PlacedOrder => {
   storage.setItem(key, "null");
+  if (accountEmail === null || accountEmail === "") {
+    storage.setItem(
+      guestOrderKey,
+      JSON.stringify({
+        clientRequestId: pending.clientRequestId,
+        email: draft.email.trim(),
+        orderId: result.orderId,
+        orderNumber: result.orderNumber,
+      }),
+    );
+  }
   setHasUnconfirmedOrder(false);
-  throw new OrderNotPlacedError(errors.notPlaced);
+  const placedOrder: PlacedOrder = { id: result.orderNumber, orderId: result.orderId };
+  if (result.paymentRedirectUrl !== undefined) {
+    placedOrder.redirectUrl = result.paymentRedirectUrl;
+  }
+  return placedOrder;
 };
 
 const submitOrder = async ({
@@ -621,16 +682,28 @@ const submitOrder = async ({
   setHasUnconfirmedOrder,
   storage,
 }: SubmitOrderInput): Promise<PlacedOrder | null> => {
+  // Whether this call has a sent submission: only then can a lost answer leave it unconfirmed.
+  let sent = false;
   try {
     // Match the order route's inputs, not refreshed catalog/display metadata or unused draft fields.
     const signature = orderSignature({ accountEmail, cart, draft });
     const previous = readPendingOrder(storage, key);
     if (previous?.sent === true && previous.signature !== signature) {
-      checkoutDispatch({
-        error: errors.previousUnconfirmed,
-        type: submitErrorAction,
+      // The cart or details changed since: the earlier submission is settled by its id, never sent again.
+      sent = true;
+      const settled = await settleSubmission(previous, {
+        errors,
+        key,
+        setHasUnconfirmedOrder,
+        storage,
       });
-      return null;
+      return placedOrderOf(settled, previous, {
+        accountEmail,
+        draft,
+        key,
+        setHasUnconfirmedOrder,
+        storage,
+      });
     }
     // The shipping price and payment fee the shopper accepted travel with the order; OntOS refuses any other.
     const terms = acceptedTerms && {
@@ -662,9 +735,10 @@ const submitOrder = async ({
       storage.setItem(key, JSON.stringify(pending));
       await checkCartQuote(cart, draft, errors, receiveQuote);
     }
-    // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh.
+    // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh. While this page
+    // waits for the answer the submission is in progress, not unconfirmed: only a send that ends without an answer is.
     storage.setItem(key, JSON.stringify({ ...pending, sent: true }));
-    setHasUnconfirmedOrder(true);
+    sent = true;
     const response = await fetch("/api/ontos/orders", {
       body: pending.body,
       headers: { "content-type": "application/json", ...marketRequestHeaders() },
@@ -688,30 +762,21 @@ const submitOrder = async ({
       throw error;
     }
 
-    storage.setItem(key, "null");
-    if (accountEmail === null || accountEmail === "") {
-      storage.setItem(
-        guestOrderKey,
-        JSON.stringify({
-          clientRequestId: pending.clientRequestId,
-          email: draft.email.trim(),
-          orderId: result.orderId,
-          orderNumber: result.orderNumber,
-        }),
-      );
-    }
-    setHasUnconfirmedOrder(false);
-    const placedOrder: PlacedOrder = { id: result.orderNumber, orderId: result.orderId };
-    if (result.paymentRedirectUrl !== undefined) {
-      placedOrder.redirectUrl = result.paymentRedirectUrl;
-    }
-    return placedOrder;
+    return placedOrderOf(result, pending, {
+      accountEmail,
+      draft,
+      key,
+      setHasUnconfirmedOrder,
+      storage,
+    });
   } catch (error) {
+    if (sent && !isFinalAnswer(error)) {
+      // The send ended without an answer (network, timeout, outage): offer to verify it.
+      setHasUnconfirmedOrder(true);
+    }
     checkoutDispatch({
       error:
-        isCheckoutRejectionError(error) || isCartCheckError(error) || isOrderNotPlacedError(error)
-          ? error.message
-          : errors.saveUnconfirmed,
+        isFinalAnswer(error) || isCartCheckError(error) ? error.message : errors.saveUnconfirmed,
       type: submitErrorAction,
     });
     return null;
@@ -729,13 +794,14 @@ const useCheckoutContextValue = ({
   const draftStorageKey = cartStorageId === "default" ? draftKey : `${draftKey}:${cartStorageId}`;
   const pendingKey = `akros-ontos-pending:${cartStorageId}`;
   const [
-    { accountEmail, accountReady, draft, hydrated, storageError, submitError, submitted },
+    { accountEmail, accountReady, draft, hydrated, sending, storageError, submitError, submitted },
     checkoutDispatch,
   ] = useReducer(checkoutReducer, undefined, () => ({
     accountEmail: null,
     accountReady: false,
     draft: createCheckoutDraft(),
     hydrated: false,
+    sending: false,
     storageError: "",
     submitError: "",
     submitted: false,
@@ -818,6 +884,7 @@ const useCheckoutContextValue = ({
       return null;
     }
     submitting.current = true;
+    checkoutDispatch({ type: "send" });
     const order = await submitOrder({
       acceptedTerms,
       accountEmail,
@@ -833,6 +900,7 @@ const useCheckoutContextValue = ({
     });
     submitting.current = false;
     if (order === null) {
+      checkoutDispatch({ type: "send-ended" });
       return null;
     }
     completed.current = order;
@@ -869,6 +937,7 @@ const useCheckoutContextValue = ({
     retryMethods: () => {
       void refreshShippingOptions();
     },
+    sending,
     storageError: submitError === "" || submitError === undefined ? storageError : submitError,
     submitted,
     termsChange,

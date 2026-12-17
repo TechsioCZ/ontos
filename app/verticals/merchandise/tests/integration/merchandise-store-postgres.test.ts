@@ -652,6 +652,23 @@ it.live('only the original checkout replays after staff change lines, shipping, 
   ),
 );
 
+it.live('a settled submission is stored as a fence that refuses its late send, and a placed one is answered', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* settledSubmission() {
+      const settle = { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'lost-answer' } as const;
+      const settled = yield* runCommand(fixture, settle);
+      expect(settled.change.storefrontOrder).toMatchObject({ outcome: 'ABANDONED' });
+      const before = yield* rowsOf(fixture);
+      const late = yield* runCommand(fixture, checkout('lost-answer', 1), 'late-order').pipe(Effect.flip);
+      expect(Schema.is(MerchandiseLifecycleConflict)(late)).toBe(true);
+      expect(yield* rowsOf(fixture)).toEqual(before);
+      // A submission that was placed is answered with its order and fences nothing.
+      const placed = yield* runCommand(fixture, { ...settle, clientRequestId: 'secret-request-1' });
+      expect(placed.change.storefrontOrder).toMatchObject({ orderId: 'o1', outcome: 'REPLAYED' });
+    }),
+  ),
+);
+
 it.live('a stored checkout without a fingerprint remains replayable without rewriting the order or stock', () =>
   withMerchandise(catalogState, (fixture) =>
     Effect.gen(function* priorCheckout() {

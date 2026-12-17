@@ -1,18 +1,17 @@
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
-import { marketReadsFor } from "@/ontos/active-market";
 import { guard, jsonBody, problem, requestDictionary } from "@/ontos/http";
-import { parsePlacementRequest, readPlacedOrder } from "@/ontos/order-placement";
-
-const noStore = { "cache-control": "no-store" };
+import { parsePlacementRequest, settleSubmission } from "@/ontos/order-placement";
 
 /**
- * Verifies a sent but unconfirmed order by its secret submission id: `placed` with the order to confirm, or
- * `not-placed` (OntOS knows no such order: nothing was ordered). An owner outage is a problem, never `not-placed`.
+ * Settles a sent but unconfirmed order by its secret submission id: `placed` with the order to confirm (and its payment
+ * page when it is unpaid online), or `not-placed` (OntOS placed nothing and never will for this id). Anything else,
+ * an outage or a refusal, is a problem: never `not-placed`.
  */
 export const POST = async (request: Request) => {
   const t = requestDictionary(request);
+  const responseHeaders = new Headers({ "cache-control": "no-store" });
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
@@ -20,17 +19,18 @@ export const POST = async (request: Request) => {
     if (!parsed) {
       return Response.json(
         { message: t.server.orderStatus.invalid },
-        { headers: noStore, status: 400 },
+        { headers: responseHeaders, status: 400 },
       );
     }
-    const order = await readPlacedOrder(parsed.clientRequestId, marketReadsFor(lifetime), {
-      operation: lifetime,
-    });
-    return Response.json(order === null ? { state: "not-placed" } : { ...order, state: "placed" }, {
-      headers: noStore,
-    });
+    const placement = await settleSubmission(
+      request,
+      parsed.clientRequestId,
+      lifetime,
+      responseHeaders,
+    );
+    return Response.json(placement, { headers: responseHeaders });
   } catch (error) {
-    return problem(error, t.server.outage.orderStatus, noStore);
+    return problem(error, t.server.outage.orderStatus, responseHeaders);
   } finally {
     lifetime.dispose();
   }

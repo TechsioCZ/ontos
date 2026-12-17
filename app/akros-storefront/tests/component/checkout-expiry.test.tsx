@@ -1,4 +1,5 @@
 import "../support/browser";
+import { setTimeout as sleep } from "node:timers/promises";
 import "next/dist/client/app-bootstrap";
 import { Schema } from "effect";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
@@ -61,9 +62,11 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let quoteMode: "confirmed" | "priceChanged" = "confirmed";
 let quotedShipping = 12_900;
 /** The next answers of `/api/ontos/orders`; afterwards an order is placed. */
-let orderReplies: (() => Response)[] = [];
+let orderReplies: (() => Response | Promise<Response>)[] = [];
 /** What OntOS answers when asked whether a submission was placed. */
 let placementReply: () => Response = () => Response.json({ state: "not-placed" });
+/** A network failure of the order call itself (no HTTP answer at all). */
+const connectionLost = () => Response.redirect("http://127.0.0.1:9/lost", 307);
 let shipping: ReturnType<typeof replies>;
 const navigated = await flightResponse("Navigated");
 
@@ -150,16 +153,14 @@ beforeEach(async () => {
       return placementReply();
     }
     if (pathname === "/api/ontos/orders") {
-      return (
-        orderReplies.shift()?.() ??
+      return await (orderReplies.shift()?.() ??
         Response.json({
           orderId: "order-1",
           orderNumber: "OBJ-1",
           outcome: "PLACED",
           totalMinor: 13_021,
           totalVatMinor: 21,
-        })
-      );
+        }));
     }
     return navigated.clone();
   });
@@ -613,5 +614,73 @@ describe("verifying a saved order request today's route no longer accepts", () =
     expect(confirmButton()).not.toBeNull();
     expect(screen.getAllByText(cs.checkout.errors.saveUnconfirmed).length).toBeGreaterThan(0);
     expect(sessionStorage.getItem(pendingKey)).toBe(saved);
+  });
+});
+
+describe("an order this page is sending", () => {
+  it("shows only the sending state while OntOS takes its time, then opens the confirmation without a step flip", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    const answer = Promise.withResolvers<Response>();
+    const arrived = Promise.withResolvers<null>();
+    orderReplies = [
+      async () => {
+        arrived.resolve(null);
+        return await answer.promise;
+      },
+    ];
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await act(async () => {
+      await arrived.promise;
+      // STABLE answers a normal order in 5 to 30 s: a slow answer is still an answer in progress.
+      await sleep(1500);
+    });
+    expect(confirmButton()).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: cs.checkout.review.sending })).not.toBeNull();
+    expect(stepHeading("summary")).not.toBeNull();
+    expect(sessionStorage.getItem(pendingKey)).toContain('"sent":true');
+    answer.resolve(
+      Response.json({
+        orderId: "order-1",
+        orderNumber: "OBJ-1",
+        outcome: "PLACED",
+        totalMinor: 13_021,
+        totalVatMinor: 21,
+      }),
+    );
+    await waitFor(() => expect(screen.getByText(cs.checkout.review.opening)).not.toBeNull());
+    expect(screen.queryByText(cs.cart.loading)).toBeNull();
+    expect(confirmButton()).toBeNull();
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+  });
+
+  it("offers to verify the order only once the send ended without an answer", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    orderReplies = [connectionLost];
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    await waitFor(() => expect(confirmButton()).not.toBeNull());
+    expect(screen.getAllByText(cs.checkout.errors.saveUnconfirmed).length).toBeGreaterThan(0);
+  });
+
+  it("continues to the payment page of an unpaid online order OntOS settled the lost submission with", async () => {
+    await sendAndLoseTheAnswer();
+    placementReply = () =>
+      Response.json({
+        orderId: "order-7",
+        orderNumber: "OBJ-7",
+        paymentRedirectUrl: "/cs/platba/mock?token=signed",
+        state: "placed",
+      });
+    await act(async () => confirmButton()?.click());
+    await network.idle();
+    await waitFor(() => expect(route()).toBe("/cs/platba/mock?token=signed"));
+    expect(sessionStorage.getItem(pendingKey)).toBe("null");
   });
 });
