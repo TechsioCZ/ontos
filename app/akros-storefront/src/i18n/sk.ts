@@ -429,6 +429,8 @@ export const sk: Dictionary = {
         "Ceny s DPH. Nové ceny použijeme až po vašom súhlase; objednávka zatiaľ nebola odoslaná.",
       priceChangedTitle: "Cena sa zmenila – prijať novú cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
+      refreshFailed:
+        "Nové overenie v OntOS sa teraz nepodarilo. Ceny vyššie sú z posledného overenia; pred odoslaním objednávky ich OntOS overí znova.",
       retry: retryLabel,
       sectionLabel: "Overenie košíka v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,
@@ -517,16 +519,21 @@ export const sk: Dictionary = {
       back: "Vrátiť sa o krok späť",
       carrierNote:
         "Rezervácia dopravcu, výdajné miesta a termín doručenia nie sú v OntOS dostupné. Voľba dopravy sa uloží do objednávky; automatickú expedíciu nezabezpečuje.",
+      empty: "OntOS pre tento trh teraz neponúka žiadnu dopravu. Košík zostáva zachovaný.",
       free: "Zadarmo",
-      loading: "Načítavam aktuálnu dopravu z OntOS…",
+      loading: "Načítavam spôsoby dopravy z OntOS…",
       methodLabel: "Spôsob dopravy",
       next: "Dodacie údaje",
       noOnlinePayment: "Platba nie je vybraná",
+      paymentEmpty:
+        "OntOS pre tento trh teraz neponúka žiadny spôsob platby. Košík zostáva zachovaný.",
+      paymentLoading: "Načítavam spôsoby platby z OntOS…",
       paymentMethodLabel: "Spôsob platby",
       paymentNote:
         "Zvolený spôsob platby sa uloží k objednávke. Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
+      retry: retryLabel,
       title: "Doprava",
     },
     demoNotice:

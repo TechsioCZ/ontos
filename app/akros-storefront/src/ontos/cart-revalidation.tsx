@@ -50,6 +50,7 @@ export interface CartQuoteState {
   canContinue: boolean;
   /** false until the cart is loaded and for an empty cart: nothing to verify, nothing blocked. */
   enabled: boolean;
+  /** Why the latest verification failed. With a quote, that quote stays shown: it is the last one OntOS confirmed. */
   error: string;
   lineIssues: (productId: string, variantId?: string) => QuoteLineIssue[];
   quote: Quote | null;
@@ -121,13 +122,12 @@ const isQuote = Schema.is(
   }),
 );
 
-const quoteLifetime = 9750;
-const refreshInterval = 7000;
+/** A quote request that has not answered by then failed: the shopper sees why and can retry. */
+const requestTimeout = 8000;
 
 interface VerifiedQuote {
   fingerprint: string;
   quote: Quote;
-  startedAt: number;
 }
 
 const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
@@ -197,7 +197,10 @@ interface QuoteSubscription extends QuoteScope {
   update: (snapshot: Partial<QuoteSnapshot>) => void;
 }
 
-/** A single cart's request, polling and browser listeners share one cancellation lifetime. */
+/**
+ * A single cart's request and browser listeners share one cancellation lifetime. The cart is verified when it (or the
+ * chosen delivery and payment) changes and when the shopper returns to the tab; the order verifies it again when sent.
+ */
 const subscribeCartQuote = ({
   cart,
   deliveryId,
@@ -216,8 +219,7 @@ const subscribeCartQuote = ({
     window.clearTimeout(timer);
     const controller = new AbortController();
     active = controller;
-    const startedAt = Date.now();
-    const timeout = window.setTimeout(() => controller.abort(), quoteLifetime);
+    const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
     try {
       const response = await fetch("/api/ontos/cart", {
         body: JSON.stringify({ cart, deliveryId, paymentMethodId }),
@@ -230,7 +232,7 @@ const subscribeCartQuote = ({
       if (active === null) {
         return;
       }
-      if (response.ok && isQuote(body) && Date.now() - startedAt < quoteLifetime) {
+      if (response.ok && isQuote(body)) {
         // A rejected quote refreshes limits, never quantities or unaccepted prices.
         const nextCart = refreshSalesLimits(cart, body);
         update({
@@ -238,13 +240,11 @@ const subscribeCartQuote = ({
           verified: {
             fingerprint: JSON.stringify({ cart: nextCart, deliveryId, paymentMethodId }),
             quote: body,
-            startedAt,
           },
         });
         if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
-          // The updated cart starts its own subscription; do not also poll the old cart.
+          // The updated cart starts its own subscription.
           dispatch({ cart: nextCart, type: "revalidate" });
-          active = null;
         }
       } else {
         update({ error: quoteFailure });
@@ -255,20 +255,10 @@ const subscribeCartQuote = ({
       }
     } finally {
       window.clearTimeout(timeout);
-      if (active !== null) {
-        active = null;
-        // A slow request can outlast the refresh interval. Catch up once, never in parallel.
-        timer = window.setTimeout(
-          () => {
-            void load();
-          },
-          Math.max(0, startedAt + refreshInterval - Date.now()),
-        );
-      }
+      active = null;
     }
   };
   const visible = () => {
-    update({});
     void load();
   };
   if (enabled) {
@@ -279,52 +269,30 @@ const subscribeCartQuote = ({
     document.addEventListener("visibilitychange", visible);
   }
   return () => {
-    active?.abort();
+    const current = active;
     active = null;
+    current?.abort();
     window.clearTimeout(timer);
     window.removeEventListener("focus", visible);
     document.removeEventListener("visibilitychange", visible);
   };
 };
 
+/** The newest answer stays until a newer one replaces it: a request in flight or a failed one never blanks prices. */
 const createQuoteStore = (initial?: QuoteSnapshot) => {
   const initialSnapshot = initial ?? { error: "", verified: null };
   let snapshot = initialSnapshot;
-  let unverified: QuoteSnapshot = { error: snapshot.error, verified: null };
   const listeners = new Set<() => void>();
-  const notify = () => {
+  const update = (patch: Partial<QuoteSnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
     for (const listener of listeners) {
       listener();
     }
   };
-  // Timers can be delayed in background tabs. Check the deadline on every snapshot read too.
-  const getSnapshot = () =>
-    snapshot.verified && Date.now() - snapshot.verified.startedAt >= quoteLifetime
-      ? unverified
-      : snapshot;
   const attach = (scope: QuoteScope) => {
-    let expiry: number | undefined;
-    const update = (patch: Partial<QuoteSnapshot>) => {
-      snapshot = { ...getSnapshot(), ...patch };
-      unverified = { error: snapshot.error, verified: null };
-      window.clearTimeout(expiry);
-      if (snapshot.verified) {
-        expiry = window.setTimeout(
-          () => {
-            snapshot = unverified;
-            notify();
-          },
-          snapshot.verified.startedAt + quoteLifetime - Date.now(),
-        );
-      }
-      notify();
-    };
+    // A new cart (or retry) starts over: an earlier failure is not this request's answer.
     update({ error: "" });
-    const detach = subscribeCartQuote({ ...scope, update });
-    return () => {
-      window.clearTimeout(expiry);
-      detach();
-    };
+    return subscribeCartQuote({ ...scope, update });
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -335,7 +303,7 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
   return {
     attach,
     getServerSnapshot: () => initialSnapshot,
-    getSnapshot,
+    getSnapshot: () => snapshot,
     subscribe,
   };
 };
@@ -529,7 +497,19 @@ export const CartRevalidation = () => {
   } else if (status === "checking") {
     content = <QuoteStatus checking />;
   } else if (quote) {
-    content = <QuoteDetails error={error} quote={quote} retry={retry} />;
+    content = (
+      <>
+        <QuoteDetails error={error} quote={quote} retry={retry} />
+        {error !== "" && quote.canCheckout && (
+          <div className="grid gap-3" data-sf-cart-quote-refresh="failed">
+            <p>{cs.cart.quote.refreshFailed}</p>
+            <Button className="w-fit" onClick={retry} severity="secondary" size="sm" type="button">
+              {cs.cart.quote.retry}
+            </Button>
+          </div>
+        )}
+      </>
+    );
   }
   return (
     <section

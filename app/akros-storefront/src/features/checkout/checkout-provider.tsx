@@ -45,7 +45,6 @@ class CartCheckError extends Error {
 const isCartCheckError = Schema.is(Schema.instanceOf(CartCheckError));
 type CheckoutErrors = Dictionary["checkout"]["errors"];
 
-const methodsLifetime = 9750;
 const submitErrorAction = "submit-error";
 const storageResultAction = "storage-result";
 const methodsSchema = Schema.fromJsonString(
@@ -83,7 +82,6 @@ const pendingSchema = Schema.fromJsonString(
 );
 type PendingOrder = NonNullable<typeof pendingSchema.Type>;
 interface ShippingOptions {
-  loadedAt: number;
   methods: DeliveryMethod[];
   paymentMethods: PaymentMethod[];
 }
@@ -108,18 +106,20 @@ interface CheckoutContextValue {
   /** The customer chose to order without an account (no customer account or Party is sent). */
   guestCheckout: boolean;
   hasUnconfirmedOrder: boolean;
-  /** Methods verified within the last 9.75 s: the only list a new order may be placed with. */
-  methods: DeliveryMethod[];
-  methodsError: string;
   /**
-   * Last successfully loaded list (null before the first one) for step navigation: an expired or
-   * failed refresh keeps the customer's step; only a fresh list without the chosen method moves them.
+   * The newest list OntOS returned ([] before the first one). A refresh replaces it only with a newer answer: a
+   * slow or failed refresh never takes the shown options away. An order verifies the choice again when it is sent.
    */
-  navigationMethods: DeliveryMethod[] | null;
-  navigationPaymentMethods: PaymentMethod[] | null;
-  /** Payment methods verified within the last 9.75 s: the only list a new order may use. */
+  methods: DeliveryMethod[];
+  /** The failure message while the latest request failed, otherwise "". */
+  methodsError: string;
+  /** false until the first list arrives: a deep link past delivery waits for it. */
+  methodsLoaded: boolean;
+  methodsStatus: MethodsStatus;
   paymentMethods: PaymentMethod[];
   ready: boolean;
+  /** Requests the lists again (the failed state's retry action). */
+  retryMethods: () => void;
   storageError: string;
   submitted: boolean;
   updateDraft: (update: DraftUpdate) => void;
@@ -175,7 +175,6 @@ const checkoutReducer = (state: CheckoutState, action: CheckoutAction): Checkout
 };
 
 const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOptions | null> => {
-  const loadedAt = Date.now();
   try {
     const response = await fetch("/api/ontos/checkout", {
       cache: "no-store",
@@ -188,7 +187,6 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
     const decoded = Schema.decodeUnknownResult(methodsSchema)(await response.text());
     return Result.isSuccess(decoded)
       ? {
-          loadedAt,
           methods: [...decoded.success.shippingMethods],
           paymentMethods: [...decoded.success.paymentMethods],
         }
@@ -198,57 +196,14 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
   }
 };
 
-const subscribeShippingOptions = (
-  receive: (options: ShippingOptions | null) => void,
-  tick: () => void,
-) => {
-  const controller = new AbortController();
-  let busy = false;
-  const load = async () => {
-    if (busy || document.visibilityState === "hidden") {
-      return;
-    }
-    busy = true;
-    const options = await requestShippingOptions(controller.signal);
-    busy = false;
-    if (!controller.signal.aborted) {
-      receive(options);
-    }
-  };
-  const refresh = () => {
-    void load();
-  };
-  const visible = () => {
-    tick();
-    refresh();
-  };
-  refresh();
-  const refreshTimer = window.setInterval(refresh, 7000);
-  const clock = window.setInterval(tick, 250);
-  window.addEventListener("focus", visible);
-  document.addEventListener("visibilitychange", visible);
-  return () => {
-    controller.abort();
-    window.clearInterval(refreshTimer);
-    window.clearInterval(clock);
-    window.removeEventListener("focus", visible);
-    document.removeEventListener("visibilitychange", visible);
-  };
-};
-
-const freshMethods = (options: ShippingOptions | null, now: number): DeliveryMethod[] =>
-  options !== null && now - options.loadedAt < methodsLifetime ? options.methods : [];
-const freshPaymentMethods = (options: ShippingOptions | null, now: number): PaymentMethod[] =>
-  options !== null && now - options.loadedAt < methodsLifetime ? options.paymentMethods : [];
-const hasFreshDeliveryAndPayment = (
+/** The list holds the draft's delivery and payment. */
+const offersChoice = (
   draft: CheckoutDraft,
   options: ShippingOptions | null,
-  now: number,
-) =>
-  Boolean(
-    getDelivery(draft, freshMethods(options, now)) &&
-    getPayment(draft, freshPaymentMethods(options, now)),
-  );
+): options is ShippingOptions =>
+  options !== null &&
+  getDelivery(draft, options.methods) !== undefined &&
+  getPayment(draft, options.paymentMethods) !== undefined;
 
 const requestAccountEmail = async (signal: AbortSignal): Promise<string | null> => {
   try {
@@ -273,51 +228,79 @@ const loadAccountEmail = async (signal: AbortSignal, receive: (email: string | n
   }
 };
 
+/** The latest options request: "loading" while one is in flight, "failed" when it returned no list. */
+export type MethodsStatus = "loading" | "ready" | "failed";
+
 interface CheckoutReads {
-  methodsUnavailable: boolean;
-  now: number;
+  methodsStatus: MethodsStatus;
+  /** The newest list that arrived; a request in flight or a failed one keeps it. */
   options: ShippingOptions | null;
 }
 
-const initialReads: CheckoutReads = {
-  methodsUnavailable: false,
-  now: 0,
-  options: null,
-};
+const initialReads: CheckoutReads = { methodsStatus: "loading", options: null };
 
-// The subscription owns browser requests and timers. Rendering, including SSR, starts no I/O.
+// The subscription owns browser requests and listeners. Rendering, including SSR, starts no I/O. Options are read on
+// entry, when the shopper returns to the tab, on retry and right before an order is sent.
 const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
   let snapshot = initialReads;
   const listeners = new Set<() => void>();
   let stop: (() => void) | null = null;
+  let lifetime: AbortSignal | null = null;
+  let inFlight: { promise: Promise<ShippingOptions | null>; signal: AbortSignal } | null = null;
   const publish = (next: Partial<CheckoutReads>) => {
     snapshot = { ...snapshot, ...next };
     for (const listener of listeners) {
       listener();
     }
   };
+  const settle = async (signal: AbortSignal): Promise<ShippingOptions | null> => {
+    const options = await requestShippingOptions(signal);
+    if (!signal.aborted) {
+      publish(options === null ? { methodsStatus: "failed" } : { methodsStatus: "ready", options });
+    }
+    return options;
+  };
+  // One request at a time per subscription; every caller shares the one in flight.
+  const refresh = async (): Promise<ShippingOptions | null> => {
+    const signal = lifetime;
+    if (signal === null) {
+      return null;
+    }
+    let current = inFlight;
+    if (current?.signal !== signal) {
+      publish({ methodsStatus: "loading" });
+      current = { promise: settle(signal), signal };
+      inFlight = current;
+    }
+    try {
+      return await current.promise;
+    } finally {
+      if (inFlight === current) {
+        inFlight = null;
+      }
+    }
+  };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     if (listeners.size === 1) {
       const controller = new AbortController();
-      const stopShipping = subscribeShippingOptions(
-        (options) => {
-          publish(
-            options === null
-              ? { methodsUnavailable: true }
-              : { methodsUnavailable: false, now: Date.now(), options },
-          );
-        },
-        () => {
-          publish({ now: Date.now() });
-        },
-      );
+      lifetime = controller.signal;
+      const visible = () => {
+        if (document.visibilityState !== "hidden") {
+          void refresh();
+        }
+      };
+      void refresh();
+      window.addEventListener("focus", visible);
+      document.addEventListener("visibilitychange", visible);
       void loadAccountEmail(controller.signal, (email) => {
         dispatch({ email: email === "" ? null : email, type: "account" });
       });
       stop = () => {
         controller.abort();
-        stopShipping();
+        lifetime = null;
+        window.removeEventListener("focus", visible);
+        document.removeEventListener("visibilitychange", visible);
       };
     }
     return () => {
@@ -328,7 +311,12 @@ const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
       }
     };
   };
-  return { getServerSnapshot: () => initialReads, getSnapshot: () => snapshot, subscribe };
+  return {
+    getServerSnapshot: () => initialReads,
+    getSnapshot: () => snapshot,
+    refresh,
+    subscribe,
+  };
 };
 
 const retainCheckoutReads = (reads: ReturnType<typeof createCheckoutReads>) => reads;
@@ -340,7 +328,7 @@ const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
     reads.getSnapshot,
     reads.getServerSnapshot,
   );
-  return { ...snapshot, readShippingOptions: () => reads.getSnapshot().options };
+  return { ...snapshot, refreshShippingOptions: reads.refresh };
 };
 
 const readPendingOrder = (storage: CheckoutStorage, key: string): PendingOrder | null => {
@@ -359,7 +347,7 @@ interface SubmitOrderInput {
   draft: CheckoutDraft;
   errors: CheckoutErrors;
   key: string;
-  readShippingOptions: () => ShippingOptions | null;
+  refreshShippingOptions: () => Promise<ShippingOptions | null>;
   setHasUnconfirmedOrder: (sent: boolean) => void;
   storage: CheckoutStorage;
 }
@@ -427,7 +415,7 @@ const submitOrder = async ({
   draft,
   errors,
   key,
-  readShippingOptions,
+  refreshShippingOptions,
   setHasUnconfirmedOrder,
   storage,
 }: SubmitOrderInput): Promise<PlacedOrder | null> => {
@@ -454,29 +442,17 @@ const submitOrder = async ({
             signature,
           };
     if (!pending.sent) {
-      const currentOptions = readShippingOptions();
-      if (!hasFreshDeliveryAndPayment(draft, currentOptions, Date.now())) {
+      // A new order is checked against the list OntOS returns now, never against the list on screen.
+      const current = await refreshShippingOptions();
+      if (!offersChoice(draft, current)) {
         checkoutDispatch({ error: errors.methodsUnavailable, type: submitErrorAction });
         return null;
       }
-      if (
-        getReachableStep(
-          3,
-          cart,
-          draft,
-          freshMethods(currentOptions, Date.now()),
-          freshPaymentMethods(currentOptions, Date.now()),
-        ) !== 3
-      ) {
+      if (getReachableStep(3, cart, draft, current.methods, current.paymentMethods) !== 3) {
         return null;
       }
       storage.setItem(key, JSON.stringify(pending));
       await checkCartQuote(cart, draft.deliveryId, errors);
-      // A slow quote must not turn a once-fresh list into permission to send a new order.
-      if (!hasFreshDeliveryAndPayment(draft, readShippingOptions(), Date.now())) {
-        checkoutDispatch({ error: errors.methodsUnavailable, type: submitErrorAction });
-        return null;
-      }
     }
     // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh.
     storage.setItem(key, JSON.stringify({ ...pending, sent: true }));
@@ -551,11 +527,7 @@ const useCheckoutContextValue = ({
     submitted: false,
   }));
   const { errors } = useDictionary().checkout;
-  const { methodsUnavailable, now, options, readShippingOptions } =
-    useCheckoutReads(checkoutDispatch);
-  const methods = freshMethods(options, now);
-  const paymentMethods = freshPaymentMethods(options, now);
-  const methodsError = methodsUnavailable ? errors.methodsUnavailable : "";
+  const { methodsStatus, options, refreshShippingOptions } = useCheckoutReads(checkoutDispatch);
   const storageRef = useRef<CheckoutStorage | null>(null);
   const completed = useRef<PlacedOrder | null>(null);
   const submitting = useRef(false);
@@ -624,7 +596,7 @@ const useCheckoutContextValue = ({
       draft,
       errors,
       key: pendingKey,
-      readShippingOptions,
+      refreshShippingOptions,
       setHasUnconfirmedOrder,
       storage: resolvedStorage,
     });
@@ -653,12 +625,15 @@ const useCheckoutContextValue = ({
     draft,
     guestCheckout,
     hasUnconfirmedOrder,
-    methods,
-    methodsError,
-    navigationMethods: options?.methods ?? null,
-    navigationPaymentMethods: options?.paymentMethods ?? null,
-    paymentMethods,
+    methods: options?.methods ?? [],
+    methodsError: methodsStatus === "failed" ? errors.methodsUnavailable : "",
+    methodsLoaded: options !== null,
+    methodsStatus,
+    paymentMethods: options?.paymentMethods ?? [],
     ready: hydrated && cartReady,
+    retryMethods: () => {
+      void refreshShippingOptions();
+    },
     storageError: submitError === "" || submitError === undefined ? storageError : submitError,
     submitted,
     updateDraft: (update) => checkoutDispatch({ type: "update", update }),
