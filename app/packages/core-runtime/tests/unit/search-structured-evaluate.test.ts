@@ -1920,11 +1920,15 @@ const lexicalHits = (snapshot: StructuredScopeSnapshot, query: string, options: 
 };
 
 describe('lexical parity through the production compiler and index builder', () => {
-  it.effect('requires every slot in any order and reports word prefix as direct (sten, drzak)', () =>
+  it.effect('requires every slot in any order and tells a direct word prefix apart (sten, drzak)', () =>
     Effect.gen(function* stenDrzak() {
       const holders = builtSnapshot('Držák   na\nstěnu', 'Polička na zeď');
       const direct = { mechanism: 'direct', roles: ['title'] };
+      // The word prefix keeps the direct mechanism and tier; only its evidence names the prefix.
       expect(yield* lexicalHits(holders, 'STEN drzak')).toEqual([
+        { id: 'd1', slots: [{ ...direct, prefixRoles: ['title'] }, direct], tier: 'direct' },
+      ]);
+      expect(yield* lexicalHits(holders, 'stenu drzak')).toEqual([
         { id: 'd1', slots: [direct, direct], tier: 'direct' },
       ]);
       expect(yield* lexicalHits(holders, 'sten chybi')).toEqual([]);

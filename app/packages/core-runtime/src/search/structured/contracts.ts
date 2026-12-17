@@ -976,10 +976,10 @@ export type CoreSearchStructuredOccurrenceDecision =
 
 /**
  * What matched one lexical slot. `mechanism` is `synonym` for an approved rule edge, otherwise the
- * worst token mechanism of the original edge (word-prefix belongs to `direct`). `roles` are the
- * profile roles whose own field text satisfies that edge, in profile role order, never empty: two
- * roles that share a weight class stay apart. `synonym` names the approved rule and is present
- * exactly when the mechanism is `synonym`.
+ * worst token mechanism of the original edge (word-prefix belongs to `direct`; `prefixRoles` tells
+ * it apart). `roles` are the profile roles whose own field text satisfies that edge, in profile
+ * role order, never empty: two roles that share a weight class stay apart. `synonym` names the
+ * approved rule and is present exactly when the mechanism is `synonym`.
  */
 export interface CoreSearchStructuredSlotEvidence {
   readonly mechanism: LexicalTierMechanism;
@@ -990,6 +990,13 @@ export interface CoreSearchStructuredSlotEvidence {
    * declares occurrences.
    */
   readonly occurrences?: readonly CoreSearchStructuredOccurrenceDecision[];
+  /**
+   * The roles of `roles`, in the same order, whose text satisfies the slot's edge only through a
+   * word prefix of a query token: without the prefix operands the edge does not hold on them.
+   * Present, never empty, only when the mechanism is `direct`. It is evidence only: the mechanism,
+   * the tier and the rank of the hit stay those of `direct`.
+   */
+  readonly prefixRoles?: readonly string[];
   readonly roles: readonly string[];
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }

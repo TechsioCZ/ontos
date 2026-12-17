@@ -12,6 +12,8 @@ import {
 import type {
   CoreSearchStructuredHit,
   CoreSearchStructuredPageRequestInput,
+  CoreSearchStructuredSlotEvidence,
+  LexicalTierMechanism,
 } from '../../src/search/structured/contracts.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
@@ -443,13 +445,18 @@ const lexicalFacts: readonly BusinessFact[] = [
     title: 'Code product',
   },
 ];
-const slotEvidence = (mechanism: 'direct' | 'morphology' | 'synonym' | 'typo') => {
+/** A word prefix is a `direct` slot whose evidence names the role it needed the prefix on. */
+const wordPrefix = 'prefix';
+const slotEvidence = (mechanism: LexicalTierMechanism | typeof wordPrefix): CoreSearchStructuredSlotEvidence => {
+  if (mechanism === wordPrefix) {
+    return { mechanism: direct, prefixRoles: [title], roles: [title] };
+  }
   const evidence = { mechanism, roles: [title] };
   return mechanism === synonym ? { ...evidence, synonym: { ruleRef, ruleRevision: revision } } : evidence;
 };
 const judgment = (
   id: string,
-  tier: Parameters<typeof slotEvidence>[0] | typeof exactTitle,
+  tier: LexicalTierMechanism | typeof exactTitle,
   ...mechanisms: readonly Parameters<typeof slotEvidence>[0][]
 ) => ({
   exactTitle: tier === exactTitle,
@@ -760,7 +767,8 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       ];
       const cases = [
         { lexical: lexicalOf('drzak'), text: directHolders },
-        { lexical: lexicalOf('sten drzak'), text: [judgment('wall-holder', direct, direct, direct)] },
+        // "sten" reaches "stěnu" only as a word prefix: still the direct tier, told apart in its evidence.
+        { lexical: lexicalOf('sten drzak'), text: [judgment('wall-holder', direct, wordPrefix, direct)] },
         { lexical: lexicalOf(chairInflected, enabled), text: [judgment(chairId, morphology, morphology)] },
         {
           lexical: lexicalOf('stenami', enabled),

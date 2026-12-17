@@ -52,7 +52,7 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
-import { structuredMemberContributesText } from './evaluate.ts';
+import { structuredMemberContributesText, structuredSlotEvidence } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -104,7 +104,7 @@ import {
 import { structuredSelectorValueKeys } from './sql/paths.ts';
 import { structuredGroupFenceStatement, structuredRoleSpansOf } from './sql/write.ts';
 import type { StructuredUnitColumns } from './sql/write.ts';
-import { evaluateNormalTsQuery } from './tsquery.ts';
+import { evaluateNormalTsQuery, withoutTsQueryPrefixes } from './tsquery.ts';
 
 /*
  * The read half of the structured index: one page of a scope inside the caller's REPEATABLE READ
@@ -124,7 +124,6 @@ import { evaluateNormalTsQuery } from './tsquery.ts';
 const TERMS = 'terms';
 const RANGE = 'range';
 const METRIC_RANGE = 'metric-range';
-const SYNONYM = 'synonym';
 const FIELD = 'field';
 const CODE = 'code';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
@@ -491,17 +490,20 @@ const edgeEvidence = (
   if (leaf === undefined || mechanism === undefined) {
     return undefined;
   }
-  const satisfied = new Set<string>([
-    ...document.spans.flatMap((span) =>
-      evaluateNormalTsQuery(leaf, withinSpan(document.vector, span)) ? [span.role] : [],
-    ),
-    ...(path.member?.spans ?? []).flatMap((span) =>
-      path.member !== undefined && evaluateNormalTsQuery(leaf, withinSpan(path.member.vector, span)) ? [span.role] : [],
-    ),
-  ]);
+  const satisfiedBy = (node: TsQueryNode): ReadonlySet<string> =>
+    new Set<string>([
+      ...document.spans.flatMap((span) =>
+        evaluateNormalTsQuery(node, withinSpan(document.vector, span)) ? [span.role] : [],
+      ),
+      ...(path.member?.spans ?? []).flatMap((span) =>
+        path.member !== undefined && evaluateNormalTsQuery(node, withinSpan(path.member.vector, span))
+          ? [span.role]
+          : [],
+      ),
+    ]);
+  const satisfied = satisfiedBy(leaf);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
-  const slot: CoreSearchStructuredSlotEvidence =
-    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const slot = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
   return evidence.occurrences === undefined
     ? slot
     : { ...slot, occurrences: slotOccurrences(evidence, evidence.occurrences, leaf, roles) };
