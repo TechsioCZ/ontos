@@ -62,28 +62,25 @@ const WORKSPACE_UNIT_JOB = 'workspace-unit';
 const SERVICE_INTEGRATION_JOB = 'service-integration';
 const OWNER_INTEGRATION_JOB = 'owner-integration';
 const BROWSER_INTEGRATION_JOB = 'browser-integration';
-const DEFERRED_BROWSER_JOB = 'browser-integration-after-static';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 const TOPOLOGY_PROOF_JOB = 'node-topology-proof';
 const WORKSPACE_GATE_JOB = 'workspace-gate';
 const SOURCE_CONTRACTS_JOB = 'workspace-source-contracts';
-const UNIT_AFTER_LINT_JOB = 'workspace-unit-after-lint';
-const UNIT_AFTER_STATIC_JOB = 'workspace-unit-after-static';
-const UNIT_AFTER_TOOLING_JOB = 'workspace-unit-after-tooling';
 const NODE_ARTIFACT_BUILD_JOB = 'node-artifact-build';
+
+/** Each optional integration job and the ci-plan output that lists its rows. */
+const PLANNED_HELPERS = [
+  [OWNER_INTEGRATION_JOB, 'integrationOwners'],
+  [BROWSER_INTEGRATION_JOB, 'integrationBrowser'],
+] as const;
 
 /** Every job that receives a planner matrix, with the ci-plan output it expands. */
 const PLANNED_MATRIX_JOBS = [
   ['format-and-lint', 'lint'],
   [WORKSPACE_GATE_JOB, 'source'],
   [WORKSPACE_UNIT_JOB, 'unit'],
-  [UNIT_AFTER_LINT_JOB, 'unitAfterLint'],
-  [UNIT_AFTER_STATIC_JOB, 'unitAfterStatic'],
-  [UNIT_AFTER_TOOLING_JOB, 'unitAfterTooling'],
   [SERVICE_INTEGRATION_JOB, 'integration'],
-  [BROWSER_INTEGRATION_JOB, 'integrationBrowser'],
-  [DEFERRED_BROWSER_JOB, 'integrationBrowserAfterStatic'],
-  [OWNER_INTEGRATION_JOB, 'integrationOwners'],
+  ...PLANNED_HELPERS,
   [NODE_ARTIFACT_BUILD_JOB, 'integrationBuild'],
   [TOPOLOGY_PROOF_JOB, 'integrationTopology'],
 ] as const;
@@ -93,7 +90,7 @@ const readTemplates = () =>
     readFileSync(new URL('../ci-matrices.json', import.meta.url), 'utf-8'),
   );
 
-/** The complete plan's matrices exactly as ci-plan publishes them for a changed-file lint. */
+/** The complete plan's matrices exactly as ci-plan publishes them for the selected lint sweep. */
 const fullPlanMatrices = (lintSweep: 'all' | 'changed' = 'changed') => {
   const templates = readTemplates();
   return ciPlanOutputs(planCiChecks({ changedPaths: [], forceFull: true, packages: [], templates }), lintSweep);
@@ -264,18 +261,9 @@ const GATE_JOB_NEEDS = {
   [SERVICE_INTEGRATION_JOB]: [CI_PLAN_JOB],
   [STATIC_CONTRACTS_JOB]: [CI_PLAN_JOB],
   [WORKSPACE_GATE_JOB]: [CI_PLAN_JOB],
-  [WORKSPACE_UNIT_JOB]: [CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB, SOURCE_CONTRACTS_JOB],
+  [WORKSPACE_UNIT_JOB]: [CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB],
 } satisfies Readonly<Record<string, readonly string[]>>;
 const GATE_JOBS = ROOT_GATE_JOBS;
-/**
- * A unit job's condition on one job it needs. A unit row reads the build shards only when it asks for Node
- * artifacts, so the shards must have reached what the plan expected of them: a planned skip lets the row
- * decide for itself, a failure or cancellation never does. Every other job it follows must have succeeded.
- */
-const neededResult = (job: string) =>
-  job === NODE_ARTIFACT_BUILD_JOB
-    ? `needs.${job}.result == fromJSON(needs.ci-plan.outputs.expected)['${job}']`
-    : `needs.${job}.result == 'success'`;
 const GatedJobsSchema = Schema.Struct({
   jobs: Schema.Record(
     Schema.String,
@@ -304,18 +292,12 @@ it('selects work before gates and starts source checks without waiting for artif
   const { jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow());
   expect(jobs[CI_PLAN_JOB]?.needs).toEqual([QUEUE_PROOF_JOB]);
   for (const gate of ROOT_GATE_JOBS) {
-    const needed = GATE_JOB_NEEDS[gate] ?? [];
+    const needed = GATE_JOB_NEEDS[gate];
     expect(jobs[gate]?.needs, gate).toEqual(needed);
-    // Every producer this gate needs must have reached what the plan expected of it: a failed producer
-    // leaves the gate 'skipped' against an expected 'success', which check-ci-gates.sh rejects.
-    const producers = needed
-      .filter((job) => job !== CI_PLAN_JOB)
-      .map((job) => `${neededResult(job)} && `)
-      .join('');
+    // A failed producer leaves the gate 'skipped' against an expected 'success', which the verifier rejects.
+    const producers = needed.map((job) => `needs.${job}.result == 'success'`).join(' && ');
     expect(jobs[gate]?.if, gate).toBe(
-      expression(
-        `!cancelled() && needs.ci-plan.result == 'success' && ${producers}fromJSON(needs.ci-plan.outputs.expected)['${gate}'] == 'success'`,
-      ),
+      expression(`!cancelled() && ${producers} && fromJSON(needs.ci-plan.outputs.expected)['${gate}'] == 'success'`),
     );
   }
   // The bootstrap proof is a row of the suites, never a job: `needs` is job-level, so proving it upstream
@@ -433,7 +415,6 @@ const STOPPED_CHECKS = {
   'stop-red-queue-run-after-browser': BROWSER_INTEGRATION_JOB,
   'stop-red-queue-run-after-build': NODE_ARTIFACT_BUILD_JOB,
   'stop-red-queue-run-after-database': SERVICE_INTEGRATION_JOB,
-  'stop-red-queue-run-after-deferred-browser': DEFERRED_BROWSER_JOB,
   'stop-red-queue-run-after-lint': FORMAT_AND_LINT_JOB,
   'stop-red-queue-run-after-source-contracts': SOURCE_CONTRACTS_JOB,
   'stop-red-queue-run-after-static-contracts': STATIC_CONTRACTS_JOB,
@@ -1082,16 +1063,6 @@ it.live(
     }),
 );
 
-/** Helper jobs that run a planned list, with the ci-plan output that lists their rows. */
-const PLANNED_HELPERS = [
-  [UNIT_AFTER_LINT_JOB, 'unitAfterLint'],
-  [UNIT_AFTER_STATIC_JOB, 'unitAfterStatic'],
-  [UNIT_AFTER_TOOLING_JOB, 'unitAfterTooling'],
-  [OWNER_INTEGRATION_JOB, 'integrationOwners'],
-  [BROWSER_INTEGRATION_JOB, 'integrationBrowser'],
-  [DEFERRED_BROWSER_JOB, 'integrationBrowserAfterStatic'],
-] as const;
-
 it('rejects failed or cancelled prerequisites before checking out the final gate verifier', () => {
   const { steps } = readTargetWorkflow().jobs['workspace-gates'];
   const checkout = steps.findIndex(({ name }) => name === 'Checkout the gate verifier');
@@ -1116,14 +1087,10 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     WORKSPACE_GATE_JOB,
     SOURCE_CONTRACTS_JOB,
     WORKSPACE_UNIT_JOB,
-    UNIT_AFTER_LINT_JOB,
-    UNIT_AFTER_STATIC_JOB,
-    UNIT_AFTER_TOOLING_JOB,
     STATIC_CONTRACTS_JOB,
     FORMAT_AND_LINT_JOB,
     SERVICE_INTEGRATION_JOB,
     BROWSER_INTEGRATION_JOB,
-    DEFERRED_BROWSER_JOB,
     OWNER_INTEGRATION_JOB,
     NODE_ARTIFACT_BUILD_JOB,
     TOPOLOGY_PROOF_JOB,
@@ -1164,6 +1131,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     >,
   ) => stepPasses(script, { NEEDS_JSON: JSON.stringify(value) });
   expect(passes(needs('full', passed))).toBe(true);
+  expect(passes({ ...needs('full', passed), unexpected: { result: 'success' } })).toBe(false);
   for (const [helper, output] of PLANNED_HELPERS) {
     expect(passes({ ...needs('full', passed), [helper]: { result: 'failure' } }), helper).toBe(false);
     expect(passes({ ...needs('full', passed), [helper]: { result: 'skipped' } }), helper).toBe(false);
@@ -1189,6 +1157,9 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     empty[CI_PLAN_JOB].outputs[output] = '[]';
     expect(passes({ ...empty, [helper]: { result: 'skipped' } }), helper).toBe(true);
     expect(passes({ ...empty, [helper]: { result: 'success' } }), helper).toBe(false);
+    const inconsistent = needs('docs', skipped);
+    inconsistent[CI_PLAN_JOB].outputs[output] = '[{}]';
+    expect(passes(inconsistent), helper).toBe(false);
   }
   expect(passes({ ...needs('full', passed), [TOPOLOGY_PROOF_JOB]: { result: 'failure' } })).toBe(false);
   expect(passes({ ...needs('full', passed), [SOURCE_CONTRACTS_JOB]: { result: 'failure' } })).toBe(false);
@@ -1213,11 +1184,9 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
   noIntegration[CI_PLAN_JOB].outputs['expected'] = JSON.stringify(selected);
   noIntegration[CI_PLAN_JOB].outputs['integrationOwners'] = '[]';
   noIntegration[CI_PLAN_JOB].outputs['integrationBrowser'] = '[]';
-  noIntegration[CI_PLAN_JOB].outputs['integrationBrowserAfterStatic'] = '[]';
   const integrationSkipped = {
     ...noIntegration,
     [BROWSER_INTEGRATION_JOB]: { result: 'skipped' },
-    [DEFERRED_BROWSER_JOB]: { result: 'skipped' },
     [OWNER_INTEGRATION_JOB]: { result: 'skipped' },
     [SERVICE_INTEGRATION_JOB]: { result: 'skipped' },
     [TOPOLOGY_PROOF_JOB]: { result: 'skipped' },
@@ -1462,16 +1431,7 @@ it('publishes the lockfile verdict from one build shard and reuses it only in jo
   // Every job that waits for the build job reuses the verdict, and only those resolve 'reuse': a job sharing
   // their steps without that need reads a missing needs entry and checks freshly.
   const readers = installers.filter((job) => (jobs[job]?.needs ?? []).includes(NODE_ARTIFACT_BUILD_JOB));
-  expect(sorted(readers)).toEqual(
-    sorted([
-      OWNER_INTEGRATION_JOB,
-      TOPOLOGY_PROOF_JOB,
-      WORKSPACE_UNIT_JOB,
-      UNIT_AFTER_LINT_JOB,
-      UNIT_AFTER_STATIC_JOB,
-      UNIT_AFTER_TOOLING_JOB,
-    ]),
-  );
+  expect(sorted(readers)).toEqual(sorted([OWNER_INTEGRATION_JOB, TOPOLOGY_PROOF_JOB, WORKSPACE_UNIT_JOB]));
   for (const job of readers) {
     expect(verdicts.get(job), job).toBe(REUSE_LOCKFILE_VERDICT);
   }
@@ -1563,7 +1523,9 @@ it('warms the caches on the image of every gate job that restores them', () => {
   const restorers = (jobs['workspace-gates']?.needs ?? []).filter((job) =>
     (jobs[job]?.steps ?? []).some(({ uses }) => uses === INSTALL_APP_ACTION),
   );
-  expect(restorers.length).toBeGreaterThan(10);
+  expect(sorted(restorers)).toEqual(
+    sorted([...PLANNED_MATRIX_JOBS.map(([job]) => job), SOURCE_CONTRACTS_JOB, STATIC_CONTRACTS_JOB]),
+  );
   for (const job of restorers) {
     expect(jobs[job]?.['runs-on'], job).toBe(image);
   }
@@ -1659,6 +1621,7 @@ it('uses a restored workspace only when pnpm would run in it without installing'
 });
 
 const CommandMatrixJobSchema = Schema.Struct({
+  permissions: Schema.optional(Schema.Unknown),
   steps: Schema.Array(PublicationWorkflowStepSchema),
   strategy: Schema.Struct({
     matrix: Schema.Struct({
@@ -1712,15 +1675,10 @@ const GateCommandsWorkflowSchema = Schema.Struct({
       ),
       strategy: Schema.Struct({ matrix: Schema.Struct({ row: Schema.Array(Schema.String) }) }),
     }),
-    [UNIT_AFTER_LINT_JOB]: CommandMatrixJobSchema,
-    [UNIT_AFTER_STATIC_JOB]: CommandMatrixJobSchema,
-    [UNIT_AFTER_TOOLING_JOB]: CommandMatrixJobSchema,
     [WORKSPACE_GATE_JOB]: CommandMatrixJobSchema,
     [WORKSPACE_UNIT_JOB]: CommandMatrixJobSchema,
   }),
 });
-/** Every unit job: the row behind the source contracts and the rows that take the lint, static and tooling slots. */
-const UNIT_JOBS = [WORKSPACE_UNIT_JOB, UNIT_AFTER_LINT_JOB, UNIT_AFTER_STATIC_JOB, UNIT_AFTER_TOOLING_JOB] as const;
 const RootScriptsSchema = Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) });
 /** A workspace package manifest, whose scripts a package may omit entirely. */
 const PackageScriptsSchema = Schema.Struct({
@@ -1737,7 +1695,7 @@ const commandLines = (text: string) => text.split('\n').filter(Boolean);
 const gateCommands = () => {
   const jobs = readGateCommandJobs();
   return [
-    ...([WORKSPACE_GATE_JOB, ...UNIT_JOBS] as const).flatMap((job) =>
+    ...([WORKSPACE_GATE_JOB, WORKSPACE_UNIT_JOB] as const).flatMap((job) =>
       jobs[job].strategy.matrix.include.map(({ commands }) => commandLines(commands)),
     ),
     ...jobs[SOURCE_CONTRACTS_JOB].steps.flatMap(({ env }) =>
@@ -1758,12 +1716,12 @@ it('verifies the exact Tunnel download and checksum before allowing a deployment
   expect(step?.run).toContain('trap \'rm -rf -- "$scratch"\' EXIT');
 });
 
-it('keeps every check in the source, unit or format gates without repeating the tooling pool', () => {
+it('keeps every check in the source, unit or format gates without repeating a tooling shard', () => {
   const ruleChecks =
     readGateCommandJobs()[FORMAT_AND_LINT_JOB].steps.find(
       ({ name }) => name === 'Check lint rules and shared contract types',
     )?.run ?? '';
-  // The one workspace compiler pass runs beside the lint, while the tooling tests hold their own runner.
+  // The one workspace compiler pass runs beside the lint, while tooling tests run on separate runners.
   const typecheck = readGateCommandJobs()[FORMAT_AND_LINT_JOB].steps.find(
     ({ name }) => name === 'Typecheck the workspace',
   );
@@ -1801,11 +1759,12 @@ it('keeps every check in the source, unit or format gates without repeating the 
   ]) {
     expect(commands).toContain(check);
   }
-  // One work-stealing tooling pool replaces two uneven count-based shards.
-  // Its deployment tests also cover the former duplicate filtered invocation.
+  // Rstest partitions the complete scripts project by file: no missing or repeated shard and no unsharded rerun.
   const format = readGateCommandJobs()[FORMAT_AND_LINT_JOB];
   expect(format.steps.some(({ run }) => run?.includes(SCRIPTS_TEST_COMMAND) === true)).toBe(false);
-  expect(commands.filter((command) => command.startsWith(SCRIPTS_TEST_COMMAND))).toEqual([SCRIPTS_TEST_COMMAND]);
+  const tooling = commands.filter((command) => command.startsWith(SCRIPTS_TEST_COMMAND));
+  expect(tooling.length).toBeGreaterThan(1);
+  expect(tooling).toEqual(tooling.map((_, index) => `${SCRIPTS_TEST_COMMAND} --shard ${index + 1}/${tooling.length}`));
   expect(commands.filter((command) => command === TYPECHECK_COMMAND)).toHaveLength(1);
   expect(commands).not.toContain('pnpm test:deployment-impact');
   const staticChecks = readGateCommandJobs()[STATIC_CONTRACTS_JOB].steps.flatMap(({ parallel, run }) =>
@@ -1855,7 +1814,9 @@ it('runs every static contract check on exactly one row of the static contracts 
 
 it('restores same-run Node metadata for the unit shards that execute public contract fixtures', () => {
   const job = readGateCommandJobs()[WORKSPACE_UNIT_JOB];
-  const rows = UNIT_JOBS.flatMap((unitJob) => readGateCommandJobs()[unitJob].strategy.matrix.include);
+  // A same-run download needs no Actions API access.
+  expect(job.permissions).toBeUndefined();
+  const rows = job.strategy.matrix.include;
   const restored = rows.filter((entry) => entry['node-artifacts'] === true);
   // Which shards carry a package whose fixtures read published owner metadata follows the shard split,
   // so this is not a fixed list; every shard that opts in must still restore before it runs its tests.
@@ -2389,7 +2350,8 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
 const WHOLE_FILES = {
   './apps/shell-super-app': integrationFiles('apps/shell-super-app/tests/integration', '.test.ts').filter(
     (file) =>
-      path.basename(file).startsWith('core-media-e2e-') || path.basename(file) === 'storefront-e0-acceptance.test.ts',
+      path.basename(file).startsWith('core-media-e2e-') ||
+      ['storefront-e0-acceptance.test.ts', 'commerce-storefront-price.test.ts'].includes(path.basename(file)),
   ),
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/core-media-s3-storage.test.ts',
@@ -2433,6 +2395,9 @@ const WHOLE_PROOFS = [
   ...NATIVE_TOPOLOGY_PROOFS,
   'whole:content-acceptance',
   'whole:storefront-acceptance',
+  'whole:storefront-price-markets',
+  'whole:storefront-price-availability',
+  'whole:storefront-price-outcomes',
   'whole:core-media',
   'whole:migrations',
   'whole:party-worker',
@@ -2499,6 +2464,14 @@ it('covers every integration file exactly once across the owner rows', () => {
   for (const task of tasks.filter((candidate) => taskDirectory(candidate) !== undefined && !candidate.includes('#'))) {
     expect(families.has(task), task).toBe(false);
   }
+});
+
+it('isolates the two long acceptance proofs and distributes the storefront price partitions', () => {
+  const rows = integrationRows();
+  for (const task of ['whole:storefront-acceptance', 'whole:core-media']) {
+    expect(rows.find((row) => row.tasks?.includes(task))?.tasks).toEqual([task]);
+  }
+  expect(rows.filter((row) => row.tasks?.some((task) => task.startsWith('whole:storefront-price-')))).toHaveLength(3);
 });
 
 it('names every package integration suite and keeps native proofs one per runner', () => {
@@ -2968,123 +2941,40 @@ it('fails the unpack step when no shard built a storefront application', () => {
   }
 });
 
-// The organisation's free plan runs 20 hosted jobs for every repository together, and the gates may hold at
-// most 18 of them. The pull request's Quality Audit holds one while the first wave runs, so every job that
-// starts with the run counts against 17. Six build shards leave room for more consumers than producers;
-// independent checks still hand their slots to at most one successor each.
-it('starts 12 gate jobs and keeps the consumer wave at 16 gate jobs', () => {
+// Two full pull requests can use 96 of the organisation's 100 runners. Planning and the final gate
+// run outside the matrix waves; all independent checks, including Quality Audit, can overlap either wave.
+it('bounds a full pull request at 48 simultaneous jobs including Quality Audit', () => {
+  const qualityAudit = 1;
+  const sourceContracts = 1;
   const staticRows = readGateCommandJobs()[STATIC_CONTRACTS_JOB].strategy.matrix.row.length;
   for (const lintSweep of ['changed', 'all'] as const) {
     const plan = fullPlanMatrices(lintSweep);
-    const lint = plan.lint.length;
-    const sourceContracts = 1;
-    const producers = plan.integrationBuild.length + plan.integration.length;
-    const first = producers + plan.integrationBrowser.length + plan.source.length + sourceContracts + staticRows + lint;
-    expect(plan.integrationBuild, lintSweep).toHaveLength(6);
-    expect(producers, lintSweep).toBe(7);
-    expect(first, lintSweep).toBe(12);
-    // The owner rows and bootstrap also use four of the five slots left unused by the first wave.
-    const consumers = plan.integrationOwners.length + plan.integrationTopology.length;
-    expect(plan.integrationOwners, lintSweep).toHaveLength(10);
-    expect(consumers, lintSweep).toBe(11);
-    const peak = consumers + first - producers;
-    expect(peak, lintSweep).toBe(16);
-    // A ceiling is intentional here: the organisation reserves two slots outside the gates and audit.
-    expect(peak + 1, lintSweep).toBeLessThanOrEqual(18);
-    // Count executed jobs, including the planner and final gate; a sweep adds one lint job.
-    expect(
-      first +
-        consumers +
-        plan.integrationBrowserAfterStatic.length +
-        plan.unit.length +
-        plan.unitAfterLint.length +
-        plan.unitAfterStatic.length +
-        plan.unitAfterTooling.length +
-        2,
-      lintSweep,
-    ).toBe(lintSweep === 'changed' ? 29 : 30);
-    expect(plan.unit.length, lintSweep).toBeLessThanOrEqual(sourceContracts);
-    expect(plan.unitAfterLint.length, lintSweep).toBeLessThanOrEqual(lint);
-    expect(plan.unitAfterTooling.length, lintSweep).toBeLessThanOrEqual(plan.source.length);
-    expect(plan.unitAfterStatic.length + plan.integrationBrowserAfterStatic.length, lintSweep).toBeLessThanOrEqual(
-      staticRows,
-    );
+    const sourceChecks = sourceContracts + staticRows + plan.lint.length + plan.source.length;
+    const independent = qualityAudit + sourceChecks + plan.integrationBrowser.length;
+    const database = plan.integration.length;
+    const producers = plan.integrationBuild.length + database;
+    // Unit and topology rows can start while the database is still being prepared. Owner rows cannot.
+    const afterBuild =
+      plan.unit.length + plan.integrationTopology.length + Math.max(database, plan.integrationOwners.length);
+    expect(independent + Math.max(producers, afterBuild), lintSweep).toBeLessThanOrEqual(48);
   }
-  expect(fullPlanMatrices('all').unitAfterLint).toHaveLength(2);
-  const deferredBrowser = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow('all')).jobs[DEFERRED_BROWSER_JOB];
-  expect(deferredBrowser?.needs).toEqual([CI_PLAN_JOB, STATIC_CONTRACTS_JOB]);
-  expect(deferredBrowser?.if).toContain("needs.static-contracts.result == 'success'");
-  expect(deferredBrowser?.if).toContain("needs.ci-plan.outputs.integrationBrowserAfterStatic != '[]'");
 });
 
-it('starts the producers with the run and every consumer in the slot its producers or predecessor free', () => {
-  const all = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow()).jobs;
-  for (const job of [
-    BROWSER_INTEGRATION_JOB,
-    FORMAT_AND_LINT_JOB,
-    NODE_ARTIFACT_BUILD_JOB,
-    SERVICE_INTEGRATION_JOB,
-    SOURCE_CONTRACTS_JOB,
-    STATIC_CONTRACTS_JOB,
-    WORKSPACE_GATE_JOB,
-  ]) {
-    expect(all[job]?.needs, job).toEqual([CI_PLAN_JOB]);
-  }
-  // The bootstrap and the owner rows always read what they need, so each of their producers must have succeeded.
-  expect(all[TOPOLOGY_PROOF_JOB]?.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB]);
-  expect(all[OWNER_INTEGRATION_JOB]?.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB, SERVICE_INTEGRATION_JOB]);
-  for (const job of [TOPOLOGY_PROOF_JOB, OWNER_INTEGRATION_JOB]) {
-    for (const producer of all[job]?.needs ?? []) {
-      expect(all[job]?.if, `${job} needs ${producer}`).toContain(`needs.${producer}.result == 'success'`);
+it('starts checks after planning and waits only for the artifacts each check reads', () => {
+  const { jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow());
+  // The six gate IDs and their exact dependencies are checked with their plan conditions above.
+  expect(jobs[SOURCE_CONTRACTS_JOB]?.needs).toEqual([CI_PLAN_JOB]);
+  expect(jobs[SOURCE_CONTRACTS_JOB]?.if).toBe(jobs[WORKSPACE_GATE_JOB]?.if);
+  expect(jobs[BROWSER_INTEGRATION_JOB]?.needs).toEqual([CI_PLAN_JOB]);
+  expect(jobs[TOPOLOGY_PROOF_JOB]?.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB]);
+  expect(jobs[OWNER_INTEGRATION_JOB]?.needs).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB, SERVICE_INTEGRATION_JOB]);
+  for (const job of [BROWSER_INTEGRATION_JOB, TOPOLOGY_PROOF_JOB, OWNER_INTEGRATION_JOB]) {
+    for (const producer of jobs[job]?.needs ?? []) {
+      expect(jobs[job]?.if, `${job} needs ${producer}`).toContain(`needs.${producer}.result == 'success'`);
     }
   }
-  for (const [job, predecessor, output] of [
-    [WORKSPACE_UNIT_JOB, SOURCE_CONTRACTS_JOB, undefined],
-    [UNIT_AFTER_LINT_JOB, FORMAT_AND_LINT_JOB, 'unitAfterLint'],
-    [UNIT_AFTER_STATIC_JOB, STATIC_CONTRACTS_JOB, 'unitAfterStatic'],
-    [UNIT_AFTER_TOOLING_JOB, WORKSPACE_GATE_JOB, 'unitAfterTooling'],
-  ] as const) {
-    expect(all[job]?.needs, job).toEqual([CI_PLAN_JOB, NODE_ARTIFACT_BUILD_JOB, predecessor]);
-    // A failed or cancelled build shard never lets a unit row start on a partial set of Node artifacts.
-    const planned = output === undefined ? '' : ` && needs.ci-plan.outputs.${output} != '[]'`;
-    expect(all[job]?.if, job).toBe(
-      expression(
-        `!cancelled() && needs.ci-plan.result == 'success' && ${neededResult(NODE_ARTIFACT_BUILD_JOB)} && ${neededResult(predecessor)} && fromJSON(needs.ci-plan.outputs.expected)['${WORKSPACE_UNIT_JOB}'] == 'success'${planned}`,
-      ),
-    );
-  }
-  for (const [job, output] of [
-    [OWNER_INTEGRATION_JOB, 'integrationOwners'],
-    [BROWSER_INTEGRATION_JOB, 'integrationBrowser'],
-    [DEFERRED_BROWSER_JOB, 'integrationBrowserAfterStatic'],
-  ] as const) {
-    expect(all[job]?.if).toContain(`needs.ci-plan.outputs.${output} != '[]'`);
-  }
-  // The source contracts belong to the workspace-gate check and run whenever it does.
-  expect(all[SOURCE_CONTRACTS_JOB]?.if).toBe(all[WORKSPACE_GATE_JOB]?.if);
-});
-
-it('starts every unit row only once the build shards uploaded and gives it no Actions API access', () => {
-  const jobs = readGateCommandJobs();
-  const gated = Schema.decodeUnknownSync(
-    Schema.Struct({
-      jobs: Schema.Record(
-        Schema.String,
-        Schema.Struct({
-          needs: Schema.optional(Schema.Array(Schema.String)),
-          permissions: Schema.optional(Schema.Unknown),
-        }),
-      ),
-    }),
-  )(readGateWorkflow()).jobs;
-  for (const job of UNIT_JOBS) {
-    const { steps } = jobs[job];
-    const download = steps.findIndex(({ uses }) => uses?.startsWith(DOWNLOAD_ARTIFACT) === true);
-    expect(download, job).toBeGreaterThan(-1);
-    expect(steps[download]?.if, job).toBe(UNIT_ARTIFACTS_CONDITION);
-    expect(gated[job]?.needs, job).toContain(NODE_ARTIFACT_BUILD_JOB);
-    // A same-run download needs no API access; only a job that lists or polls the run would.
-    expect(gated[job]?.permissions, job).toBeUndefined();
+  for (const [job, output] of PLANNED_HELPERS) {
+    expect(jobs[job]?.if).toContain(`needs.ci-plan.outputs.${output} != '[]'`);
   }
 });
 

@@ -247,15 +247,6 @@ jobs:
     permissions: *stop-red-queue-run-permissions
     steps: *stop-red-queue-run-steps
 
-  stop-red-queue-run-after-deferred-browser:
-    name: Stop this red merge queue run (Deferred authenticated browser checks)
-    needs: [browser-integration-after-static]
-    if: ${{ !cancelled() && needs.browser-integration-after-static.result == 'failure' && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: *stop-red-queue-run-permissions
-    steps: *stop-red-queue-run-steps
-
   ci-plan:
     name: Select required checks from changed inputs
     needs: [queue-proof]
@@ -273,12 +264,8 @@ jobs:
       expected: ${{ steps.selection.outputs.expected || steps.changes.outputs.expected }}
       source: ${{ steps.selection.outputs.source || steps.changes.outputs.source }}
       unit: ${{ steps.selection.outputs.unit || steps.changes.outputs.unit }}
-      unitAfterLint: ${{ steps.selection.outputs.unitAfterLint || steps.changes.outputs.unitAfterLint }}
-      unitAfterStatic: ${{ steps.selection.outputs.unitAfterStatic || steps.changes.outputs.unitAfterStatic }}
-      unitAfterTooling: ${{ steps.selection.outputs.unitAfterTooling || steps.changes.outputs.unitAfterTooling }}
       integration: ${{ steps.selection.outputs.integration || steps.changes.outputs.integration }}
       integrationBrowser: ${{ steps.selection.outputs.integrationBrowser || steps.changes.outputs.integrationBrowser }}
-      integrationBrowserAfterStatic: ${{ steps.selection.outputs.integrationBrowserAfterStatic || steps.changes.outputs.integrationBrowserAfterStatic }}
       integrationBuild: ${{ steps.selection.outputs.integrationBuild || steps.changes.outputs.integrationBuild }}
       integrationOwners: ${{ steps.selection.outputs.integrationOwners || steps.changes.outputs.integrationOwners }}
       integrationTopology: ${{ steps.selection.outputs.integrationTopology || steps.changes.outputs.integrationTopology }}
@@ -461,10 +448,8 @@ jobs:
           path: ~/.cache/playwright-apt-debs
           key: ${{ steps.chromium-debs.outputs.key }}
 
-  # Source checks start immediately after planning; they do not wait for Node artifacts. The repository
-  # tooling tests keep all four cores of their runner for about six minutes, so the workspace compiler pass
-  # runs beside the changed-file lint, and the source and deployment contracts take their own runner:
-  # sharing one, they starve each other of CPU and take twice as long.
+  # Source checks do not read build artifacts. Each tooling shard uses four local Rstest workers;
+  # keep the compiler and deployment checks on separate runners rather than competing for those cores.
   workspace-gate:
     name: ${{ matrix.name }}
     needs: [ci-plan]
@@ -517,8 +502,7 @@ jobs:
           done
           [[ ${#failed[@]} -eq 0 ]]
 
-  # Part of the workspace-gate check, on its own runner so that its slot frees within minutes for a unit
-  # row; the compiler pass and the repository tooling tests hold theirs to the end of the run.
+  # Part of the workspace-gate check, independent of both tooling tests and Node artifacts.
   workspace-source-contracts:
     name: Source, Generation, and Deployment Contracts
     needs: [ci-plan]
@@ -553,27 +537,21 @@ jobs:
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: *run-gate-commands
 
-  # Unit rows read the build shards' uploads, so they need the build shards: GitHub starts a row only once
-  # every shard uploaded, and no row holds a runner while a shard still builds. Each row also takes the slot
-  # of a check that frees alongside the owner rows and the bootstrap: the source
-  # contracts, the changed-file lint, the static contracts and the repository tooling tests. A whole-tree
-  # lint frees two slots, so both deferred unit rows follow it and browser checks follow static contracts.
-  # A row reads the build shards only when it asks for Node artifacts, so the shards must have reached what
-  # the plan expected of them: a planned skip lets the row run, a failed or cancelled shard never does.
+  # All selected unit rows can start as soon as every build shard has uploaded its Node artifacts.
   workspace-unit:
     name: ${{ matrix.name }}
-    needs: [ci-plan, node-artifact-build, workspace-source-contracts]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == fromJSON(needs.ci-plan.outputs.expected)['node-artifact-build'] && needs.workspace-source-contracts.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit'] == 'success' }}
+    needs: [ci-plan, node-artifact-build]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit'] == 'success' }}
     runs-on: *gate-image
     timeout-minutes: 30
-    env: &unit-check-environment
+    env:
       RAYON_NUM_THREADS: '1'
       NODE_COMPILE_CACHE: /tmp/ontos-node-compile-cache
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.ci-plan.outputs.unit) }}
-    steps: &unit-check-steps
+    steps:
       - name: Harden Runner
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
@@ -612,46 +590,6 @@ jobs:
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: *run-gate-commands
 
-  workspace-unit-after-lint:
-    name: ${{ matrix.name }}
-    needs: [ci-plan, node-artifact-build, format-and-lint]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == fromJSON(needs.ci-plan.outputs.expected)['node-artifact-build'] && needs.format-and-lint.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit'] == 'success' && needs.ci-plan.outputs.unitAfterLint != '[]' }}
-    runs-on: *gate-image
-    timeout-minutes: 30
-    env: *unit-check-environment
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.ci-plan.outputs.unitAfterLint) }}
-    steps: *unit-check-steps
-
-  workspace-unit-after-static:
-    name: ${{ matrix.name }}
-    needs: [ci-plan, node-artifact-build, static-contracts]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == fromJSON(needs.ci-plan.outputs.expected)['node-artifact-build'] && needs.static-contracts.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit'] == 'success' && needs.ci-plan.outputs.unitAfterStatic != '[]' }}
-    runs-on: *gate-image
-    timeout-minutes: 30
-    env: *unit-check-environment
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.ci-plan.outputs.unitAfterStatic) }}
-    steps: *unit-check-steps
-
-  workspace-unit-after-tooling:
-    name: ${{ matrix.name }}
-    needs: [ci-plan, node-artifact-build, workspace-gate]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == fromJSON(needs.ci-plan.outputs.expected)['node-artifact-build'] && needs.workspace-gate.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit'] == 'success' && needs.ci-plan.outputs.unitAfterTooling != '[]' }}
-    runs-on: *gate-image
-    timeout-minutes: 30
-    env: *unit-check-environment
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.ci-plan.outputs.unitAfterTooling) }}
-    steps: *unit-check-steps
-
-  # Independent source analyzers share this runner rather than delaying the third unit runner.
   # Module generation must finish before the i18n scanner walks generated directories.
   static-contracts:
     name: Static Contracts (${{ matrix.row }})
@@ -825,8 +763,7 @@ jobs:
         with:
           restore-typescript-build: 'true'
 
-      # The one workspace compiler pass of the run. The tooling tests hold all four cores of their runner;
-      # beside a changed-file lint this pass costs the run nothing.
+      # Run the one workspace compiler pass alongside lint, not on the tooling shards.
       - name: Typecheck the workspace
         if: matrix.row == 1
         id: typecheck
@@ -930,19 +867,8 @@ jobs:
       - name: Wait for the workspace typecheck
         wait: typecheck
 
-  # No job of this workflow holds a runner while it waits for another job of the same run. A job that reads
-  # another job's artifact names that job in `needs`, so GitHub starts it only once the artifact exists:
-  # with 20 hosted runners for the whole organisation, jobs that took a runner and then polled for builds
-  # that had no runner filled every runner and deadlocked each other until the 30-minute limit.
-  # Producers start with the run and only produce: 6 build shards and the database producer. First-wave
-  # budget: 6 build shards + database producer + browser checks + lint + tooling tests + source contracts
-  # + static contracts = 12 gate jobs, leaving five slots below the 17-gate-job budget.
-  # A whole-tree sweep replaces the browser's first-wave slot with a second lint row. Browser checks then
-  # take the static-contracts slot, and both deferred unit rows take the two lint slots.
-  # The 10 owner rows and this bootstrap use the seven producers' slots plus four of those spare slots;
-  # each unit row takes the slot of the check it follows. Peak: 11 consumers + five independent checks or
-  # their successors = 16 gate jobs, 17 including the pull request's Quality Audit. The bootstrap and the
-  # owner rows always read their producers' artifacts, so every producer they need must have succeeded.
+  # Consumers name their artifact producers in `needs` instead of polling while holding a runner.
+  # The topology proof uses the Node artifacts but starts its own database. Only owner rows need both.
   node-topology-proof:
     name: ${{ matrix.name }}
     permissions:
@@ -1445,8 +1371,7 @@ jobs:
     env: *integration-environment
     steps: *integration-steps
 
-  # The authenticated browser checks migrate their own database and need no other job, so they start with
-  # the run. An affected plan that leaves the Shell alone selects none.
+  # Browser checks migrate their own database and can start immediately after planning, even on a full lint.
   browser-integration:
     name: ${{ matrix.name }}
     needs: [ci-plan]
@@ -1457,20 +1382,6 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.ci-plan.outputs.integrationBrowser) }}
-    env: *integration-environment
-    steps: *integration-steps
-
-  # A whole-tree lint uses the browser's first-wave slot; no runner is allocated until static contracts end.
-  browser-integration-after-static:
-    name: ${{ matrix.name }}
-    needs: [ci-plan, static-contracts]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.static-contracts.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['service-integration'] == 'success' && needs.ci-plan.outputs.integrationBrowserAfterStatic != '[]' }}
-    runs-on: *gate-image
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.ci-plan.outputs.integrationBrowserAfterStatic) }}
     env: *integration-environment
     steps: *integration-steps
 
@@ -1495,10 +1406,8 @@ jobs:
 
   # Release identities and compiler outputs are built from this exact commit, on every run. A build shard
   # only builds, packs and uploads its units, so it never waits for anything; every consumer needs this job.
-  # Every consumer reads all shards, so the slowest shard sets when the consumers start. Consolidating the
-  # measured pairs from run 44429728152 keeps two concurrent builds per runner and avoids five setups.
-  # Sum of the old pairs' build seconds per new shard: 95, 100, 104, 105, 102, with catalog alone at 53.
-  # These are scheduling estimates, not new timings: CI must measure the four-unit shards on real runners.
+  # Every consumer waits for the slowest shard. In run 49928939965 the five-unit rows took
+  # 133–150 seconds just to build; split them up without increasing the two builds per runner.
   node-artifact-build:
     name: ${{ matrix.name }}
     needs: [ci-plan]
@@ -1605,14 +1514,10 @@ jobs:
         workspace-gate,
         workspace-source-contracts,
         workspace-unit,
-        workspace-unit-after-lint,
-        workspace-unit-after-static,
-        workspace-unit-after-tooling,
         static-contracts,
         format-and-lint,
         service-integration,
         browser-integration,
-        browser-integration-after-static,
         owner-integration,
         node-artifact-build,
         node-topology-proof,
