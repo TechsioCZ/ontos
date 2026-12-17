@@ -1785,7 +1785,9 @@ it('runs every static contract check on exactly one row of the static contracts 
   ).toEqual([]);
   const api = job.steps.flatMap(({ parallel }) => parallel ?? []).filter(({ run }) => run.includes(' pnpm api:check'));
   expect(api).toHaveLength(1);
-  expect(api[0]?.run).toBe('NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check');
+  expect(api[0]?.run).toBe(
+    'mise exec -- pnpm check:module-contracts\nNODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check\n',
+  );
   // Every check, including each member of the parallel group, names exactly one row. A check with no
   // row condition would run on all of them, and one naming a row that does not exist would never run.
   const shared = new Set(['Harden Runner', 'Checkout', INSTALL_APP_STEP]);
@@ -1804,6 +1806,11 @@ it('runs every static contract check on exactly one row of the static contracts 
   }
   // No row is empty: an empty row would only pay the install.
   expect(sorted([...selected.keys()])).toEqual(sorted([...rows]));
+  // The i18n scanner walks source directories module contract generation mutates, so they share a row,
+  // in that order.
+  const i18nRow = [...selected.values()].find((names) => names.includes('I18n Boundaries')) ?? [];
+  expect(i18nRow.indexOf('Module Contract Generation')).toBeGreaterThanOrEqual(0);
+  expect(i18nRow.indexOf('Module Contract Generation')).toBeLessThan(i18nRow.indexOf('I18n Boundaries'));
 });
 
 it('restores same-run Node metadata for the unit shards that execute public contract fixtures', () => {

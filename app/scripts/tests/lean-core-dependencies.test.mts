@@ -2082,7 +2082,7 @@ const committedTree = {
   'verticals/alpha/dist/bundle.js': betaImportSource,
 } as const;
 
-/** Files written beside the check that Git does not track: a scratch directory inside a vertical, and more. */
+/** What module contract generation writes beside the check: a bundle directory inside a vertical, and more. */
 const transientDirectory = 'verticals/alpha/.ontos-contract-a1b2c3';
 const transientFiles = {
   [`${transientDirectory}/bundle.mjs`]: betaImportSource,
@@ -2108,7 +2108,7 @@ it.live('does not read a file that disappears between the listing and the read',
   Effect.gen(function* vanishingFile() {
     const root = yield* trackedRepository(committedTree);
     yield* writeFreezeFiles(root, transientFiles);
-    // Another step removes its scratch directory while the check runs: here, right after the listing.
+    // The generator removes its bundle directory while the check runs: here, right after the listing.
     const listing = (listed: string) =>
       trackedFiles(listed).pipe(
         Effect.tap(() =>

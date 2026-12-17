@@ -118,15 +118,6 @@ const LoadedOwnerModuleSchema = Schema.Struct({
 const decodeLoadedOwnerModule = Schema.decodeUnknownPromise(LoadedOwnerModuleSchema);
 
 const PackageJsonTextSchema = Schema.fromJsonString(ModulePackageSchema);
-const DependencyNamesSchema = Schema.optional(Schema.Record(Schema.String, Schema.String));
-const PackageDependenciesTextSchema = Schema.fromJsonString(
-  Schema.Struct({
-    dependencies: DependencyNamesSchema,
-    devDependencies: DependencyNamesSchema,
-    optionalDependencies: DependencyNamesSchema,
-    peerDependencies: DependencyNamesSchema,
-  }),
-);
 const ReferenceTopologyTextSchema = Schema.fromJsonString(ReferenceTopologySchema);
 const ContractJsonTextSchema = Schema.fromJsonString(OntosModuleDeploymentContractSchema, {
   space: 2,
@@ -242,29 +233,9 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const fileSystem = yield* FileSystem.FileSystem;
       const platformPath = yield* Path.Path;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      // The bundle keeps the vertical's declared dependencies external, so Node must resolve them from the vertical's
-      // node_modules. Scratch lives inside that node_modules, which every source scanner skips, so checks running
-      // beside generation never see it. A self-reference (`@app/<vertical>/...`) cannot resolve from there, because
-      // node_modules ends the package scope, so the vertical's own package is bundled, not external.
-      const dependencySource = yield* fileSystem
-        .readFileString(platformPath.join(verticalDirectory, 'package.json'))
-        .pipe(Effect.mapError((cause) => failure('unable to read the vertical package metadata', cause)));
-      const dependencies = yield* Schema.decodeUnknownEffect(PackageDependenciesTextSchema)(dependencySource).pipe(
-        Effect.mapError((cause) => failure('vertical package dependencies are invalid', cause)),
-      );
-      const externals = [
-        ...new Set(
-          [
-            dependencies.dependencies,
-            dependencies.devDependencies,
-            dependencies.optionalDependencies,
-            dependencies.peerDependencies,
-          ].flatMap((group) => Object.keys(group ?? {})),
-        ),
-      ].map((name) => `--external:${name}`);
       const temporaryDirectory = yield* fileSystem
         .makeTempDirectoryScoped({
-          directory: platformPath.join(verticalDirectory, 'node_modules'),
+          directory: verticalDirectory,
           prefix: '.ontos-contract-',
         })
         .pipe(Effect.mapError((cause) => failure('unable to create the module contract temporary directory', cause)));
@@ -291,7 +262,14 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
         .spawn(
           ChildProcess.make(
             esbuildPath,
-            [entryPath, '--bundle', '--format=esm', '--platform=node', ...externals, `--outfile=${bundlePath}`],
+            [
+              entryPath,
+              '--bundle',
+              '--format=esm',
+              '--platform=node',
+              '--packages=external',
+              `--outfile=${bundlePath}`,
+            ],
             { cwd: workspaceRoot },
           ),
         )

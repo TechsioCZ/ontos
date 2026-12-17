@@ -40,10 +40,9 @@ const foreignManifest = 'foreign/package.json';
 const foreignPackageName = 'foreign-package';
 const valid: ValidCase[] = [];
 const invalid: InvalidCase[] = [];
-// Where scripts/generate-ontos-module-contract.mts bundles a module's owners: inside the vertical's node_modules.
-const moduleContractBundle = 'verticals/owner/node_modules/.ontos-contract-Ab12C3';
-// A real production consumer of the root: outside node_modules it revokes custody.
-const bundleConsumer = "import { inspect } from '../../../../commands/audit.mts'; void inspect;";
+const moduleContractBundle = 'verticals/owner/.ontos-contract-Ab12C3';
+// A real production consumer of the root: without the bundle exemption it revokes custody.
+const bundleConsumer = "import { inspect } from '../../../commands/audit.mts'; void inspect;";
 const scenario = (
   name: string,
   source: string,
@@ -240,10 +239,16 @@ for (const [name, source] of [
   invalid.push({ ...scenario(name, source), errors: [{ message }] });
 }
 const additionalInvalid = [
-  scenario('a directory named like a module-contract bundle beside module sources is source', command, [
+  scenario('a source directory named like a module-contract bundle is still source', command, [
     {
-      path: 'verticals/owner/.ontos-contract-Ab12C3/use.ts',
-      source: "import { inspect } from '../../../commands/audit.mts'; void inspect;",
+      path: 'src/.ontos-contract-shared/use.ts',
+      source: "import { inspect } from '../../commands/audit.mts'; void inspect;",
+    },
+  ]),
+  scenario('a module-contract bundle name outside verticals/<vertical>/ is still source', command, [
+    {
+      path: 'src/.ontos-contract-Ab12C3/use.ts',
+      source: "import { inspect } from '../../commands/audit.mts'; void inspect;",
     },
   ]),
   scenario('unregistered scripts remain runtime code', command, [], false),
