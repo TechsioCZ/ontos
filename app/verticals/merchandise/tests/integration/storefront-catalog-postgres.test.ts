@@ -1428,6 +1428,7 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
       expect(yield* productMovements(db, scope, 'p2')).toEqual({ hasOlder: false, movements: [] });
 
       expect(yield* indicators(db, scope)).toEqual({
+        erpReportedOrderCount: 0,
         indicators: {
           lowStockCount: 3,
           openOrderValueMinor: 100,
@@ -1438,6 +1439,23 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
         symmyProductCount: 0,
       });
     }),
+  ),
+);
+
+it.live('staff indicators count the orders whose ERP import the integrator reported', () =>
+  withMerchandise(
+    decodeState({
+      ...catalogInput,
+      orders: catalogInput.orders.map((order) =>
+        order.id === 'o1'
+          ? { ...order, erpImport: { _tag: 'Imported', documentNumber: 'OPP-1/2026', reportedAt: order.createdAt } }
+          : order,
+      ),
+    }),
+    ({ db, scope }) =>
+      Effect.gen(function* erpReportedOrders() {
+        expect((yield* indicators(db, scope)).erpReportedOrderCount).toBe(1);
+      }),
   ),
 );
 

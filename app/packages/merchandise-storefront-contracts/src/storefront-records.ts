@@ -4,7 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
-import { Schema } from 'effect';
+import { Schema, Struct } from 'effect';
 
 import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
 import {
@@ -160,34 +160,7 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
 });
 
 /** The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see. */
-const StorefrontOrderSchema = Schema.Struct({
-  billingAddress: OrderSchema.fields.billingAddress,
-  billingCompany: OrderSchema.fields.billingCompany,
-  channel: OrderSchema.fields.channel,
-  clientRequestId: OrderSchema.fields.clientRequestId,
-  contact: OrderSchema.fields.contact,
-  createdAt: OrderSchema.fields.createdAt,
-  customerAccountId: OrderSchema.fields.customerAccountId,
-  deliveryAddress: OrderSchema.fields.deliveryAddress,
-  deliveryRecipient: OrderSchema.fields.deliveryRecipient,
-  demo: OrderSchema.fields.demo,
-  demoCleanup: OrderSchema.fields.demoCleanup,
-  history: OrderSchema.fields.history,
-  id: OrderSchema.fields.id,
-  lines: OrderSchema.fields.lines,
-  market: OrderSchema.fields.market,
-  note: OrderSchema.fields.note,
-  number: OrderSchema.fields.number,
-  opportunityId: OrderSchema.fields.opportunityId,
-  partyId: OrderSchema.fields.partyId,
-  payment: OrderSchema.fields.payment,
-  pricesIncludeVat: OrderSchema.fields.pricesIncludeVat,
-  shipping: OrderSchema.fields.shipping,
-  status: OrderSchema.fields.status,
-  totalMinor: OrderSchema.fields.totalMinor,
-  totalVatMinor: OrderSchema.fields.totalVatMinor,
-  updatedAt: OrderSchema.fields.updatedAt,
-});
+const StorefrontOrderSchema = Schema.Struct(Struct.omit(OrderSchema.fields, ['erpImport']));
 
 /** What a storefront view answers: the storefront fields of the records read, never a staff field. */
 export const StorefrontRecordsAnswerSchema = Schema.Struct({

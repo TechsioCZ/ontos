@@ -300,7 +300,7 @@
           "imported": "V ERP: {{documentNumber}}",
           "importedDetail": "Doklad {{documentNumber}} (nahlášeno {{reportedAt}})",
           "rejected": "Odmítnuto ERP",
-          "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}} (naposledy {{reportedAt}}): {{reason}}",
+          "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}}: {{reason}}",
           "waiting": "Čeká na ERP",
           "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala"
         }

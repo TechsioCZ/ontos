@@ -3034,7 +3034,7 @@ const erpImportChanged = (report: OrderErpImport): ErpImportChange => Effect.suc
 const firstErpImport = (result: ErpImportResult, now: DateTime.Utc): OrderErpImport =>
   Match.value(result).pipe(
     Match.tag('Imported', ({ documentNumber }) => OrderErpImportedSchema.make({ documentNumber, reportedAt: now })),
-    Match.tag('Rejected', ({ reason }) => OrderErpRejectedSchema.make({ reason, rejectedSince: now, reportedAt: now })),
+    Match.tag('Rejected', ({ reason }) => OrderErpRejectedSchema.make({ reason, rejectedSince: now })),
     Match.exhaustive,
   );
 
@@ -3053,7 +3053,7 @@ const afterRejected = (rejected: RejectedReport, result: ErpImportResult, now: D
   Match.value(result).pipe(
     Match.tag('Imported', (imported) => erpImportChanged(firstErpImport(imported, now))),
     Match.tag('Rejected', ({ reason }) =>
-      reason === rejected.reason ? erpImportUnchanged : erpImportChanged({ ...rejected, reason, reportedAt: now }),
+      reason === rejected.reason ? erpImportUnchanged : erpImportChanged({ ...rejected, reason }),
     ),
     Match.exhaustive,
   );
@@ -5250,7 +5250,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const totals = staff
         ? yield* indicators(transaction, store).pipe(Effect.mapError(unavailable))
         : {
-            erpReportedOrderCount: 0,
             indicators: {
               lowStockCount: page.products.filter((record) => record.lowStock).length,
               openOrderValueMinor: 0,
@@ -5266,7 +5265,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
         canWrite,
-        erpReportedOrderCount: totals.erpReportedOrderCount,
         indicators: totals.indicators,
         ...ledger,
         orders: [...orderList.orders],
@@ -5275,10 +5273,15 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         symmyProductCount: totals.symmyProductCount,
         totalProducts: page.total,
       } satisfies RecordsResponse;
+      // Staff only: the storefront answer never carries how many orders the ERP integrator reported.
+      const withErpReports: RecordsResponse =
+        'erpReportedOrderCount' in totals
+          ? { ...staffResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
+          : staffResponse;
       const withSettings =
         view.storefrontCatalogSettings === true
-          ? { ...staffResponse, storefrontCatalogSettings: head.storefrontCatalogSettings }
-          : staffResponse;
+          ? { ...withErpReports, storefrontCatalogSettings: head.storefrontCatalogSettings }
+          : withErpReports;
       const withAiChanges =
         canRead && head.aiChanges !== undefined ? { ...withSettings, aiChanges: head.aiChanges } : withSettings;
       const withTotalOrders =

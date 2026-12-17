@@ -12,7 +12,7 @@ import {
 import { SymmyDemoOrderErpImportRequestSchema } from '../../api/symmy/demo-orders-contract.ts';
 import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
 
-const orderId = 'bc50d40e-5c8b-4e32-94dd-c57307e59bba';
+const orderId = '00000000-0000-4000-8000-0000000000a1';
 const scope: SymmySourceReadScope = {
   allowedOwnerOperations: [symmyDemoOrderErpImportOwnerOperation],
   issuerId: 'issuer-one',

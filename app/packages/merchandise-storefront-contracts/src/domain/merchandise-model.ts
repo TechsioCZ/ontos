@@ -670,7 +670,8 @@ export const ErpImportRejectionReasonSchema = TextSchema(1000);
 
 /**
  * What the ERP integrator last reported about importing the order. Absent: nothing reported yet, the order waits.
- * `rejectedSince` is the first rejection of the current failure streak; repeated reports keep it.
+ * `rejectedSince` is the first rejection of the current failure streak; repeated reports keep it, and a new reason
+ * replaces the old one.
  */
 export const OrderErpImportedSchema = Schema.TaggedStruct('Imported', {
   documentNumber: ErpDocumentNumberSchema,
@@ -679,7 +680,6 @@ export const OrderErpImportedSchema = Schema.TaggedStruct('Imported', {
 export const OrderErpRejectedSchema = Schema.TaggedStruct('Rejected', {
   reason: ErpImportRejectionReasonSchema,
   rejectedSince: Schema.DateTimeUtcFromString,
-  reportedAt: Schema.DateTimeUtcFromString,
 });
 export const OrderErpImportSchema = Schema.Union([OrderErpImportedSchema, OrderErpRejectedSchema]);
 export type OrderErpImport = typeof OrderErpImportSchema.Type;

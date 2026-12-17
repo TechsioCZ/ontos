@@ -14,20 +14,17 @@ import { NO_COMPANY_VAT } from '../../src/routes/[lang]/provoz/produkty/product-
 import type { CustomerDirectory } from '../../src/routes/[lang]/prodej/objednavky/customers-directory.ts';
 
 const czech = moduleText('cs');
-const placed = '2026-12-17T12:17:52Z';
-const firstRefused = '2026-12-17T12:30:57Z';
-const lastRefused = '2026-12-17T12:45:57Z';
+const placed = '2026-03-02T09:00:00Z';
+const firstRefused = '2026-03-02T09:15:00Z';
 const reason = 'Množství 3 ks není násobkem nedělitelného množství 10 ks';
 const orderOf = (fields: Partial<typeof OrderSchema.Encoded>): Order =>
   Schema.decodeSync(OrderSchema)({
     channel: 'STOREFRONT',
-    contact: { email: 'akros-e2e@example.com', name: 'AKROS E2E' },
+    contact: { email: 'buyer@example.com', name: 'Buyer' },
     createdAt: placed,
     id: 'order-1',
-    lines: [
-      { productId: 'p', productName: 'Vrut', quantity: 3, sku: '10799100060012', unitPriceMinor: 109, vatRate: 21 },
-    ],
-    number: 'OBJ-2026-0060',
+    lines: [{ productId: 'p', productName: 'Vrut', quantity: 3, sku: 'VRUT-1', unitPriceMinor: 109, vatRate: 21 }],
+    number: 'OBJ-2026-0001',
     partyId: 'storefront-guest',
     status: 'NEW',
     totalMinor: 456,
@@ -37,7 +34,7 @@ const orderOf = (fields: Partial<typeof OrderSchema.Encoded>): Order =>
   });
 const waiting = orderOf({});
 const rejected = orderOf({
-  erpImport: { _tag: 'Rejected', reason, rejectedSince: firstRefused, reportedAt: lastRefused },
+  erpImport: { _tag: 'Rejected', reason, rejectedSince: firstRefused },
 });
 const imported = orderOf({ erpImport: { _tag: 'Imported', documentNumber: 'OPP-47/2025', reportedAt: firstRefused } });
 const cancelled = orderOf({ status: 'CANCELLED' });
@@ -91,7 +88,7 @@ const detailText = (order: Order, erpReporting: boolean) =>
       }),
       { url: '/cs/prodej/objednavky' },
     );
-    yield* waitUntil(() => text().includes('OBJ-2026-0060'));
+    yield* waitUntil(() => text().includes('OBJ-2026-0001'));
     return text();
   });
 
@@ -104,7 +101,6 @@ it.live('the order detail names the ERP document, or the refusal with its reason
       czech('merchandise.pages.orders.erpImport.rejectedDetail', {
         reason,
         rejectedSince: formatDateTime(firstRefused),
-        reportedAt: formatDateTime(lastRefused),
       }),
     );
     expect(yield* detailText(imported, true)).toContain(
