@@ -52,11 +52,11 @@ export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(fun
   if (start === undefined) {
     return yield* Effect.fail(new Error('Discovery worker could not establish its observation watermark'));
   }
-  const { child } = yield* startProductWorker(artifact, {
+  const { child, diagnostic } = yield* startProductWorker(artifact, {
     ...input.environment,
     ONTOS_C14_WORKER_CLAIM_OWNER: `commerce.search-outbox-worker:${input.requestId}`,
   });
-  return { child, watermark: start.watermark };
+  return { child, diagnostic, watermark: start.watermark };
 });
 
 type Worker = Pick<ChildProcessSpawner.ChildProcessHandle, 'exitCode' | 'isRunning' | 'kill'>;

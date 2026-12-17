@@ -282,8 +282,13 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
   ) {
     return yield* Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
   }
-  const { child, watermark } = yield* startDiscoveryWorker(input);
-  return yield* waitForDiscoveryWorker(child, observe(watermark, waitMs));
+  const { child, diagnostic, watermark } = yield* startDiscoveryWorker(input);
+  // The runner logs its own turns; owners never see its Core routine reads. Its output names why it did not settle.
+  return yield* waitForDiscoveryWorker(child, observe(watermark, waitMs)).pipe(
+    Effect.tapCause(() =>
+      diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId: 'commerce-search-worker', message }))),
+    ),
+  );
 }, Effect.scoped);
 
 export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
