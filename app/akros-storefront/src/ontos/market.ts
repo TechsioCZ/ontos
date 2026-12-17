@@ -211,7 +211,7 @@ const UNMARKETED_MARKET: ActiveMarket = {
   marketCode: "",
 };
 const UNMARKETED_LIVE: LiveMarket[] = [
-  { currency: "CZK", label: "CZ", locale: UNMARKETED_LOCALE, marketCode: "" },
+  { currency: UNMARKETED_MARKET.currency, label: "CZ", locale: UNMARKETED_LOCALE, marketCode: "" },
 ];
 
 /** This storefront's markets; `unmarketed`: no market data exists yet (see hasMarketData). */

@@ -1,3 +1,4 @@
+import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
@@ -57,7 +58,11 @@ const customerOrder = Schema.Struct({
     ),
   ),
   market: Schema.optional(
-    Schema.Struct({ currency: Schema.String, marketCode: Schema.String, marketId: Schema.String }),
+    Schema.Struct({
+      currency: MarketCurrencySchema,
+      marketCode: Schema.String,
+      marketId: Schema.String,
+    }),
   ),
   number: orderText,
   payment: Schema.optional(

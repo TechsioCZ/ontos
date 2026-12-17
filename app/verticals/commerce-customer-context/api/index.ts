@@ -260,6 +260,7 @@ import {
 // <generated-governed-http-handler-imports>
 import { acceptCounterpartyAccessInvitationApiLive } from './accept-counterparty-access-invitation-server.ts';
 import { addSavedAddressActionApiLive } from './add-saved-address-action-server.ts';
+import { administerPurchaseCurrencyPolicyActionApiLive } from './administer-purchase-currency-policy-action-server.ts';
 import { admitCustomerGroupMembershipSnapshotActionApiLive } from './admit-customer-group-membership-snapshot-action-server.ts';
 import { applyCustomerGroupMembershipSourceActionApiLive } from './apply-customer-group-membership-source-action-server.ts';
 import { archiveCustomerGroupActionApiLive } from './archive-customer-group-action-server.ts';
@@ -1640,6 +1641,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     ),
     // <generated-governed-http-handler-layers>
     addSavedAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerPurchaseCurrencyPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     admitCustomerGroupMembershipSnapshotActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applyCustomerGroupMembershipSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

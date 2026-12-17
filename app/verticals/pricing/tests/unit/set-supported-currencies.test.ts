@@ -12,7 +12,10 @@ import {
   handleSetSupportedCurrencies,
   setSupportedCurrenciesAction,
 } from '../../src/actions/set-supported-currencies.action.ts';
-import { currencySupportPersistence } from '../../src/persistence/currency-support-persistence.ts';
+import {
+  currencySupportPersistence,
+  decodeSetCurrencySupportOutcome,
+} from '../../src/persistence/currency-support-persistence.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '22222222-2222-4222-8222-222222222222';
@@ -134,24 +137,39 @@ describe('Set supported currencies Action', () => {
     }),
   );
 
-  it.effect('enforces the exact Launch write set without narrowing generalized currency schemas', () =>
-    Effect.gen(function* enforceLaunchSet() {
-      for (const supportedCurrencies of [['EUR'], ['CZK', 'EUR']] as const) {
-        const generalizedPayload = decode({ ...establishPayload, supportedCurrencies });
+  it.effect('accepts governed currency sets and rejects invalid sets before persistence', () =>
+    Effect.gen(function* governedSets() {
+      for (const supportedCurrencies of [['EUR'], ['CZK', 'EUR'], ['USD', 'GBP']]) {
+        const payload = decode({ ...establishPayload, supportedCurrencies });
+        expect(payload.supportedCurrencies).toEqual(supportedCurrencies.toSorted());
+        const accepted = yield* applySupportedCurrencies(payload, trusted, (command) =>
+          decodeSetCurrencySupportOutcome(
+            {
+              changed: true,
+              current: {
+                ...currentPeriod,
+                generation: 1,
+                pricingRevision: 'pricing-currency-support:1',
+                supportedCurrencies: command.supportedCurrencies,
+                supportRevisionId: current.supportRevisionRef.resourceId,
+              },
+              outcome: 'APPLIED',
+              scheduleRevision: 1,
+              supportId: supportRootId,
+            },
+            command,
+          ),
+        );
+        expect(accepted.current.supportedCurrencies).toEqual(supportedCurrencies.toSorted());
+      }
+      for (const supportedCurrencies of [[], ['ZZZ'], ['eur'], ['EUR', 'EUR']]) {
+        const invalid = { ...establishPayload, supportedCurrencies };
+        expect(() => decode(invalid)).toThrow();
         const failure = yield* Effect.flip(
-          applySupportedCurrencies(generalizedPayload, trusted, () => Effect.die('must not persist non-Launch set')),
+          applySupportedCurrencies(invalid, trusted, () => Effect.die('invalid set reached persistence')),
         );
         expect(failure).toBeInstanceOf(SupportedCurrenciesAdministrationRejected);
-        expect(failure).toMatchObject({ code: 'supported_currencies_launch_set_invalid' });
       }
-      expect(() => decode({ ...establishPayload, supportedCurrencies: ['ZZZ'] })).toThrow();
-
-      const defenseInDepth = yield* Effect.flip(
-        applySupportedCurrencies(establishPayload, trusted, () =>
-          Effect.succeed({ outcome: 'CONFLICT' as const, reason: 'LAUNCH_CURRENCY_REJECTED' as const }),
-        ),
-      );
-      expect(defenseInDepth).toMatchObject({ code: 'supported_currencies_launch_set_invalid' });
     }),
   );
 
@@ -312,7 +330,7 @@ describe('Set supported currencies Action', () => {
     }),
   );
 
-  it.effect('fails closed when persistence returns untrusted scope or Launch evidence', () =>
+  it.effect('fails closed when persistence returns untrusted scope or substituted currencies', () =>
     Effect.gen(function* rejectPersistenceSubstitution() {
       for (const substitutedResult of [
         { ...result, supportRootRef: { ...rootRef, tenantId: otherTenantId } },

@@ -6,6 +6,7 @@ import { sk } from "@/i18n/sk";
 import { currencySymbol, describeOfferPrice, formatPrice } from "@/lib/format";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 import { isLocaleSegment, localizeHref, splitLocale, stripLocale } from "@/ontos/market-locale";
+import { orderMoney } from "@/ontos/order-model";
 import { marketLabel } from "@/ontos/market-label";
 
 // Intl separates amounts with (narrow) no-break spaces.
@@ -22,12 +23,26 @@ describe("market currency formatting", () => {
     expect(currencySymbol(money)).toBe(symbol);
   });
 
-  it("keeps Kai's CZK defaults outside a market", () => {
-    expect(plain(formatPrice(12_100))).toBe("121,00 Kč");
-    expect(plain(formatCheckoutPrice(12_100))).toBe("121 Kč");
+  it("keeps historical orders without a market separate from malformed snapshots", () => {
+    const historical = orderMoney({});
+    const market = { currency: "EUR", marketCode: "CZ", marketId: "saved" };
+    expect(plain(formatPrice(12_100, orderMoney({ market })))).toBe("121,00 €");
+    for (const currency of ["", "USD", "eur"]) {
+      expect(() => orderMoney({ market: { ...market, currency } })).toThrow(
+        "Invalid market currency",
+      );
+    }
+
+    expect(plain(formatPrice(12_100, historical))).toBe("121,00 Kč");
+    expect(plain(formatCheckoutPrice(12_100, historical))).toBe("121 Kč");
     expect(plain(formatCheckoutPrice(1230, { currency: "EUR", locale: "sk" }))).toBe("12,30 €");
   });
 
+  it("uses the configured currency independently of Czech presentation", () => {
+    const money = { currency: "EUR" as const, locale: "cs" };
+    expect(formatCheckoutPrice(1230, money)).toBe("12,30 €");
+    expect(plain(formatPrice(1230, money))).toBe("12,30 €");
+  });
   it("refuses a price in another currency than the market's", () => {
     const eur = { currency: "EUR" as const, locale: "sk" };
     const offered = describeOfferPrice({ currency: "EUR", priceMinor: 1230 }, eur);

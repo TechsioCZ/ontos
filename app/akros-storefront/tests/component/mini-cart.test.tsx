@@ -1,9 +1,10 @@
 import { setTimeout } from "node:timers/promises";
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { renderStorefront as render } from "../support/storefront";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { MiniCart } from "@/features/cart/mini-cart";
 
@@ -48,7 +49,7 @@ describe("MiniCart", () => {
 
     const trigger = await screen.findByRole("link", { name: /Košík, 1 položka/u });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(trigger.getAttribute("href")).toBe("/kosik");
+    expect(trigger.getAttribute("href")).toBe("/cs/kosik");
 
     await user.hover(trigger);
 
@@ -59,7 +60,7 @@ describe("MiniCart", () => {
     expect(screen.queryByText("Aktuální cenu ověří košík")).toBeNull();
     expect(document.activeElement).toBe(document.body);
     expect(screen.getByRole("link", { name: /Nerezový řetěz/u }).getAttribute("href")).toBe(
-      "/kosik",
+      "/cs/kosik",
     );
 
     await user.keyboard("{Escape}");

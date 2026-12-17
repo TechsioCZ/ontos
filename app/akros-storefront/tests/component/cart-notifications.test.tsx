@@ -1,5 +1,6 @@
+import { renderStorefront } from "../support/storefront";
 import { settleBrowser } from "../support/browser";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,7 +45,7 @@ const CartProbe = () => {
 };
 
 const renderCart = (quantity = 0.5, product = item) =>
-  render(
+  renderStorefront(
     <StrictMode>
       <CartProvider>
         <AddToCartButton item={product} quantity={quantity} />
@@ -108,7 +109,7 @@ describe("cart action notifications", () => {
     expect(within(notification).getByText(/Tyč 6 mm \/ A2/u)).not.toBeNull();
     expect(
       within(notification).getByRole("link", { name: "Zobrazit košík" }).getAttribute("href"),
-    ).toBe("/kosik");
+    ).toBe("/cs/kosik");
     expect(document.activeElement).toBe(add);
     await user.click(add);
     await waitFor(() =>

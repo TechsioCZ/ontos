@@ -26,7 +26,6 @@ import {
 } from '../../src/actions/revise-price.action.ts';
 import {
   SetSupportedCurrenciesPayloadSchema,
-  SupportedCurrenciesAdministrationRejected,
   applySupportedCurrencies,
   setSupportedCurrenciesAction,
 } from '../../src/actions/set-supported-currencies.action.ts';
@@ -551,23 +550,17 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
     });
   });
 
-  suite.effect('keeps Currency Support Tenant-only and accepts only the Launch set {CZK}', () =>
+  suite.effect('keeps Currency Support Tenant-only', () =>
     Effect.gen(function* tenantCurrencySupport() {
       const commands: unknown[] = [];
       const accepted = yield* applySupportedCurrencies(establishSupport(['CZK']), supportTrusted, (command) => {
         commands.push(command);
         return Effect.succeed({ outcome: 'CREATED' as const, result: supportResult });
       });
-      const rejected = yield* applySupportedCurrencies(establishSupport(['EUR']), supportTrusted, () =>
-        Effect.die('EUR must not reach persistence'),
-      ).pipe(Effect.flip);
-
       expect(accepted).toEqual(supportResult);
       expect(commands).toHaveLength(1);
       expect(commands[0]).toMatchObject({ supportedCurrencies: ['CZK'], tenantId });
       expect(yield* encodeJson(commands[0])).not.toMatch(/cart|channel|market|storefront|subject|legalEntity/iu);
-      expect(rejected).toBeInstanceOf(SupportedCurrenciesAdministrationRejected);
-      expect(rejected).toMatchObject({ code: 'supported_currencies_launch_set_invalid' });
     }),
   );
 

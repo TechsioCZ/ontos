@@ -1,3 +1,4 @@
+import { CurrencyTransportLive } from './market-currency/transport.ts';
 import { Layer } from 'effect';
 
 import { ModuleApiTransportLive } from '../src/module-api/transport.ts';
@@ -16,5 +17,6 @@ export const ShellTransportLive = Layer.mergeAll(
   EmailTransportLive,
   OAuthServerTransportLive,
   InvitationTransportLive,
+  CurrencyTransportLive,
   McpMetadataTransportLive,
 );

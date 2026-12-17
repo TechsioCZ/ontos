@@ -1,9 +1,11 @@
 import { Layer, Logger, ManagedRuntime, References, Tracer } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { Atom } from 'effect/reactivity';
 
 const browserTracer = Tracer.make({ span: (options) => new Tracer.NativeSpan(options) });
 
 const browserLayer = Layer.mergeAll(
+  FetchHttpClient.layer,
   Logger.layer([Logger.defaultLogger]),
   Layer.succeed(Tracer.Tracer, browserTracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),

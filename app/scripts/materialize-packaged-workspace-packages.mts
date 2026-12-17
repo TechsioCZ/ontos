@@ -687,6 +687,26 @@ const sameBuildPackageIdentity = (
   source['type'] === packaged['type'] &&
   sameImportTarget(source.imports, packaged.imports, packageIsModule);
 
+const validateTracedSources = (
+  packageDirectory: string,
+  sourceDirectory: string,
+  packageName: string,
+  modules: readonly TracedModule[],
+) =>
+  Effect.gen(function* checkTracedSources() {
+    const fs = yield* FileSystem.FileSystem;
+    // A matching package name alone is insufficient: every carried source must be the same build input.
+    for (const module of modules) {
+      const original = path.join(sourceDirectory, path.relative(packageDirectory, module.sourcePath));
+      if (!isInside(sourceDirectory, yield* fs.realPath(original))) {
+        yield* Effect.fail(failed(`${original}: a traced build input leaves its package`));
+      }
+      if ((yield* fs.readFileString(original)) !== (yield* fs.readFileString(module.sourcePath))) {
+        yield* Effect.fail(failed(`${packageName}: a traced source differs from its declared build input`));
+      }
+    }
+  });
+
 /**
  * Completes missing relative and private-import TypeScript inputs at build time, never at runtime. A package the unit
  * declares resolves its build input from the unit; a package carried for another packaged package passes the manifest
@@ -767,16 +787,7 @@ const completeTracedModuleGraph = (
         if (!sameBuildPackageIdentity(sourceManifest, packagedManifest, packageName, packageIsModule)) {
           return yield* Effect.fail(failed(`${packageName}: the traced and build-input package identities differ`));
         }
-        // A matching package name alone is insufficient: every carried source must be the same build input.
-        for (const module of modules) {
-          const original = path.join(sourceDirectory, path.relative(packageDirectory, module.sourcePath));
-          if (!isInside(sourceDirectory, yield* fs.realPath(original))) {
-            return yield* Effect.fail(failed(`${original}: a traced build input leaves its package`));
-          }
-          if ((yield* fs.readFileString(original)) !== (yield* fs.readFileString(module.sourcePath))) {
-            return yield* Effect.fail(failed(`${packageName}: a traced source differs from its declared build input`));
-          }
-        }
+        yield* validateTracedSources(packageDirectory, sourceDirectory, packageName, modules);
       }
       for (const target of missing) {
         const relative = path.relative(packageDirectory, target);
@@ -1009,7 +1020,7 @@ const buildInputManifestOf = (unit: string, name: string, declaredSources: Reado
     );
   });
 
-/** The install of an imported workspace package that its importing package declares, resolved from that package. */
+/** Node resolves a public self-reference from the importing package itself, before looking for a declared install. */
 const declaredWorkspaceInstall = (
   unit: string,
   workspaceImport: WorkspaceImport,
@@ -1020,17 +1031,20 @@ const declaredWorkspaceInstall = (
     const importerName = `${WORKSPACE_PACKAGE_SCOPE}/${workspaceImport.importer}`;
     const packageName = `${WORKSPACE_PACKAGE_SCOPE}/${workspaceImport.name}`;
     const importerSourceManifest = yield* buildInputManifestOf(unit, workspaceImport.importer, declaredSources);
-    if (!declaresInstall(yield* readPackagedManifest(importerSourceManifest), packageName)) {
+    const selfReference = importerName === packageName;
+    if (!selfReference && !declaresInstall(yield* readPackagedManifest(importerSourceManifest), packageName)) {
       return yield* Effect.fail(
         failed(
           `${workspaceImport.file}: imports ${workspaceImport.specifier}, but ${importerName} declares no install of ${packageName}`,
         ),
       );
     }
-    const sourceManifestPath = yield* Effect.try({
-      catch: () => failed(`${packageName}: the install ${importerName} declares could not be resolved`),
-      try: () => findPackageJSON(packageName, pathToFileURL(importerSourceManifest)),
-    });
+    const sourceManifestPath = selfReference
+      ? importerSourceManifest
+      : yield* Effect.try({
+          catch: () => failed(`${packageName}: the install ${importerName} declares could not be resolved`),
+          try: () => findPackageJSON(packageName, pathToFileURL(importerSourceManifest)),
+        });
     if (sourceManifestPath === undefined) {
       return yield* Effect.fail(failed(`${packageName}: the install ${importerName} declares is missing`));
     }
@@ -1092,6 +1106,24 @@ const carryWorkspaceImport = (
     const install = yield* declaredWorkspaceInstall(unit, workspaceImport, declaredSources);
     const packageDirectory = path.join(tracedScope, workspaceImport.name);
     const packagedManifestPath = path.join(packageDirectory, PACKAGE_MANIFEST);
+    if (workspaceImport.importer === workspaceImport.name) {
+      const packaged = yield* readPackagedManifest(packagedManifestPath);
+      const packageIsModule = packaged[MANIFEST_TYPE] === MODULE_MANIFEST_TYPE;
+      if (
+        !sameBuildPackageIdentity(install.manifest, packaged, install.packageName, packageIsModule) ||
+        !sameImportTarget(install.manifest.exports, packaged.exports, packageIsModule)
+      ) {
+        return yield* Effect.fail(
+          failed(`${install.packageName}: the traced and build-input package identities differ`),
+        );
+      }
+      yield* validateTracedSources(
+        packageDirectory,
+        install.directory,
+        install.packageName,
+        yield* collectTracedModules(packageDirectory, packageIsModule),
+      );
+    }
     let written = 0;
     if (!(yield* fs.exists(packagedManifestPath))) {
       yield* fs.makeDirectory(packageDirectory, { recursive: true });

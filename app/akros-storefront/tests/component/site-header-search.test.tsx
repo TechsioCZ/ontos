@@ -1,3 +1,4 @@
+import { testMoney } from "../support/market-fixture";
 import { settleBrowser } from "../support/browser";
 // Run Next's own browser initialization before hydrating its router.
 import "next/dist/client/app-bootstrap";
@@ -285,7 +286,9 @@ describe("SiteHeader search", () => {
     expect(option.getAttribute("href")).toBe(
       "/cs/produkt/retez-din-766?variantIds=item-9025#product-variants",
     );
-    expect(within(option).getByText(formatPrice(254).replaceAll(/\s/gu, " "))).toBeTruthy();
+    expect(
+      within(option).getByText(formatPrice(254, testMoney).replaceAll(/\s/gu, " ")),
+    ).toBeTruthy();
     expect(within(option).queryByText("Cena dle varianty")).toBeNull();
     // The exact variant's stock by the shop's one rule: held below one package, not sold.
     expect(within(option).getByText("Skladem 6 ks, prodej po 10 ks").dataset.stock).toBe(

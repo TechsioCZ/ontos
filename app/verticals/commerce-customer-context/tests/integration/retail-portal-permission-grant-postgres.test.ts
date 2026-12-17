@@ -238,6 +238,10 @@ it.live(
           admin
             .transaction((transaction) =>
               Effect.gen(function* removeOwnerRows() {
+                // The next composition publication checks unmatched messages across all tenants.
+                yield* transaction.execute(
+                  sql`delete from core.outbox_messages where tenant_id = ${tenantId}::uuid and matched_at is null`,
+                );
                 yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
                 for (const table of [
                   'profile_reconciliation_case_members',

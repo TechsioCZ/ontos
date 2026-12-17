@@ -1,10 +1,10 @@
-import { CZK_MONEY } from "@/lib/format";
+import { requireCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 
 /** Match the design's whole-unit prices while keeping non-zero minor units and allowing line wraps. */
-export const formatCheckoutPrice = (priceMinor: number, money: MoneyFormat = CZK_MONEY) =>
+export const formatCheckoutPrice = (priceMinor: number, money: MoneyFormat) =>
   new Intl.NumberFormat(money.locale, {
-    currency: money.currency,
+    currency: requireCurrency(money.currency),
     maximumFractionDigits: 2,
     minimumFractionDigits: priceMinor % 100 === 0 ? 0 : 2,
     style: "currency",
