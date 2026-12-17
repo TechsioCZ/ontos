@@ -7,12 +7,13 @@ import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { B2bDiscoveryEnrolledCounterpartySchema } from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
-import { Context, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { b2bDiscoveryEnrolmentServicesForScope } from '../../src/persistence/b2b-discovery-enrolment-persistence.ts';
+import { readPrincipalCounterpartySubjects } from '../../src/persistence/counterparty-subject-persistence.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 
@@ -105,12 +106,35 @@ it.live(
             return { counterpartyId, profileId, seller, tenant };
           });
         type Company = Effect.Success<ReturnType<typeof company>>;
-        const grant = (target: Company, permission: string, storefront: string | null) =>
+        const grant = (target: Company, permission: string, storefront: string | null, grantee = randomUUID()) =>
           Effect.gen(function* seedGrant() {
             const grantId = randomUUID();
-            yield* admin`insert into commerce_customer_context.counterparty_commerce_access_grants(counterparty_commerce_access_grant_id,tenant_id,legal_entity_id,counterparty_purchasing_profile_id,lifecycle,permission_code,principal_id,revision,storefront_resource_id,action_invocation_id,actor_principal_id) values(${grantId}::uuid,${target.tenant}::uuid,${target.seller}::uuid,${target.profileId}::uuid,'ACTIVE',${permission},${randomUUID()}::uuid,1,${storefront},${randomUUID()}::uuid,${fixture.manager.principalId}::uuid)`;
+            yield* admin`insert into commerce_customer_context.counterparty_commerce_access_grants(counterparty_commerce_access_grant_id,tenant_id,legal_entity_id,counterparty_purchasing_profile_id,lifecycle,permission_code,principal_id,revision,storefront_resource_id,action_invocation_id,actor_principal_id) values(${grantId}::uuid,${target.tenant}::uuid,${target.seller}::uuid,${target.profileId}::uuid,'ACTIVE',${permission},${grantee}::uuid,1,${storefront},${randomUUID()}::uuid,${fixture.manager.principalId}::uuid)`;
             return grantId;
           });
+        /**
+         * Whether a B2B admission could name `target` for `buyer` on the storefront: the owner's subjects routine, which
+         * the admission reads, answers the company ACTIVE with the discovery permission. A company that leaves the
+         * enrolled set must stop being admissible for its buyers.
+         */
+        const admits = (buyer: string, target: Company) =>
+          coreDatabase.transaction(
+            Effect.fn('B2bDiscoveryEnrolment.admits')(function* read(transaction) {
+              const scope = { ...principal, correlationId: 'internal-b2b-discovery-admission' };
+              const scoped = yield* installOperationalScope(transaction, scope);
+              const subjects = yield* readPrincipalCounterpartySubjects(scoped, fixture.tenantId, buyer, shop);
+              return (
+                Predicate.isTagged(subjects, 'COUNTERPARTY_SUBJECTS_AVAILABLE') &&
+                subjects.counterparties.some(
+                  (subject) =>
+                    subject.counterpartyRef.resourceId === target.counterpartyId &&
+                    subject.permissions.includes(readPermission) &&
+                    'state' in subject &&
+                    subject.state === 'ACTIVE',
+                )
+              );
+            }),
+          );
         const revoke = (grantId: string) =>
           admin`update commerce_customer_context.counterparty_commerce_access_grants set lifecycle='REVOKED', revoked_at=now(), revision=revision+1 where counterparty_commerce_access_grant_id=${grantId}::uuid`;
 
@@ -121,7 +145,8 @@ it.live(
         const wide = yield* company({});
         yield* grant(wide, readPermission, null);
         const local = yield* company({});
-        const localGrant = yield* grant(local, readPermission, shop);
+        const localBuyer = randomUUID();
+        const localGrant = yield* grant(local, readPermission, shop, localBuyer);
         // Never enrolled here: another storefront, another permission, a suspended profile, another seller or Tenant.
         const elsewhere = yield* company({});
         yield* grant(elsewhere, readPermission, otherShop);
@@ -152,15 +177,20 @@ it.live(
         const revoked = yield* all(shop);
         expect(revoked.ids).toEqual([wide.counterpartyId]);
         expect(revoked.generation).not.toBe(enrolled.generation);
+        // Leaving the set by revocation leaves its buyer nothing to be admitted to.
+        expect(yield* admits(localBuyer, local)).toBe(false);
 
         // Enrolment and the profile's own state move it again.
         const joined = yield* company({});
-        yield* grant(joined, readPermission, shop);
+        const joinedBuyer = randomUUID();
+        yield* grant(joined, readPermission, shop, joinedBuyer);
+        expect(yield* admits(joinedBuyer, joined)).toBe(true);
         const afterJoin = yield* all(shop);
         expect(afterJoin.ids).toEqual([wide.counterpartyId, joined.counterpartyId].toSorted());
         expect(afterJoin.generation).not.toBe(revoked.generation);
         yield* admin`update commerce_customer_context.customer_profiles set lifecycle='SUSPENDED' where customer_profile_id=${joined.profileId}::uuid`;
         expect(yield* all(shop)).toEqual(revoked);
+        expect(yield* admits(joinedBuyer, joined)).toBe(false);
 
         // Pages: keyset after a Counterparty, one row more than asked, every page stamped with the whole set.
         const extra = yield* Effect.forEach([1, 2, 3], () =>
@@ -181,7 +211,9 @@ it.live(
         ).toEqual({ counterpartyId: wide.counterpartyId, profileId: wide.profileId });
         // A change between pages shows in the generation the next page carries.
         const late = yield* company({});
-        yield* grant(late, readPermission, null);
+        const lateBuyer = randomUUID();
+        yield* grant(late, readPermission, null, lateBuyer);
+        expect(yield* admits(lateBuyer, late)).toBe(true);
         expect((yield* page(shop, full.ids[1], 3)).generation).not.toBe(full.generation);
 
         // A profile under an open reconciliation case is not enrolled.
@@ -191,6 +223,7 @@ it.live(
         yield* admin`insert into commerce_customer_context.profile_reconciliation_cases(tenant_id,legal_entity_id,profile_reconciliation_case_id,action_invocation_id,actor_principal_id,canonicalization_evidence,canonical_party_resource_id,colliding_profile_id,merge_resource_id,profile_kind,source_correlation_ref,source_profile_id,target_subject,trigger) values(${fixture.tenantId}::uuid,${fixture.legalEntityId}::uuid,${caseId}::uuid,${randomUUID()}::uuid,${fixture.manager.principalId}::uuid,'{"kind":"INTERNAL_OWNER_FIXTURE"}'::jsonb,${randomUUID()},${collisionId}::uuid,'internal-b2b-enrolment-review','COUNTERPARTY','internal-b2b-enrolment-review',${late.profileId}::uuid,'{}'::jsonb,'IMPORT_CORRELATION')`;
         yield* admin`insert into commerce_customer_context.profile_reconciliation_case_members(tenant_id,legal_entity_id,profile_reconciliation_case_id,customer_profile_id,member_position,observed_lifecycle) values(${fixture.tenantId}::uuid,${fixture.legalEntityId}::uuid,${caseId}::uuid,${late.profileId}::uuid,0,'ACTIVE')`;
         expect(yield* all(shop)).toEqual(full);
+        expect(yield* admits(lateBuyer, late)).toBe(false);
 
         // The stored Counterparty id is free text. A company stored under an id no B2B admission can name is not
         // enrolled and leaves the generation alone; it never makes the list unreadable for the other companies.
