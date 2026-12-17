@@ -19,6 +19,8 @@ import { CreateProductTypeActionApi } from '../../../verticals/catalog/shared/ap
 import { CreateProductUnitActionApi } from '../../../verticals/catalog/shared/apis/create-product-unit-action.ts';
 import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
+import { MoveProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/move-product-category-action.ts';
+import { RenameProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/rename-product-category-action.ts';
 import { DecideProductTypeUnnecessaryActionApi } from '../../../verticals/catalog/shared/apis/decide-product-type-unnecessary-action.ts';
 import { GovernProductAttributeApplicabilityActionApi } from '../../../verticals/catalog/shared/apis/govern-product-attribute-applicability-action.ts';
 import { GovernVariantAxesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-axes-action.ts';
@@ -115,9 +117,11 @@ const actionApis = {
   'govern-variant-allowed-values': actionContract(GovernVariantAllowedValuesActionApi),
   'govern-variant-axes': actionContract(GovernVariantAxesActionApi),
   'initialize-population-authority': actionContract(InitializePopulationAuthorityActionApi),
+  'move-product-category': actionContract(MoveProductCategoryActionApi),
   'publish-revision': actionContract(PublishRevisionActionApi),
   'register-storefront-application': actionContract(RegisterStorefrontApplicationActionApi),
   'register-storefront-client-binding': actionContract(RegisterStorefrontClientBindingActionApi),
+  'rename-product-category': actionContract(RenameProductCategoryActionApi),
   'rename-sku': actionContract(RenameSkuActionApi),
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),

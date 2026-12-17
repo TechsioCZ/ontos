@@ -94,6 +94,8 @@ const capabilityKeys = [
   'commerce.catalog.product-attribute-applicability.govern',
   'commerce.catalog.product-attribute-values.set',
   'commerce.catalog.product-category-assignment.add',
+  'commerce.catalog.product-category.move',
+  'commerce.catalog.product-category.rename',
   'commerce.catalog.controlled-attribute-value.create',
   'commerce.catalog.variant.create',
   'commerce.catalog.variant-attribute-override.set',

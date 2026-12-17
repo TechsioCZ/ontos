@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
 import { sql } from 'drizzle-orm';
@@ -48,6 +49,7 @@ import {
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
+import { runDiscoveryCategoryMove } from './commerce-search-discovery-category-move.mts';
 import { startDiscoveryCompatibility } from './commerce-search-discovery-compatibility.mts';
 import { verifyDiscoveryFieldset } from './commerce-search-discovery-fieldset.mts';
 import {
@@ -1109,7 +1111,27 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   }
   yield* Effect.logInfo('D26 scenario G2/G3: owner notice intake and redelivery');
   const { bearer: noticeBearer } = yield* mintDiscoveryGuestClient(guest);
-  yield* runDiscoveryNotice(
+  const ownerNotice = {
+    cycle: (requestId: string, basis: CatalogSearchBasis, acknowledged: Effect.Effect<boolean, Error>) =>
+      runDiscoveryNoticeCycle(
+        { ...host.worker, ...slice, admin, expectedCatalogBasis: basis, legalEntityId, requestId, tenantId },
+        acknowledged,
+      ),
+    observeBasis: Effect.gen(function* observeBasis() {
+      return yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+    }),
+    reconcile: Effect.gen(function* reconcile() {
+      const request = yield* requestSlice(host, 'RECONCILE', slice);
+      const { projectionRevision: reconciledRevision } = yield* runSlice(
+        host,
+        slice,
+        request.expectedCatalogBasis,
+        request.requestId,
+      );
+      return { ...request, projectionRevision: reconciledRevision };
+    }),
+  };
+  const { renamedName } = yield* runDiscoveryNotice(
     {
       admin,
       bearer: noticeBearer,
@@ -1119,24 +1141,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
       tenantId,
     },
     {
-      cycle: (requestId, basis, acknowledged) =>
-        runDiscoveryNoticeCycle(
-          { ...host.worker, ...slice, admin, expectedCatalogBasis: basis, legalEntityId, requestId, tenantId },
-          acknowledged,
-        ),
-      observeBasis: Effect.gen(function* observeBasis() {
-        return yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
-      }),
-      reconcile: Effect.gen(function* reconcile() {
-        const request = yield* requestSlice(host, 'RECONCILE', slice);
-        const { projectionRevision: reconciledRevision } = yield* runSlice(
-          host,
-          slice,
-          request.expectedCatalogBasis,
-          request.requestId,
-        );
-        return { ...request, projectionRevision: reconciledRevision };
-      }),
+      ...ownerNotice,
       rename: (name) =>
         renameDiscoveryProduct(access, {
           description: discoveryLimitDescription(3),
@@ -1145,6 +1150,22 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
           productId: renamedProductId,
         }),
     },
+  );
+  // E2 and G2 (#1684, #1698): Catalog moves, then renames, a Category. Only its notices tell Search, and the
+  // SUBTREE filter, the hits and the Category counts follow the Current hierarchy without a Product edit.
+  yield* Effect.logInfo('D26 scenario E2/G2: Category move and rename reach hits, filters and counts');
+  const { bearer: categoryBearer } = yield* mintDiscoveryGuestClient(guest);
+  yield* runDiscoveryCategoryMove(
+    {
+      access,
+      admin,
+      bearer: categoryBearer,
+      d24BaseUrl: guest.d24BaseUrl,
+      legalEntityId,
+      productId: renamedProductId,
+      productName: renamedName,
+    },
+    ownerNotice,
   );
   // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
   yield* Effect.logInfo('D26 scenario G4: synonym retirement');
