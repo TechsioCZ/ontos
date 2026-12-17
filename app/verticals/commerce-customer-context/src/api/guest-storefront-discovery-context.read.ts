@@ -44,6 +44,7 @@ import {
   earlierExpiry,
   registryAdmissionExpiry,
   registryLegsAgree,
+  liveMaterialBasisFacts,
   logDiscoveryFailure,
   discoveryChannel,
   storefrontDiscoveryServicesForTransaction,
@@ -184,57 +185,6 @@ const registryUnavailableStage = (kind: 'UNAVAILABLE' | 'UNVERIFIABLE', leg: 'in
   return leg === 'initial' ? 'CccRegistryInitialUnavailable' : 'CccRegistryRecheckUnavailable';
 };
 
-const assessLiveMaterialBasis = (
-  input: GuestStorefrontDiscoveryContextRequest,
-  sellerId: string,
-  { eligible, languageTag, tuple }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
-  { fact: storefront, storefrontApplicationId }: CurrentStorefront,
-  evaluatedAt: DateTime.Utc,
-) => {
-  // The build read uses the seller-scoped eligibility snapshot, not the default-policy boundary.
-  const marketBoundary = eligible.nextApplicabilityBoundary;
-  const requestedTuple = {
-    channel: input.channel,
-    languageTag,
-    marketId: tuple.marketRef.resourceId,
-    sellingLegalEntityId: sellerId,
-    storefrontAppId: input.storefrontAppId,
-    tenantId: input.tenantId,
-  };
-  const marketFact = {
-    associationId: tuple.associationRef.resourceId,
-    associationRevision: tuple.associationRevision,
-    channel: tuple.channel,
-    effectiveAt: eligible.effectiveAt,
-    kind: 'ELIGIBLE',
-    marketDefinitionRevisionId: tuple.marketDefinitionRevisionRef.resourceId,
-    marketId: tuple.marketRef.resourceId,
-    sellingLegalEntityId: tuple.sellingLegalEntityRef.resourceId,
-    storefrontAppId: input.storefrontAppId,
-    supportedLocales: tuple.supportedLocales,
-    tenantId: tuple.marketRef.tenantId,
-  } as const;
-  const registryFact = {
-    channel: storefront.requestedChannel,
-    effectiveAt: DateTime.makeUnsafe(storefront.effectiveAt),
-    kind: 'CURRENT',
-    ownerRevision: storefront.ownerRevision,
-    storefrontAppId: storefront.storefrontAppId,
-    storefrontApplicationId,
-    tenantId: storefront.tenantId,
-  } as const;
-  const applicationEnd = storefront.effectiveInterval.effectiveTo;
-  return assessGuestProjectionBasis({
-    evaluatedAt,
-    market: marketBoundary === undefined ? marketFact : { ...marketFact, unchangedUntil: marketBoundary },
-    registry:
-      applicationEnd === undefined
-        ? registryFact
-        : { ...registryFact, unchangedUntil: DateTime.makeUnsafe(applicationEnd) },
-    tuple: requestedTuple,
-  });
-};
-
 const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.admitWithMaterialBasis')(
   function* admitWithMaterialBasis(
     input: GuestStorefrontDiscoveryContextRequest,
@@ -250,7 +200,9 @@ const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.ad
       return unavailable();
     }
     const { eligible, languageTag, market, tuple } = selected;
-    const basis = yield* assessLiveMaterialBasis(input, sellerId, selected, storefront, evaluatedAt);
+    const basis = yield* assessGuestProjectionBasis(
+      liveMaterialBasisFacts(input, sellerId, selected, storefront, evaluatedAt),
+    );
     if (basis.outcome === 'UNAVAILABLE') {
       yield* logDiscoveryFailure(scope, 'CccMaterialBasisUnavailable');
       return unavailable();

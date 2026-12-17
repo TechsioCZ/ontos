@@ -3,6 +3,7 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { DateTime, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { B2bMaterialBasisSchema } from '../domain/b2b-discovery-basis.ts';
 import {
   counterpartyDiscoveryTuple,
   counterpartyId,
@@ -63,6 +64,11 @@ export const CounterpartyStorefrontDiscoveryContextSchema = Schema.Struct({
   ...counterpartyDiscoveryTuple,
   evaluatedAt: Schema.DateTimeUtcFromString,
   evidenceRef: digest.pipe(Schema.brand('CounterpartyDiscoveryEvidence'), Schema.decodeTo(digest)),
+  /**
+   * The B2B slice basis of exactly this storefront, Market, seller and language, observed with this admission: the
+   * material basis a company's discovery coverage is sealed on. It names no Counterparty.
+   */
+  materialBasis: B2bMaterialBasisSchema,
   nextApplicabilityBoundary: Schema.DateTimeUtcFromString,
   principalId: uuid.pipe(Schema.brand('SignedInDiscoveryPrincipalId'), Schema.decodeTo(uuid)),
   sellingLegalEntityId: uuid.pipe(Schema.brand('SignedInDiscoverySellingLegalEntityId'), Schema.decodeTo(uuid)),

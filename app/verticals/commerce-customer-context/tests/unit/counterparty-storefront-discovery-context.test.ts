@@ -423,6 +423,14 @@ it.effect('admits the person for exactly the company they hold the profile permi
     });
     expect(wire).not.toHaveProperty('context.retailProfileId');
     expect(wire).not.toHaveProperty('context.discoveryProof');
+    // The admission carries the B2B slice basis it was observed on: the basis a company's coverage is sealed on.
+    expect(wire.outcome === 'ADMITTED' ? wire.context : undefined).toMatchObject({
+      materialBasis: {
+        basisKey: expect.stringMatching(/^v1:[0-9a-f]{64}$/u),
+        storefrontApplicationId,
+        tuple: { channel: 'B2B', sellingLegalEntityId: legalEntityId, storefrontAppId: requested.storefrontAppId },
+      },
+    });
     return yield* Effect.void;
   }),
 );

@@ -1,8 +1,5 @@
 import { CounterpartyCoverageVerifyRequestSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
-import type {
-  CounterpartyCoverageSlice,
-  CounterpartyCoverageVerifyRequest,
-} from '@app/assortment-contracts/counterparty-discovery-coverage';
+import type { CounterpartyCoverageVerifyRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import { GUEST_COVERAGE_PARSE_OPTIONS } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
@@ -13,7 +10,7 @@ import type {
   SignedInStorefrontDiscoveryContextRequest,
   SignedInStorefrontDiscoveryContextResponse,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   GuestCoverageLiveContextSchema,
@@ -25,7 +22,7 @@ import {
   coverageCounterpartyRef,
 } from '../../shared/domain/guest-coverage-set.ts';
 import type { GuestCoverageEquivalence } from '../../shared/domain/guest-coverage-set.ts';
-import type { CoverageSliceAnswer, CoverageSliceBasis } from '../adapters/guest-build-owner-calls.ts';
+import type { CoverageSliceBasis } from '../adapters/guest-build-owner-calls.ts';
 import {
   GuestCoverageAdmissionUnavailable,
   presentedCatalogBasis,
@@ -73,7 +70,7 @@ const applicability = (identity: CounterpartyIdentity) => ({
 
 /**
  * Trusted bindings of the protected read, never fields on Search's request. `admit` is Customer Context's admission
- * of the buyer behind `discoveryProof`; `sliceBasis` the B2B material basis of the storefront tuple, the same owner
+ * of the buyer behind `discoveryProof`; it carries the B2B material basis of the storefront tuple, the same owner
  * answer a Counterparty build is sealed on.
  */
 export interface CounterpartyVerificationOwnerReads<E> {
@@ -84,7 +81,6 @@ export interface CounterpartyVerificationOwnerReads<E> {
     expectedBasis: CatalogSearchBasis,
     productIds: readonly CounterpartyCoverageVerifyRequest['productRefs'][number]['resourceId'][],
   ) => Effect.Effect<CatalogFenceObservation, E>;
-  readonly sliceBasis: (slice: CounterpartyCoverageSlice) => Effect.Effect<CoverageSliceAnswer, E>;
   readonly snapshot: (
     seal: CounterpartyCoverageVerifyRequest['seal'],
     productIds: readonly string[],
@@ -179,26 +175,14 @@ const admitBuyer = Effect.fn('CounterpartyCoverageVerification.admit')(function*
     : Option.none<CounterpartyAdmission>();
 });
 
-/** The B2B basis of the admitted storefront tuple, the same owner answer the set was sealed on, or none. */
-const attestedBasis = Effect.fn('CounterpartyCoverageVerification.basis')(function* attestedBasis<E>(
-  admitted: CounterpartyAdmission,
-  input: VerifyInput,
-  scope: ActorScope,
-  owners: CounterpartyVerificationOwnerReads<E>,
-) {
-  const answer = yield* owners.sliceBasis({
-    channel: input.channel,
-    counterpartyId: input.counterpartyId,
-    languageTag: input.languageTag,
-    marketId: input.marketId,
-    storefrontAppId: scope.storefrontAppId,
-  });
-  return Match.valueTags(answer, {
-    ELIGIBLE: ({ basis }) =>
-      attestsAdmission(basis, admitted, input, scope) ? Option.some(basis) : Option.none<CoverageSliceBasis>(),
-    NOT_APPLICABLE: () => Option.none<CoverageSliceBasis>(),
-  });
-});
+/**
+ * The B2B basis Customer Context observed with this admission, when it attests exactly the admitted storefront tuple:
+ * the same material basis the set was sealed on, or none.
+ */
+const attestedBasis = (admitted: CounterpartyAdmission, input: VerifyInput, scope: ActorScope) =>
+  attestsAdmission(admitted.materialBasis, admitted, input, scope)
+    ? Option.some<CoverageSliceBasis>(admitted.materialBasis)
+    : Option.none<CoverageSliceBasis>();
 
 /**
  * Verify one answer page of a Counterparty set for the buyer Customer Context admits now. The only Counterparty
@@ -222,7 +206,7 @@ export const verifyCounterpartyCoverage = Effect.fn('CounterpartyCoverageVerific
     return UNVERIFIABLE;
   }
   const admitted = admission.value;
-  const basis = yield* attestedBasis(admitted, input, scope, owners);
+  const basis = attestedBasis(admitted, input, scope);
   const expectedBasis = presentedCatalogBasis(input.seal.catalogBasis, scope, input.languageTag);
   if (Option.isNone(basis) || Option.isNone(expectedBasis)) {
     return UNVERIFIABLE;

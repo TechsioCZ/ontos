@@ -682,6 +682,16 @@ const admission = (
     evidenceRef: `v1:${'c'.repeat(64)}`,
     languageTag,
     marketId,
+    // Customer Context's live B2B basis of the admitted tuple: the basis the company set was sealed on.
+    materialBasis: {
+      ...sliceBasis,
+      revisions: {
+        marketAssociationId: id(402),
+        marketAssociationRevision: 1,
+        marketDefinitionRevisionId: id(403),
+        registryOwnerRevision: 'registry-revision-1',
+      },
+    },
     nextApplicabilityBoundary: '2026-09-22T11:00:00.000Z',
     principalId: id(400),
     sellingLegalEntityId: legalEntityId,
@@ -796,7 +806,6 @@ const verifier = (
     ),
   classificationFence: () =>
     Effect.succeed({ classificationBasis: classificationRevision, searchBasis: 'CURRENT' as const }),
-  sliceBasis: (slice: CoverageSlice) => Effect.succeed(sliceAnswer(slice)),
   snapshot: (seal: GuestCoverageSeal, productIds: readonly string[]) =>
     snapshotTransaction(verificationPayload(store, seal, productIds, options.generation ?? policyEpoch)).pipe(
       Effect.flatMap((transaction) => readGuestCoverageVerificationSnapshot(transaction, seal, productIds)),

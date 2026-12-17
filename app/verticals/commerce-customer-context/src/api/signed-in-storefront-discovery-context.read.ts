@@ -23,10 +23,12 @@ import { discoveryScopeOf, StorefrontDiscoveryAuth } from '../portal-auth/storef
 import type { DiscoveryScope, DiscoveryProof } from '../portal-auth/storefront-discovery-proof.ts';
 import { discoverySubjectServicesForTransaction } from './issue-storefront-discovery-proof.read.ts';
 import type { DiscoverySubjectServices } from './issue-storefront-discovery-proof.read.ts';
+import { assessB2bDiscoveryBasis } from '../services/guest-projection-basis.ts';
 import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
 import {
   admitScope,
   earlierExpiry,
+  liveMaterialBasisFacts,
   marketSnapshotsAgree,
   readCurrentStorefront,
   registryAdmissionExpiry,
@@ -35,7 +37,8 @@ import {
   storefrontDiscoveryServicesForTransaction,
   versionedDigest,
 } from './storefront-discovery-admission.ts';
-import type { StorefrontDiscoveryServices } from './storefront-discovery-admission.ts';
+import type { CurrentStorefront, StorefrontDiscoveryServices } from './storefront-discovery-admission.ts';
+import type { B2bMaterialBasis } from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
 
 export const signedInStorefrontDiscoveryContextCalls = {
   currentStorefront: declaredCall(
@@ -213,6 +216,74 @@ const openForManagedClient = Effect.fn('SignedInStorefrontDiscoveryContext.openF
   return { auth: auth.value, outcome: 'OPENED', proof: opened.value.value, proofScope: trusted.value } as const;
 });
 
+/**
+ * A person acting for a company is admitted on the B2B slice basis of exactly this tuple, observed now: the same
+ * material basis a company's index is sealed on, so Assortment ties the two without asking the build read. A Retail
+ * subject has no company basis.
+ */
+const companyAdmissionBasis = Effect.fn('SignedInStorefrontDiscoveryContext.companyBasis')(function* companyBasis(
+  proof: DiscoveryProof,
+  input: SignedInStorefrontDiscoveryContextRequest,
+  sellerId: string,
+  selected: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
+  storefront: CurrentStorefront,
+  evaluatedAt: DateTime.Utc,
+) {
+  if (proof.kind !== 'COUNTERPARTY') {
+    return { basis: null, kind: 'ADMITTED' } as const;
+  }
+  const basis = yield* assessB2bDiscoveryBasis(
+    liveMaterialBasisFacts(input, sellerId, selected, storefront, evaluatedAt),
+  );
+  if (basis.outcome === 'UNAVAILABLE') {
+    return { kind: 'REFUSED', response: unavailable() } as const;
+  }
+  return basis.outcome === 'ELIGIBLE_PROJECTION_BASIS'
+    ? ({ basis: basis.basis, kind: 'ADMITTED' } as const)
+    : ({ kind: 'REFUSED', response: denied() } as const);
+});
+
+/** The admitted context of the subject the proof names: Retail on B2C, or a company on B2B with its basis. */
+/** What every admitted signed-in context states, whichever subject it names. */
+interface AdmittedFields {
+  readonly evaluatedAt: DateTime.Utc;
+  readonly evidenceRef: string;
+  readonly languageTag: string;
+  readonly marketId: string;
+  readonly nextApplicabilityBoundary: DateTime.Utc;
+  readonly principalId: string;
+  readonly sellingLegalEntityId: string;
+  readonly storefrontAppId: string;
+  readonly storefrontApplicationId: string;
+  readonly tenantId: string;
+}
+
+const admittedAnswer = (admitted: AdmittedFields, proof: DiscoveryProof, companyBasis: B2bMaterialBasis | null) => {
+  if (proof.kind === 'RETAIL') {
+    return answer({
+      context: {
+        ...admitted,
+        channel: 'B2C',
+        retailProfileId: proof.retailProfileId,
+        subject: { bindingId: proof.bindingId, kind: 'RETAIL', profileId: proof.retailProfileId },
+        visibility: 'PUBLIC',
+      },
+      outcome: 'ADMITTED',
+    });
+  }
+  return companyBasis === null
+    ? denied()
+    : answer({
+        context: {
+          ...admitted,
+          channel: 'B2B',
+          materialBasis: companyBasis,
+          subject: { counterpartyId: proof.counterpartyId, kind: 'COUNTERPARTY', profileId: proof.profileId },
+        },
+        outcome: 'ADMITTED',
+      });
+};
+
 export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefrontDiscoveryContext.run')(function* run(
   input: SignedInStorefrontDiscoveryContextRequest,
   context: SignedInStorefrontDiscoveryContextRunContext,
@@ -263,6 +334,10 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
   }
   if (!registryLegsAgree(storefront, current)) {
     return unavailable();
+  }
+  const company = yield* companyAdmissionBasis(proof, input, sellerId, selected.value, storefront, evaluatedAt);
+  if (company.kind === 'REFUSED') {
+    return company.response;
   }
   const subject = yield* checkCurrentSubject(proofScope, proof, auth, context);
   if (subject.outcome !== 'CURRENT') {
@@ -335,23 +410,7 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
     storefrontApplicationId: storefront.storefrontApplicationId,
     tenantId: input.tenantId,
   };
-  return answer({
-    context:
-      proof.kind === 'RETAIL'
-        ? {
-            ...admitted,
-            channel: 'B2C',
-            retailProfileId: proof.retailProfileId,
-            subject: { bindingId: proof.bindingId, kind: 'RETAIL', profileId: proof.retailProfileId },
-            visibility: 'PUBLIC',
-          }
-        : {
-            ...admitted,
-            channel: 'B2B',
-            subject: { counterpartyId: proof.counterpartyId, kind: 'COUNTERPARTY', profileId: proof.profileId },
-          },
-    outcome: 'ADMITTED',
-  });
+  return admittedAnswer(admitted, proof, company.basis);
 });
 
 const signedInStorefrontDiscoveryContextEntrypoint = defineTenantModuleEntrypoint({
