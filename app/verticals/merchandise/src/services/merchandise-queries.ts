@@ -5,6 +5,7 @@ import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { flow } from 'effect/Function';
 import { MOVEMENT_PAGE_LIMIT, PRODUCT_DETAIL_PAGE_LIMIT } from '../../shared/apis/records.ts';
 import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
 import type {
@@ -57,6 +58,7 @@ import type { SellableVariantRecord } from './market-pricing.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { toProductRecord } from './stock-levels.ts';
 import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
+import { LocalizedNamesSchema, slugsOf } from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
@@ -299,8 +301,9 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
       variantPreview:
         input.variantPreview === true
           ? sql<typeof StorefrontVariantPreviewSchema.Encoded.variants>`(select coalesce(
-              json_agg(json_build_object('id', v.variant_id, 'name', v.name) order by v.position), '[]'::json)
-            from (select v.variant_id, v.name, v.position from ${productVariants} v
+              json_agg(json_strip_nulls(json_build_object('id', v.variant_id, 'localized', v.document->'localized',
+                'name', v.name)) order by v.position), '[]'::json)
+            from (select v.variant_id, v.name, v.document, v.position from ${productVariants} v
               where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
                 and v.product_id = ${outerProductId} and v.variant_id is not null and v.price_minor is not null
                 and v.active
@@ -538,12 +541,26 @@ export const productCategoryCounts = Effect.fn('MerchandiseQueries.productCatego
   },
 );
 
-/** Scoped scalar subquery: resolve a slug in the consuming statement, not a separate round trip. */
+/** `localized` (a `LocalizedNamesSchema` object, or null) holds `slug` in one of its languages. */
+const holdsLocalizedSlug = (localized: SQL | AnyPgColumn, slug: string) =>
+  sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${localized}) = 'object' then ${localized}
+    else '{}'::jsonb end) localized_name where localized_name.value->>'slug' = ${slug})`;
+
+/** The product answering to `slug` in any shop language: its Czech slug or one of its other-language slugs. */
+const productSlugIs = (slug: string) =>
+  or(eq(products.slug, slug), holdsLocalizedSlug(sql`${products.document}->'localized'`, slug));
+
+/**
+ * Scoped scalar subquery: resolve a slug (Czech or another language) in the consuming statement, not a separate round
+ * trip.
+ */
 const categoryIdBySlug = (db: MerchandiseDb, scope: StoreScope, slug: string) =>
   db
     .select({ id: categories.id })
     .from(categories)
-    .where(and(whereScope(categories, scope), eq(categories.slug, slug)))
+    .where(
+      and(whereScope(categories, scope), or(eq(categories.slug, slug), holdsLocalizedSlug(categories.localized, slug))),
+    )
     .limit(1);
 
 const labelFilter = (label: NonNullable<StorefrontCatalogQuery['label']>) => {
@@ -608,7 +625,7 @@ const storefrontFilters = (
     ? or(sql`${products.id} = any(${featuredIds})`, eq(products.isRecommended, true))
     : undefined,
   catalog.productIds === undefined ? undefined : idsFilter(products.id, catalog.productIds),
-  catalog.slug === undefined ? undefined : eq(products.slug, catalog.slug),
+  catalog.slug === undefined ? undefined : productSlugIs(catalog.slug),
   categoryId === undefined
     ? undefined
     : or(eq(products.categoryId, categoryId), sql`${products.categoryPathIds} @> array[${categoryId}]::text[]`),
@@ -1281,9 +1298,13 @@ interface CategoryTreeContent {
   description?: string;
   history?: typeof categories.$inferSelect.history;
   imageSrc?: string;
+  localized?: unknown;
   longDescription?: string;
   published?: boolean;
 }
+
+/** A category row's `localized` column, read leniently to find the row by a slug (the node decodes it strictly). */
+const decodeLocalizedNames = flow(Schema.decodeUnknownOption(LocalizedNamesSchema), Option.getOrUndefined);
 
 /**
  * The products a storefront lists on its category pages (active, published, not archived, sellable, in the market's
@@ -1362,6 +1383,7 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
         id: categories.id,
         imageAlt: sql<string | null>`case when ${shown} then ${categories.imageAlt} end`,
         imageSrc: sql<string | null>`case when ${shown} then ${categories.imageSrc} end`,
+        localized: categories.localized,
         longDescription: sql<string | null>`case when ${active} then ${categories.longDescription} end`,
         name: categories.name,
         parentId: categories.parentId,
@@ -1379,7 +1401,14 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     return yield* new MerchandiseStoreFailure({ reason: `Invalid stored category forest: ${issue.kind}` });
   }
   const byId = new Map(rows.map((row) => [row.id, row] as const));
-  const contentId = input.activeId ?? rows.find((row) => row.slug === input.activeSlug)?.id;
+  const { activeSlug } = input;
+  const contentId =
+    input.activeId ??
+    (activeSlug === undefined
+      ? undefined
+      : rows.find((row) =>
+          slugsOf({ localized: decodeLocalizedNames(row.localized), slug: row.slug }).includes(activeSlug),
+        )?.id);
   const visible = (id: string) => {
     const seen = new Set<string>();
     let current = byId.get(id);
@@ -1438,6 +1467,9 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
         ...categoryDisplayLabels(row),
       };
       const content: CategoryTreeContent = {};
+      if (row.localized !== null) {
+        content.localized = row.localized;
+      }
       if (row.published !== null) {
         content.published = row.published;
       }

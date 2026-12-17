@@ -27,6 +27,8 @@ export const SymmyDemoCategoriesBatchRequestSchema = Schema.Struct({
   categories: Schema.NonEmptyArray(
     Schema.Struct({
       code: text(100),
+      /** The category's names in the other shop languages (`en`, `sk`) where the ERP holds them; slugs optional. */
+      localized: category.localized,
       name: category.name,
       parentCode: Schema.optionalKey(text(100)),
       published: category.published,
@@ -47,6 +49,8 @@ export const SymmyDemoProductsBatchRequestSchema = Schema.Struct({
       categoryId: Schema.optionalKey(text(300)),
       description: product.description,
       images: Schema.optionalKey(Schema.Array(SymmyDemoImageUrlSchema).check(Schema.isMaxLength(20))),
+      /** The product's names in the other shop languages (`en`, `sk`) where the ERP holds them; slugs optional. */
+      localized: product.localized,
       lowStockThreshold: product.lowStockThreshold,
       name: product.name,
       priceMinor: product.priceMinor,

@@ -72,6 +72,11 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
   /**
+   * The language the shopper bought in (the storefront path locale, e.g. `en`): the order lines keep the product and
+   * variant names that language showed (Czech where the product has no name in it). Absent means Czech.
+   */
+  locale: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z]{2,3}$/u))),
+  /**
    * Storefront market: only products offered there are accepted, every expected price (lines, shipping) is in the
    * market currency and the order is repriced and stored in it (see `market` on the order).
    */

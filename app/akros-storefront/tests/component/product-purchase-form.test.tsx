@@ -52,6 +52,7 @@ const variants: CatalogProductVariant[] = [
 ];
 
 const product: CatalogProduct = {
+  alternateSlugs: { cs: "hex-bolt" },
   categoryId: "bolts",
   currency: "CZK",
   description: "",

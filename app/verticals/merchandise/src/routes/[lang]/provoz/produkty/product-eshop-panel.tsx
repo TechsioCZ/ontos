@@ -12,7 +12,13 @@ import { productHref } from '../../../../../shared/storefront-urls.ts';
 import { AvailabilityBadge } from './product-eshop.tsx';
 import type { PanelProps } from './product-eshop.tsx';
 import { ArchiveSection, PublicationSection, RestoreSection } from './product-eshop-sections.tsx';
-import { eshopCommandsOf, eshopDraftOf, eshopPartlyConfirmed, slugInvalidOf } from './product-eshop-draft.ts';
+import {
+  eshopCommandsOf,
+  eshopDraftOf,
+  eshopPartlyConfirmed,
+  slugInvalidOf,
+  unsavedSlugOf,
+} from './product-eshop-draft.ts';
 import type { EshopDraft } from './product-eshop-draft.ts';
 import { EshopForm, archiveReason, eshopDraft, useUpdateEshopImages, useSetEshopDraft } from './product-eshop-form.ts';
 import { useProductLabel } from './product-form-labels.ts';
@@ -48,8 +54,8 @@ const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelP
           Match.value(command).pipe(
             Match.tag('ChangeProductImages', () => Option.some(k('gallery.saveRejected'))),
             Match.tag('UpdateProduct', () => {
-              const typed = value.slug.trim();
-              if (typed === '' || typed === (product.slug ?? '')) {
+              const typed = unsavedSlugOf(product, value);
+              if (typed === undefined) {
                 return Option.none<string>();
               }
               setTakenSlug(typed);
@@ -60,7 +66,10 @@ const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelP
         ),
         Option.getOrUndefined,
       ),
-    isValid: (value) => !slugInvalidOf(value.slug) && !(takenSlug !== null && takenSlug === value.slug.trim()),
+    isValid: (value) =>
+      [value.slug, value.slugEn, value.slugSk].every(
+        (slug) => !slugInvalidOf(slug) && !(takenSlug !== null && takenSlug === slug.trim()),
+      ),
     keepAs: `eshop:${product.id}`,
     onReload,
     onSaved: () => onCommitted('Nastavení e-shopu uloženo.'),
@@ -134,7 +143,13 @@ const EshopPanelContent = (props: EshopPanelProps) => {
       {canWrite && product.demoArchive !== undefined && (
         <RestoreSection onCommitted={onCommitted} onReload={onReload} product={product} revision={revision} />
       )}
-      <PublicationSection canWrite={canWrite} slug={form.slug} takenSlug={takenSlug} />
+      <PublicationSection
+        canWrite={canWrite}
+        slug={form.slug}
+        slugEn={form.slugEn}
+        slugSk={form.slugSk}
+        takenSlug={takenSlug}
+      />
       {/* The tab's one Save button, last: settings and pictures are saved together. */}
       {(canWrite || canWriteImages) && <ProductTabSaveBar active={props.active ?? true} save={save} />}
     </>

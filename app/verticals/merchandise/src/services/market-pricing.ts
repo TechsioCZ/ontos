@@ -85,6 +85,9 @@ export const searchVariantOffer = (
   if (variant.imageSrc !== undefined) {
     offer = { ...offer, imageSrc: variant.imageSrc };
   }
+  if (variant.localized !== undefined) {
+    offer = { ...offer, localized: variant.localized };
+  }
   if (variant.minimumQuantity !== undefined) {
     offer = { ...offer, minimumQuantity: variant.minimumQuantity };
   }

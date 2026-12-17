@@ -7,6 +7,8 @@ import type { CategoryPatch, MerchandiseCommand } from '../../../../../shared/ac
 import type { CategoryNode } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RevisionedSaveResult } from '@app/admin-ui';
+import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
 
 export interface CategoryDraft {
   readonly description: string;
@@ -15,17 +17,25 @@ export interface CategoryDraft {
   readonly imageSrc: string;
   readonly longDescription: string;
   readonly name: string;
+  /** The English and Slovak name and address; '' = none in that language (the e-shop then shows the Czech name). */
+  readonly nameEn: string;
+  readonly nameSk: string;
   /** Parent in the storefront tree; null = root. */
   readonly parent: { readonly id: string; readonly trail: string } | null;
   readonly positionText: string;
   readonly published: boolean;
   readonly slug: string;
+  readonly slugEn: string;
+  readonly slugSk: string;
 }
 
 export interface CategoryDraftErrors {
   name?: 'required' | 'tooLong';
   position?: 'negative' | 'notWhole' | 'required';
   slug?: 'invalid';
+  /** An English or Slovak address that is not one; empty is fine (derived from the name). */
+  slugEn?: 'invalid';
+  slugSk?: 'invalid';
 }
 
 export const NAME_LIMIT = 200;
@@ -40,6 +50,8 @@ export const draftOf = (category: CategoryNode, parentTrail?: string): CategoryD
   imageSrc: category.imageSrc ?? '',
   longDescription: category.longDescription ?? '',
   name: category.name,
+  nameEn: category.localized?.en?.name ?? '',
+  nameSk: category.localized?.sk?.name ?? '',
   parent: Option.match(category.parentId, {
     onNone: () => null,
     onSome: (id) => ({ id, trail: parentTrail ?? id }),
@@ -47,7 +59,30 @@ export const draftOf = (category: CategoryNode, parentTrail?: string): CategoryD
   positionText: String(category.position),
   published: category.published !== false,
   slug: category.slug,
+  slugEn: category.localized?.en?.slug ?? '',
+  slugSk: category.localized?.sk?.slug ?? '',
 });
+
+const localizedFields = { en: ['nameEn', 'slugEn'], sk: ['nameSk', 'slugSk'] } as const;
+
+/** The draft's other-language names: a language with a name, its address as typed (none: derived from the name). */
+export const categoryLocalizedNamesOf = (draft: CategoryDraft): LocalizedNames =>
+  Object.fromEntries(
+    TRANSLATED_LOCALES.flatMap((locale) => {
+      const [nameField, slugField] = localizedFields[locale];
+      const name = draft[nameField].trim();
+      const slug = draft[slugField].trim();
+      if (name === '') {
+        return [];
+      }
+      return [[locale, slug === '' ? { name } : { name, slug }] as const];
+    }),
+  );
+
+const sameLocalizedNames = (left: CategoryDraft, right: CategoryDraft) =>
+  TRANSLATED_LOCALES.every((locale) =>
+    localizedFields[locale].every((field) => left[field].trim() === right[field].trim()),
+  );
 
 /** The storefront order the draft asks for; None while the entered position is not a whole number ≥ 0. */
 export const positionOf = (draft: CategoryDraft): Option.Option<number> => {
@@ -69,6 +104,12 @@ export const categoryDraftErrors = (draft: CategoryDraft): CategoryDraftErrors =
   }
   if (!categorySlugValid(draft.slug.trim())) {
     errors.slug = 'invalid';
+  }
+  if (draft.slugEn.trim() !== '' && !categorySlugValid(draft.slugEn.trim())) {
+    errors.slugEn = 'invalid';
+  }
+  if (draft.slugSk.trim() !== '' && !categorySlugValid(draft.slugSk.trim())) {
+    errors.slugSk = 'invalid';
   }
   const text = draft.positionText.trim();
   const position = Number(text);
@@ -97,6 +138,7 @@ export const sameCategoryDraft = (left: CategoryDraft, right: CategoryDraft): bo
   samePosition(left, right) &&
   left.published === right.published &&
   left.slug.trim() === right.slug.trim() &&
+  sameLocalizedNames(left, right) &&
   (left.parent?.id ?? null) === (right.parent?.id ?? null);
 
 /** Only the fields that differ; the server trims every text, so an emptied field clears it. */
@@ -127,6 +169,9 @@ export const categoryPatchOf = (draft: CategoryDraft, category: CategoryNode): C
   const slug = draft.slug.trim();
   if (slug !== category.slug && categorySlugValid(slug)) {
     patch.slug = slug;
+  }
+  if (!sameLocalizedNames(draft, draftOf(category))) {
+    patch.localized = categoryLocalizedNamesOf(draft);
   }
   const parentId = draft.parent?.id ?? null;
   if (parentId !== Option.getOrNull(category.parentId)) {

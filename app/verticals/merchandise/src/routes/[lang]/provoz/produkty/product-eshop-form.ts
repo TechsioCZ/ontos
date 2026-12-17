@@ -24,8 +24,12 @@ const eshopForm = FormReact.make(
   FormBuilder.empty
     .addField('archiveReason', Schema.String)
     .addField('images', Schema.Array(Schema.String))
+    .addField('nameEn', Schema.String)
+    .addField('nameSk', Schema.String)
     .addField('published', Schema.Boolean)
     .addField('slug', Schema.String)
+    .addField('slugEn', Schema.String)
+    .addField('slugSk', Schema.String)
     .addField('sourceBaseProduct', Schema.Boolean)
     .addField('stockTracked', Schema.Boolean),
   {
@@ -33,8 +37,12 @@ const eshopForm = FormReact.make(
       archiveReason: TextField,
       // The gallery editor writes the pictures.
       images: unrenderedField<readonly string[]>(),
+      nameEn: TextField,
+      nameSk: TextField,
       published: SwitchField,
       slug: TextField,
+      slugEn: TextField,
+      slugSk: TextField,
       sourceBaseProduct: SwitchField,
       stockTracked: SwitchField,
     },
@@ -48,8 +56,12 @@ type EshopValues = typeof eshopForm.schema.Encoded;
 const eshopValuesOf = (draft: EshopDraft, archiveReason: string): EshopValues => ({
   archiveReason,
   images: draft.images,
+  nameEn: draft.nameEn,
+  nameSk: draft.nameSk,
   published: draft.published,
   slug: draft.slug,
+  slugEn: draft.slugEn,
+  slugSk: draft.slugSk,
   sourceBaseProduct: draft.sourceBaseProduct,
   stockTracked: draft.stockTracked,
 });
@@ -59,8 +71,12 @@ export const eshopDraft = eshopForm.values.pipe(
   Atom.map(
     Option.map((values): EshopDraft => ({
       images: values.images,
+      nameEn: values.nameEn,
+      nameSk: values.nameSk,
       published: values.published,
       slug: values.slug,
+      slugEn: values.slugEn,
+      slugSk: values.slugSk,
       sourceBaseProduct: values.sourceBaseProduct,
       stockTracked: values.stockTracked,
     })),
@@ -75,8 +91,12 @@ type SwitchProps = FormReact.ExtractExtraProps<typeof SwitchField>;
 /** The inputs of the tab; they render inside `EshopForm`. */
 export const eshopFields: {
   readonly archiveReason: FC<InputProps>;
+  readonly nameEn: FC<InputProps>;
+  readonly nameSk: FC<InputProps>;
   readonly published: FC<SwitchProps>;
   readonly slug: FC<InputProps>;
+  readonly slugEn: FC<InputProps>;
+  readonly slugSk: FC<InputProps>;
   readonly sourceBaseProduct: FC<SwitchProps>;
   readonly stockTracked: FC<SwitchProps>;
 } = eshopForm;

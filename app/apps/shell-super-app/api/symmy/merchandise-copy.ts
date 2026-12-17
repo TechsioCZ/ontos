@@ -37,6 +37,8 @@ import {
 import { HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
+import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type { TranslatedLocale } from '@app/merchandise-storefront-contracts/localized-names';
 import { symmyUnavailableProblem } from './contract.ts';
 import { symmyDemoCatalogDigest, symmyDemoCatalogScopeIdentity } from './demo-catalog-identity.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -138,6 +140,63 @@ const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => 
 const czechName = (localizedNames: SourceProduct['localizedNames'] | undefined) =>
   localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name;
 
+/** Catalog's name in one shop language (`en` also matches `en-GB`), trimmed to what the shop stores. */
+const nameIn = (localizedNames: SourceProduct['localizedNames'] | undefined, locale: string, maximum: number) => {
+  const name = localizedNames
+    ?.find((entry) => entry.locale.toLowerCase().split('-')[0] === locale)
+    ?.name.trim()
+    .slice(0, maximum)
+    .trim();
+  return name === undefined || name === '' ? undefined : name;
+};
+
+/**
+ * The shop's other languages as Catalog names them (the ERP sends them through Symmy as `localized`): only the
+ * languages it holds, never a translation. Undefined when it holds none.
+ */
+const otherLanguageNames = <A>(
+  localizedNames: SourceProduct['localizedNames'] | undefined,
+  nameOf: (name: string, locale: TranslatedLocale) => A,
+  maximum: number,
+): Partial<Record<TranslatedLocale, A>> | undefined => {
+  const entries = TRANSLATED_LOCALES.flatMap((locale) => {
+    const name = nameIn(localizedNames, locale, maximum);
+    return name === undefined ? [] : [[locale, nameOf(name, locale)] as const];
+  });
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+};
+
+/**
+ * A Variant's names in the other languages: like the Czech one, only what tells it apart from its product's name in
+ * that language. A product with one Variant is the Variant itself and sends none.
+ */
+const variantNamesIn = (item: SourceProduct, variant: SourceProduct['variantSources'][number]) =>
+  item.variantSources.length > 1
+    ? otherLanguageNames(
+        variant.localizedNames,
+        (variantText, locale) => ({
+          name: symmyVariantName(nameIn(item.localizedNames, locale, 200) ?? '', variantText) ?? variantText,
+        }),
+        // The whole source name: symmyVariantName keeps at most 100 characters of what tells the Variant apart.
+        240,
+      )
+    : undefined;
+
+/** A Variant's identity and names: a product with one Variant is the Variant itself and names none. */
+const variantFieldsOf = (
+  item: SourceProduct,
+  variant: SourceProduct['variantSources'][number],
+  productName: string,
+  sku: string,
+) => {
+  const catalogVariantId = variant.variantId;
+  const name =
+    item.variantSources.length > 1 ? symmyVariantName(productName, czechName(variant.localizedNames)) : undefined;
+  const localized = variantNamesIn(item, variant);
+  const named = name === undefined ? { catalogVariantId, sku } : { catalogVariantId, name, sku };
+  return localized === undefined ? named : { ...named, localized };
+};
+
 /**
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
@@ -161,9 +220,7 @@ export const symmyUpsertSourceProductCommand = (
     }
     const catalogVariantId = variant.variantId;
     const { priceNetMinor, stockObservations, stockOnHand } = figures.get(catalogVariantId) ?? {};
-    const variantName =
-      item.variantSources.length > 1 ? symmyVariantName(name, czechName(variant.localizedNames)) : undefined;
-    const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, name: variantName, sku };
+    const fields = variantFieldsOf(item, variant, name, sku);
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
     if (stockOnHand === undefined) {
       variants.push(priced);
@@ -181,7 +238,8 @@ export const symmyUpsertSourceProductCommand = (
     return undefined;
   }
   const description = item.product.description?.trim();
-  const command: UpsertCommand = {
+  const localized = otherLanguageNames(item.localizedNames, (productName) => ({ name: productName }), 200);
+  const unnamed: UpsertCommand = {
     _tag: 'UpsertSourceProduct',
     catalogProductId: item.product.productRef.resourceId,
     erpCode,
@@ -192,6 +250,7 @@ export const symmyUpsertSourceProductCommand = (
     sourceUpdatedAt: item.product.updatedAt,
     variants,
   };
+  const command: UpsertCommand = localized === undefined ? unnamed : { ...unnamed, localized };
   return description === undefined || description === ''
     ? command
     : { ...command, description: description.slice(0, 20_000) };

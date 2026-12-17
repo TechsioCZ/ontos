@@ -4,6 +4,7 @@
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { Option, Schema } from 'effect';
+import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from './localized-names.ts';
 import { currencyOf, MarketCurrencySchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
@@ -160,6 +161,8 @@ export const ProductVariantSchema = Schema.Struct({
    */
   grossPriceMinor: Schema.optionalKey(MinorAmountSchema),
   id: Schema.optionalKey(VariantIdSchema),
+  /** The label in the other shop languages, where the source has one; `name` is the Czech label. */
+  localized: Schema.optionalKey(LocalizedVariantNamesSchema),
   name: TextSchema(100),
   priceHistory: Schema.optionalKey(Schema.Array(PriceHistoryEntrySchema)),
   priceMinor: Schema.optionalKey(MinorAmountSchema),
@@ -206,6 +209,8 @@ export const CatalogCategorySchema = Schema.Struct({
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  /** Name and slug in the other shop languages, where the source has them; `name` and `slug` are Czech. */
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.String,
   name: TextSchema(200),
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
@@ -227,6 +232,7 @@ export const CategoryNodeSchema = Schema.Struct({
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.optionalKey(Schema.String),
   imageSrc: Schema.optionalKey(Schema.String),
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.optionalKey(Schema.String),
   name: Schema.String,
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
@@ -294,6 +300,11 @@ export const ProductMetadataSchema = Schema.Struct({
   isRecommended: Schema.optionalKey(Schema.Boolean),
   isSale: Schema.optionalKey(Schema.Boolean),
   lengthMm: Schema.optionalKey(MeasurementSchema),
+  /**
+   * Name and URL slug in the other shop languages, where the source has them; `name` and `slug` are Czech. A patch
+   * replaces the whole set; a name without a slug gets one derived from it.
+   */
+  localized: Schema.optionalKey(LocalizedNamesSchema),
   sourceGroupId: Schema.optionalKey(SourceGroupIdSchema),
   /** Imported main catalog item. False keeps orphan source variants out of lists, but not direct reads. */
   sourceBaseProduct: Schema.optionalKey(Schema.Boolean),
@@ -397,6 +408,7 @@ export const VariantRecordSchema = Schema.Struct({
   /** Absent when the product's classification is not sellable now (staff reads only). */
   grossPriceMinor: Schema.optionalKey(MinorAmountSchema),
   id: VariantIdSchema,
+  localized: Schema.optionalKey(LocalizedVariantNamesSchema),
   name: Schema.String,
   priceHistory: Schema.Array(PriceHistoryEntrySchema),
   priceMinor: MinorAmountSchema,
@@ -425,6 +437,7 @@ export const SearchVariantOfferSchema = Schema.Struct({
   grossPriceMinor: MinorAmountSchema,
   id: VariantIdSchema,
   imageSrc: Schema.optionalKey(Schema.String),
+  localized: Schema.optionalKey(LocalizedVariantNamesSchema),
   minimumQuantity: Schema.optionalKey(Schema.Finite),
   name: Schema.String,
   orderQuantityMode: Schema.optionalKey(OrderQuantityModeSchema),
@@ -454,7 +467,13 @@ export type SearchMatch = typeof SearchMatchSchema.Type;
 /** Bounded storefront-only size labels; the total includes variants beyond the three-name preview. */
 export const StorefrontVariantPreviewSchema = Schema.Struct({
   total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  variants: Schema.Array(Schema.Struct({ id: VariantIdSchema, name: TextSchema(100) })).check(Schema.isMaxLength(3)),
+  variants: Schema.Array(
+    Schema.Struct({
+      id: VariantIdSchema,
+      localized: Schema.optionalKey(LocalizedVariantNamesSchema),
+      name: TextSchema(100),
+    }),
+  ).check(Schema.isMaxLength(3)),
 });
 
 /** Product plus values derived from the stock ledger and current price at read time. */

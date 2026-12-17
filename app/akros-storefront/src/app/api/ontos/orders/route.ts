@@ -205,6 +205,8 @@ export const POST = async (request: Request) => {
       _tag: "PlaceStorefrontOrder",
       clientRequestId,
       marketId: market.marketId,
+      // The order lines keep the product names this market's language showed the shopper.
+      locale: market.locale,
       // Preserve the serialized command field order: it is part of the idempotency digest.
       customerAccountId: account?.id,
       partyId: account?.partyId,

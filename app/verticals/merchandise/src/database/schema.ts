@@ -196,6 +196,8 @@ export const categories = merchandiseSchema.table.withRLS(
     id: text('id').notNull(),
     imageAlt: text('image_alt').notNull(),
     imageSrc: text('image_src').notNull(),
+    /** Name and slug in the other shop languages (`LocalizedNamesSchema`); null when the source names none. */
+    localized: jsonb('localized'),
     longDescription: text('long_description').notNull(),
     name: text('name').notNull(),
     ordinal: ordinal(),

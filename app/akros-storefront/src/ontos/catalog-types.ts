@@ -5,7 +5,15 @@ import type { StoreCurrency } from "@/lib/format";
 import type { ProductStockStatus, StockBelowPackage } from "@/lib/product-stock";
 import type { OrderQuantityMode } from "@app/merchandise-storefront-contracts/merchandise-model";
 
+/**
+ * The URL slug of a page in every shop language (`cs` always; `en`, `sk` where the record has its own name there,
+ * otherwise its Czech slug): hreflang alternates and the redirect from another language's slug.
+ */
+export type LocaleSlugs = Readonly<Record<string, string>>;
+
 export interface CatalogCategory {
+  /** Absent on navigation-only nodes that never render a page of their own. */
+  alternateSlugs?: LocaleSlugs;
   description?: string;
   hasChildren: boolean;
   heading?: string;
@@ -168,6 +176,8 @@ export interface CatalogVariantSummary {
 export interface CatalogProduct {
   /** Every gallery image after the main one, in the order staff set in OntOS (OntOS mode only). */
   additionalImageSrcs?: string[];
+  /** The product's slug in every shop language (`name` and `slug` are already the request language's). */
+  alternateSlugs: LocaleSlugs;
   /** OntOS reports availability UNKNOWN (or untracked stock): shown as „nelze ověřit“, never sold. */
   availabilityUnknown?: boolean;
   /** OntOS holds stock it does not sell (less than one first order); `stockCount` is then 0. */

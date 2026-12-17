@@ -6,7 +6,7 @@ import type { AgentHistoryRequest } from '@app/shared-contracts/agent-proposals'
 // only the rows a command changed. Bounded reads live in merchandise-queries.ts.
 import { agentHistoryPageSql } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, like, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
@@ -49,6 +49,8 @@ import type { StockLevels } from './stock-levels.ts';
 import { CompanyTaxRatesSchema, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { normalizeSearchText } from './storefront-catalog.ts';
+import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type { LocalizedNames, LocalizedVariantNames } from '@app/merchandise-storefront-contracts/localized-names';
 import {
   CZ_VAT_REDUCED,
   CZ_VAT_STANDARD,
@@ -203,20 +205,33 @@ export const skuKeyOf = (sku: string) => sku.trim().toLowerCase();
 const parameterText = (parameters: Product['parameters']) =>
   (parameters ?? []).map(({ label, unit, value }) => `${label} ${value} ${unit}`);
 
-/** Folded product text and active variant text; unset activity means active, just like the stored variant rows. */
+const otherLanguageNames = (localized: LocalizedNames | LocalizedVariantNames | undefined) =>
+  TRANSLATED_LOCALES.flatMap((locale) => localized?.[locale]?.name ?? []);
+
+/**
+ * Folded product text and active variant text; unset activity means active, just like the stored variant rows. The
+ * names in every shop language are part of it, so a shopper finds a product by the name their language shows.
+ */
 export const productSearchText = (
-  product: Pick<Product, 'name' | 'parameters' | 'shortDescription' | 'sku' | 'variants'>,
+  product: Pick<Product, 'localized' | 'name' | 'parameters' | 'shortDescription' | 'sku' | 'variants'>,
 ) =>
   normalizeSearchText(
     [
       product.name,
+      ...otherLanguageNames(product.localized),
       product.sku,
       product.shortDescription ?? '',
       ...parameterText(product.parameters),
       ...(product.variants ?? []).flatMap((variant) =>
         variant.active === false
           ? []
-          : [variant.name, variant.sku ?? '', variant.attributes, ...parameterText(variant.parameters)],
+          : [
+              variant.name,
+              ...otherLanguageNames(variant.localized),
+              variant.sku ?? '',
+              variant.attributes,
+              ...parameterText(variant.parameters),
+            ],
       ),
     ].join(' '),
   );
@@ -535,6 +550,7 @@ export const categoryRowOf = Effect.fn('MerchandiseStore.categoryRowOf')(functio
     id: category.id,
     imageAlt: category.imageAlt,
     imageSrc: category.imageSrc,
+    localized: category.localized ?? null,
     longDescription: category.longDescription,
     name: category.name,
     parentId: Option.getOrNull(category.parentId),
@@ -559,7 +575,8 @@ export const decodeCategoryRow = (row: typeof categories.$inferSelect) => {
     slug: row.slug,
   };
   const published = row.published === null ? document : { ...document, published: row.published };
-  return decodeCategory(row.history === null ? published : { ...published, history: row.history });
+  const named = row.localized === null ? published : { ...published, localized: row.localized };
+  return decodeCategory(row.history === null ? named : { ...named, history: row.history });
 };
 
 type MovementRow = typeof stockMovements.$inferInsert;
@@ -1445,8 +1462,10 @@ export interface WorkingSetRequest {
   readonly categoryDependents?: string;
   /** Category rows by id, each with its ancestor chain (category path of a product move). */
   readonly categoryIds?: readonly string[];
-  /** Load scoped category slug collisions before creation. */
+  /** Load scoped category slug collisions before creation: every category answering to it in any language. */
   readonly categorySlug?: string;
+  /** Bases of new other-language category slugs: every category holding a slug that starts with one. */
+  readonly categorySlugPrefixes?: readonly string[];
   readonly lastOrderNumber?: boolean;
   /** Load every movement of the loaded products (stock checks and order ledgers). */
   readonly movements?: boolean;
@@ -1462,6 +1481,8 @@ export interface WorkingSetRequest {
     readonly skus?: readonly string[];
     readonly slug?: string;
     readonly slugPrefix?: string;
+    /** Bases of new other-language slugs: every product holding a slug, in any language, that starts with one. */
+    readonly slugPrefixes?: readonly string[];
   };
   readonly sourceCatalog?: boolean;
 }
@@ -1532,6 +1553,13 @@ const loadAncestorCategories = Effect.fn('MerchandiseStore.loadAncestorCategorie
   return result.loaded;
 });
 
+/** A product whose slug in any language (Czech, or one in `document.localized`) is like `pattern` (lower case). */
+const slugMatches = (pattern: string): SQL =>
+  sql`(lower(${products.slug}) like ${pattern} or exists (select 1 from jsonb_each(
+    case when jsonb_typeof(${products.document}->'localized') = 'object' then ${products.document}->'localized'
+      else '{}'::jsonb end) localized_name
+    where lower(localized_name.value->>'slug') like ${pattern}))`;
+
 const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
   if (keys?.sku !== undefined) {
@@ -1548,10 +1576,10 @@ const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
         and ${inArray(normalizedSku, skuKeys)})`);
   }
   if (keys?.slug !== undefined) {
-    filters.push(sql`lower(${products.slug}) = ${keys.slug.trim().toLowerCase()}`);
+    filters.push(slugMatches(likeEscape(keys.slug.trim().toLowerCase())));
   }
-  if (keys?.slugPrefix !== undefined) {
-    filters.push(like(sql`lower(${products.slug})`, `${likeEscape(keys.slugPrefix.toLowerCase())}%`));
+  for (const prefix of [...(keys?.slugPrefix === undefined ? [] : [keys.slugPrefix]), ...(keys?.slugPrefixes ?? [])]) {
+    filters.push(slugMatches(`${likeEscape(prefix.toLowerCase())}%`));
   }
   return filters;
 };
@@ -1569,6 +1597,19 @@ const categoryIdsForWorkingSet = (request: WorkingSetRequest, loadedProducts: re
   ];
 };
 
+const localizedCategoryNames = sql`jsonb_each(case when jsonb_typeof(${categories.localized}) = 'object'
+  then ${categories.localized} else '{}'::jsonb end) localized_name`;
+/** A category whose slug in any language (Czech, or one in `localized`) is `slug`. */
+const categorySlugIs = (slug: string): SQL =>
+  sql`(${categories.slug} = ${slug} or exists (select 1 from ${localizedCategoryNames}
+    where localized_name.value->>'slug' = ${slug}))`;
+/** A category whose slug in any language starts with `prefix`. */
+const categorySlugStartsWith = (prefix: string): SQL => {
+  const pattern = `${likeEscape(prefix.toLowerCase())}%`;
+  return sql`(${categories.slug} like ${pattern} or exists (select 1 from ${localizedCategoryNames}
+    where localized_name.value->>'slug' like ${pattern}))`;
+};
+
 /** The categories a working set loads: those `request` names plus any scoped holder of the slug being created. */
 const workingSetCategoryIds = Effect.fn('MerchandiseStore.workingSetCategoryIds')(function* workingSetCategoryIds(
   db: MerchandiseDb,
@@ -1577,14 +1618,18 @@ const workingSetCategoryIds = Effect.fn('MerchandiseStore.workingSetCategoryIds'
   loadedProducts: readonly Product[],
 ) {
   const named = categoryIdsForWorkingSet(request, loadedProducts);
-  if (request.categorySlug === undefined) {
+  const matches = [
+    ...(request.categorySlug === undefined ? [] : [categorySlugIs(request.categorySlug)]),
+    ...(request.categorySlugPrefixes ?? []).map(categorySlugStartsWith),
+  ];
+  if (matches.length === 0) {
     return named;
   }
   const holders = yield* query(
     db
       .select({ id: categories.id })
       .from(categories)
-      .where(and(whereScope(categories, scope), eq(categories.slug, request.categorySlug))),
+      .where(and(whereScope(categories, scope), or(...matches))),
     'Category slug collisions could not be read',
   );
   return [...(named ?? []), ...holders.map((category) => category.id)];

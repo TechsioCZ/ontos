@@ -119,6 +119,7 @@ const catalogCategoryRow = (id: string, parentId: string | null, published = tru
   id,
   imageAlt: null,
   imageSrc: null,
+  localized: null,
   longDescription: null,
   name: id,
   parentId,

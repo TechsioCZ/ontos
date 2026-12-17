@@ -258,7 +258,10 @@ Use the write response's \`revision\` for the next write.
 \`categoryId\` selects a native category ID. Do not send both. \`images\` holds up to 20 allowed image URL references,
 not base64 bytes. Stage accepts \`https://www.akros.cz/data/\` URLs and explicitly configured image hosts;
 other hosts are refused. Shell does not fetch these URLs. Upload bytes with \`POST /products/media\`.
-The response's native product \`entityId\` is not a Catalog \`productRef\` or \`variantRef\`.`,
+The response's native product \`entityId\` is not a Catalog \`productRef\` or \`variantRef\`.
+\`name\` and \`slug\` are Czech. Send \`localized.en\` and \`localized.sk\` with the English and Slovak \`name\` where the
+ERP holds them; the shop derives each language's \`slug\` unless you send one. A language you leave out shows the Czech
+name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries.`,
     requestExamples: {
       product: {
         summary: 'Create a storefront product at the revision you just read',
@@ -300,7 +303,10 @@ This is a read-only revision fence, not the engineered Catalog's product list.`,
 Read \`GET /catalog/revision\` and copy \`revision\` into \`expectedRevision\` first.
 Parents in the same batch must precede their children.
 The response returns native category \`entityId\` values and the resulting catalog \`revision\`.
-These IDs are not engineered Catalog references.`,
+These IDs are not engineered Catalog references.
+\`name\` and \`slug\` are Czech. Send \`localized.en\` and \`localized.sk\` with the category's English and Slovak
+\`name\` where the ERP holds them; the shop derives each language's \`slug\` from it unless you send one. A language you
+leave out shows the Czech name.`,
     requestExamples: {
       category: {
         summary: 'Create a native storefront category at the revision you just read',
@@ -308,6 +314,7 @@ These IDs are not engineered Catalog references.`,
           categories: [
             {
               code: 'FASTENERS',
+              localized: { en: { name: 'Fasteners' } },
               name: 'Spojovací materiál',
               published: true,
               slug: 'spojovaci-material',

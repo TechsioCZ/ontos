@@ -169,10 +169,12 @@ it('requires current product localized facts and uses the creation display defau
   expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(missingFacts)).toBe(false);
   expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(item)).toBe(true);
   expect(symmyUpsertSourceProductCommand(item)?.name).toBe('Source title');
-  expect(
-    symmyUpsertSourceProductCommand({ ...item, localizedNames: [{ locale: 'en', name: 'English display name' }] })
-      ?.name,
-  ).toBe('Source title');
+  const english = symmyUpsertSourceProductCommand({
+    ...item,
+    localizedNames: [{ locale: 'en', name: 'English display name' }],
+  });
+  expect(english?.name).toBe('Source title');
+  expect(english?.localized).toEqual({ en: { name: 'English display name' } });
 });
 
 it('copies Czech product rename and replay without changing creation name or variant facts', () => {
@@ -182,13 +184,16 @@ it('copies Czech product rename and replay without changing creation name or var
     const initial = {
       ...item,
       localizedNames: [
-        { locale: 'en', name: 'Ignored English display name' },
+        { locale: 'en', name: 'Countersunk wood screw DIN 7997 A2' },
         { locale, name: 'Vrut DIN 7997 A2' },
       ],
     };
-    const before = symmyUpsertSourceProductCommand(initial, figures);
-    assert.isOk(before);
-    expect(before.name).toBe('Vrut DIN 7997 A2');
+    const withEnglish = symmyUpsertSourceProductCommand(initial, figures);
+    assert.isOk(withEnglish);
+    expect(withEnglish.name).toBe('Vrut DIN 7997 A2');
+    // A language the source no longer names is not sent, so the shop drops it.
+    const { localized, ...before } = withEnglish;
+    expect(localized).toEqual({ en: { name: 'Countersunk wood screw DIN 7997 A2' } });
     const renamed = {
       ...initial,
       localizedNames: [{ locale, name: 'Vrut zápustný DIN 7997 A2' }],
@@ -239,10 +244,7 @@ it('omits unknown price and stock rather than inventing zeroes', () => {
 
 const named = (id: string, code: string, name: string) => ({
   id: SymmyQualifiedReadIdSchema.make(`~c14r1.${'c'.repeat(43)}`),
-  localizedNames: [
-    { locale: 'en', name: 'ignored' },
-    { locale: 'cs', name },
-  ],
+  localizedNames: [{ locale: 'cs', name }],
   sku: code,
   source_record_id: `variant:variantId:record-${id}`,
   variantId: id,
@@ -282,6 +284,40 @@ it('uses the current localized product name to remove the repeated prefix from v
     { catalogVariantId: variantId, name: '4 × 20', sku: 'ERP-V1' },
     { catalogVariantId: secondId, name: '5 × 50', sku: 'ERP-V2' },
   ]);
+});
+
+it('copies the English and Slovak names Catalog holds, each variant without its product name', () => {
+  const item = sourceItem();
+  const secondId = '55555555-5555-4555-8555-555555555555';
+  const variant = (id: string, code: string, cs: string, en: string) => ({
+    ...named(id, code, cs),
+    localizedNames: [
+      { locale: 'cs', name: cs },
+      { locale: 'en-GB', name: en },
+    ],
+  });
+  const command = symmyUpsertSourceProductCommand({
+    ...item,
+    localizedNames: [
+      { locale: 'cs', name: 'Matice šestihranné DIN 934 A2' },
+      { locale: 'en', name: ' Hexagon nuts DIN 934 A2 ' },
+      { locale: 'sk', name: 'Matice šesťhranné DIN 934 A2' },
+      { locale: 'de', name: 'Sechskantmuttern DIN 934 A2' },
+    ],
+    variantSources: [
+      variant(variantId, 'ERP-V1', 'Matice šestihranné DIN 934 A2 M6', 'Hexagon nuts DIN 934 A2 M6'),
+      named(secondId, 'ERP-V2', 'Matice šestihranné DIN 934 A2 M8'),
+    ],
+  });
+  expect(command?.localized).toEqual({
+    en: { name: 'Hexagon nuts DIN 934 A2' },
+    sk: { name: 'Matice šesťhranné DIN 934 A2' },
+  });
+  expect(command?.variants).toEqual([
+    { catalogVariantId: variantId, localized: { en: { name: 'M6' } }, name: 'M6', sku: 'ERP-V1' },
+    { catalogVariantId: secondId, name: 'M8', sku: 'ERP-V2' },
+  ]);
+  expect(symmyUpsertSourceProductCommand(item)).not.toHaveProperty('localized');
 });
 
 it('refuses a known owner balance that cannot reach Merchandise unchanged instead of copying a rounded or unknown balance', () => {

@@ -16,6 +16,7 @@ const withVariantSummary = (product: SeedProduct): CatalogProduct => {
   const priced = product.detail.variants.filter((variant) => variant.priceMinor > 0);
   return {
     ...product,
+    alternateSlugs: { cs: product.slug },
     currency,
     variantSummary: {
       count: priced.length,
