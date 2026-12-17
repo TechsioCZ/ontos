@@ -46,13 +46,14 @@ const policy = Schema.decodeUnknownSync(SourceSyncProcessingPolicySchema)({
   issuer: 'symmy-akros',
   legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
   namespace: 'akros-erp',
-  policyId: 'akros-symmy-source-sync-v2',
+  policyId: 'akros-symmy-source-sync-v3',
   purpose: 'CUSTOMER_IMPORT',
   reason: 'Operator-approved source synchronization',
-  revision: 'v2',
+  revision: 'v3',
   tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
   validUntil: '2026-12-23T00:00:00.000Z',
 });
+const endedAt = '2026-12-23T00:00:00.000Z';
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authBindingId: '72000000-0000-4000-8000-000000000025',
@@ -79,9 +80,19 @@ const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchem
   target: null,
 });
 const at = '2026-11-23T01:00:00.000Z';
-const services = (protectedScope = false): SourceProcessingEligibilityServices => ({
-  // No standing route authorization exists: only the source-sync policy can answer.
-  authorizations: () => Effect.succeed([]),
+const services = (
+  protectedScope = false,
+  syncPolicy: SourceSyncProcessingPolicy = policy,
+  standing?: { consulted: number },
+): SourceProcessingEligibilityServices => ({
+  // No standing route authorization exists: only the source-sync policy can answer. Each consultation is counted.
+  authorizations: () =>
+    Effect.sync(() => {
+      if (standing !== undefined) {
+        standing.consulted += 1;
+      }
+      return [];
+    }),
   contexts: [],
   protections: () => Effect.succeed({ items: [], sourceSubjectRefs: [] }),
   purposes: { get: () => Effect.succeed(Option.none()) },
@@ -92,7 +103,7 @@ const services = (protectedScope = false): SourceProcessingEligibilityServices =
     resolveEligibilityInputs: () => Effect.die('Source synchronization does not fabricate legal basis inputs'),
   },
   resolveSubject: () => Effect.succeed(Option.none()),
-  sourceSync: { hasScopeProtections: () => Effect.succeed(protectedScope), policy },
+  sourceSync: { hasScopeProtections: () => Effect.succeed(protectedScope), policy: syncPolicy },
   subjectExists: () => Effect.succeed(false),
 });
 
@@ -120,9 +131,7 @@ it.effect(
 
 it.effect('fails closed on expired, paused or protected source-wide source sync authority', () =>
   Effect.gen(function* test() {
-    expect((yield* evaluateSourceProcessingEligibility(request, scope, services(), policy.validUntil)).outcome).toBe(
-      'DENIED',
-    );
+    expect((yield* evaluateSourceProcessingEligibility(request, scope, services(), endedAt)).outcome).toBe('DENIED');
     expect(
       (yield* evaluateSourceProcessingEligibility(
         request,
@@ -141,6 +150,75 @@ it.effect('fails closed on expired, paused or protected source-wide source sync 
     });
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
+
+it.effect(
+  'an open-ended policy (owner decision 2026-12-17) admits an intake long after the old 2026-12-23 expiry',
+  () =>
+    Effect.gen(function* test() {
+      const openEnded = { ...policy, validUntil: null };
+      const standing = { consulted: 0 };
+      const later = '2027-06-01T08:00:00.000Z';
+      const result = yield* evaluateSourceProcessingEligibility(
+        request,
+        scope,
+        services(false, openEnded, standing),
+        later,
+      );
+      expect(result.outcome).toBe('ALLOWED');
+      if (result.outcome === 'ALLOWED') {
+        expect(Schema.is(SourceSyncProcessingEvidenceSchema)(result.evidence)).toBe(true);
+        expect(result.evidence).toMatchObject({
+          policyId: 'akros-symmy-source-sync-v3',
+          trustedDecisionTime: later,
+          validUntil: null,
+        });
+        expect(Schema.is(SourceProcessingEligibilityResponseSchema)(result)).toBe(true);
+      }
+      expect(standing.consulted).toBe(0);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('an ended, paused or not yet effective policy does not match: the standing authorization decides', () =>
+  Effect.gen(function* test() {
+    for (const [candidate, evaluatedAt] of [
+      [policy, endedAt],
+      [{ ...policy, active: false }, at],
+      [{ ...policy, effectiveFrom: '2026-11-24T00:00:00.000Z' }, at],
+    ] as const) {
+      const standing = { consulted: 0 };
+      const result = yield* evaluateSourceProcessingEligibility(
+        request,
+        scope,
+        services(false, candidate, standing),
+        evaluatedAt,
+      );
+      // The route's standing authorizations were consulted and no source-sync evidence was issued.
+      expect(standing.consulted).toBe(1);
+      expect(result.outcome).toBe('DENIED');
+      expect('evidence' in result).toBe(false);
+    }
+    const current = { consulted: 0 };
+    expect(
+      (yield* evaluateSourceProcessingEligibility(request, scope, services(false, policy, current), at)).outcome,
+    ).toBe('ALLOWED');
+    expect(current.consulted).toBe(0);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it('answers the Party writes of the customer import, the organisation name update included', () => {
+  for (const operation of ['CREATE', 'UPDATE', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT']) {
+    const partyRequest = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      consumerModuleId: 'party.registry',
+      operation,
+      source,
+      target: null,
+    });
+    expect({ matches: sourceSyncProcessingPolicyMatches(policy, partyRequest, scope), operation }).toEqual({
+      matches: true,
+      operation,
+    });
+  }
+});
 
 it('cannot enroll another tenant, company, issuer or data-use declaration', () => {
   const valid = Schema.is(SourceSyncProcessingPolicySchema);

@@ -8,7 +8,13 @@ import {
 import type { GatewayInternalProblemSchema } from '@app/shared-contracts';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { SymmyItemOutcomeSchema, SymmySourceRecordKeySchema } from '@app/shared-contracts/symmy';
-import { SymmyInternalExecutionPlanSchema, SymmyStockRowSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import {
+  SymmyAdmissionRefusalSchema,
+  SymmyAdmissionUnavailableRefusalSchema,
+  SymmyInternalExecutionPlanSchema,
+  SymmyStockRowSchema,
+} from '@app/symmy-integration/symmy-internal-contracts';
+import type { SymmyAdmissionRefusal } from '@app/symmy-integration/symmy-internal-contracts';
 import { HttpApiSchema } from '@modern-js/bff-effect/effect-client';
 import { Schema, SchemaTransformation } from 'effect';
 import { HttpApiMiddleware } from 'effect/http-api';
@@ -31,7 +37,14 @@ const SymmyUnsupportedProblemSchema = makeProblemDetailsSchema('SymmyUnsupported
     'search_too_broad',
   ]),
 });
-export const SymmyUnavailableProblemSchema = makeRetryableProblemDetailsSchema('SymmyUnavailableProblem', 503);
+export const SymmyUnavailableProblemSchema = makeRetryableProblemDetailsSchema('SymmyUnavailableProblem', 503, {
+  /** Present only when an operator must make an authority current; any other unavailability names none. */
+  reason: Schema.optionalKey(SymmyAdmissionUnavailableRefusalSchema),
+});
+/** An admission a route refused, with the gate that refused it as a fixed code. */
+export const SymmyRouteDeniedProblemSchema = makeProblemDetailsSchema('SymmyRouteDeniedProblem', 403, {
+  reason: SymmyAdmissionRefusalSchema,
+});
 const stockRowProblemFields = {
   itemKey: SymmyStockRowSchema.fields.itemKey,
   locationKey: SymmyStockRowSchema.fields.locationKey,
@@ -82,6 +95,31 @@ export const symmyUnavailableProblem = SymmyUnavailableProblemSchema.make({
   type: 'https://ontos.dev/problems/symmy-unavailable',
 });
 
+/** The authority-bound unavailability an operator can make current, with its code. */
+export const symmyAuthorityUnavailableProblem = (reason: typeof SymmyAdmissionUnavailableRefusalSchema.Type) =>
+  SymmyUnavailableProblemSchema.make({
+    detail: 'No current Privacy authorization of the route covers this customer data.',
+    reason,
+    retryable: true,
+    status: SymmyUnavailableProblemSchema.fields.status.literal,
+    title: 'Integration authority not current',
+    type: 'https://ontos.dev/problems/symmy-unavailable',
+  });
+
+/**
+ * Every route that admits a job (customers, group customers, products, price lists, price list prices and the fixture
+ * routes) answers a refused admission with this 403. It keeps the `status`, `title` and `detail` of the generic gateway refusal integrators already
+ * read and only adds the gate as the fixed code `reason` (and its own `type`).
+ */
+export const symmyRouteDeniedProblem = (reason: SymmyAdmissionRefusal) =>
+  SymmyRouteDeniedProblemSchema.make({
+    detail: 'The current principal cannot use this integration operation.',
+    reason,
+    status: SymmyRouteDeniedProblemSchema.fields.status.literal,
+    title: 'Gateway context forbidden',
+    type: 'https://ontos.dev/problems/symmy-route-denied',
+  });
+
 export const symmyMethodNotAllowedProblem = SymmyMethodNotAllowedProblemSchema.make({
   detail: 'This integration path does not support the requested method.',
   status: SymmyMethodNotAllowedProblemSchema.fields.status.literal,
@@ -124,6 +162,7 @@ export const ingressProblems = [
   GatewayForbiddenProblemSchema,
   GatewayRateLimitedProblemSchema,
   GatewayUnavailableProblemSchema,
+  SymmyRouteDeniedProblemSchema,
   SymmyUnavailableProblemSchema,
   SymmyStockInputProblemSchema,
   SymmyStockDependencyNotReadyProblemSchema,

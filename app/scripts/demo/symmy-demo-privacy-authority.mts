@@ -7,10 +7,15 @@
  * (CONTRACT, the basis the source-processing fixtures use for this exact case), and the route grants the integration
  * the intake operation the subject admission requires (`privacy.core.admit-source-processing-subject`).
  *
- * Every record has a stable identity derived from the route, so a boot writes them once and every later boot only
- * verifies them. A route that already has an ACTIVE authorization granting the intake to the integration (one an
- * operator created through `privacy.core.create-source-processing-authorization`) is kept as it is; an ACTIVE
- * authorization that does not grant it is an operator's and is never replaced: the bootstrap refuses instead.
+ * Privacy admits a customer's contact or address only when both identities of the intake are listed on the route's
+ * authorization: the integration's API key that sends the record, and the native Privacy receiver (the one holder of
+ * `privacy.core.source-processing-check`) that runs the eligibility Read for it. Every record has a stable identity
+ * derived from the route and those two identities, so a boot writes them once and every later boot only verifies them.
+ * An ACTIVE authorization that already admits the intake for both identities, whoever created it, is kept as it is. One
+ * that grants the integration the intake but omits the receiver (an operator cannot see the receiver) cannot admit any
+ * contact or address: `apply` ends it with its reason and records the complete one, `verify` fails naming it. An ACTIVE
+ * authorization that does not grant the integration the intake is an operator's other decision and is never touched:
+ * the bootstrap refuses instead.
  */
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
@@ -59,6 +64,7 @@ const reason =
   'Owner decision 2026-12-17: the Symmy customer import from the AKROS ERP is authorized always, everywhere; the customers are AKROS contract customers';
 /** The bootstrap's own invocation identity of each record; it never names a Core Action invocation. */
 const invocationOf = (route: string, record: string) => v5(`akros-symmy-privacy-authority:${record}`, route);
+const supersededReason = 'akros-symmy-privacy-authority:superseded:the-intake-needs-the-native-privacy-receiver-listed';
 
 export class SymmyDemoPrivacyAuthorityError extends Schema.TaggedError<SymmyDemoPrivacyAuthorityError>()(
   'SymmyDemoPrivacyAuthorityError',
@@ -74,18 +80,41 @@ export interface SymmyDemoPrivacyAuthorityInput {
   readonly issuer: string;
   readonly legalEntityId: string;
   readonly namespace: string;
+  /** The native Privacy receiver: the one principal the Shell signs the intake's eligibility Read as. */
+  readonly privacyReceiverPrincipalId: string;
   readonly routeId: string;
   readonly tenantId: string;
 }
 
-/** The deterministic identities of the records of one route's authorization. */
-export const symmyDemoPrivacyAuthorityIds = (routeId: string) => ({
-  authorizationId: v5('akros-symmy-privacy-authority:authorization', routeId),
-  basisId: v5('akros-symmy-privacy-authority:legal-basis', routeId),
-  purposeId: v5('akros-symmy-privacy-authority:purpose', routeId),
-  purposeVersionId: v5('akros-symmy-privacy-authority:purpose-version', routeId),
-  responsibilityId: v5('akros-symmy-privacy-authority:controller', routeId),
-});
+/** The two identities the intake runs as, in Privacy's order: the integration's key, then the native receiver. */
+export const symmyDemoIntakePrincipals = (
+  input: Pick<SymmyDemoPrivacyAuthorityInput, 'integrationPrincipalId' | 'privacyReceiverPrincipalId'>,
+) => [
+  { authMethod: 'api_key' as const, principalId: input.integrationPrincipalId },
+  { authMethod: 'system' as const, principalId: input.privacyReceiverPrincipalId },
+];
+
+/**
+ * The deterministic identities of the records of one route's authorization. The purpose belongs to the route; the
+ * authorization and what governs it (controller, policy, decision, basis) belong to the identities it lists, so a
+ * changed receiver yields a new authorization instead of a rewritten one.
+ */
+export const symmyDemoPrivacyAuthorityIds = (
+  input: Pick<SymmyDemoPrivacyAuthorityInput, 'integrationPrincipalId' | 'privacyReceiverPrincipalId' | 'routeId'>,
+) => {
+  const listed = symmyDemoIntakePrincipals(input)
+    .map(({ authMethod, principalId }) => `${authMethod}:${principalId}`)
+    .join(',');
+  const of = (record: string) => v5(`akros-symmy-privacy-authority:${record}:${listed}`, input.routeId);
+  return {
+    authorizationId: of('authorization'),
+    basisId: of('legal-basis'),
+    policyId: of('applicability-policy'),
+    purposeId: v5('akros-symmy-privacy-authority:purpose', input.routeId),
+    purposeVersionId: v5('akros-symmy-privacy-authority:purpose-version', input.routeId),
+    responsibilityId: of('controller'),
+  };
+};
 
 /** The one grant the subject admission requires of the route, for every target a customer intake may name. */
 export const symmyDemoIntakeGrant = {
@@ -106,7 +135,7 @@ export const symmyDemoIntakeGrant = {
 export const planSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthority.plan')(function* plan(
   input: SymmyDemoPrivacyAuthorityInput,
 ) {
-  const ids = symmyDemoPrivacyAuthorityIds(input.routeId);
+  const ids = symmyDemoPrivacyAuthorityIds(input);
   const { legalEntityId, tenantId } = input;
   const processingScopeRef = yield* sourceProcessingScopeRef(ids.authorizationId);
   const purposeRef = {
@@ -243,7 +272,7 @@ export const planSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthorit
     legalBasisAssignmentRef: basis.assignmentRef,
     legalEntityId,
     lifecycle: 'ACTIVE',
-    principals: [{ authMethod: 'api_key', principalId: input.integrationPrincipalId }],
+    principals: symmyDemoIntakePrincipals(input),
     responsibilityAssignmentRefs: [responsibility.assignmentRef],
     revision: 1,
     scopeTemplate,
@@ -252,21 +281,43 @@ export const planSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthorit
   return { authorization, basis, decision, decisionRef, ids, policy, processingScopeRef, responsibility };
 });
 
-/** Whether an ACTIVE authorization grants the integration the intake, which is all the admission asks of it. */
-export const symmyDemoAuthorizationAdmitsIntake = (
-  authorization: typeof SourceProcessingAuthorizationSchema.Type,
-  integrationPrincipalId: string,
-) =>
+const grantsIntake = (authorization: typeof SourceProcessingAuthorizationSchema.Type) =>
   authorization.lifecycle === 'ACTIVE' &&
   authorization.scopeTemplate.recipientRefs.includes(SymmyCustomerSourceIntakeConsumerModule) &&
-  authorization.principals.some(
-    ({ authMethod, principalId }) => authMethod === 'api_key' && principalId === integrationPrincipalId,
-  ) &&
   authorization.grants.some(
     ({ consumerModuleId, operation }) =>
       consumerModuleId === SymmyCustomerSourceIntakeConsumerModule && operation === SymmyCustomerSourceIntakeOperation,
   ) &&
   authorization.source.recordTypes.includes('CUSTOMER');
+const lists = (
+  authorization: typeof SourceProcessingAuthorizationSchema.Type,
+  principal: { readonly authMethod: string; readonly principalId: string },
+) =>
+  authorization.principals.some(
+    ({ authMethod, principalId }) => authMethod === principal.authMethod && principalId === principal.principalId,
+  );
+
+/**
+ * What an ACTIVE authorization of the route is to the intake: `admits` when it grants the intake and lists both of its
+ * identities (the subject admission and every eligibility Read pass), `missing-receiver` when it grants the integration
+ * the intake but omits the native receiver (customers pass, their contacts and addresses are denied
+ * AUTHORITY_NOT_CURRENT), and `other` for any other decision of an operator.
+ */
+export const symmyDemoAuthorizationIntakeState = (
+  authorization: typeof SourceProcessingAuthorizationSchema.Type,
+  input: Pick<SymmyDemoPrivacyAuthorityInput, 'integrationPrincipalId' | 'privacyReceiverPrincipalId'>,
+): 'admits' | 'missing-receiver' | 'other' => {
+  const [integration, receiver] = symmyDemoIntakePrincipals(input);
+  if (
+    integration === undefined ||
+    receiver === undefined ||
+    !grantsIntake(authorization) ||
+    !lists(authorization, integration)
+  ) {
+    return 'other';
+  }
+  return lists(authorization, receiver) ? 'admits' : 'missing-receiver';
+};
 
 /**
  * Writes the authorization once (`apply`) or only checks it (`verify`). The outcome says which authorization admits
@@ -302,20 +353,76 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         return yield* refuse('The AKROS customers route has more than one ACTIVE Privacy authorization');
       }
       const [current] = active;
+      let superseded: string | undefined;
       if (current !== undefined) {
         const record = yield* Schema.decodeUnknownEffect(SourceProcessingAuthorizationSchema)(current.record);
-        if (!symmyDemoAuthorizationAdmitsIntake(record, input.integrationPrincipalId)) {
+        const state = symmyDemoAuthorizationIntakeState(record, input);
+        if (state === 'admits') {
+          return {
+            authorizationId: current.id,
+            outcome: current.id === planned.ids.authorizationId ? ('verified' as const) : ('operator' as const),
+          };
+        }
+        if (state === 'other') {
           return yield* refuse(
             'The ACTIVE Privacy authorization of the AKROS customers route does not grant the integration the customer intake; it is an operator’s and was not replaced',
           );
         }
-        return {
-          authorizationId: current.id,
-          outcome: current.id === planned.ids.authorizationId ? ('verified' as const) : ('operator' as const),
-        };
-      }
-      if (mode === 'verify') {
+        if (mode === 'verify') {
+          return yield* refuse(
+            `The ACTIVE Privacy authorization ${current.id} of the AKROS customers route omits the native Privacy receiver, so every contact and address is denied AUTHORITY_NOT_CURRENT; run apply`,
+          );
+        }
+        const endedAt = DateTime.formatIso(yield* DateTime.now);
+        const ended = yield* Schema.decodeUnknownEffect(SourceProcessingAuthorizationSchema)({
+          ...(yield* Schema.encodeEffect(SourceProcessingAuthorizationSchema)(record)),
+          endedAt,
+          endedBy: { principalId: input.governancePrincipalId, tenantId: input.tenantId },
+          endReason: supersededReason,
+          lifecycle: 'ENDED',
+          revision: record.revision + 1,
+        });
+        const endedRows = yield* transaction
+          .update(sourceProcessingAuthorizations)
+          .set({
+            authorizationRecord: yield* Schema.encodeEffect(SourceProcessingAuthorizationSchema)(ended),
+            endedAt: DateTime.toDateUtc(DateTime.makeUnsafe(endedAt)),
+            endedByActionInvocationId: invocationOf(input.routeId, `supersede:${current.id}`),
+            lifecycle: 'ENDED',
+            revision: ended.revision,
+          })
+          .where(
+            and(
+              eq(sourceProcessingAuthorizations.tenantId, input.tenantId),
+              eq(sourceProcessingAuthorizations.legalEntityId, input.legalEntityId),
+              eq(sourceProcessingAuthorizations.authorizationId, current.id),
+              eq(sourceProcessingAuthorizations.lifecycle, 'ACTIVE'),
+              eq(sourceProcessingAuthorizations.revision, record.revision),
+            ),
+          )
+          .returning({ authorizationId: sourceProcessingAuthorizations.authorizationId });
+        if (endedRows.length !== 1) {
+          return yield* refuse(
+            'The Privacy authorization of the AKROS customers route changed while it was superseded',
+          );
+        }
+        superseded = current.id;
+      } else if (mode === 'verify') {
         return yield* refuse('The AKROS customers route has no ACTIVE Privacy source-processing authorization');
+      }
+      const [plannedRow] = yield* transaction
+        .select({ lifecycle: sourceProcessingAuthorizations.lifecycle })
+        .from(sourceProcessingAuthorizations)
+        .where(
+          and(
+            eq(sourceProcessingAuthorizations.tenantId, input.tenantId),
+            eq(sourceProcessingAuthorizations.authorizationId, planned.ids.authorizationId),
+          ),
+        );
+      if (plannedRow !== undefined) {
+        return yield* refuse(
+          `The bootstrap's Privacy authorization ${planned.ids.authorizationId} of the AKROS customers route was ended by an operator; it is not revived`,
+        );
       }
       const effectiveFrom = DateTime.toDateUtc(DateTime.makeUnsafe(decidedAt));
       const { ids } = planned;
@@ -347,7 +454,7 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         .insert(responsibilityAssignments)
         .values({
           ...scope,
-          actionInvocationId: invocationOf(input.routeId, 'controller'),
+          actionInvocationId: invocationOf(ids.authorizationId, 'controller'),
           assignmentRecord: yield* Schema.encodeEffect(PrivacyResponsibilityAssignmentSchema)(planned.responsibility),
           assignmentRef: ids.responsibilityId,
           effectiveFrom,
@@ -359,8 +466,8 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         .insert(applicabilityPolicies)
         .values({
           ...scope,
-          actionInvocationId: invocationOf(input.routeId, 'applicability-policy'),
-          applicabilityPolicyId: v5('akros-symmy-privacy-authority:applicability-policy', input.routeId),
+          actionInvocationId: invocationOf(ids.authorizationId, 'applicability-policy'),
+          applicabilityPolicyId: ids.policyId,
           effectiveFrom,
           policyKey: planned.policy.policyKey,
           policyRecord: yield* Schema.encodeEffect(PrivacyApplicabilityPolicySchema)(planned.policy),
@@ -372,7 +479,7 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         .insert(applicabilityDecisions)
         .values({
           ...scope,
-          actionInvocationId: invocationOf(input.routeId, 'applicability-decision'),
+          actionInvocationId: invocationOf(ids.authorizationId, 'applicability-decision'),
           decisionId: planned.decisionRef,
           decisionRecord: yield* Schema.encodeEffect(PrivacyApplicabilityDecisionSchema)(planned.decision),
           evaluatedAt: effectiveFrom,
@@ -385,7 +492,7 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         .insert(legalBasisAssignments)
         .values({
           ...scope,
-          actionInvocationId: invocationOf(input.routeId, 'legal-basis'),
+          actionInvocationId: invocationOf(ids.authorizationId, 'legal-basis'),
           assignmentRecord: yield* Schema.encodeEffect(PrivacyLegalBasisAssignmentSchema)(planned.basis),
           assignmentRef: ids.basisId,
           decision: 'APPROVED',
@@ -398,14 +505,16 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
         authorizationId: ids.authorizationId,
         authorizationRecord: yield* Schema.encodeEffect(SourceProcessingAuthorizationSchema)(planned.authorization),
         createdAt: effectiveFrom,
-        createdByActionInvocationId: invocationOf(input.routeId, 'authorization'),
+        createdByActionInvocationId: invocationOf(ids.authorizationId, 'authorization'),
         lifecycle: 'ACTIVE',
         revision: 1,
         sourceIssuer: input.issuer,
         sourceNamespace: input.namespace,
         sourceRouteRef: input.routeId,
       });
-      return { authorizationId: ids.authorizationId, outcome: 'created' as const };
+      return superseded === undefined
+        ? { authorizationId: ids.authorizationId, outcome: 'created' as const }
+        : { authorizationId: ids.authorizationId, outcome: 'superseded' as const, superseded };
     }),
   );
 });

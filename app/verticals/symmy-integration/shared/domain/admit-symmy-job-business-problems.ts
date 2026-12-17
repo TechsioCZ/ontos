@@ -1,7 +1,9 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
-import { Schema } from 'effect';
+import { Match, Schema } from 'effect';
 
 import type { AdmitSymmyJobRejected } from './symmy-job-admission.ts';
+import { SymmyAdmissionRefusalSchema, SymmyAdmissionUnavailableRefusalSchema } from './symmy-admission-refusal.ts';
+import type { SymmyAdmissionRefusal } from './symmy-admission-refusal.ts';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from './symmy-product-batch.ts';
 
 const PlanLimitProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobPlanLimitProblem', 400, {
@@ -9,6 +11,7 @@ const PlanLimitProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobPlanLimitP
 });
 const RouteDeniedProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobRouteDeniedProblem', 403, {
   code: Schema.Literal('symmy_job_route_denied'),
+  refusal: SymmyAdmissionRefusalSchema,
 });
 const IntentConflictProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobIntentConflictProblem', 409, {
   code: Schema.Literal('symmy_job_intent_conflict'),
@@ -16,7 +19,10 @@ const IntentConflictProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobInten
 const PersistenceUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
   'AdmitSymmyJobPersistenceUnavailableProblem',
   503,
-  { code: Schema.Literal('symmy_job_persistence_unavailable') },
+  {
+    code: Schema.Literal('symmy_job_persistence_unavailable'),
+    refusal: Schema.optionalKey(SymmyAdmissionUnavailableRefusalSchema),
+  },
 );
 
 export const AdmitSymmyJobBusinessProblemSchema = Schema.Union([
@@ -49,13 +55,29 @@ const problems = {
     title: 'Integration Product batch too large',
     type: 'https://ontos.dev/problems/symmy-job-plan-limit',
   }),
-  symmy_job_route_denied: RouteDeniedProblemSchema.make({
-    code: 'symmy_job_route_denied',
-    detail: 'This integration job is not authorized for the current route.',
-    status: RouteDeniedProblemSchema.fields.status.literal,
-    title: 'Integration route denied',
-    type: 'https://ontos.dev/problems/symmy-job-route-denied',
-  }),
+  symmy_job_route_denied: (refusal: SymmyAdmissionRefusal | undefined) =>
+    RouteDeniedProblemSchema.make({
+      code: 'symmy_job_route_denied',
+      detail: 'This integration job is not authorized for the current route.',
+      refusal: refusal ?? 'request_outside_route',
+      status: RouteDeniedProblemSchema.fields.status.literal,
+      title: 'Integration route denied',
+      type: 'https://ontos.dev/problems/symmy-job-route-denied',
+    }),
 } as const;
 
-export const mapAdmitSymmyJobBusinessProblem = ({ code }: AdmitSymmyJobRejected) => problems[code];
+/** The unavailable admission an operator can make current names the authority it waits for. */
+const authorityNotCurrent = PersistenceUnavailableProblemSchema.make({
+  ...problems.symmy_job_persistence_unavailable,
+  detail: 'No current Privacy authorization of the route covers this customer data.',
+  refusal: 'privacy_authority_not_current',
+});
+
+export const mapAdmitSymmyJobBusinessProblem = ({ code, refusal }: AdmitSymmyJobRejected) =>
+  Match.value(code).pipe(
+    Match.when('symmy_job_route_denied', () => problems.symmy_job_route_denied(refusal)),
+    Match.when('symmy_job_persistence_unavailable', () =>
+      refusal === 'privacy_authority_not_current' ? authorityNotCurrent : problems.symmy_job_persistence_unavailable,
+    ),
+    Match.orElse((other) => problems[other]),
+  );

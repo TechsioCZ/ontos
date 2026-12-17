@@ -48,6 +48,7 @@ it('profile exports preserve unknown structured values and expose unsupported ad
     partyRef,
     partyType: 'PERSON',
     revision: 1,
+    officialIdentifiers: [],
     unsupported: ['ADDRESSES'],
   });
   expect(result).toMatchObject({
@@ -55,6 +56,7 @@ it('profile exports preserve unknown structured values and expose unsupported ad
     contactPoints: [],
     firstName: 'Declared first',
     lastName: null,
+    officialIdentifiers: [],
     unsupported: ['ADDRESSES'],
   });
   expect(Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({ outcome: 'NOT_AVAILABLE' })).toEqual({

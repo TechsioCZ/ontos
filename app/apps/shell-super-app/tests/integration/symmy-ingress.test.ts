@@ -3654,7 +3654,22 @@ it.effect('projects owner admission and polling failures without owner details',
     const cases = [
       { expected: 401, ownerStatus: 401, tag: 'AdmitSymmyJobActionAuthenticationProblem' },
       { code: 'action_permission_denied', expected: 403, ownerStatus: 403, tag: 'AdmitSymmyJobActionForbiddenProblem' },
-      { code: 'symmy_job_route_denied', expected: 403, ownerStatus: 403, tag: 'AdmitSymmyJobRouteDeniedProblem' },
+      {
+        code: 'symmy_job_route_denied',
+        expected: 403,
+        ownerStatus: 403,
+        reason: 'route_operation_not_enrolled',
+        refusal: 'route_operation_not_enrolled',
+        tag: 'AdmitSymmyJobRouteDeniedProblem',
+      },
+      {
+        code: 'symmy_job_persistence_unavailable',
+        expected: 503,
+        ownerStatus: 503,
+        reason: 'privacy_authority_not_current',
+        refusal: 'privacy_authority_not_current',
+        tag: 'AdmitSymmyJobPersistenceUnavailableProblem',
+      },
       { code: 'symmy_job_plan_limit_exceeded', expected: 400, ownerStatus: 400, tag: 'AdmitSymmyJobPlanLimitProblem' },
       {
         code: 'symmy_job_intent_conflict',
@@ -3681,6 +3696,7 @@ it.effect('projects owner admission and polling failures without owner details',
                 _tag: ownerCase.tag,
                 code: 'code' in ownerCase ? ownerCase.code : undefined,
                 detail: privateDetail,
+                refusal: 'refusal' in ownerCase ? ownerCase.refusal : undefined,
                 retryable: ownerCase.ownerStatus === 503 ? true : undefined,
                 status: ownerCase.ownerStatus,
                 title: 'Private owner operation',
@@ -3724,6 +3740,19 @@ it.effect('projects owner admission and polling failures without owner details',
       expect(body).not.toContain(privateDetail);
       expect(body).not.toContain(jobId);
       expect(body).not.toContain(idempotencyKey);
+      // The refusing gate is the caller's to read, as a fixed code.
+      if ('reason' in entry) {
+        expect(JSON.parse(body)).toMatchObject({ reason: entry.reason });
+      }
+      // A route refusal keeps the fields integrators parsed before the code was added.
+      if (entry.expected === 403 && 'reason' in entry) {
+        expect(JSON.parse(body)).toMatchObject({
+          detail: 'The current principal cannot use this integration operation.',
+          status: 403,
+          title: 'Gateway context forbidden',
+          type: 'https://ontos.dev/problems/symmy-route-denied',
+        });
+      }
       if (entry.expected === 400) {
         expect(body).toContain('32 owner effects');
         expect(body).toContain('Split the batch');

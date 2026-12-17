@@ -365,3 +365,18 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     workloadKey: privacyCoreSourceProcessingCheck,
   },
 ] as const satisfies readonly OntosRegisteredWorkloadCallInput[];
+
+/**
+ * The executors this receiver enrolls per use (`resolveReceiverExecutorEnrollment`): for a listed use the gateway also
+ * admits the platform's canonical company service principal of the workload when no system principal holds it. The
+ * manifest publishes these; a deployment's boot self-check reads the same declaration.
+ */
+export const commerceCustomerContextExecutorEnrollments = [
+  { uses: ['assertion'], workloadKey: 'commerce.customer-context.customer-export' },
+  { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-write' },
+  { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-read' },
+  { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.organization-ico-facts.read' },
+] as const satisfies readonly {
+  readonly uses: readonly ('admission' | 'assertion' | 'recovery')[];
+  readonly workloadKey: string;
+}[];

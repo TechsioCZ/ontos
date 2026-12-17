@@ -21,7 +21,11 @@ import type {
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
 } from './symmy-effect-adapters.service.ts';
-import { symmyJobWorkerInvalid, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import {
+  symmyJobWorkerDelegationFailure,
+  symmyJobWorkerInvalid,
+  symmyJobWorkerUnavailable,
+} from './symmy-job-worker-error.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 const problemStatus = Schema.Struct({ status: Schema.Int });
@@ -115,7 +119,7 @@ const makePolicyFixtureAdapter = (
     const gateway = yield* acquireDelegatedGatewayContext(
       { audience, callingAppId: 'symmy-integration', legalEntityScope: 'subject', requestCorrelation, subject },
       crypto,
-    ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    ).pipe(Effect.catch(symmyJobWorkerDelegationFailure));
     const machine = 'machineContext' in gateway ? gateway.machineContext : undefined;
     if (machine === undefined) {
       return yield* symmyJobWorkerUnavailable();

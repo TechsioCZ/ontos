@@ -34,7 +34,7 @@ const denied = () =>
     }),
   );
 
-const isCurrentDecision = (now: string, evaluatedAt: string, validUntil: string): boolean => {
+const isCurrentDecision = (now: string, evaluatedAt: string, validUntil: string | null): boolean => {
   const current = DateTime.make(now);
   const evaluated = DateTime.make(evaluatedAt);
   if (Option.isNone(current) || Option.isNone(evaluated)) {
@@ -45,7 +45,8 @@ const isCurrentDecision = (now: string, evaluatedAt: string, validUntil: string)
   return (
     ageMillis >= 0 &&
     ageMillis <= 30_000 &&
-    !Option.exists(DateTime.make(validUntil), (expiry) => DateTime.toEpochMillis(expiry) <= currentMillis)
+    (validUntil === null ||
+      !Option.exists(DateTime.make(validUntil), (expiry) => DateTime.toEpochMillis(expiry) <= currentMillis))
   );
 };
 
@@ -67,8 +68,8 @@ export const requireSourceSyncProcessingPermit = (
     evidence.operation !== request.operation ||
     evidence.dataUse !== 'SOURCE_CUSTOMER_SYNC' ||
     evidence.purpose !== 'CUSTOMER_IMPORT' ||
-    evidence.policyId !== 'akros-symmy-source-sync-v2' ||
-    evidence.policyRevision !== 'v2' ||
+    evidence.policyId !== 'akros-symmy-source-sync-v3' ||
+    evidence.policyRevision !== 'v3' ||
     evidence.policyId !== decision.authorityIncarnation ||
     evidence.policyRevision !== decision.authorityRevision ||
     evidence.trustedDecisionTime !== decision.evaluatedAt ||

@@ -119,7 +119,11 @@ import type {
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
 } from './symmy-effect-adapters.service.ts';
-import { symmyJobWorkerInvalid, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import {
+  symmyJobWorkerDelegationFailure,
+  symmyJobWorkerInvalid,
+  symmyJobWorkerUnavailable,
+} from './symmy-job-worker-error.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
@@ -704,7 +708,7 @@ const freshGateway = Effect.fn('SymmyOwnerAdapters.freshGateway')(function* fres
       subject,
     },
     crypto,
-  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  ).pipe(Effect.catch(symmyJobWorkerDelegationFailure));
   return {
     credential: gateway.authorization,
     machineContext: 'machineContext' in gateway ? gateway.machineContext : undefined,

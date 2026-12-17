@@ -873,7 +873,10 @@ export const sourceSyncPartyProcessingAuthority = ({
     return 'DENIED' as const;
   }
   const { evidence } = result;
-  const expires = DateTime.make(evidence.validUntil);
+  // An open-ended policy (validUntil null) never lapses; a dated one must not have ended.
+  const ended =
+    evidence.validUntil !== null &&
+    !Option.exists(DateTime.make(evidence.validUntil), (expires) => DateTime.Order(now, expires) < 0);
   if (
     !sourceSyncRequestMatches(evidence, request) ||
     evidence.consumerModuleId !== request.consumerModuleId ||
@@ -883,8 +886,7 @@ export const sourceSyncPartyProcessingAuthority = ({
     result.authorityIncarnation !== evidence.policyId ||
     result.authorityRevision !== evidence.policyRevision ||
     result.evaluatedAt !== evidence.trustedDecisionTime ||
-    Option.isNone(expires) ||
-    DateTime.Order(now, expires.value) >= 0
+    ended
   ) {
     return 'DENIED' as const;
   }

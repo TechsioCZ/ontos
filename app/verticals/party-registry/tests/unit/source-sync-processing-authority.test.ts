@@ -39,8 +39,8 @@ const evidence = {
   dataUse: 'SOURCE_CUSTOMER_SYNC',
   legalEntityId,
   operation: 'CREATE',
-  policyId: 'akros-symmy-source-sync-v2',
-  policyRevision: 'v2',
+  policyId: 'akros-symmy-source-sync-v3',
+  policyRevision: 'v3',
   purpose: 'CUSTOMER_IMPORT',
   source,
   target: null,
@@ -67,6 +67,14 @@ it('retains native source-sync processing evidence without claiming a business-o
   const decision = select();
   expect(Predicate.isTagged(decision, 'SOURCE_SYNC_PROCESSING_ALLOWED')).toBe(true);
   expect(decision).toMatchObject({ evidence });
+});
+
+it('retains the evidence of an open-ended source-sync policy', () => {
+  const openEnded = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema)({
+    ...result,
+    evidence: { ...evidence, validUntil: null },
+  });
+  expect(Predicate.isTagged(select(openEnded), 'SOURCE_SYNC_PROCESSING_ALLOWED')).toBe(true);
 });
 
 it('refuses stale, mismatched or denied source-sync authority rather than using a business-only fallback', () => {

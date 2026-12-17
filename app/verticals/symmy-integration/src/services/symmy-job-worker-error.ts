@@ -1,7 +1,14 @@
-import { Schema } from 'effect';
+import { gatewayAuthorityRefusalOf } from '@app/shared-contracts/gateway-context-server';
+import type { GatewayContextFailure } from '@app/shared-contracts/gateway-context-server';
+import { Effect, Option, Schema } from 'effect';
 
 export class SymmyJobWorkerError extends Schema.TaggedError<SymmyJobWorkerError>()('SymmyJobWorkerError', {
-  code: Schema.Literals(['symmy_job_worker_invalid', 'symmy_job_worker_unavailable', 'symmy_job_worker_blocked']),
+  code: Schema.Literals([
+    'symmy_job_worker_invalid',
+    'symmy_job_worker_unavailable',
+    'symmy_job_worker_blocked',
+    'symmy_job_worker_refused',
+  ]),
   reason: Schema.String,
 }) {}
 
@@ -22,3 +29,24 @@ export const symmyJobWorkerBlocked = () =>
     code: 'symmy_job_worker_blocked',
     reason: 'The original integration authority currently blocks new effects.',
   });
+
+/**
+ * A new owner call the Shell refused for authority (no active executor binding, or a contract that does not admit
+ * it): retrying the same call cannot succeed, so the step ends refused. Any other failure to get a context is an outage
+ * the delivery retries. The refusal is logged by its fixed code, never with the call's values.
+ */
+export const symmyJobWorkerDelegationFailure = (
+  failure: GatewayContextFailure,
+): Effect.Effect<never, SymmyJobWorkerError> => {
+  const refusal = gatewayAuthorityRefusalOf(failure);
+  if (Option.isNone(refusal)) {
+    return Effect.fail(symmyJobWorkerUnavailable(failure));
+  }
+  const refused = new SymmyJobWorkerError({
+    code: 'symmy_job_worker_refused',
+    reason: 'The owner refused the integration work for authority; retrying cannot change it.',
+  });
+  return Effect.logWarning({ boundary: 'symmy-job-worker', refusal: refusal.value }).pipe(
+    Effect.andThen(Effect.fail(Object.defineProperty(refused, 'cause', { enumerable: false, value: failure }))),
+  );
+};

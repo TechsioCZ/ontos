@@ -17,8 +17,8 @@ integration bound to it is classified as an internal workload and its tenant-iss
 `workloadKeys: ["privacy.core.source-processing-intake"]`.
 
 The customers route must also enroll every owner operation the plan of each customer kind needs; a kind the route
-cannot plan is refused whole with `403 GatewayForbiddenProblem` ("The current principal cannot use this integration
-operation."). A person needs `party.registry.create-party` and `commerce.customer-context.ensure-retail-customer-profile`;
+cannot plan is refused whole with `403 SymmyRouteDeniedProblem`, `reason: route_operation_not_enrolled`, and the
+service log names the missing operations (`missingOperations`). A person needs `party.registry.create-party` and `commerce.customer-context.ensure-retail-customer-profile`;
 an organization (also one sent with only `businessName`) additionally needs `party.registry.update-party`,
 `party.registry.counterparty-customer-onboard` and `commerce.customer-context.create-counterparty-purchasing-profile`.
 The customer authority bootstrap enrolls them and, on every boot, appends to its own earlier customers route the
@@ -29,15 +29,37 @@ inventory.
 A person, and a contact or saved address of any customer, is personal data: the admission first admits its Privacy
 subject (`privacy.core.admit-source-processing-subject`), which requires an active Privacy source-processing
 authorization of the customers route (`symmy-akros` / `akros-erp` / route `5158ef08-…`) granting `integration.symmy`
-`CUSTOMER_SOURCE_INTAKE` to the integration principal (`api_key`). The owner decided on 2026-12-17 that this processing
+`CUSTOMER_SOURCE_INTAKE` and listing both identities the intake runs as: the integration principal (`api_key`) and the
+native Privacy receiver, the one holder of `privacy.core.source-processing-check` (`system`). Privacy checks every
+contact and address as that receiver; an authorization without it answers `AUTHORITY_NOT_CURRENT` for each, which Symmy
+reads as `503`, `reason: privacy_authority_not_current`. The owner decided on 2026-12-17 that this processing
 is authorized on every environment, so the customer authority bootstrap records it
 ([`symmy-demo-privacy-authority.mts`](../../scripts/demo/symmy-demo-privacy-authority.mts)): the AKROS company as
 controller, the ERP customer synchronisation purpose, legal basis CONTRACT, evidence
-`ontos-owner-decision:2026-12-17:symmy-akros-customer-import`. It keeps an operator's ACTIVE authorization that already
-grants the intake and refuses one that does not; a boot that cannot record it fails the release
-(`app-boot-stages.sh verify`). Without it such a customer is refused whole with the same `403`, and the service log says
-`refusal: 'privacy_subject_admission'`. The source-sync policy answers only the per-use checks. An
-organization sent without contacts or addresses needs no Privacy subject.
+`ontos-owner-decision:2026-12-17:symmy-akros-customer-import`. It keeps an ACTIVE authorization that already admits the
+intake for both identities, ends (with reason `akros-symmy-privacy-authority:superseded:…`) one that grants the
+integration the intake but omits the receiver and records the complete one, and refuses an operator's authorization that
+does not grant the intake at all; a boot that cannot record it fails the release (`app-boot-stages.sh verify`).
+
+The same boot stage ends with a self-check through the runtime's own rules: every documented customer kind is enrolled
+on the customers route, every owner call of the job worker selects exactly one executor the way the gateway does (a
+system principal, or the company's canonical service principal where the receiver enrolls it for admission), and the
+authorization admits the subject and grants the use to both identities. It fails the stage with
+`customer-import-readiness: …` naming each gate that would refuse a customer. It evaluates at the boot's own time and
+also fails naming every dated record the import depends on (the source-sync policy, the authorization's purpose
+version, legal basis, controller and applicability policies, the integration's access assignments) that is not in force
+or ends within 30 days (`authority_ending_soon: <record> ends at <date>`). The source-sync policy answers only the
+per-use checks, and only while it is active and in force; otherwise the route's authorization decides. Under the same
+owner decision it has no end: `akros-symmy-source-sync-v3` (`validUntil: null`) replaced v2, which lapsed on
+2026-12-23T00:00Z. An organization sent without contacts or addresses needs no Privacy subject.
+
+Every boot runs all Symmy bootstraps even when one fails, then fails the stage naming each failed one. Its last step
+settles each Symmy job whose execution delivery went dead with steps unfinished
+([`symmy-demo-dead-job-settlement.mts`](../../scripts/demo/symmy-demo-dead-job-settlement.mts)): the delivery is
+released and the job settled as `settle-released-symmy-job.mts --apply` does, so Symmy reads it `completed_partial` or
+`completed_none` (unfinished steps `denied`, those behind them `unsupported`) and sends the customer again. A job whose
+owner calls need reconciliation is left and named in the boot log. A running delivery's last attempt settles every
+step it could not finish, sent or not, as `unavailable`.
 
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
 order, once per ERP item. The one-time Akros setup (unit `ks`, warehouse location with its `LOCATION` correlation,

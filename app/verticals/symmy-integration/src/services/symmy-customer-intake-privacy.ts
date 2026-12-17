@@ -33,6 +33,7 @@ import {
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
 import { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
+import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
 import { symmyPartyCommerceIntentMatchesEffect } from './symmy-party-commerce-adapters.ts';
 import { symmyIntegrationEvidenceCall } from '../declared-evidence-calls.ts';
 
@@ -148,7 +149,7 @@ const unavailable = (cause?: unknown) => {
   const error = new SymmyJobStoreError({ code: 'unavailable' });
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { value: Redacted.make(cause) });
 };
-const denied = () => new SymmyJobStoreError({ code: 'route_denied' });
+const denied = (refusal: SymmyAdmissionRefusal) => new SymmyJobStoreError({ code: 'route_denied', refusal });
 
 const rejectExtraFields = { onExcessProperty: 'error' } as const;
 const organizationBusinessUse = (
@@ -184,7 +185,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
 ) {
   if (!Schema.is(SymmyPartyCommerceIntentSchema)(effect.intent)) {
     if (isPendingName(effect.intent)) {
-      return yield* denied();
+      return yield* denied('intake_plan_not_classifiable');
     }
     return Option.none<SourceProcessingEligibilityRequest>();
   }
@@ -194,7 +195,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
   // A pending company name has no native target yet. Only its exact accepted organization DAG classifies it;
   // malformed or unbound templates cannot fall through to personal intake or a null-target COMPANY_NAME request.
   if (isPendingName(effect.intent)) {
-    return yield* denied();
+    return yield* denied('intake_plan_not_classifiable');
   }
   if (scope.legalEntityId === undefined) {
     return yield* unavailable();
@@ -214,7 +215,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
       ? symmyPartyCommerceIntentMatchesEffect({ effect, legalEntityId: scope.legalEntityId }, effect.intent)
       : deferred !== null && sourceEquivalent(source, deferred);
   if (!matches) {
-    return yield* denied();
+    return yield* denied('intake_plan_not_classifiable');
   }
   if (
     record.entityKind === 'CUSTOMER_GROUP' &&
@@ -265,43 +266,53 @@ const itemSource = ({ record }: ItemOccurrence): AdmittedSource => ({
   routeRef: record.route.integrationRouteId,
 });
 
-const parentItemKeys = (item: Item): readonly string[] => [
-  ...new Set(
-    item.effects.flatMap((effect) =>
-      (effect.dependsOn ?? []).flatMap((dependency) =>
-        Predicate.isString(dependency) || dependency.itemKey === item.itemKey ? [] : [dependency.itemKey],
-      ),
-    ),
-  ),
-];
-
 const itemsByKey = (plan: SymmyPinnedJobPlan) => new Map<string, Item>(plan.items.map((item) => [item.itemKey, item]));
 
-/** Every prerequisite must reach one customer root. Array order never chooses which person an item describes. */
+/**
+ * The customer record an item describes: the item of the one dependency-free effect (the customer's Party create)
+ * that every effect of the item reaches through its dependencies. The walk follows effects, not items: an
+ * organization's customer item and its name item depend on each other's effects, which is no cycle. Array order
+ * never chooses which person an item describes; a cycle, a missing prerequisite or two roots refuse the plan.
+ */
 const rootItemOf = Effect.fn('SymmyCustomerIntakePrivacy.rootItem')(function* rootItem(
   byKey: ReadonlyMap<string, Item>,
   item: Item,
-  seen: ReadonlySet<string> = new Set(),
 ): Effect.fn.Return<Item, SymmyJobStoreError> {
-  if (seen.has(item.itemKey)) {
-    return yield* denied();
-  }
-  const parents = parentItemKeys(item);
-  if (parents.length === 0) {
-    return item;
-  }
-  const visited = new Set([...seen, item.itemKey]);
-  const roots = yield* Effect.forEach(
-    parents,
-    (key) => {
-      const parent = byKey.get(key);
-      return parent === undefined ? Effect.fail(denied()) : rootItemOf(byKey, parent, visited);
-    },
-    { concurrency: 1 },
+  const roots = new Set<string>();
+  const visit = (
+    effect: Item['effects'][number],
+    itemKey: string,
+    path: ReadonlySet<string>,
+  ): Effect.Effect<void, SymmyJobStoreError> => {
+    const dependencies = effect.dependsOn ?? [];
+    if (dependencies.length === 0) {
+      roots.add(itemKey);
+      return Effect.void;
+    }
+    return Effect.forEach(
+      dependencies,
+      (dependency) => {
+        const parentItemKey = Predicate.isString(dependency) ? itemKey : dependency.itemKey;
+        const parentEffectKey = Predicate.isString(dependency) ? dependency : dependency.effectKey;
+        const step = `${parentItemKey}\u0000${parentEffectKey}`;
+        const parents = byKey.get(parentItemKey)?.effects.filter(({ effectKey }) => effectKey === parentEffectKey);
+        const [parent] = parents ?? [];
+        return path.has(step) || parents?.length !== 1 || parent === undefined
+          ? Effect.fail(denied('intake_plan_not_classifiable'))
+          : visit(parent, parentItemKey, new Set([...path, step]));
+      },
+      { concurrency: 1, discard: true },
+    );
+  };
+  yield* Effect.forEach(
+    item.effects,
+    (effect) => visit(effect, item.itemKey, new Set([`${item.itemKey}\u0000${effect.effectKey}`])),
+    { concurrency: 1, discard: true },
   );
-  const [root] = roots;
-  if (root === undefined || roots.some((candidate) => candidate.itemKey !== root.itemKey)) {
-    return yield* denied();
+  const [rootKey] = roots;
+  const root = rootKey === undefined ? undefined : byKey.get(rootKey);
+  if (roots.size !== 1 || root === undefined) {
+    return yield* denied('intake_plan_not_classifiable');
   }
   return root;
 });
@@ -327,7 +338,7 @@ export const projectSymmyCustomerIntakeAdmissions = Effect.fn('SymmyCustomerInta
         const occurrence = itemOccurrence(item);
         const rootOccurrence = itemOccurrence(root);
         if (occurrence === undefined || rootOccurrence === undefined) {
-          return yield* denied();
+          return yield* denied('intake_plan_not_classifiable');
         }
         const group = groups.get(root.itemKey) ?? {
           children: new Map<string, AdmittedSource>(),
@@ -431,7 +442,7 @@ const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(functi
     Effect.mapError((cause) =>
       Schema.is(AdmitSourceProcessingSubjectActionConflictProblemSchema)(cause) ||
       Schema.is(AdmitSourceProcessingSubjectActionIneligibleProblemSchema)(cause)
-        ? denied()
+        ? denied('privacy_subject_refused')
         : unavailable(cause),
     ),
   );
@@ -645,7 +656,9 @@ const customerIntakePrivacyCalls = Effect.fn('SymmyCustomerIntakePrivacy.calls')
           reason: outcome.reason,
           refusal: 'privacy_source_use',
         });
-        return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT' ? unavailable() : denied();
+        return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT'
+          ? new SymmyJobStoreError({ code: 'unavailable', refusal: 'privacy_authority_not_current' })
+          : denied('privacy_use_refused');
       }
       return yield* Effect.void;
     }),
@@ -694,7 +707,7 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
       childSources.map((source, i) => [computeCanonicalValueHash(source), selected.bindingCommitments[i]]),
     );
     if (bySource.size !== childSources.length || childSources.length !== selected.bindingCommitments.length) {
-      return yield* denied();
+      return yield* denied('intake_plan_not_classifiable');
     }
     const confirmations = yield* Effect.forEach(
       intake.requests,
@@ -707,12 +720,12 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
           return Option.none<string>();
         }
         if (request.source === null) {
-          return yield* denied();
+          return yield* denied('intake_plan_not_classifiable');
         }
         const { occurrenceId: _occurrenceId, ...source } = request.source;
         const bindingCommitment = bySource.get(computeCanonicalValueHash(source));
         if (bindingCommitment === undefined) {
-          return yield* denied();
+          return yield* denied('intake_plan_not_classifiable');
         }
         yield* privacy.check({
           ...request,
@@ -723,7 +736,7 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
       { concurrency: 1 },
     );
     if (new Set(EffectArray.getSomes(confirmations)).size !== childSources.length) {
-      return yield* denied();
+      return yield* denied('intake_plan_not_classifiable');
     }
     return intake.admissions.some(hasChildren)
       ? Option.some({

@@ -277,6 +277,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
               expect(exported.firstName).toBe('Internal fixture first');
               expect(exported.lastName).toBe('Internal fixture last');
               expect(exported.contactPoints.map((item) => item.normalizedValue)).toEqual(['fixture@example.test']);
+              // A person's Party never exports company identifiers.
+              expect(exported.officialIdentifiers).toEqual([]);
               expect(exported.unsupported).toEqual(['ADDRESSES']);
               expect(
                 Result.isFailure(

@@ -363,6 +363,7 @@ const partyExport = Schema.decodeUnknownSync(SourceProfileExportResponseSchema.m
   contactPoints: [],
   firstName: 'Petr',
   lastName: null,
+  officialIdentifiers: [],
   outcome: 'AVAILABLE',
   partyRef,
   partyType: 'PERSON',

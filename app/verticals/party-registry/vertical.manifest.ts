@@ -28,6 +28,7 @@ import { partyRegistryMcpContribution } from './shared/mcp/contribution.ts';
 
 import { partyRegistryOriginatorActions, partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { partyRegistryNothingToSearch } from './shared/staff-search.ts';
+import { partyRegistryExecutorEnrollments } from './src/registered-workload-calls.ts';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -37,11 +38,7 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
     scope: 'tenant',
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
-  executorEnrollments: [
-    { uses: ['assertion'], workloadKey: 'party.registry.customer-export' },
-    { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'party.registry.source-write' },
-    { uses: ['assertion', 'recovery'], workloadKey: 'party.registry.source-read' },
-  ],
+  executorEnrollments: partyRegistryExecutorEnrollments,
   internalWorkloads: ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export'],
   originatorActions: partyRegistryOriginatorActions,
   publicSurface: {
