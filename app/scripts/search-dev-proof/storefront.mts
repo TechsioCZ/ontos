@@ -1,11 +1,11 @@
-import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref } from 'effect';
+import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
-  StorefrontProductSearchResponseSchema,
-  StorefrontSearchResponseSchema,
-  StorefrontSearchSuggestionsResponseSchema,
+  StorefrontProductSearchResultsSchema,
+  StorefrontSearchResultsSchema,
+  StorefrontSearchSuggestionsSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { issueApiKeyGatewayContext } from '../../packages/shared-contracts/src/gateway-context-api-key.ts';
 import { StorefrontClientTokenResponseSchema } from '../../packages/shared-contracts/src/storefront-client-token.ts';
@@ -99,61 +99,84 @@ export const edgeRequest = (config: DevProofConfig, route: StorefrontRoute, toke
 export const questionOf = (route: StorefrontRoute, query: string) =>
   route === 'suggestions' ? { locale: STOREFRONT_LOCALE, query } : { limit: 24, locale: STOREFRONT_LOCALE, query };
 
-/** The Product ids an answer of a route names, and the answer's key fields. */
-export const productsOf = (
-  route: StorefrontRoute,
-  answer: Exchange,
-): Option.Option<{
+interface ProductAnswer {
+  readonly completeListing: boolean;
   readonly fields: ProofFields;
-  readonly productIds: readonly string[];
-}> => {
+  readonly products: readonly { readonly name: string; readonly productId: string }[];
+}
+
+// All proof queries are nonblank. Decode only answered searches, never empty_query or disabled.
+const strictAnswer = <A, I>(schema: Schema.Codec<A, I>) =>
+  Schema.decodeUnknownOption(Schema.fromJsonString(schema), { onExcessProperty: 'error' });
+const listingAnswer = strictAnswer(StorefrontProductSearchResultsSchema);
+const fullAnswer = strictAnswer(StorefrontSearchResultsSchema);
+const suggestionsAnswer = strictAnswer(StorefrontSearchSuggestionsSchema);
+
+const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<ProductAnswer> => {
+  if (answer.status !== 200) {
+    return Option.none();
+  }
   if (route === 'listing') {
-    return decodeAnswer(StorefrontProductSearchResponseSchema, answer).pipe(
-      Option.map((page) =>
-        page.state === 'results'
-          ? {
-              fields: { items: page.items.length, state: page.state, total: page.total ?? null },
-              productIds: page.items.map(({ productId }) => productId),
-            }
-          : { fields: { state: page.state }, productIds: [] },
-      ),
+    return listingAnswer(answer.body).pipe(
+      Option.map((page) => ({
+        // Catch-up can suppress both the cursor and the total even when more hits exist.
+        completeListing: page.nextCursor === undefined && page.total === page.items.length,
+        fields: { items: page.items.length, state: page.state, total: page.total ?? null },
+        products: page.items,
+      })),
     );
   }
   if (route === 'full') {
-    return decodeAnswer(StorefrontSearchResponseSchema, answer).pipe(
-      Option.map((page) =>
-        page.state === 'results'
-          ? {
-              fields: {
-                categories: page.categories.state,
-                content: page.content.state,
-                items: page.products.items.length,
-                state: page.state,
-                total: page.products.total ?? null,
-              },
-              productIds: page.products.items.map(({ productId }) => productId),
-            }
-          : { fields: { state: page.state }, productIds: [] },
-      ),
+    return fullAnswer(answer.body).pipe(
+      Option.map((page) => ({
+        completeListing: false,
+        fields: {
+          categories: page.categories.state,
+          content: page.content.state,
+          items: page.products.items.length,
+          state: page.state,
+          total: page.products.total ?? null,
+        },
+        products: page.products.items,
+      })),
     );
   }
-  return decodeAnswer(StorefrontSearchSuggestionsResponseSchema, answer).pipe(
+  return suggestionsAnswer(answer.body).pipe(
     Option.map((page) => {
-      if (page.state !== 'suggestions') {
-        return { fields: { state: page.state }, productIds: [] };
-      }
       const products = page.groups.flatMap((group) => (group.group === 'PRODUCTS' ? group.items : []));
       return {
+        completeListing: false,
         fields: {
           groups: page.groups.map(({ group }) => group).join(',') || 'none',
           products: products.length,
           state: page.state,
         },
-        productIds: products.map(({ productId }) => productId),
+        products,
       };
     }),
   );
 };
+
+const StorefrontExpectationSchema = Schema.Literals(['present', 'absent']);
+type StorefrontExpectation = typeof StorefrontExpectationSchema.Type;
+
+/** An old-name miss proves removal only when the listing includes every result. */
+export const judgeStorefrontAnswer = (
+  route: StorefrontRoute,
+  answer: Exchange,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  expectation: StorefrontExpectation,
+) =>
+  productsOf(route, answer).pipe(
+    Option.map(({ completeListing, fields, products }) => {
+      const hits = products.filter(({ productId }) => productId === target.productId);
+      const currentName = hits.length === 1 && hits[0]?.name === target.productName;
+      return {
+        fields: { ...fields, currentName, hits: hits.length },
+        passes: expectation === 'present' ? currentName : completeListing && hits.length === 0,
+      };
+    }),
+  );
 
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
@@ -351,10 +374,10 @@ const TOKEN_REUSE_MS = 240_000;
  */
 const pollRoute = (
   config: DevProofConfig,
-  client: StorefrontClient,
+  target: StorefrontProofResult,
   route: StorefrontRoute,
   query: string,
-  holds: (productIds: readonly string[]) => boolean,
+  expectation: StorefrontExpectation,
   timeout: Duration.Duration,
 ) =>
   Effect.gen(function* poll() {
@@ -369,7 +392,7 @@ const pollRoute = (
       attempts += 1;
       const now = yield* Clock.currentTimeMillis;
       if (bearer === undefined || now - issuedAt >= TOKEN_REUSE_MS) {
-        const issued = yield* issueToken(config, client);
+        const issued = yield* issueToken(config, target.client);
         if (Option.isNone(issued.token)) {
           return {
             answer: issued.answer,
@@ -389,19 +412,19 @@ const pollRoute = (
       if (answer.status !== 200) {
         non200 += 1;
       }
-      const products = productsOf(route, answer);
-      const passes = Option.exists(products, ({ productIds }) => holds(productIds));
+      const judgement = judgeStorefrontAnswer(route, answer, target, expectation);
+      const passes = Option.exists(judgement, (result) => result.passes);
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
-      // A redirect or a 4xx will not change by waiting; a 5xx may be a lane still building, so the poll goes on.
-      const settled = answer.status === null || (answer.status >= 300 && answer.status < 500);
+      // An invalid response cannot prove freshness. Retry valid misses and 5xx while the lane builds.
+      const settled = answer.status === null || (answer.status < 500 && Option.isNone(judgement));
       if (passes || settled || elapsedMs >= Duration.toMillis(timeout)) {
         return {
           answer,
           attempts,
           elapsedMs,
           fields: {
-            ...Option.match(products, {
-              onNone: () => ({ problem: problemOf(answer) }),
+            ...Option.match(judgement, {
+              onNone: () => ({ problem: answer.status === 200 ? `invalid ${route} answer` : problemOf(answer) }),
               onSome: ({ fields }) => fields,
             }),
             statuses: [...statuses].toSorted().join(','),
@@ -446,6 +469,8 @@ export interface StorefrontProofInput {
 
 export interface StorefrontProofResult {
   readonly client: StorefrontClient;
+  readonly productId: string;
+  readonly productName: string;
   /** The run's Product's current word on the storefront, which the timings search for. */
   readonly query: string;
 }
@@ -510,8 +535,14 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
 
     // Freshness: from the publication to the first listing that names the Product by its word.
-    const found = (productIds: readonly string[]) => productIds.includes(product.productId);
-    const fresh = yield* pollRoute(config, client, 'listing', product.marker, found, input.freshnessTimeout);
+    const target = (query: string): StorefrontProofResult => ({
+      client,
+      productId: product.productId,
+      productName: productFacts(query, product.ordinal).name,
+      query,
+    });
+    const initial = target(product.marker);
+    const fresh = yield* pollRoute(config, initial, 'listing', product.marker, 'present', input.freshnessTimeout);
     yield* recordPoll(
       `listing finds the run Product "${product.marker}"`,
       `${product.productId} among the items`,
@@ -525,7 +556,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       return Option.none<StorefrontProofResult>();
     }
     const once = Duration.seconds(0);
-    const full = yield* pollRoute(config, client, 'full', product.marker, found, once);
+    const full = yield* pollRoute(config, initial, 'full', product.marker, 'present', once);
     yield* recordPoll(
       `full search finds the run Product "${product.marker}"`,
       `${product.productId} among the products`,
@@ -533,7 +564,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       full,
     );
     const prefix = typedPrefix(product.marker);
-    const suggested = yield* pollRoute(config, client, 'suggestions', prefix, found, once);
+    const suggested = yield* pollRoute(config, initial, 'suggestions', prefix, 'present', once);
     yield* recordPoll(
       `suggestions name the run Product for "${prefix}"`,
       `${product.productId} in the PRODUCTS group`,
@@ -571,29 +602,23 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
     if (Option.isNone(renameDone)) {
-      return Option.some<StorefrontProofResult>({ client, query: product.marker });
+      return Option.some(initial);
     }
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
-    const byNewName = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+    const current = target(renamed);
+    const byNewName = yield* pollRoute(config, current, 'listing', renamed, 'present', input.freshnessTimeout);
     yield* recordPoll(
       `rename reaches the served lane: "${renamed}" finds the Product`,
       `${product.productId} among the items, every answer meanwhile HTTP 200`,
       renamed,
       { ...byNewName, passes: byNewName.passes && byNewName.non200 === 0 },
     );
-    const oldGone = yield* pollRoute(
-      config,
-      client,
-      'listing',
-      product.marker,
-      (productIds) => !found(productIds),
-      input.freshnessTimeout,
-    );
+    const oldGone = yield* pollRoute(config, current, 'listing', product.marker, 'absent', input.freshnessTimeout);
     yield* recordPoll(
       `old name "${product.marker}" no longer finds the Product`,
       `${product.productId} absent`,
       product.marker,
-      oldGone,
+      { ...oldGone, passes: oldGone.passes && oldGone.non200 === 0 },
     );
     if (Option.isSome(input.renameCategory)) {
       // A shared change (a rename of the Category the Product hangs under): while the runner rebuilds the lane, the
@@ -607,7 +632,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         () => ({ shared: true }),
       );
       if (Option.isSome(sharedDone)) {
-        const afterShared = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+        const afterShared = yield* pollRoute(config, current, 'listing', renamed, 'present', input.freshnessTimeout);
         yield* recordPoll(
           `after the category rename the re-sealed lane serves "${renamed}" again`,
           `${product.productId} among the items, every answer meanwhile HTTP 200`,
@@ -616,5 +641,5 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         );
       }
     }
-    return Option.some<StorefrontProofResult>({ client, query: renamed });
+    return Option.some(current);
   });

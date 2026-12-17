@@ -6,9 +6,19 @@ import {
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  StorefrontProductSearchResponseSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchSuggestionsResponseSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { GATEWAY_ASSERTION_TTL_SECONDS } from '../../packages/shared-contracts/src/gateway-context.ts';
+import { StorefrontClientTokenResponseSchema } from '../../packages/shared-contracts/src/storefront-client-token.ts';
+import { StorefrontClientFileSchema } from './config.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
+import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import type { ProofRecord } from './seed.mts';
+import { judgeStorefrontAnswer } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
 const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
@@ -98,6 +108,158 @@ it.effect('keeps all 200s and counts missing or wrong products separately for ea
     expect(yield* recorder.timings).toMatchObject([
       { errors: 1, kind: 'staff.full', ...failed },
       { errors: 2, kind: 'staff.suggestions', ...failed },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const ok = (body: JsonBody) => ({ body, status: 200 });
+const refused = (body: JsonBody) => ({ body, status: 503 });
+
+it.effect('proves old-name absence only from a complete, answered listing and by ID regardless of title', () =>
+  Effect.sync(() => {
+    const target = { productId: 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9', productName: 'Current title' };
+    const miss = { items: [], sort: 'RELEVANCE', state: 'results' };
+    const stale = { matches: [], name: 'Previous title', productId: target.productId };
+    const gone = (body: JsonBody, status = 200) =>
+      Option.exists(
+        judgeStorefrontAnswer('listing', { body: JSON.stringify(body), elapsedMs: 1, status }, target, 'absent'),
+        ({ passes }) => passes,
+      );
+    expect(gone(miss)).toBe(false);
+    expect(gone({ ...miss, total: 0 })).toBe(true);
+    expect(gone({ ...miss, items: [stale], total: 1 })).toBe(false);
+    expect(gone({ ...miss, nextCursor: 'another-page', total: 0 })).toBe(false);
+    expect(gone({ ...miss, total: 1 })).toBe(false);
+    expect(gone({ state: 'empty_query' })).toBe(false);
+    expect(gone({ ...miss, total: 0 }, 202)).toBe(false);
+  }),
+);
+
+it.effect('times only the seeded product with its current localized name on each storefront route', () =>
+  Effect.gen(function* storefrontTimings() {
+    const client = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
+      clientId: '4ace6e93-22c5-48ef-bae2-d57096f883df',
+      marketId: '6062b373-37a2-4c50-a1fa-db60087590e6',
+      secret: 'unused',
+      sellingLegalEntityId: '8ecba3b9-7ea2-4840-a58c-05a36dfac693',
+      storefrontAppId: 'shop',
+      storefrontApplicationId: '14d14c1b-cd49-43c0-9c4a-c7f2558bd688',
+    });
+    const query = 'orchid';
+    const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
+    const productName = 'orchid Bílá orchidej';
+    const product = { matches: [], name: productName, productId };
+    const other = { ...product, productId: '72bcd003-fcd5-4676-b1c8-8354cb322ad1' };
+    const stale = { ...product, name: `${productName} původní` };
+    const listing = (...items: (typeof product)[]) =>
+      Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema)({ items, sort: 'RELEVANCE', state: 'results' });
+    const disabled = { state: 'disabled' };
+    const full = (...items: (typeof product)[]) =>
+      Schema.decodeUnknownSync(StorefrontSearchResponseSchema)({
+        categories: disabled,
+        content: disabled,
+        products: { items },
+        state: 'results',
+      });
+    const suggestions = Schema.decodeUnknownSync(StorefrontSearchSuggestionsResponseSchema);
+    const suggest = (...items: (typeof product)[]) =>
+      suggestions({ groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' });
+    const wrongGroup = suggestions({
+      groups: [{ group: 'CATEGORIES', items: [{ categoryId: productId, name: productName }] }],
+      state: 'suggestions',
+    });
+    const empty = { state: 'empty_query' };
+    const token = (accessToken: string) =>
+      ok(
+        Schema.decodeUnknownSync(StorefrontClientTokenResponseSchema)({
+          access_token: accessToken,
+          expires_in: GATEWAY_ASSERTION_TTL_SECONDS,
+          token_type: 'Bearer',
+        }),
+      );
+    const replies = [
+      token('listing'),
+      ok(listing(product)),
+      ok(listing()),
+      ok(listing(other, stale)),
+      refused(listing(product)),
+      ok(listing(other, product)),
+      ok(Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema)(empty)),
+      ok({ ...listing(product), ...full(product) }),
+      ok(listing(product)),
+      token('full'),
+      ok(full(product)),
+      ok(full(other)),
+      ok(full(stale)),
+      refused(full(product)),
+      ok(full()),
+      ok(Schema.decodeUnknownSync(StorefrontSearchResponseSchema)(empty)),
+      ok({ ...full(product), ...listing(product) }),
+      ok(full(other, product)),
+      token('suggestions'),
+      ok(suggest(other, product)),
+      ok(suggest(other)),
+      ok(suggest(stale)),
+      refused(suggest(product)),
+      ok(wrongGroup),
+      ok(suggestions(disabled)),
+      ok(suggestions(empty)),
+      ok({ ...suggest(product), items: [product] }),
+    ];
+    const calls: unknown[] = [];
+    const http = HttpClient.make((request, url) => {
+      const body = Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '';
+      calls.push({
+        authorization: request.headers['authorization'],
+        body:
+          url.origin === config.shellOrigin
+            ? Object.fromEntries(new URLSearchParams(body))
+            : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(body),
+        method: request.method,
+        url: url.href,
+      });
+      const reply = replies.shift();
+      if (!reply) {
+        return Effect.die('Unexpected storefront request');
+      }
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(reply.body, { status: reply.status })));
+    });
+    const samples = 8;
+    yield* runTimings({
+      config,
+      owner: Option.none(),
+      samples,
+      storefront: Option.some({ client, productId, productName, query }),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+    const credentials = btoa(`${client.clientId}:unused`);
+    const issue = {
+      authorization: `Basic ${credentials}`,
+      body: { grant_type: 'client_credentials', legal_entity_id: client.sellingLegalEntityId },
+      method: 'POST',
+      url: `${config.shellOrigin}/shell-super-app-api/auth/oauth2/token`,
+    };
+    const reads = (route: string, bearer: string, body: JsonBody) =>
+      Array.from({ length: samples }, () => ({
+        authorization: `Bearer ${bearer}`,
+        body,
+        method: 'POST',
+        url: `${config.storefrontApi}/storefront/v1/${route}`,
+      }));
+    const page = { limit: 24, locale: 'cs', query };
+    expect(calls).toEqual([
+      issue,
+      ...reads('product-searches', 'listing', page),
+      issue,
+      ...reads('searches', 'full', page),
+      issue,
+      ...reads('search-suggestions', 'suggestions', { locale: 'cs', query: 'orchi' }),
+    ]);
+    const recorder = yield* ProofRecorder;
+    const failed = { samples, statuses: { '200': 7, '503': 1 }, verdict: 'FAIL' };
+    expect(yield* recorder.timings).toMatchObject([
+      { errors: 5, kind: 'storefront.listing', ...failed },
+      { errors: 6, kind: 'storefront.full', ...failed },
+      { errors: 7, kind: 'storefront.suggestions', ...failed },
     ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

@@ -35,7 +35,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    other tenant) sign in through the Shell (`/auth/sign-in`, `/auth/session`, `/shell/composition`) and must be
    `authenticated` in their tenant (`access_blocked` for demo-norole).
 2. **Seed** (`seed.mts`), as demo-owner through the owners' governed Actions with run-stable idempotency keys (the local
-   harness's `governedAction`): a Party, a Category, a Product (with `cs-CZ` facts) and a Project, each titled with the
+   harness's `governedAction`): a Party, a Category, a Product (with `cs` facts) and a Project, each titled with the
    run's own word (`alfa<token><n>`).
 3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
    holds each owner's LIST capability. Visibility is never assumed from role names, except for Parties: a Party belongs
@@ -55,7 +55,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
-   it. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
+   it. A Catalog rename of its `cs` name must reach the serving lane (new word finds it, old word no longer does).
+   Only a complete listing (no next cursor and an explicit total equal to the item count) can prove absence by Product ID.
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner
@@ -63,6 +64,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
-   machine, network included. Each timed Staff answer must contain the seeded Product, not just return HTTP 200.
+   machine, network included. Each timed answer must contain the seeded Product, not just return HTTP 200.
+   Storefront timings and positive freshness checks require the exact ID and current `cs` name together in
+   listing items, full search Products or the PRODUCTS suggestion group. Only HTTP 200 with the route’s strict
+   results or suggestions shape counts; `empty_query` and `disabled` never prove absence.
 
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.

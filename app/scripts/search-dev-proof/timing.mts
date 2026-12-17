@@ -10,14 +10,14 @@ import type { ProofTiming, TimingKind } from './report.mts';
 import type { ProofRecord } from './seed.mts';
 import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffSearchMode } from './staff.mts';
-import { edgeRequest, issueToken, productsOf, questionOf } from './storefront.mts';
+import { edgeRequest, issueToken, questionOf, judgeStorefrontAnswer } from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
  * Sequential timings on DEV (rulings-perf.md budgets, the same the local harness uses): N requests per kind, each sent
  * after the previous answer arrived, no retries. The clock covers sending to the last byte of the answer as this
  * machine sees it, network included; a request that did not answer 200 with a body of the owner's schema counts as an
- * error and its time is kept. Staff answers must also contain the known run record. A kind passes when it had no
+ * error and its time is kept. Every answer must contain the known run record. A kind passes when it had no
  * error and even its slowest request met the budget.
  */
 
@@ -107,7 +107,8 @@ export const runTimings = (input: TimingInput) =>
     if (Option.isNone(input.storefront)) {
       return;
     }
-    const { client, query } = input.storefront.value;
+    const target = input.storefront.value;
+    const { client, query } = target;
     const http = yield* HttpClient.HttpClient;
     const routes: readonly (readonly [TimingKind, StorefrontRoute, string])[] = [
       ['storefront.listing', 'listing', query],
@@ -122,7 +123,10 @@ export const runTimings = (input: TimingInput) =>
         onNone: () => Effect.succeed({ answer: issued.answer, ok: false }),
         onSome: (bearer) =>
           exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text))).pipe(
-            Effect.map((answer) => ({ answer, ok: Option.isSome(productsOf(route, answer)) })),
+            Effect.map((answer) => {
+              const judgement = judgeStorefrontAnswer(route, answer, target, 'present');
+              return { answer, ok: Option.isSome(judgement) && judgement.value.passes };
+            }),
           ),
       });
       yield* timeKind(kind, input.samples, send);
