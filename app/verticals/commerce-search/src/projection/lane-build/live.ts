@@ -19,6 +19,7 @@ import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
+import { desiredGroupUnits } from '../groups/units.ts';
 import type { CounterpartyDiscoverySources } from '../owner-sources/counterparty.ts';
 import { DiscoveryCoverageSliceSchema, audienceCoverage } from '../slice/coverage.ts';
 import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
@@ -482,17 +483,30 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
   );
 });
 
-/** Promote a sealed lane under the active configuration generation; a lane that already serves is done. */
+/**
+ * Promote a sealed lane under the active configuration generation, together with the slice's group pointers: the
+ * lane serves only once every group unit the active configuration asks of its storefront and language serves (D26
+ * section 4), so a first slice or a successor serves nothing until all its parts do. A lane that already serves is
+ * done.
+ */
 const promoteLane = Effect.fn('CommerceSearch.promoteDiscoveryLane')(function* promoteLane(
+  delivery: DeliveryLanes,
   lease: Lease,
   promotion: { readonly descriptor: LaneDescriptor; readonly lane: LaneWorkLane },
 ) {
   const { descriptor, lane } = promotion;
+  const before = yield* readWork(lease);
+  const slices = before.slices.filter(({ lanes }) => lanes.some(({ laneId }) => laneId === lane.laneId));
+  const groupUnits = yield* desiredGroupUnits(delivery.capabilities, {
+    tenantId: delivery.seller.tenantId,
+    work: { ...before, slices },
+  });
   const promoted = yield* lease((state) =>
     state.promoteLane({
       attributeRoleBindings: descriptor.attributeRoleBindings,
       expectedConfigurationGeneration: descriptor.configurationGeneration,
       expectedProfileFingerprint: descriptor.profileFingerprint,
+      groupUnits,
       laneId: lane.laneId,
     }),
   );
@@ -546,7 +560,7 @@ export const deliveryLaneBuildPorts = (
     describe: (work, slice) =>
       resolveLaneDescriptor(delivery.capabilities, { slice, tenantId: delivery.seller.tenantId, work }),
     needsDocumentRebuild: (work, slice) => needsDocumentRebuild(delivery, work, slice),
-    promote: (lane, descriptor) => promoteLane(lease, { descriptor, lane }),
+    promote: (lane, descriptor) => promoteLane(delivery, lease, { descriptor, lane }),
     readWork: readWork(lease),
   };
 };

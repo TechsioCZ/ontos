@@ -423,6 +423,11 @@ export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
     coveredAt: instant('covered_at'),
     coveredPosition: bigint('covered_position', { mode: 'bigint' }),
     groupKind: text('group_kind').notNull(),
+    /**
+     * Until when a validated or activated configuration holds the unit: the runner retires a unit the active
+     * configuration does not ask for only once no slice points at it and this has passed (D26 section 4).
+     */
+    heldUntil: instant('held_until'),
     /** The Catalog source incarnation the unit was built from; a different one means a rebuild. */
     incarnation: text('incarnation'),
     languageTag: text('language_tag').notNull(),

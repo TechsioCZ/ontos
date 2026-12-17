@@ -529,12 +529,25 @@ export const stageLaneSuccessor = (
       ])
     : Effect.succeed([]);
 
+/** One group unit a promoted slice must point at: the storefront, language, group and profile the configuration asks. */
+export interface PromotedGroupUnit {
+  readonly group: string;
+  readonly languageTag: string;
+  readonly profileFingerprint: string;
+  readonly storefrontAppId: string;
+}
+
+/**
+ * Zero rows: the lane is not current and VERIFIED under this generation, or a group unit it needs does not serve yet.
+ * The slice then points at exactly the named units and at none for a group not named.
+ */
 export const promoteLane = (
   invoker: ScopedRoutineInvoker,
   input: {
     attributeRoleBindings: Readonly<Record<string, string>>;
     expectedConfigurationGeneration: number;
     expectedProfileFingerprint: string;
+    groupUnits: readonly PromotedGroupUnit[];
     laneId: string;
   },
 ) =>
@@ -543,6 +556,12 @@ export const promoteLane = (
     input.attributeRoleBindings,
     input.expectedConfigurationGeneration,
     input.expectedProfileFingerprint,
+    input.groupUnits.map(({ group, languageTag, profileFingerprint, storefrontAppId }) => ({
+      group,
+      languageTag,
+      profileFingerprint,
+      storefrontAppId,
+    })),
   ]);
 
 const decodeSliceMetricLayout = Schema.decodeUnknownEffect(SliceMetricLayoutSchema, { onExcessProperty: 'error' });

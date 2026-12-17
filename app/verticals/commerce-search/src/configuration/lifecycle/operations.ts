@@ -26,11 +26,17 @@ import type { ActivateConfigurationInput, CandidateAssessment, ConfigurationCand
 import { collectConfigurationAssessmentInputs } from './assessment-inputs.ts';
 import { assessConfigurationReadiness } from './assessment.ts';
 import type { AssessConfigurationReadinessInput } from './assessment.ts';
-import { PROFILE_GENERATION_REQUIRED, ReadinessBasisSchema } from './contracts.ts';
+import { GROUP_GENERATION_REQUIRED, PROFILE_GENERATION_REQUIRED, ReadinessBasisSchema } from './contracts.ts';
 import { ConfigurationPersistenceUnavailable, InvalidConfigurationWrite } from './errors.ts';
 import { ConfigurationJsonSchema, fingerprintConfigurationSection } from './fingerprint.ts';
-import { configurationLaneSlices, readConfigurationLaneInventory, requestConfigurationLane } from './lane-routines.ts';
-import type { ConfigurationLaneSlice } from './lane-routines.ts';
+import {
+  configurationLaneSlices,
+  readConfigurationGroupUnits,
+  readConfigurationLaneInventory,
+  requestConfigurationGroupUnit,
+  requestConfigurationLane,
+} from './lane-routines.ts';
+import type { ConfigurationGroupUnit, ConfigurationLaneSlice } from './lane-routines.ts';
 import { isTargetLayer, saveSectionDraft } from './save.ts';
 import type { ConfigurationCommandRecords, ConfigurationCommandSections, SaveSectionDraftInput } from './save.ts';
 
@@ -129,8 +135,11 @@ const retirementRevision = (rows: readonly { readonly recordedAt: Date }[]) => {
 
 const scopeKey = ({ languageTag, storefrontAppId }: ConfigurationLaneSlice) => `${storefrontAppId} ${languageTag}`;
 
+type SliceGroupUnits = (sliceId: string) => readonly ConfigurationGroupUnit[];
+
 const sliceEvidence = (
   sliceLayout: ConfigurationScopeFacts['sliceLayout'],
+  groupUnits: SliceGroupUnits,
   { lanes, servingLaneId, sliceId, state }: ConfigurationLaneSlice,
 ) => {
   const layout = sliceLayout(sliceId);
@@ -141,6 +150,7 @@ const sliceEvidence = (
         currentLanes: lanes.flatMap(({ state: laneState, ...lane }) =>
           laneState === 'REQUESTED' ? [] : [{ ...lane, state: laneState }],
         ),
+        groupUnits: groupUnits(sliceId),
         servingLaneId: Option.getOrNull(servingLaneId),
         sliceId,
         state,
@@ -153,6 +163,7 @@ const layerRules = (sections: ConfigurationCommandSections, target: Configuratio
 /** One evidence entry per (Storefront, language) of the inventory, with that scope's owner facts. */
 const scopeEvidence = (
   slices: readonly ConfigurationLaneSlice[],
+  groupUnits: SliceGroupUnits,
   sections: ConfigurationCommandSections,
   inputs: ConfigurationAssessmentInputs,
 ) =>
@@ -177,7 +188,9 @@ const scopeEvidence = (
             ...layerRules(sections, { kind: STOREFRONT, storefrontAppId: first.storefrontAppId }),
           ],
           scope: { languageTag: first.languageTag, storefrontAppId: first.storefrontAppId },
-          slices: yield* Effect.forEach(scopeSlices, (slice) => sliceEvidence(sliceLayout, slice), { concurrency: 1 }),
+          slices: yield* Effect.forEach(scopeSlices, (slice) => sliceEvidence(sliceLayout, groupUnits, slice), {
+            concurrency: 1,
+          }),
         } satisfies ScopeEvidence;
       });
     },
@@ -204,7 +217,11 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   const inventory = configurationLaneSlices(
     yield* readConfigurationLaneInventory(routines).pipe(Effect.mapError(unavailable)),
   );
-  const inputs = yield* collect(inventory);
+  // In order, in the configuration transaction: the units are read after the slices the inventory share-locked.
+  const [groupUnits, inputs] = yield* Effect.all(
+    [readConfigurationGroupUnits(routines).pipe(Effect.mapError(unavailable)), collect(inventory)],
+    { concurrency: 1 },
+  );
   const assessment = yield* assessConfigurationReadiness({
     capabilities: inputs.capabilities,
     lexiconBounds: inputs.lexiconBounds,
@@ -212,15 +229,22 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
     policy: { businessDefaults: discoveryDefaultsV1, revisionId: revision.revisionId, section: sections.options },
     retiredRuleIds: retirements.map(({ ruleId }) => ruleId),
     retirementRevision: retirementRevision(retirements),
-    scopes: yield* scopeEvidence(inventory, sections, inputs),
+    scopes: yield* scopeEvidence(inventory, groupUnits, sections, inputs),
     target,
     tenantId: yield* decodeTenantId(tenantId).pipe(Effect.mapError(unavailable)),
   });
-  const { basis, laneRequests, outcome, problems, targetRetirementIds, warnings } = assessment;
+  const { basis, groupRequests, laneRequests, outcome, problems, targetRetirementIds, warnings } = assessment;
   const verdict = yield* decodeVerdict({ outcome, problems, warnings }).pipe(Effect.mapError(unavailable));
   return {
     allocateLaneId: inputs.allocateLaneId,
-    assessment: { basis, inventory, laneRequests, targetRetirementIds, verdict } satisfies CandidateAssessment,
+    assessment: {
+      basis,
+      groupRequests,
+      inventory,
+      laneRequests,
+      targetRetirementIds,
+      verdict,
+    } satisfies CandidateAssessment,
   };
 });
 
@@ -232,10 +256,12 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
   yield* verifyEligibility(context.records, candidate);
   const {
     allocateLaneId,
-    assessment: { basis, laneRequests, verdict },
+    assessment: { basis, groupRequests, laneRequests, verdict },
   } = yield* assessCandidate(context, candidate, collect);
-  // Only projection preparation can resolve a missing profile. Never enqueue work for a rejected policy.
-  if (verdict.problems.some((problem) => problem !== PROFILE_GENERATION_REQUIRED)) {
+  // Only projection preparation can resolve a missing profile or group unit. Never enqueue work for a rejected policy.
+  if (
+    verdict.problems.some((problem) => problem !== PROFILE_GENERATION_REQUIRED && problem !== GROUP_GENERATION_REQUIRED)
+  ) {
     return { ...verdict, basis };
   }
   yield* Effect.forEach(
@@ -243,6 +269,25 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
     (request) =>
       allocateLaneId.pipe(
         Effect.flatMap((laneId) => requestConfigurationLane(context.routines, { ...request, laneId })),
+        Effect.mapError(unavailable),
+      ),
+    { concurrency: 1, discard: true },
+  );
+  // Also READY: the units of a validated candidate are held, so the runner keeps them until it is activated.
+  yield* Effect.forEach(
+    groupRequests,
+    ({ sliceId, unit }) =>
+      allocateLaneId.pipe(
+        Effect.flatMap((unitId) =>
+          requestConfigurationGroupUnit(context.routines, {
+            analyzerIdentity: unit.analyzerIdentity,
+            group: unit.group,
+            profile: unit.profile,
+            profileFingerprint: unit.profileFingerprint,
+            sliceId,
+            unitId,
+          }),
+        ),
         Effect.mapError(unavailable),
       ),
     { concurrency: 1, discard: true },

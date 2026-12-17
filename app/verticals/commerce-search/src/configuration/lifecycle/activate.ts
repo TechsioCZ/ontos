@@ -11,7 +11,7 @@ import type {
   ConfigurationRevision,
   LoadLockedDraft,
 } from '../persistence/configuration-persistence.ts';
-import type { ProfileLaneRequest } from './assessment.ts';
+import type { GroupUnitRequest, ProfileLaneRequest } from './assessment.ts';
 import type { ReadinessBasis } from './contracts.ts';
 import {
   ConfigurationPersistenceUnavailable,
@@ -19,7 +19,11 @@ import {
   InvocationConflict,
   StaleValidation,
 } from './errors.ts';
-import { promoteConfigurationLane, readConfigurationLaneInventory } from './lane-routines.ts';
+import {
+  pointConfigurationGroupUnits,
+  promoteConfigurationLane,
+  readConfigurationLaneInventory,
+} from './lane-routines.ts';
 import type { ConfigurationLane, ConfigurationLaneInventoryRow, ConfigurationLaneSlice } from './lane-routines.ts';
 import type { ConfigurationCommandRecords, ConfigurationCommandSections } from './save.ts';
 
@@ -46,6 +50,7 @@ export interface ConfigurationCandidate {
 /** One assessment of a candidate over the share-locked lane inventory it read. */
 export interface CandidateAssessment {
   readonly basis: ReadinessBasis;
+  readonly groupRequests: readonly GroupUnitRequest[];
   readonly inventory: readonly ConfigurationLaneSlice[];
   readonly laneRequests: readonly ProfileLaneRequest[];
   readonly targetRetirementIds: readonly string[];
@@ -184,7 +189,11 @@ const servesAssessedLane = (row: ConfigurationLaneInventoryRow, lane: Configurat
     (bindings) => coreSearchStableJson(bindings) === coreSearchStableJson(lane.attributeRoleBindings),
   );
 
-/** Switch only the target's slices, in lock order, then check every assessed lane together. */
+/**
+ * Switch only the target's slices, in lock order, then check every assessed lane together. Each slice's group pointers
+ * switch with its lane in this transaction, to exactly the serving units the assessment named (D26 section 4): also
+ * when only a group profile changed, and to none for a group the candidate does not answer.
+ */
 const promoteAssessedLanes = Effect.fnUntraced(function* promoteAssessedLanes(
   routines: ScopedRoutineInvoker,
   { basis, inventory }: CandidateAssessment,
@@ -193,22 +202,32 @@ const promoteAssessedLanes = Effect.fnUntraced(function* promoteAssessedLanes(
   const targets = basis.scopes
     .flatMap(({ slices }) => slices)
     .toSorted((left, right) => compareCoreSearchText(left.sliceId, right.sliceId));
+  const pointGroups = ({ categoryUnitId, contentUnitId, sliceId }: (typeof targets)[number]) =>
+    pointConfigurationGroupUnits(routines, {
+      categoryUnitId: categoryUnitId ?? null,
+      contentUnitId: contentUnitId ?? null,
+      sliceId,
+    }).pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.void)),
+    );
   const expected = yield* Effect.forEach(
     targets,
-    ({ lane, sliceId }) => {
+    (target) => {
+      const { lane, sliceId } = target;
       const slice = bySlice.get(sliceId);
       const selected = slice?.lanes.find((candidate) => candidate.laneId === lane?.laneId);
       if (slice === undefined || selected === undefined) {
         return Effect.fail(stale(READINESS_CHANGED));
       }
       const entry = [sliceId, selected] as const;
-      if (Option.contains(slice.servingLaneId, selected.laneId)) {
-        return Effect.succeed(entry);
-      }
-      return promoteConfigurationLane(routines, selected).pipe(
-        Effect.mapError(unavailable),
-        Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.succeed(entry))),
-      );
+      const promoted = Option.contains(slice.servingLaneId, selected.laneId)
+        ? Effect.void
+        : promoteConfigurationLane(routines, selected).pipe(
+            Effect.mapError(unavailable),
+            Effect.flatMap((rows) => (rows.length === 0 ? Effect.fail(stale(READINESS_CHANGED)) : Effect.void)),
+          );
+      return promoted.pipe(Effect.andThen(pointGroups(target)), Effect.as(entry));
     },
     { concurrency: 1 },
   );
