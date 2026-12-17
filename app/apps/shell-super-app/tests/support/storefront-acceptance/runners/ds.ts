@@ -12,7 +12,8 @@ import type { Lookup } from './consumer-api.ts';
 import type { AcceptanceRunner } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
 import { recordEdge, tokenOf } from './harness.ts';
-import { ask, holdsNone, show, statusIs } from './observe.ts';
+import { pageAnswer } from './page-answer.ts';
+import { ask, holdsNone, statusIs } from './observe.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -130,7 +131,7 @@ const emptyAndOtherStates: AcceptanceRunner = {
     const calls = context.ownerCalls().slice(mark);
     const detail = yield* during(world, emptied, timed(productRequests(world, bearer).detail(shown.productId)));
     const after = yield* visit('The page once Catalog lists the Variants again');
-    const asked = calls.map(({ request }) => request.path).filter((made) => /\/(?:price|availability)\b/u.test(made));
+    const answer = pageAnswer(calls[0]);
     return {
       artifacts: [
         ...browser.artifacts,
@@ -166,7 +167,16 @@ const emptyAndOtherStates: AcceptanceRunner = {
           '"offers"',
           'priceCurrency',
         ]),
-        check('no price or availability is asked for no Variant', asked.length === 0, 'none', show(asked)),
+        check(
+          'one detail read with no Variant asks for no price or availability',
+          calls.length === 1 &&
+            answer?.page.product?.variants.length === 0 &&
+            answer.page.purchase === undefined &&
+            !answer.query.has('variantId') &&
+            !answer.query.has('quantity'),
+          'one empty detail without purchase',
+          `${calls.length} calls`,
+        ),
         statusIs('the page once the Variants are listed again', 200, after.response),
       ],
     };

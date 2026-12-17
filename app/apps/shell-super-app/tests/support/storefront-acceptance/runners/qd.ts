@@ -113,10 +113,7 @@ const twoDeployments: AcceptanceRunner = {
       const page = publishedPage(context, id);
       const mark = context.ownerCalls().length;
       const { artifact, response } = yield* ask(context, 'QD2', deployment, page.host, { path: page.path }, id);
-      const reads = context
-        .ownerCalls()
-        .slice(mark)
-        .filter((call) => pageAnswer(call)?.page.product?.productId === page.productId);
+      const reads = context.ownerCalls().slice(mark);
       const [first] = reads;
       artifacts.push(artifact);
       if (first !== undefined) {
@@ -130,7 +127,10 @@ const twoDeployments: AcceptanceRunner = {
         statusIs(page.path, 200, response),
         check(
           `${id} read the Storefront API under the token of its own client and no other`,
-          reads.length === 1 && subjects.size === 1 && subjects.has(own ?? ''),
+          reads.length === 1 &&
+            pageAnswer(first)?.page.product?.productId === page.productId &&
+            subjects.size === 1 &&
+            subjects.has(own ?? ''),
           'its own client',
           `${reads.length} reads, ${subjects.size} distinct clients`,
         ),

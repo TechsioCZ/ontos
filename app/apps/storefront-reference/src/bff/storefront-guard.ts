@@ -8,6 +8,7 @@ import {
   redactLogArguments,
   releaseGate,
   scriptNonceOf,
+  sessionOfCookie,
 } from '@app/storefront-foundation/bff';
 import { pageBudgetExceeded } from '@app/storefront-foundation/d24';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
@@ -73,7 +74,8 @@ export const gateRequestOf = (request: Request): GateRequest => {
 const decideInPage = Effect.fn('StorefrontBff.decide')(function* decide(request: GateRequest) {
   const { profile } = yield* StorefrontDeployment;
   const security = yield* StorefrontSecurity;
-  const reads = pageReads(profile, askedQuantityOf(request.headers));
+  const session = Option.getOrUndefined(sessionOfCookie(request.headers.get('cookie')));
+  const reads = pageReads(profile, askedQuantityOf(request.headers), session);
   const decided = yield* releaseGate({
     notFoundFloor: security.notFoundFloor,
     profile,

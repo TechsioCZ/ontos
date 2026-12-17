@@ -1,8 +1,11 @@
+import { CUSTOMER_SESSION_COOKIE } from '@app/storefront-foundation/bff';
+import { PURCHASE_MEDIA_TYPE, PURCHASE_QUANTITY_HEADER } from '../../src/storefront/purchase-media-type.ts';
 import { MAXIMUM_CHECKED_LINKS } from '@app/storefront-foundation/render';
 import { Effect, FiberSet, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
+import { answerPurchase } from '../../src/bff/purchase-response.ts';
 import { FrameworkScripts } from '../../src/bff/framework-scripts.ts';
 import { serveStorefrontRequest } from '../../src/entry.storefront-backend.ts';
 
@@ -110,7 +113,7 @@ it.effect('measures what a Product page spends, and the formula of the budget is
       const calls = callsOf(done);
       spent[scenario.name] = calls;
       const expected = 2 + TARGET + (scenario.deep ? TARGET + 2 : 0) + scenario.uses.length;
-      expect(countOf(done.reads, '/pages'), scenario.name).toBe(1);
+      expect(countOf(done.reads, '/product-details'), scenario.name).toBe(1);
       expect({ calls, name: scenario.name }).toEqual({ calls: expected, name: scenario.name });
       // The deployment's own formula covers every scenario, and is exact for the fullest one.
       expect(fullProductPageCalls(done.profile)).toBeGreaterThanOrEqual(calls + 1);
@@ -212,7 +215,7 @@ it.effect('does not spend requests for enabled languages without assigned addres
       Effect.provide(world.layer),
     );
     expect(decision.kind === 'RENDER' && decision.view.page.head.alternates).toEqual([]);
-    const addresses = world.reads().filter(({ url }) => url.pathname.endsWith('/pages'));
+    const addresses = world.reads().filter(({ url }) => url.pathname.endsWith('/product-details'));
     expect(addresses).toHaveLength(1);
     expect(addresses[0]?.url.searchParams.get('path')).toBe(world.productPath);
   }),
@@ -300,12 +303,11 @@ it('sizes the budget from the worst page of every kind, and refuses the deployme
   expect(fullPageCalls(articleOnly)).toBe(fullProductPageCalls(articleOnly));
 });
 
-// A Category page has no reader yet: it takes the gate's check and nothing else, so no budget is sized for it
-it.effect('answers a Category address as a missing capability for no more calls than proving a target takes', () =>
+it.effect('refuses an unsupported Category address for no more calls than proving a target takes', () =>
   Effect.gen(function* category() {
     const world = { languages: ['cs'], uses: [] } as const;
     const answered = yield* request(world, UNBOUNDED, '', '/cs/cs-g/naradi');
-    expect(answered.decision.kind === 'ANSWER' && answered.decision.response.status).toBe(503);
+    expect(answered.decision.kind === 'ANSWER' && answered.decision.response.status).toBe(404);
     expect(callsOf(answered)).toBeLessThanOrEqual(1 + 1 + TARGET);
   }),
 );
@@ -327,26 +329,53 @@ it.effect('serves framework assets without spending shared API calls', () => {
   }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
 });
 
-for (const kind of ['product', 'homepage']) {
-  it.effect(`serves a localized ${kind} with a single authenticated read and no discovery`, () => {
-    const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: ['note'] });
-    return Effect.gen(function* serve() {
-      const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
-      const app = new Hono();
-      app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
-      app.all('*', () => new Response('rendered'));
-      const response = yield* Effect.promise(
-        async () =>
-          await app.request(`https://shop.example.test${kind === 'homepage' ? '/cs' : world.productPath}`, {
-            headers: { host: 'shop.example.test' },
-          }),
-      );
-      expect(response.status).toBe(200);
-      expect(world.reads().map(({ url }) => url.pathname)).toEqual([
-        '/commerce-storefront-api-api/storefront/v1/pages',
-      ]);
-      expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
-      expect(world.reads()[0]?.url.searchParams.get('homepageUses')).toBe('TENANT:about-us,TENANT:news');
-    }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
-  });
+for (const [kind, query, visitor, quantity] of [
+  ['product-details', '', 'guest', null],
+  ['product-details', `?${DEEP_LINK}`, 'guest', '1'],
+  ['product-details', `?${DEEP_LINK}`, 'purchase', '3'],
+  ['product-details', `?${DEEP_LINK}`, 'signed in', null],
+  ['homepage', '', 'guest', null],
+  ['articles', '', 'guest', null],
+] as const) {
+  it.effect(
+    `serves a localized ${kind}${query} for ${visitor} with a single authenticated read and no discovery`,
+    () => {
+      const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: ['note'] });
+      return Effect.gen(function* serve() {
+        const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+        const app = new Hono();
+        app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
+        app.use('*', async (context, next) => Option.getOrUndefined(await run(answerPurchase(context, next))));
+        app.all('*', () => new Response('rendered'));
+        const path = { articles: world.articlePath, homepage: '/cs', 'product-details': world.productPath }[kind];
+        const headers = new Headers({ host: 'shop.example.test' });
+        if (visitor === 'signed in') {
+          headers.set('cookie', `${CUSTOMER_SESSION_COOKIE}=opaque-reference`);
+        }
+        if (visitor === 'purchase') {
+          headers.set('accept', PURCHASE_MEDIA_TYPE);
+          headers.set(PURCHASE_QUANTITY_HEADER, '3');
+        }
+        const response = yield* Effect.promise(
+          async () => await app.request(`https://shop.example.test${path}${query}`, { headers }),
+        );
+        expect(response.status).toBe(200);
+        if (visitor === 'purchase') {
+          const facts = yield* Effect.promise(async () => await response.text());
+          expect(facts).toContain(`"variantId":"${variantId}"`);
+          expect(facts).toContain('"quantity":"3"');
+        }
+        expect(world.reads()[0]?.url.searchParams.get('host')).toBe('shop.example.test');
+        expect(world.reads()[0]?.url.searchParams.get('path')).toBe(path);
+        expect(world.reads().map(({ url }) => url.pathname)).toEqual([
+          `/commerce-storefront-api-api/storefront/v1/${kind}`,
+        ]);
+        expect(world.reads()[0]?.url.searchParams.get('variantId')).toBe(query === '' ? null : variantId);
+        expect(world.reads()[0]?.url.searchParams.get('quantity')).toBe(quantity);
+        expect(world.reads()[0]?.headers['ontos-customer-session']).toBeUndefined();
+        expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
+        expect(world.reads()[0]?.url.searchParams.get('homepageUses')).toBe('TENANT:about-us,TENANT:news');
+      }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+    },
+  );
 }

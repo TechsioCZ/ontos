@@ -1330,18 +1330,29 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
 
 ## Localized pages
 
-A B2C backend authenticates with OAuth 2.0 Client Credentials. Send one
-`GET /storefront/v1/pages?host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka`.
+A B2C backend authenticates with OAuth 2.0 Client Credentials. Select the operation for the requested resource.
+
+| Intent            | Example request                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| Product detail    | `GET /storefront/v1/product-details?host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka` |
+| Published article | `GET /storefront/v1/articles?host=obchod.example.cz&path=%2Fclanky%2Fo-nas`           |
+| Homepage          | `GET /storefront/v1/homepage?host=obchod.example.cz&path=%2F`                         |
+
+Each operation accepts its own selectors and returns only its declared resource type. A path for a different type yields `UNKNOWN`.
+
 The application operation in `api/application/read-page.ts` checks the current binding, selects the
 language from Registry configuration and resolves market, disclosure and translations under one deadline.
 It compares the binding snapshot across the Registry reads. A changed snapshot fails closed.
 A known resource can instead be read with its host, language and stable resource reference.
 The caller never needs to retrieve that reference from a discovery service.
 
-The response carries the authorized binding, market context and page. For a resolved market, a visible
+The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible
 product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
-A product can include up to eight optional scoped notes. The page operation reuses the visible
+A product can include up to eight optional scoped notes. The product operation reuses the visible
 product and its variants to verify those notes and omits any it cannot verify.
+With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
+`page.purchase`. Pricing and Availability share one purchasing context and run concurrently.
+Either can return its own unverified outcome. A missing unit leaves purchase information absent.
 The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
 redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.
 An incomplete alternate set has no entries. A failed mandatory read is a typed failure.

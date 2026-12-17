@@ -1,4 +1,4 @@
-import { StorefrontPageResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
+import { resourceAnswer } from './page-answer.ts';
 import { Effect, Match, Predicate, Schema } from 'effect';
 import { StorefrontAddressesResponseSchema } from '../../../../../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
 import { commandScopeOf } from '../addresses.ts';
@@ -19,11 +19,13 @@ export interface Lookup {
 const targetOf = (route: string, query: Readonly<Record<string, string>>) => {
   const [, kind, id] = route.split('/');
   return Match.value(kind).pipe(
-    Match.when('products', () => `product:${id}`),
-    Match.when('categories', () => `category:${id}`),
-    Match.when('contents', () => `content:${id}/${query['useKey']}/${query['scope']}`),
-    Match.when('homepage', () => 'homepage'),
-    Match.orElse(() => ''),
+    Match.when('products', () => ({ endpoint: 'product-details', resource: `product:${id}` })),
+    Match.when('contents', () => ({
+      endpoint: 'articles',
+      resource: `content:${id}/${query['useKey']}/${query['scope']}`,
+    })),
+    Match.when('homepage', () => ({ endpoint: 'homepage', resource: 'homepage' })),
+    Match.orElse(() => ({ endpoint: 'product-details', resource: '' })),
   );
 };
 
@@ -42,14 +44,13 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
     query: Readonly<Record<string, string>>,
     note: string,
   ) {
-    const target = targetOf(route, query);
+    const { endpoint, resource } = targetOf(route, query);
     const variant = route.split('/').at(4);
     const language = query['language'] ?? '';
     const params = new URLSearchParams({
       host: deployment.fixture.hosts[0] ?? '',
-      language,
       marketId: deployment.client.marketId,
-      resource: target,
+      ...(query['path'] === undefined ? { language, resource } : { path: query['path'] }),
       sellingLegalEntityId: deployment.client.sellingLegalEntityId,
     });
     if (variant !== undefined) {
@@ -58,22 +59,27 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
     if (query['hint'] !== undefined) {
       params.set('hintVariantId', query['hint'].slice('variant:'.length));
     }
-    const path = `pages?${params.toString()}`;
+    const path = `${endpoint}?${params.toString()}`;
     const response = yield* timed(world.storefrontCall({ bearer, path }));
     const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
     if (response.status !== 200) {
       return yield* Effect.fail(`D24 address returned ${response.status} for ${note}`);
     }
-    const { page: result } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontPageResponseSchema))(
-      response.text,
-    ).pipe(Effect.mapError(() => 'Invalid D24 address'));
+    const answer = resourceAnswer(endpoint, response.text);
+    if (answer === null) {
+      return yield* Effect.fail(`Invalid D24 ${endpoint} response`);
+    }
+    const { page: result } = answer;
     if (!Predicate.isTagged(result, 'FOUND')) {
       return { answer: { outcome: 'NOT_RESOLVED', reason: result._tag } satisfies Lookup, artifact };
     }
     if (result.variantId !== variant || result.language !== language) {
       return yield* Effect.fail('Mismatched exact selection or language');
     }
-    const link = new URL(result.path, `https://${result.host}`);
+    if (result.canonicalUrl === undefined) {
+      return yield* Effect.fail('Missing canonical URL');
+    }
+    const link = new URL(result.canonicalUrl);
     if (result.variantId !== undefined) {
       link.searchParams.set('variant', result.variantId);
     }
@@ -81,7 +87,7 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
       query['alternates'] === 'true' && result.alternates?.status === 'COMPLETE'
         ? result.alternates.entries.map((entry) => ({
             language: entry.language,
-            url: new URL(entry.path, `https://${entry.host}`).href,
+            url: entry.url ?? '',
           }))
         : [];
     return {

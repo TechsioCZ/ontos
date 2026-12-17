@@ -1,6 +1,5 @@
 // <generated-governed-http-api-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
-import { PagesChannelApi } from '@app/commerce-storefront-api-contracts/pages';
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
@@ -56,7 +55,6 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(commerceStorefrontApiFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ContextChannelApi)
-  .addHttpApi(PagesChannelApi)
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
   .addHttpApi(CounterpartyAddressBookChannelApi)

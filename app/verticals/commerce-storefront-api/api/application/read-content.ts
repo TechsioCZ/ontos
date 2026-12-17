@@ -1,0 +1,488 @@
+import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
+import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { STOREFRONT_CONTENT_PAGE_MAXIMUM } from '@app/commerce-storefront-api-contracts/contents';
+import type {
+  StorefrontContentChangesQuery,
+  StorefrontContentScope,
+  StorefrontContentListQuery,
+  StorefrontContentReadQuery,
+} from '@app/commerce-storefront-api-contracts/contents';
+import type {
+  StorefrontContentChange,
+  StorefrontContentChangesPage,
+  StorefrontContentEntry,
+  StorefrontContentPage,
+  StorefrontContent,
+} from '@app/commerce-storefront-api-contracts/product-content';
+import { ContentChangesRequestSchema } from '@app/content-contracts/content-changes';
+import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
+import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
+import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
+import type { PublishedContentRequest } from '@app/content-contracts/published-content';
+import { executePublishedContentWithAuthorization } from '@app/content-contracts/published-content/client';
+import { PublishedContentSetRequestSchema } from '@app/content-contracts/published-content-set';
+import type { PublishedContentSetEntry } from '@app/content-contracts/published-content-set';
+import { executePublishedContentSetWithAuthorization } from '@app/content-contracts/published-content-set/client';
+import { Array as EffectArray, Effect, Option, Schema } from 'effect';
+
+import { callStorefrontOwner } from '../ingress/channel-gateway.ts';
+import { CONTENT_VISIBILITY_BATCH_BUDGET, CONTENT_VISIBILITY_BATCH_SIZE } from '../ingress/channel-routes.ts';
+import { openContentCursor, sealContentCursor } from '../ingress/content-cursor.ts';
+import type { ContentCursorBinding, ContentScopeBinding } from '../ingress/content-cursor.ts';
+import { contentOutcomeRefusals, mapContentReadFailure } from '../ingress/content-outcome-mapping.ts';
+import { contentPositionKey, openContentPosition, sealContentPosition } from '../ingress/content-position.ts';
+import { contentCredential, contentTargetOf } from '../ingress/content-scope.ts';
+import {
+  namedCatalog,
+  namesVariant,
+  projectContent,
+  publicSubject,
+  subjectShown,
+  shownLinkedTargets,
+  withField,
+} from '../ingress/content-withholding.ts';
+import type { ShownCatalog } from '../ingress/content-withholding.ts';
+import { mapAssortmentReadFailure, productVisibilityRefusals } from '../ingress/owner-outcome-mapping.ts';
+import { productDestinations } from '../ingress/product-destinations.ts';
+import { productCursorKey } from '../ingress/product-cursor.ts';
+import { assortmentCredential, ownerCall, ownerRequest, readVisibleProduct } from '../ingress/visible-product.ts';
+
+/*
+ * A Content read is answered for one scope (#2231): the Tenant's, which is what a request without `contentScope` has
+ * always been, or the Channel's or the Storefront's own. `content-scope.ts` derives Content's context and the
+ * delegation it needs from the kind and the verified request, never from anything the client sent.
+ */
+
+/** A Content request this edge cannot state is Content being unavailable, never an empty answer. */
+const contentRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Schema.Codec<A, I>, input: I) =>
+  Schema.decodeEffect(schema)(input).pipe(
+    Effect.catchTag('SchemaError', () => channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
+  );
+
+const isProductId = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
+
+const decideBatch = Effect.fnUntraced(function* decideBatch(
+  channel: StorefrontChannelRequestContext,
+  marketId: string | undefined,
+  batch: readonly string[],
+) {
+  const payload = yield* ownerRequest(
+    channel,
+    StorefrontProductListingRequestSchema,
+    marketId === undefined ? { productIds: batch } : { marketId, productIds: batch },
+  );
+  const [credential, options] = ownerCall(yield* assortmentCredential(channel));
+  const answer = yield* callStorefrontOwner(
+    channel,
+    executeStorefrontProductListingWithAuthorization(payload, credential, channel.correlationId, options),
+    mapAssortmentReadFailure,
+  );
+  if (answer.outcome !== 'EVALUATED') {
+    return yield* channel.refuse(productVisibilityRefusals[answer.outcome]);
+  }
+  return answer.disclosableProductIds;
+});
+
+/**
+ * Which of the named Products the storefront's public visibility shows, asked of Assortment in batches within a fixed
+ * budget. A Product Assortment omits, or one beyond the budget, is not shown.
+ */
+const decideProducts = Effect.fnUntraced(function* decideProducts(
+  channel: StorefrontChannelRequestContext,
+  marketId: string | undefined,
+  productIds: Iterable<string>,
+) {
+  const candidates = [...new Set(productIds)]
+    .filter(isProductId)
+    .slice(0, CONTENT_VISIBILITY_BATCH_SIZE * CONTENT_VISIBILITY_BATCH_BUDGET);
+  // One batch after another: each counts against the route's owner budget, and the first refusal ends the route.
+  const decided = yield* Effect.forEach(
+    EffectArray.chunksOf(candidates, CONTENT_VISIBILITY_BATCH_SIZE),
+    (batch) => decideBatch(channel, marketId, batch),
+    { concurrency: 1 },
+  );
+  return new Set<string>(decided.flat());
+});
+
+/**
+ * A list or a feed names no Product of a route, so it shows a Variant never (no owner states a Variant's Product) and a
+ * Product as Assortment decides. A list that leaves a Variant use out therefore never answers complete.
+ */
+const shownProducts = (decided: ReadonlySet<string>): ShownCatalog => ({
+  product: (productId) => decided.has(productId),
+  variant: () => false,
+});
+
+const catalogRef = (channel: StorefrontChannelRequestContext, resourceType: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType,
+  tenantId: channel.tenantId,
+});
+
+/** The Product a route names, and its Variants as Catalog answered them. */
+interface RouteProduct {
+  readonly marketId: string;
+  readonly productId: string;
+  readonly variantIds: ReadonlySet<string>;
+}
+
+/** The key is unusable, so nothing could be continued without exposing its position: the route answers nothing. */
+const keyUnusable = (channel: StorefrontChannelRequestContext) => (error: { readonly _tag: string }) =>
+  Effect.logError('The storefront cursor key is unusable', { failure: error._tag }).pipe(
+    Effect.andThen(channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
+  );
+
+/**
+ * The change positions of one scope: a client's `after` opened into the owner's counter, and the owner's positions
+ * sealed for the client. The Tenant scope passes them through untouched. A position of another scope, Channel or
+ * Storefront, or one that was never handed out, is `REQUEST_INVALID` before the owner is asked (#2230, R8).
+ */
+const positionsOf = Effect.fnUntraced(function* positionsOf(
+  channel: StorefrontChannelRequestContext,
+  binding: ContentScopeBinding,
+) {
+  if (binding.scope === 'TENANT') {
+    return {
+      open: (position: number) => Effect.succeed(position),
+      seal: (position: number) => Effect.succeed(position),
+    };
+  }
+  const key = yield* contentPositionKey.pipe(Effect.catch(keyUnusable(channel)));
+  return {
+    open: (position: number) =>
+      openContentPosition(key, binding, position).pipe(
+        Effect.catchTag('ContentPositionRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
+      ),
+    seal: (position: number) =>
+      sealContentPosition(key, binding, position).pipe(
+        Effect.catchTag('ContentPositionRefused', () => channel.refuse({ code: 'CONTENT_UNAVAILABLE' })),
+      ),
+  };
+});
+
+const scopeBinding = (
+  channel: StorefrontChannelRequestContext,
+  scope: StorefrontContentScope,
+): ContentScopeBinding => ({
+  channel: channel.channel,
+  scope,
+  sellingLegalEntityId: channel.sellingLegalEntityId,
+  storefrontAppId: channel.storefrontAppId,
+  tenantId: channel.tenantId,
+});
+
+/** One published text of one use, with every unit about a Product or Variant the storefront does not show withheld. */
+const readText = Effect.fnUntraced(function* readText(
+  channel: StorefrontChannelRequestContext,
+  query: StorefrontContentReadQuery,
+  use: PublishedContentRequest['use'] | { readonly subject?: object; readonly useKey: string },
+  product?: RouteProduct,
+) {
+  const { contentId } = query;
+  const target = contentTargetOf(channel, query.contentScope);
+  const positions = yield* positionsOf(channel, scopeBinding(channel, target.scope));
+  const expectedContentRef =
+    contentId === undefined
+      ? undefined
+      : {
+          moduleId: 'commerce.content',
+          resourceId: contentId,
+          resourceType: 'commerce.content.content',
+          tenantId: channel.tenantId,
+        };
+  const payload = yield* contentRequest(
+    channel,
+    PublishedContentRequestSchema,
+    withField({ context: target.context, language: query.language, use }, 'expectedContentRef', expectedContentRef),
+  );
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
+  const answer = yield* callStorefrontOwner(
+    channel,
+    executePublishedContentWithAuthorization(payload, credential, channel.correlationId, options),
+    mapContentReadFailure('published', target.scope),
+  );
+  if (answer.outcome !== 'PUBLISHED') {
+    return yield* channel.refuse(contentOutcomeRefusals[answer.outcome]);
+  }
+  const { productIds } = namedCatalog(answer);
+  const decided = yield* decideProducts(
+    channel,
+    product?.marketId ?? query.marketId,
+    [...productIds].filter((productId) => productId !== product?.productId),
+  );
+  const shown: ShownCatalog = {
+    product: (productId) => productId === product?.productId || decided.has(productId),
+    variant: (variantId) => product?.variantIds.has(variantId) ?? false,
+  };
+  return yield* Option.match(projectContent(answer, shown), {
+    onNone: () => channel.refuse(contentOutcomeRefusals.NOT_FOUND),
+    onSome: (content) =>
+      // The position the text was read at is the scope's own, sealed exactly as a list and a feed state it (#2231).
+      positions
+        .seal(content.changePosition)
+        .pipe(Effect.map((changePosition): StorefrontContent => ({ ...content, changePosition }))),
+  });
+});
+
+/** The Product of the path, only when the storefront's public visibility shows it. */
+const routeProduct = Effect.fnUntraced(function* routeProduct(
+  channel: StorefrontChannelRequestContext,
+  query: StorefrontContentReadQuery,
+  productId: string,
+) {
+  const visible = yield* readVisibleProduct(
+    channel,
+    withField({ locale: query.language, productId }, 'marketId', query.marketId),
+  );
+  return {
+    marketId: visible.marketId,
+    productId,
+    variantIds: new Set(visible.product.variants.map(({ variantId }) => String(variantId))),
+  } satisfies RouteProduct;
+});
+
+export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
+  { params, query }: { readonly params: { readonly useKey: string }; readonly query: StorefrontContentReadQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  return yield* readText(channel, query, { useKey: params.useKey });
+});
+
+export const readVisibleProductText = Effect.fn('Storefront.visibleProductText')(function* productText(
+  channel: StorefrontChannelRequestContext,
+  query: StorefrontContentReadQuery,
+  product: RouteProduct,
+  useKey: string,
+) {
+  const subject = catalogRef(channel, 'commerce.catalog.product', product.productId);
+  return yield* readText(channel, query, { subject, useKey }, product);
+});
+
+export const answerProductRead = Effect.fn('ContentsIngress.productRead')(function* productRead(
+  {
+    params,
+    query,
+  }: {
+    readonly params: { readonly productId: string; readonly useKey: string };
+    readonly query: StorefrontContentReadQuery;
+  },
+  channel: StorefrontChannelRequestContext,
+) {
+  const product = yield* routeProduct(channel, query, params.productId);
+  return yield* readVisibleProductText(channel, query, product, params.useKey);
+});
+
+export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(function* variantRead(
+  {
+    params,
+    query,
+  }: {
+    readonly params: { readonly productId: string; readonly useKey: string; readonly variantId: string };
+    readonly query: StorefrontContentReadQuery;
+  },
+  channel: StorefrontChannelRequestContext,
+) {
+  const product = yield* routeProduct(channel, query, params.productId);
+  // A Variant Catalog did not name for this Product is not confirmed or denied.
+  if (!product.variantIds.has(params.variantId)) {
+    return yield* channel.refuse(productVisibilityRefusals.NOT_DISCLOSABLE);
+  }
+  const subject = catalogRef(channel, 'commerce.catalog.variant', params.variantId);
+  return yield* readText(channel, query, { subject, useKey: params.useKey }, product);
+});
+
+const projectEntry = (entry: PublishedContentSetEntry, shown: ShownCatalog): readonly StorefrontContentEntry[] => {
+  const { subject } = entry.use;
+  if (!subjectShown(subject, shown)) {
+    return [];
+  }
+  const key = withField(
+    { language: entry.language, useKey: entry.use.useKey },
+    'subject',
+    subject === undefined ? undefined : publicSubject(subject),
+  );
+  if (entry.outcome === 'PUBLISHED') {
+    return [
+      {
+        ...key,
+        contentId: entry.contentId,
+        dependencies: {
+          ...entry.dependencies,
+          linkedTargets: shownLinkedTargets(entry.dependencies.linkedTargets, shown),
+        },
+        outcome: entry.outcome,
+        revisionId: entry.revisionId,
+        variantId: entry.variantId,
+      },
+    ];
+  }
+  if (entry.outcome === 'SELECTED_NOT_PUBLISHED' || entry.outcome === 'SELECTED_WITHDRAWN') {
+    return [{ ...key, contentId: entry.contentId, outcome: entry.outcome, variantId: entry.variantId }];
+  }
+  return [{ ...key, outcome: entry.outcome }];
+};
+
+export const answerList = Effect.fn('ContentsIngress.list')(function* list(
+  { query }: { readonly query: StorefrontContentListQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const target = contentTargetOf(channel, query.contentScope);
+  // Without the key no page could be continued without exposing its position, so the route answers nothing.
+  const key = yield* productCursorKey.pipe(Effect.catch(keyUnusable(channel)));
+  const scoped = scopeBinding(channel, target.scope);
+  const positions = yield* positionsOf(channel, scoped);
+  const binding: ContentCursorBinding = {
+    ...scoped,
+    language: query.language ?? null,
+    marketSelector: query.marketId ?? null,
+    useKey: query.useKey ?? null,
+  };
+  const opened =
+    query.cursor === undefined
+      ? undefined
+      : yield* openContentCursor(key, binding, query.cursor).pipe(
+          Effect.catchTag('ContentCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
+        );
+  const position = opened?.position;
+  const page = { context: target.context, limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM };
+  const filtered = withField(withField(page, 'language', query.language), 'useKey', query.useKey);
+  const payload = yield* contentRequest(
+    channel,
+    PublishedContentSetRequestSchema,
+    withField(filtered, 'cursor', position),
+  );
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
+  const answer = yield* callStorefrontOwner(
+    channel,
+    executePublishedContentSetWithAuthorization(payload, credential, channel.correlationId, options),
+    mapContentReadFailure('set', target.scope),
+  );
+  if (answer.entries.length > page.limit) {
+    return yield* channel.refuse({ code: 'CONTENT_UNAVAILABLE' });
+  }
+  // The subjects come first: only they decide whether an entry is dropped from a page that may claim completeness,
+  // and a page has fewer of them than the visibility budget holds.
+  const decided = yield* decideProducts(channel, query.marketId, [
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry.use).productIds]),
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
+  ]);
+  const shown = shownProducts(decided);
+  // A Variant use is left out of every page, because no owner states the Product of a Variant. Such a set is not
+  // listed whole, so no page of its traversal says it is: a consumer must not drop the Variant text it holds.
+  const undecidedUseLeftOut =
+    opened?.undecidedUseLeftOut === true || answer.entries.some((entry) => namesVariant(entry.use.subject));
+  const nextCursor =
+    answer.nextCursor === undefined
+      ? undefined
+      : yield* sealContentCursor(key, binding, { position: answer.nextCursor, undecidedUseLeftOut });
+  const contentPage: StorefrontContentPage = withField(
+    {
+      changePosition: yield* positions.seal(answer.changePosition),
+      complete: answer.completeness !== undefined && !undecidedUseLeftOut,
+      entries: answer.entries.flatMap((entry) => projectEntry(entry, shown)),
+    },
+    'nextCursor',
+    nextCursor,
+  );
+  return contentPage;
+});
+
+/** One change as ids and keys only, at the position the storefront may keep for its scope. */
+const projectChange = (
+  change: ContentChangeEntry,
+  changePosition: number,
+  shown: ShownCatalog,
+): readonly StorefrontContentChange[] => {
+  if (change.kind === 'EXTERNAL_DOMAIN_CHANGED') {
+    return [{ changePosition, hostKey: change.hostKey, kind: change.kind }];
+  }
+  if (change.kind !== 'SELECTION_CHANGED') {
+    const { contentId, kind, revisionId, variantId } = change;
+    return [{ changePosition, contentId, kind, revisionId, variantId }];
+  }
+  const { subject } = change.use;
+  if (!subjectShown(subject, shown)) {
+    return [];
+  }
+  const selection = {
+    changePosition,
+    kind: change.kind,
+    language: change.language,
+    useKey: change.use.useKey,
+  };
+  const withContent = withField(selection, 'contentId', change.contentId);
+  const withPrevious = withField(withContent, 'previousVariantId', change.previousVariantId);
+  const withSubject = withField(withPrevious, 'subject', subject === undefined ? undefined : publicSubject(subject));
+  const projected: StorefrontContentChange = withField(withSubject, 'variantId', change.variantId);
+  return [projected];
+};
+
+export const answerChanges = Effect.fn('ContentsIngress.changes')(function* changes(
+  { query }: { readonly query: StorefrontContentChangesQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const target = contentTargetOf(channel, query.contentScope);
+  const positions = yield* positionsOf(channel, scopeBinding(channel, target.scope));
+  const limit = query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM;
+  const payload = yield* contentRequest(channel, ContentChangesRequestSchema, {
+    after: yield* positions.open(query.after),
+    context: target.context,
+    limit,
+  });
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
+  const answer = yield* callStorefrontOwner(
+    channel,
+    executeContentChangesWithAuthorization(payload, credential, channel.correlationId, options),
+    mapContentReadFailure('changes', target.scope),
+  );
+  if (answer.changes.length > limit) {
+    return yield* channel.refuse({ code: 'CONTENT_UNAVAILABLE' });
+  }
+  const decided = yield* decideProducts(
+    channel,
+    query.marketId,
+    answer.changes.flatMap((change) =>
+      change.kind === 'SELECTION_CHANGED' ? [...namedCatalog(change.use).productIds] : [],
+    ),
+  );
+  const shown = shownProducts(decided);
+  const positioned = yield* Effect.forEach(
+    answer.changes,
+    (change) => positions.seal(change.changePosition).pipe(Effect.map((position) => [change, position] as const)),
+    { concurrency: 1 },
+  );
+  return {
+    changes: positioned.flatMap(([change, position]) => projectChange(change, position, shown)),
+    complete: answer.complete,
+    nextPosition: yield* positions.seal(answer.nextPosition),
+  } satisfies StorefrontContentChangesPage;
+});
+
+export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* contentLinks(
+  texts: readonly StorefrontContent[],
+  channel: StorefrontChannelRequestContext,
+  expectedRevision?: number,
+) {
+  const [first] = texts;
+  const references = texts.map((content) => namedCatalog(content.blocks).productIds);
+  const ids = [...new Set(references.flatMap((set) => [...set]))].slice(0, 16);
+  if (first === undefined || ids.length === 0) {
+    return texts;
+  }
+  const destinations = yield* productDestinations(channel, { language: first.language }, ids, expectedRevision);
+  return texts.map((content, index) => ({
+    ...content,
+    destinations: destinations.filter(({ productId }) => references[index]?.has(productId) === true),
+  }));
+});
+
+export const withProductLinks = Effect.fn('Storefront.linkText')(function* linkText(
+  content: StorefrontContent,
+  channel: StorefrontChannelRequestContext,
+  expectedRevision?: number,
+) {
+  const [linkedText] = yield* withContentLinks([content], channel, expectedRevision);
+  return linkedText ?? content;
+});

@@ -139,6 +139,7 @@ describe('Storefront API documentation routes', () => {
     Effect.gen(function* retiredRoutes() {
       const send = yield* startRuntime;
       for (const [method, path] of [
+        ['GET', 'pages'],
         ['GET', 'host-bindings'],
         ['GET', 'addresses'],
         ['POST', 'guest-sessions'],

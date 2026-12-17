@@ -102,7 +102,7 @@ const ownerCallsOf = ({ origin, ownerCalls, ownerPath }: ExchangeInput) =>
         bodyExcerpt: 'ok',
         bodySha256: 'd'.repeat(64),
         method: 'GET',
-        path: ownerPath ?? '/storefront/v1/products',
+        path: ownerPath ?? '/storefront/v1/product-details',
         status,
       }));
 
@@ -692,14 +692,18 @@ it.effect('a page cannot be passed by an empty answer, a redirect to nowhere or 
 );
 
 // E1-F02: a page is judged with the owner calls made for it, and one no owner answered for is not a page of this run
-it.effect('a served page no owner answered for cannot pass a row', () =>
+it.effect('a served page requires one successful resource call without discovery or follow-up', () =>
   withDirectory((directory) =>
     Effect.gen(function* unowned() {
-      const refused = 'is a page no owner answered for';
+      const refused = 'requires exactly one successful storefront resource read';
       const cases = [
         { ownerCalls: null },
         { ownerCalls: [] },
         { ownerCalls: [404, 503] },
+        { ownerCalls: [404, 200] },
+        { ownerCalls: [200, 200] },
+        { ownerCalls: [200], ownerPath: '/storefront/v1/products' },
+        { ownerCalls: [200], ownerPath: '/storefront/v1/pages' },
         { method: 'HEAD', ownerCalls: [] },
         { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context' },
         { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context?marketId=a' },
@@ -713,16 +717,16 @@ it.effect('a served page no owner answered for cannot pass a row', () =>
         expect(yield* forgedRow(directory, 'E1-01', [artifact])).toContain(refused);
       }
       const answered = yield* storeExchange(directory, 'E1-01', {
-        ownerCalls: [404, 200],
+        ownerCalls: [200],
         path: productPage,
-        sequence: 8,
+        sequence: cases.length + 1,
       });
       expect(yield* forgedRow(directory, 'E1-01', [answered])).not.toContain(refused);
       // An absence, a redirect and a client file may be answered without any owner.
       const absent = yield* storeExchange(directory, 'E1-01', {
         ownerCalls: [],
         path: productPage,
-        sequence: 9,
+        sequence: cases.length + 2,
         status: 404,
       });
       expect(yield* forgedRow(directory, 'E1-01', [absent])).not.toContain(refused);

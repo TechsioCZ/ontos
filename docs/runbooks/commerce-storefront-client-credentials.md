@@ -359,8 +359,8 @@ The route limit keys of these routes begin with `counterparty-profile.`, `counte
 existing `ONTOS_STOREFRONT_ROUTE_LIMITS` value, a local `.env` included, needs the new keys **before or
 with** the release.
 
-Set `pages.read` in `ONTOS_STOREFRONT_ROUTE_LIMITS` to 51 owner attempts for eight alternatives
-(minimum 11). Allow 2 for `context.read`, 50 for `products.list`, 6 for `contents.read` and 8 each
+Set `products.localized`, `contents.localized` and `contents.homepage` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
+to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list`, 6 for `contents.read` and 8 each
 for `contents.product-read` and `contents.variant-read`.
 Remove the former host lookup, address lookup and guest issuance limits. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
 `ONTOS_STOREFRONT_CURSOR_KEY`: rotating it makes every scoped position a storefront holds refused, and the storefront

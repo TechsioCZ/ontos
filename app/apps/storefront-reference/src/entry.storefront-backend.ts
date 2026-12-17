@@ -1,12 +1,19 @@
-import type { ConnectionValue } from '@app/storefront-foundation/host/deployment';
+import type { ConnectionValue, StorefrontDeploymentValue } from '@app/storefront-foundation/host/deployment';
 import { normalizeRequestPath } from '@app/storefront-foundation/address';
-import { answer, CsrfTokens, selectionOfCookie, visitorSelection } from '@app/storefront-foundation/bff';
+import {
+  answer,
+  CsrfTokens,
+  selectionOfCookie,
+  sessionOfCookie,
+  visitorSelection,
+} from '@app/storefront-foundation/bff';
 import {
   CallLimits,
   D24DisclosureGate,
   D24HostAdmission,
   D24Reader,
   RetailPriceReads,
+  resourceOperation,
   StorefrontOwnerFacts,
   StorefrontTokenProvider,
   withNewD24Page,
@@ -16,14 +23,15 @@ import {
   StorefrontConnection,
   StorefrontDeployment,
 } from '@app/storefront-foundation/host/deployment';
-import { normalizeHost, StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
-import { categoryPageUnavailable, mediaDeliveryBlocked } from '@app/storefront-foundation/render';
+import { normalizeHost, isApprovedHost } from '@app/storefront-foundation/host';
+import { categoryPageUnavailable, isQuantity, mediaDeliveryBlocked } from '@app/storefront-foundation/render';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
 import { registryPageLayer, resolutionOfOwnerFailure } from '@app/storefront-foundation/resolution';
 import { Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { answerSitemapRelay, SitemapRelays } from './bff/sitemap-relay.ts';
+import { askedQuantityOf } from './bff/purchase-response.ts';
 import { StorefrontSecurity } from './bff/storefront-security.ts';
 import { checkStorefrontStartup } from './bff/startup-checks.ts';
 import { exemptionOf, guardStorefrontRequest, redactMonitors, serveAsset } from './bff/storefront-guard.ts';
@@ -60,6 +68,7 @@ const pageServices = Layer.mergeAll(
 
 const usableOrigins = (hosts: readonly { readonly host: string }[], profile: ConnectionValue['profile']) =>
   !hosts.some(({ host }) => host === 'localhost') || (local(profile.d24.apiBaseUrl) && local(profile.d24.tokenUrl));
+const validVariant = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
 const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
   const stated = request.headers.get(profile.ingress.hostSource === 'HOST' ? 'host' : 'x-forwarded-host');
   if (stated === null || !/^\p{ASCII}+$/u.test(stated)) {
@@ -69,7 +78,11 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
   if (Result.isFailure(host)) {
     return 404;
   }
-  const normalized = normalizeRequestPath(new URL(request.url).pathname);
+  if (!isApprovedHost(profile, host.success)) {
+    return 404;
+  }
+  const url = new URL(request.url);
+  const normalized = normalizeRequestPath(url.pathname);
   if (normalized.outcome !== 'NORMALIZED') {
     return 400;
   }
@@ -78,22 +91,47 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
     visitor?.sellingLegalEntityId === profile.d24.sellingLegalEntityId && visitor !== undefined
       ? visitor
       : visitorSelection(profile.d24);
-  const notes = profile.contentUses.product.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
-  const base = { host: host.success, includeHomepage: 'true', path: normalized.path, ...selection } as const;
-  const page = notes.length === 0 ? base : { ...base, productUses: [...new Set(notes)].slice(0, 8).join(',') };
+  const base = { host: host.success, path: normalized.path, ...selection };
   const uses = profile.contentUses.homepage.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
-  return uses.length === 0 ? page : { ...page, homepageUses: [...new Set(uses)].join(',') };
+  const query = uses.length === 0 ? base : { ...base, homepageUses: [...new Set(uses)].join(',') };
+  const operation = resourceOperation(profile, normalized.path);
+  if (operation === 'contents.homepage') {
+    return { operation, query } as const;
+  }
+  const detail = { ...query, includeHomepage: 'true' } as const;
+  if (operation === 'contents.localized') {
+    return { operation, query: detail } as const;
+  }
+  const notes = profile.contentUses.product.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
+  const product = notes.length === 0 ? detail : { ...detail, productUses: [...new Set(notes)].slice(0, 8).join(',') };
+  const values = url.searchParams.getAll(profile.queryClasses.variantParameter);
+  const [variantId] = values;
+  if (values.length !== 1 || !validVariant(variantId)) {
+    return { operation, query: product } as const;
+  }
+  const exact = { ...product, variantId };
+  const signedIn = Option.isSome(sessionOfCookie(request.headers.get('cookie')));
+  const quantity = askedQuantityOf(request.headers) ?? '1';
+  return { operation, query: signedIn || !isQuantity(quantity) ? exact : { ...exact, quantity } } as const;
 };
 const fetchPage = Effect.fn('StorefrontServer.fetchPage')(function* fetchPage(
-  query: Exclude<ReturnType<typeof pageQuery>, number>,
+  input: Exclude<ReturnType<typeof pageQuery>, number>,
   profile: ConnectionValue['profile'],
 ) {
   const reader = yield* D24Reader;
   return yield* reader
-    .read({
-      call: (client) => client.pages.read({ query }),
+    .read<NonNullable<StorefrontDeploymentValue['response']>>({
+      call: (client) => {
+        if (input.operation === 'products.localized') {
+          return client.products.localized({ query: input.query });
+        }
+        if (input.operation === 'contents.localized') {
+          return client.contents.localized({ query: input.query });
+        }
+        return client.contents.homepage({ query: input.query });
+      },
       context: { application: profile.application, channel: profile.d24.channel },
-      operation: 'pages.read',
+      operation: input.operation,
     })
     .pipe(
       Effect.map((reply) => (reply.outcome === 'ANSWER' ? Option.some(reply.value) : Option.none())),
@@ -145,47 +183,19 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   if (Option.isNone(result)) {
     return refuse(503);
   }
-  const { binding } = result.value;
-  if (!binding.hosts.some((entry) => entry.host === query.host)) {
-    return refuse(404);
-  }
-  if (result.value.context.channel !== profile.d24.channel) {
+  const { indexable, variantParameter } = result.value;
+  if (result.value.context.channel !== profile.d24.channel || !usableOrigins(profile.approvedHosts, profile)) {
     return refuse(503);
   }
-  const { application } = profile;
-  if (
-    binding.tenantId !== application.tenantId ||
-    binding.storefrontAppId !== application.storefrontAppId ||
-    binding.storefrontApplicationId !== application.storefrontApplicationId
-  ) {
+  if (variantParameter !== undefined && variantParameter !== profile.queryClasses.variantParameter) {
     return refuse(503);
   }
-  if (binding.routing === undefined) {
-    return refuse(503);
-  }
-  if (binding.routing.languages.length === 0 || binding.hosts.length === 0) {
-    return refuse(404);
-  }
-  const { indexable, variantParameter, ...routing } = binding.routing;
-  if (!usableOrigins(binding.hosts, profile)) {
-    return refuse(503);
-  }
-  const approvedHosts = binding.hosts.map(({ host }) => ({
-    host,
-    origin: (host === 'localhost' ? 'http://' : 'https://') + host,
-  }));
-  const decoded = Schema.decodeUnknownOption(StorefrontDeploymentProfileSchema)({
-    ...profile,
-    ...routing,
-    approvedHosts,
-    indexable,
-    profileVersion: 1,
-    queryClasses: { ...profile.queryClasses, variantParameter: variantParameter ?? 'variant' },
-  });
-  if (Option.isNone(decoded)) {
-    return refuse(503);
-  }
-  const deployment = { credentials, profile: decoded.value, response: result.value };
+  const deployment: StorefrontDeploymentValue = {
+    credentials,
+    profile: { ...profile, indexable },
+    requestHost: query.query.host,
+    response: result.value,
+  };
   const response = yield* Effect.scoped(
     Effect.gen(function* page() {
       const services = yield* Layer.build(
