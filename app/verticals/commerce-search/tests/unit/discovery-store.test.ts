@@ -15,6 +15,8 @@ import { OutboxWake, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtim
 import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Layer, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -25,7 +27,10 @@ import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from 
 import { discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
 import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
 import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources/clients.ts';
-import { CounterpartyDiscoverySourcesService } from '../../src/projection/owner-sources/counterparty.ts';
+import {
+  CounterpartyDiscoverySourcesService,
+  makeCounterpartyDiscoverySources,
+} from '../../src/projection/owner-sources/counterparty.ts';
 import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { RunStateLive } from '../../src/projection/run/run-state.ts';
@@ -229,6 +234,103 @@ it.effect('plans one slice per enrolled company beside the Guest slice of the tu
   }),
 );
 
+/** A stored company slice of the tuple. */
+const storedCompanySlice = (counterpartyId: string, sliceId: string) => ({
+  basisKey: `v1:${'b'.repeat(64)}`,
+  key: { ...sliceKey, channel: 'B2B', counterpartyId, subjectClass: 'COUNTERPARTY' },
+  retired: false,
+  sliceId,
+});
+
+/**
+ * The production company sources over the owners' wire: Customer Context answers its B2B basis and enrolment pages, as
+ * scripted, through the real clients and contracts.
+ */
+const companiesOverTheWire = (enrolment: () => readonly string[]) => {
+  const context = attestOutboxWorkerHandlerContext({
+    attemptNumber: 1,
+    claimId: tenantId,
+    compositionRevision: 'admitted-release',
+    consumerModuleKey: 'commerce.search',
+    deliveryId: requestId,
+    domainEventId: storedSliceId,
+    legalEntityScope: 'required',
+    messageId: requestId,
+    producerModuleKey: 'commerce.search',
+    tenantId,
+    tenantSequenceNo: 1n,
+    topic: 'commerce.search.projection-work-requested.v1',
+    workerKey: 'commerce.search.run-search-projection-work',
+  } as const);
+  const sources = makeCounterpartyDiscoverySources({ context, legalEntityId: sellerKey }, (delegation) =>
+    Effect.succeed({
+      apiBaseUrl: `https://${delegation.audience}.example.test/owner-api`,
+      authorization: 'Bearer delegated' as const,
+      compositionRevision: 'resolved-release',
+      expiresAt: 1_800_000_000,
+    }),
+  );
+  const fetch: typeof globalThis.fetch = (input) => {
+    const read = new URL(new Request(input).url).pathname.replace('/owner-api/reads/', '');
+    const ids = enrolment();
+    return Promise.resolve(
+      Response.json(
+        read === 'b2b-discovery-slice-basis'
+          ? {
+              basis: {
+                basisKey: `v1:${'b'.repeat(64)}`,
+                interval: {},
+                revisions: {
+                  marketAssociationId: 'association',
+                  marketAssociationRevision: 1,
+                  marketDefinitionRevisionId: 'definition',
+                  registryOwnerRevision: '1',
+                },
+                storefrontApplicationId: '7d7506dd-70d8-47e5-be2a-65615d8af230',
+                tuple: { channel: 'B2B', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
+              },
+              outcome: 'ELIGIBLE_PROJECTION_BASIS',
+            }
+          : {
+              counterparties: ids.map((counterpartyId) => ({ counterpartyId, profileId: storedSliceId })),
+              generation: `v1:${String(ids.length).repeat(64)}`,
+              outcome: 'ENROLLED_COUNTERPARTIES',
+            },
+      ),
+    );
+  };
+  return { fetch, sources };
+};
+
+it.effect(
+  'plans a slice for each company Customer Context enrols, and retires a company once its grant is revoked',
+  () =>
+    Effect.gen(function* wiredCompanies() {
+      let enrolled: readonly string[] = [companyA, companyB];
+      const wire = companiesOverTheWire(() => enrolled);
+      const planned = fixture(Effect.succeed(eligible), [], wire.sources);
+      const first = (yield* planned.steps).plan(yield* planned.input([request('ENROLL')]));
+      expect(yield* first.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
+      expect(planned.writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
+      // Company B's last grant is revoked: the next pass finds it no longer enrolled and retires only its slice.
+      enrolled = [companyA];
+      const revokedSlice = '00000000-0000-4000-8000-0000000000c2';
+      const next = fixture(
+        Effect.succeed(eligible),
+        [
+          { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
+          storedCompanySlice(companyA, '00000000-0000-4000-8000-0000000000c1'),
+          storedCompanySlice(companyB, revokedSlice),
+        ],
+        wire.sources,
+      );
+      const second = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
+      expect(yield* second.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
+      expect(next.writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+      expect(next.writes[0]?.params).toContain(revokedSlice);
+    }),
+);
+
 it.effect('an unavailable company owner neither holds the enrollment nor touches any company slice', () =>
   Effect.gen(function* keepsCompanies() {
     const companySlice = {
@@ -266,20 +368,14 @@ it.effect('an unavailable Guest owner records no tuple, because the ENROLL stays
 
 it.effect('a company the enrolment no longer lists loses its slice, and only that company', () =>
   Effect.gen(function* retiresALeavingCompany() {
-    const slice = (counterpartyId: string, sliceId: string) => ({
-      basisKey: `v1:${'b'.repeat(64)}`,
-      key: { ...sliceKey, channel: 'B2B', counterpartyId, subjectClass: 'COUNTERPARTY' },
-      retired: false,
-      sliceId,
-    });
     const leaving = '00000000-0000-4000-8000-0000000000c1';
     const staying = '00000000-0000-4000-8000-0000000000c2';
     const { input, steps, writes } = fixture(
       Effect.succeed(eligible),
       [
         { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
-        slice(companyA, leaving),
-        slice(companyB, staying),
+        storedCompanySlice(companyA, leaving),
+        storedCompanySlice(companyB, staying),
       ],
       enrolledCompanies(companyB),
     );

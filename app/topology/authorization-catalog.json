@@ -704,6 +704,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.seal-counterparty-discovery-coverage.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "seal-counterparty-discovery-coverage",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.seal-counterparty-discovery-coverage",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.seal-guest-discovery-coverage.read",
             "kind": "read",
             "modes": [

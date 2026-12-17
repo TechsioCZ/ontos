@@ -113,6 +113,7 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
       },
     },
     // System-workload build read of Search's discovery projection worker; never an agent tool.
+    'seal-counterparty-discovery-coverage': OntosMcpHidden,
     'seal-guest-discovery-coverage': OntosMcpHidden,
     'stable-rule-detail': {
       title: {

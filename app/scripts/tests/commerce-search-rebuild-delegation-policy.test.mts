@@ -86,6 +86,16 @@ const reviewedSearchTuples = {
       },
       searchBuildSource,
     ),
+    delegated(
+      {
+        audience: customerContextApp,
+        declarationKey: 'commerce.customer-context.b2b-discovery-slice-basis.read',
+        entrypointKey: 'commerce.customer-context.api.b2b-discovery-slice-basis',
+        legalEntityScope: required,
+        workloadKey: assortmentBuildFacts,
+      },
+      searchBuildSource,
+    ),
   ],
   [customerContextApp]: [searchBuildSource, assortmentBuildFacts].flatMap((source) => [
     delegated(marketTuple, source),
@@ -117,6 +127,21 @@ const reviewedSearchTuples = {
       customerContextApp,
       'commerce.customer-context.guest-discovery-slice-basis.read',
       'commerce.customer-context.api.guest-discovery-slice-basis',
+    ),
+    discoveryCall(
+      assortmentApp,
+      'commerce.assortment.seal-counterparty-discovery-coverage.read',
+      'commerce.assortment.api.seal-counterparty-discovery-coverage',
+    ),
+    discoveryCall(
+      customerContextApp,
+      'commerce.customer-context.b2b-discovery-counterparties.read',
+      'commerce.customer-context.api.b2b-discovery-counterparties',
+    ),
+    discoveryCall(
+      customerContextApp,
+      'commerce.customer-context.b2b-discovery-slice-basis.read',
+      'commerce.customer-context.api.b2b-discovery-slice-basis',
     ),
   ],
 } satisfies Readonly<Record<string, readonly OntosRegisteredWorkloadCallInput[]>>;

@@ -167,7 +167,6 @@ export const GuestCoverageApplicabilitySchema = Schema.Struct({
   ...applicabilityDimensions,
   subjectClass: guest,
 }).check(oneTenant);
-export type GuestCoverageApplicability = typeof GuestCoverageApplicabilitySchema.Type;
 
 /**
  * The exact dimensions a Counterparty set applies to: the same commercial dimensions as a Guest set, for exactly one

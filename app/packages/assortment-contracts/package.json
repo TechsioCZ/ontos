@@ -25,6 +25,8 @@
     "./resources/closed-assortment-boundary": "./src/resources/closed-assortment-boundary.ts",
     "./resources/rule-revision": "./src/resources/rule-revision.ts",
     "./resources/stable-rule": "./src/resources/stable-rule.ts",
+    "./seal-counterparty-discovery-coverage": "./src/apis/seal-counterparty-discovery-coverage.ts",
+    "./seal-counterparty-discovery-coverage/client": "./src/api/seal-counterparty-discovery-coverage-client.ts",
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
     "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
     "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
@@ -43,6 +45,7 @@
     "moduleApis": [
       "decide-guest-discovery-now",
       "discovery-disclosure",
+      "seal-counterparty-discovery-coverage",
       "seal-guest-discovery-coverage",
       "verify-guest-discovery-coverage"
     ],

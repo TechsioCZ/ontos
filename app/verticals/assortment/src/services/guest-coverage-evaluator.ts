@@ -977,3 +977,11 @@ export const resolveGuestBuildCoverage = (
   owners: GuestBuildOwnerCalls,
   transact: GuestBuildTransact,
 ) => resolveGuestBuildCoverageWith(request, scope, owners, transact, guestCoverageRepositoryForTransaction);
+
+/** The production binding of a company build: the same seller-scoped coverage store, keyed by the company. */
+export const resolveCounterpartyBuildCoverage = (
+  request: CounterpartyCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact,
+) => resolveCounterpartyBuildCoverageWith(request, scope, owners, transact, guestCoverageRepositoryForTransaction);

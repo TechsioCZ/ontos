@@ -55,6 +55,8 @@ import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { RuleRevisionDetailApi } from './shared/apis/rule-revision-detail.ts';
 import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
+import { SealCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/seal-counterparty-discovery-coverage';
+import { sealCounterpartyDiscoveryCoverageRead } from './src/api/seal-counterparty-discovery-coverage.read.ts';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { StableRuleDetailApi } from './shared/apis/stable-rule-detail.ts';
@@ -74,7 +76,10 @@ import { guestProductClassificationOperation } from '@app/catalog-selection-cont
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
-import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
+import {
+  counterpartyBuildOperationRequirements,
+  guestBuildOperationRequirements,
+} from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -239,6 +244,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
       'rule-revision-detail': RuleRevisionDetailApi,
+      'seal-counterparty-discovery-coverage': SealCounterpartyDiscoveryCoverageApi,
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
       'stable-rule-detail': StableRuleDetailApi,
       'storefront-product-listing': StorefrontProductListingApi,
@@ -298,6 +304,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'rule-revision-detail',
         operationKey: 'ruleRevisionDetail.execute',
         registration: ruleRevisionDetailRead,
+      },
+      {
+        apiKey: 'seal-counterparty-discovery-coverage',
+        operationKey: 'sealCounterpartyDiscoveryCoverage.execute',
+        registration: sealCounterpartyDiscoveryCoverageRead,
       },
       {
         apiKey: 'seal-guest-discovery-coverage',
@@ -401,6 +412,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ...storefrontVisibilityRequirements,
       ...assortmentDiscoveryRequirements,
       ...guestBuildOperationRequirements,
+      ...counterpartyBuildOperationRequirements,
       ...guestCoverageVerificationRequirements,
       ...assortmentProposedOwnerRequirements,
     ],

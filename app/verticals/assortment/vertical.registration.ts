@@ -23,6 +23,7 @@ import { replaceApplicabilityBindingAction } from './src/actions/replace-applica
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
+import { sealCounterpartyDiscoveryCoverageRead } from './src/api/seal-counterparty-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
@@ -59,6 +60,8 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
       'rule-revision-detail': () => import('./src/api/rule-revision-detail-client.ts'),
+      'seal-counterparty-discovery-coverage': () =>
+        import('@app/assortment-contracts/seal-counterparty-discovery-coverage/client'),
       'seal-guest-discovery-coverage': () => import('@app/assortment-contracts/seal-guest-discovery-coverage/client'),
       'stable-rule-detail': () => import('./src/api/stable-rule-detail-client.ts'),
       'storefront-product-listing': () =>
@@ -104,6 +107,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     discoveryDisclosureRead,
     purchaseRead,
     ruleRevisionDetailRead,
+    sealCounterpartyDiscoveryCoverageRead,
     sealGuestDiscoveryCoverageRead,
     stableRuleDetailRead,
     storefrontProductListingRead,

@@ -40,6 +40,7 @@ import {
 import {
   GuestBuildCoverAnswerSchema,
   GuestBuildOwnerUnavailable,
+  counterpartyBuildWorkloadCalls,
   guestBuildOperationRequirements,
   guestBuildOwnerCalls,
   guestBuildWorkloadCalls,
@@ -1031,14 +1032,18 @@ const delegatedPorts = (issuedRevision: string, answers: DiscoveryClassification
   return { acquired, executed, ports, returned };
 };
 
-it('declares exactly the two delegated build calls, relayed from the Search build workload without a worker', () => {
+it('declares exactly the delegated build calls, relayed from the Search build workload without a worker', () => {
   const decodeReviewed = Schema.decodeUnknownSync(Schema.fromJsonString(OntosRegisteredWorkloadCallSchema));
   const decodeBuilt = Schema.decodeUnknownSync(OntosRegisteredWorkloadCallSchema);
   const reviewed = REVIEWED_REGISTERED_WORKLOAD_CALLS.assortment
     .map((row) => decodeReviewed(row))
     .filter(({ workloadKey }) => workloadKey === 'commerce.assortment.discovery-build-facts');
-  const actual = guestBuildWorkloadCalls.map((row) => canonicalRegisteredWorkloadCall(decodeBuilt(row)));
-  expect(reviewed).toHaveLength(2);
+  // The Guest build's Catalog and Guest basis calls, and a company build's own B2B basis call; a company build's
+  // Catalog call is the Guest build's registration.
+  const actual = [...guestBuildWorkloadCalls, ...counterpartyBuildWorkloadCalls].map((row) =>
+    canonicalRegisteredWorkloadCall(decodeBuilt(row)),
+  );
+  expect(reviewed).toHaveLength(3);
   expect(actual.toSorted()).toEqual(reviewed.map(canonicalRegisteredWorkloadCall).toSorted());
   expect(guestBuildWorkloadCalls.every((call) => !('workerKey' in call))).toBe(true);
   expect(

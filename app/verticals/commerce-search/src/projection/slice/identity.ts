@@ -79,16 +79,6 @@ export type GuestDiscoverySliceKey = Extract<DiscoverySliceKey, { readonly subje
 export type CounterpartyDiscoverySliceKey = Extract<DiscoverySliceKey, { readonly subjectClass: 'COUNTERPARTY' }>;
 export type DiscoverySliceCounterpartyId = CounterpartyDiscoverySliceKey['counterpartyId'];
 
-/** The audience a slice serves: the public Guest, or one named company. */
-export type DiscoverySliceAudience =
-  | { readonly subjectClass: 'GUEST' }
-  | { readonly counterpartyId: string; readonly subjectClass: 'COUNTERPARTY' };
-
-export const discoverySliceAudience = (key: DiscoverySliceKey): DiscoverySliceAudience =>
-  key.subjectClass === 'GUEST'
-    ? { subjectClass: 'GUEST' }
-    : { counterpartyId: key.counterpartyId, subjectClass: 'COUNTERPARTY' };
-
 /**
  * The one spelling of a Tenant or selling Legal Entity identifier. A UUID is the same value in
  * either letter case, so it is compared and keyed in lower case. Opaque identifiers such as the
