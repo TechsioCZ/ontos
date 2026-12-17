@@ -16,6 +16,16 @@ integration bound to it is classified as an internal workload and its tenant-iss
 `core.identity.register-integration-workloads` in the AKROS company context with the integration principal and
 `workloadKeys: ["privacy.core.source-processing-intake"]`.
 
+The customers route must also enroll every owner operation the plan of each customer kind needs; a kind the route
+cannot plan is refused whole with `403 GatewayForbiddenProblem` ("The current principal cannot use this integration
+operation."). A person needs `party.registry.create-party` and `commerce.customer-context.ensure-retail-customer-profile`;
+an organization (also one sent with only `businessName`) additionally needs `party.registry.update-party`,
+`party.registry.counterparty-customer-onboard` and `commerce.customer-context.create-counterparty-purchasing-profile`.
+The customer authority bootstrap enrolls them and, on every boot, appends to its own earlier customers route the
+operations it lacks (one `replace` enrollment record by `ontos:stage:symmy-demo-customer-authority:v1`). A customers
+route an operator enrolled is left alone: enable it again from the company's Integrace card, which enrolls the whole
+inventory.
+
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
 order, once per ERP item. The one-time Akros setup (unit `ks`, warehouse location with its `LOCATION` correlation,
 inventory backend `akros-erp`, currency CZK, the products, stock, customer-groups and three price-list route

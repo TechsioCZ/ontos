@@ -2,7 +2,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Layer, Redacted } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
@@ -14,8 +14,10 @@ import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/s
 import { makeIsolatedNativeDatabaseFixture } from '../../packages/core-runtime/src/testing/isolated-native-database.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { stageWorkloadBindingIds } from '../demo/register-stage-workloads.mts';
+import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import {
   bootstrapSymmyDemoCustomerAuthority,
+  buildSymmyDemoCustomerRoutes,
   readSymmyDemoCustomerEnvironment,
   SYMMY_DEMO_CUSTOMERS_ROUTE,
   SYMMY_DEMO_GROUPS_ROUTE,
@@ -144,6 +146,26 @@ const seedRoutes = Effect.fn('SymmyDemoBootstrap.seedRoutes')(function* seedRout
       values (${tenantId},${company},${principalId},${routeId},${routeKey},${revision},${revision},
         array['source-template'],${admin.json(plan)},true)`;
   }
+  // The customers route as the bootstrap enrolled it before its organization plan needed the Party name update.
+  const customers = (yield* buildSymmyDemoCustomerRoutes(principalId, [])).find(
+    ({ routeKey }) => routeKey === 'customersBatch',
+  );
+  if (customers === undefined) {
+    return yield* Effect.die('The bootstrap builds no customers route');
+  }
+  const current = yield* Schema.encodeEffect(SymmyFixtureExecutionPlanSchema)(customers.configuration);
+  const earlier = {
+    ...current,
+    items: current.items.map((item) => ({
+      ...item,
+      effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+    })),
+  };
+  yield* admin`insert into symmy_integration.job_routes
+    (tenant_id, legal_entity_id, principal_id, route_id, route_key, route_revision, mapping_version,
+      fixture_ids, fixture_plan, lifecycle_policy, active)
+    values (${tenantId},${legalEntityId},${principalId},${SYMMY_DEMO_CUSTOMERS_ROUTE},'customersBatch',${revision},
+      ${revision},array['INTERNAL_C14'],${admin.json(earlier)},${admin.json(customers.lifecyclePolicy ?? null)},true)`;
   return yield* Effect.void;
 });
 
@@ -232,6 +254,17 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       expect(firstInventory.outcome).toBe('ENROLLED');
       expect(firstExchange.routes.map(({ outcome }) => outcome)).toEqual(['replaced', 'replaced']);
       expect(firstCustomer.receipts).toHaveLength(2);
+      // The customers route an earlier release enrolled is brought to the operations its organization plan needs.
+      const [customersRoute] = yield* admin`select fixture_plan #> '{items,0,effects}' as effects
+        from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+      expect(customersRoute?.['effects']).toContainEqual({
+        effectKey: 'operation-7',
+        operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+      });
+      expect(
+        yield* admin`select change, stated_operator_ref as "operator" from symmy_integration.route_enrollment_records
+          where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`,
+      ).toEqual([{ change: 'replace', operator: 'ontos:stage:symmy-demo-customer-authority:v1' }]);
       // The customers route's retention is route data the bootstrap recorded with it.
       expect(
         yield* admin`select policy_id as "policyId", retention_ms::float8 as "retentionMs"
