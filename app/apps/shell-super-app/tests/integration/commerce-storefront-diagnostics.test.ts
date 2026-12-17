@@ -486,12 +486,15 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     yield* expectStatus(world, answer, routeKey === 'retail-address-book.add' ? 201 : 200);
     expect(edgeAttempts.length, routeKey).toBeGreaterThan(0);
     expect(edgeAttempts.length, routeKey).toBeLessThanOrEqual(limits[routeKey]?.maxOwnerAttempts ?? 0);
+    if (routeKey === 'products.list') {
+      expect(calls.filter((path) => path.endsWith('/reads/storefront-application-hosts'))).toHaveLength(1);
+    }
     fanOut[routeKey] = [edgeAttempts.length, calls.filter((pathname) => isOwnerCall(pathname)).length];
   }
   // Observed with three Products, one of them hidden; a changed figure is a changed downstream load.
   expect(fanOut).toStrictEqual({
     'context.read': [2, 4],
-    'products.list': [4, 10],
+    'products.list': [5, 11],
     'retail-address-book.add': [3, 3],
     'retail-profile.read': [2, 2],
   });
