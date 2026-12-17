@@ -2925,15 +2925,16 @@ const paymentIssueOf = (
       };
 };
 
-const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined =>
-  method === undefined
-    ? undefined
-    : {
-        label: storefrontPaymentMethods[method].label,
-        method,
-        priceMinor: storefrontPaymentMethods[method].priceMinor,
-        status: method === 'ONLINE_GATEWAY' ? 'PENDING' : 'UNPAID',
-      };
+/** An online payment is made at the hosted (demo) gateway from the start: staff see its provider while it is pending. */
+const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined => {
+  if (method === undefined) {
+    return undefined;
+  }
+  const { label, priceMinor } = storefrontPaymentMethods[method];
+  return method === 'ONLINE_GATEWAY'
+    ? { label, method, priceMinor, provider: 'MOCK_HOSTED', status: 'PENDING' }
+    : { label, method, priceMinor, status: 'UNPAID' };
+};
 
 const paymentStatusLabel = {
   CANCELLED: 'Platba zrušena',

@@ -23,8 +23,27 @@ const savedOrder = {
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let emailReply: () => Response;
+interface StatusPayment {
+  label: string;
+  method: string;
+  status: string;
+}
+interface StatusBody {
+  final: boolean;
+  payment?: StatusPayment;
+  statusLabel: string;
+  updatedAt: string;
+}
+let statusPayment: StatusPayment | null;
+let startReply: () => Response;
 
 beforeEach(async () => {
+  statusPayment = null;
+  startReply = () =>
+    Response.json(
+      { message: "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná." },
+      { status: 409 },
+    );
   emailReply = () =>
     Response.json({
       deliveries: [{ event: "ORDER_CREATED", sentAt: "2026-10-27T10:01:00.000Z", status: "SENT" }],
@@ -35,11 +54,18 @@ beforeEach(async () => {
       return emailReply();
     }
     if (path === "/api/ontos/order-status" && request.method === "POST") {
-      return Response.json({
+      const status: StatusBody = {
         final: false,
         statusLabel: "Nová",
         updatedAt: "2026-10-27T10:00:00.000Z",
-      });
+      };
+      if (statusPayment !== null) {
+        status.payment = statusPayment;
+      }
+      return Response.json(status);
+    }
+    if (path === "/api/ontos/payments/mock/start" && request.method === "POST") {
+      return startReply();
     }
     return new Response("Unknown endpoint", { status: 404 });
   });
@@ -212,4 +238,65 @@ it("does not confirm a guest order that this tab did not place", async () => {
   ).toBeDefined();
   await settleBrowser();
   expect(network.requests).toHaveLength(0);
+});
+
+const cardPayment = (status: "PENDING" | "PAID" | "FAILED" | "CANCELLED") => ({
+  label: "Platba kartou (demo)",
+  method: "ONLINE_GATEWAY",
+  priceMinor: 0,
+  status,
+});
+const storeGuestReceipt = () =>
+  window.sessionStorage.setItem(
+    "sf-guest-order",
+    JSON.stringify({
+      clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+      email: "guest@example.test",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
+    }),
+  );
+
+it.each(["PENDING", "FAILED", "CANCELLED"] as const)(
+  "offers a signed-in customer to pay an unpaid card order again (payment %s)",
+  async (status) => {
+    await act(async () => {
+      render(<OrderConfirmation order={{ ...savedOrder, payment: cardPayment(status) }} />);
+    });
+    expect(screen.getByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
+    await act(async () => {
+      screen.getByRole("button", { name: "Zaplatit" }).click();
+    });
+    expect(
+      await screen.findByText(
+        "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná.",
+      ),
+    ).toBeDefined();
+    const start = network.requests.find(
+      (request) => new URL(request.url).pathname === "/api/ontos/payments/mock/start",
+    );
+    expect(await start?.json()).toEqual({ orderId: "saved-order-id" });
+  },
+);
+
+it("tells a guest the cancelled card payment was not completed and opens the gateway with the receipt's proof", async () => {
+  statusPayment = { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "CANCELLED" };
+  storeGuestReceipt();
+  await act(async () => {
+    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  });
+  expect(await screen.findByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
+  expect(screen.getByText(/Platba zrušena/u)).toBeDefined();
+  expect(screen.queryByText(/Zaplaceno/u)).toBeNull();
+  await act(async () => {
+    screen.getByRole("button", { name: "Zaplatit" }).click();
+  });
+  await screen.findByRole("alert");
+  const start = network.requests.find(
+    (request) => new URL(request.url).pathname === "/api/ontos/payments/mock/start",
+  );
+  expect(await start?.json()).toEqual({
+    clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+    orderId: "guest-order-1",
+  });
 });

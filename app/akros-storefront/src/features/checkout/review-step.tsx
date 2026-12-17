@@ -21,6 +21,7 @@ import {
 import { formatPrice } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { useServerTotals } from "./server-totals";
+import { placedOrderHref } from "./placed-order";
 
 const ReviewPaymentFee = ({ priceMinor, verified }: { priceMinor: number; verified: boolean }) => {
   const money = useMoney();
@@ -111,6 +112,12 @@ export const ReviewStep = () => {
     }
     return totals.net === null ? copy.netPending : formatPrice(totals.net, money);
   };
+  const vatAmount = () => {
+    if (!verified) {
+      return "—";
+    }
+    return totals.vat === null ? copy.netPending : formatPrice(totals.vat, money);
+  };
   const blockedReason = () => {
     if (termsChange !== null) {
       return copy.termsTitle;
@@ -132,11 +139,7 @@ export const ReviewStep = () => {
         setSending(true);
         void submitReview(
           async () => await completeOrder(quote?.receive),
-          (orderId, redirectUrl) =>
-            router.push(
-              redirectUrl ??
-                storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`),
-            ),
+          (orderId, redirectUrl) => router.push(storeHref(placedOrderHref(orderId, redirectUrl))),
           () => {
             sendingRef.current = false;
             setSending(false);
@@ -177,6 +180,10 @@ export const ReviewStep = () => {
           <div className="sf-checkout-review-detail">
             <dt>{copy.netPrice}</dt>
             <dd>{netPrice()}</dd>
+          </div>
+          <div className="sf-checkout-review-detail">
+            <dt>{checkout.summary.vat}</dt>
+            <dd>{vatAmount()}</dd>
           </div>
           <div className="sf-checkout-review-detail flex-wrap">
             <dt>{copy.totalWithVat}</dt>

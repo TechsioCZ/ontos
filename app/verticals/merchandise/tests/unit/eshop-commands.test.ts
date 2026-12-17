@@ -861,8 +861,10 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
       label: 'Platba kartou (demo)',
       method: 'ONLINE_GATEWAY',
       priceMinor: 0,
+      provider: 'MOCK_HOSTED',
       status: 'PENDING',
     });
+    expect(order.payment).not.toHaveProperty('providerRef');
     const providerRef = 'mock-00000000-0000-0000-0000-000000000001';
     const paid = yield* apply(
       placed.state,

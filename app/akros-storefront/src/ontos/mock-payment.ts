@@ -4,6 +4,9 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
+import { DEFAULT_MARKET_LOCALE, isLocaleSegment } from "./market-locale";
+import { isOnlinePaymentDue } from "./order-model";
+import type { OnlinePaymentOrder } from "./order-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 
 const tokenSchema = Schema.Struct({
@@ -46,6 +49,32 @@ export const signMockPaymentToken = ({
   return `${encoded}.${sign(encoded)}`;
 };
 
+/** The demo gateway page of one signed payment session. */
+export const mockPaymentPath = (locale: string, token: string) =>
+  `/${locale}/platba/mock?token=${encodeURIComponent(token)}`;
+
+/**
+ * The signed demo gateway URL of an order whose online payment is still due, for the order placement and for every
+ * later "pay" request alike; undefined when nothing is to be paid online. `locale` is the browser's path locale.
+ */
+export const onlinePaymentRedirectUrl = (
+  order: OnlinePaymentOrder,
+  { currency, locale }: { currency: MockPaymentSession["currency"]; locale: string | null },
+): string | undefined => {
+  if (!isOnlinePaymentDue(order)) {
+    return undefined;
+  }
+  const pathLocale = isLocaleSegment(locale) ? locale : DEFAULT_MARKET_LOCALE;
+  const token = signMockPaymentToken({
+    currency,
+    locale: pathLocale,
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    totalMinor: order.totalMinor,
+  });
+  return mockPaymentPath(pathLocale, token);
+};
+
 export const verifyMockPaymentToken = (token: string): MockPaymentSession | null => {
   if (token.length === 0 || token.length > 4096) {
     return null;
@@ -80,6 +109,73 @@ export const mockPaymentReference = (token: string, outcome: string) => {
   const digest = createHash("sha256").update(`${outcome}:${token}`).digest("hex");
   const providerRef = `mock-${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
   return { invocationKey: `sf-mock-${digest.slice(32, 64)}-${digest.slice(64, 88)}`, providerRef };
+};
+
+const decodeGuestReceipt = Schema.decodeUnknownOption(
+  Schema.Struct({
+    orders: Schema.Array(
+      Schema.Struct({
+        channel: Schema.optionalKey(Schema.String),
+        clientRequestId: Schema.optionalKey(Schema.String),
+        id: Schema.String,
+        market: Schema.optionalKey(Schema.Struct({ marketId: Schema.String })),
+        number: Schema.String,
+        payment: Schema.optionalKey(
+          Schema.Struct({ method: Schema.String, status: Schema.optionalKey(Schema.String) }),
+        ),
+        status: Schema.String,
+        totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  }),
+);
+
+/**
+ * A guest's own order, proven by the secret submission id the storefront generated for it (the owner's guest receipt
+ * read): null unless it is this storefront order of the request's market.
+ */
+export const readGuestPaymentOrder = async (
+  {
+    clientRequestId,
+    marketId,
+    orderId,
+  }: { clientRequestId: string; marketId: string | undefined; orderId: string },
+  options: OperationOptions = {},
+): Promise<OnlinePaymentOrder | null> => {
+  const raw = await storefrontRead(
+    "/merchandise/records",
+    {
+      view: {
+        includeCategories: false,
+        limit: 0,
+        orderClientRequestId: clientRequestId,
+        ordersLimit: 1,
+        storefront: true,
+      },
+    },
+    options,
+  );
+  const receipt = Option.getOrUndefined(decodeGuestReceipt(raw));
+  if (receipt === undefined || receipt.orders.length > 1) {
+    throw new Error("OntOS order receipt response is malformed");
+  }
+  const [order] = receipt.orders;
+  if (
+    order === undefined ||
+    order.id !== orderId ||
+    order.clientRequestId !== clientRequestId ||
+    order.channel !== "STOREFRONT" ||
+    order.market?.marketId !== marketId
+  ) {
+    return null;
+  }
+  return {
+    orderId: order.id,
+    orderNumber: order.number,
+    payment: order.payment,
+    status: order.status,
+    totalMinor: order.totalMinor,
+  };
 };
 
 const revisionSchema = Schema.Struct({ revision: Schema.Int });

@@ -58,6 +58,26 @@ export interface CustomerOrder {
   updatedAt: string;
 }
 
+/** What decides whether an order still has an online payment to make, and what its gateway session shows. */
+export interface OnlinePaymentOrder {
+  orderId: string;
+  orderNumber: string;
+  payment?: { method: string; status?: string | undefined } | undefined;
+  /** The order status; a placement answer carries none (a new order is never cancelled). */
+  status?: string | undefined;
+  totalMinor: number;
+}
+
+/**
+ * The online card payment can still be made: the order is paid by card, the payment was not confirmed (pending,
+ * failed or cancelled by the shopper) and the order itself is not cancelled. A paid order is never offered payment.
+ */
+export const isOnlinePaymentDue = ({
+  payment,
+  status,
+}: Pick<OnlinePaymentOrder, "payment" | "status">) =>
+  payment?.method === "ONLINE_GATEWAY" && payment.status !== "PAID" && status !== "CANCELLED";
+
 /** Amounts of a saved order are in the currency of the market it was placed in. */
 export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat => ({
   currency:

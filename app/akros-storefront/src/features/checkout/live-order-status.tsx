@@ -2,12 +2,15 @@
 import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
+import { isOnlinePaymentDue } from "@/ontos/order-model";
+import { OnlinePaymentDue } from "./online-payment";
 
 /** Polling interval of the live OntOS order status on the confirmation page. */
 const LIVE_ORDER_STATUS_POLL_MS = 10_000;
 
 interface StatusPayment {
   label: string;
+  method: string;
   status: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
 }
 
@@ -27,6 +30,7 @@ const loadingState: State = { kind: "loading" };
 const isStatusText = Schema.is(Schema.String);
 const statusPaymentSchema = Schema.Struct({
   label: Schema.String,
+  method: Schema.String,
   status: Schema.Literals(["UNPAID", "PENDING", "PAID", "FAILED", "CANCELLED"]),
 });
 const isStatusEnvelope = Schema.is(
@@ -88,7 +92,11 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
             updatedAt: body.updatedAt,
           };
           if (body.payment !== undefined) {
-            ready.payment = { label: body.payment.label, status: body.payment.status };
+            ready.payment = {
+              label: body.payment.label,
+              method: body.payment.method,
+              status: body.payment.status,
+            };
           }
           setState(ready);
           final = body.final === true;
@@ -175,29 +183,35 @@ export const LiveOrderStatus = ({
   const localizedStatus =
     state.kind === "ready" && state.status !== undefined ? statusLabels[state.status] : undefined;
 
+  const paymentDue =
+    state.kind === "ready" && isOnlinePaymentDue({ payment: state.payment, status: state.status });
+
   return (
-    <output aria-live="polite" className="block text-sm" data-sf-live-order-status="">
-      {state.kind === "loading" && copy.loading}
-      {state.kind === "missing" && copy.missing}
-      {state.kind === "error" && copy.error}
-      {state.kind === "ready" && (
-        <>
-          {copy.current}{" "}
-          <strong>
-            {localizedStatus !== undefined && localizedStatus !== ""
-              ? localizedStatus
-              : state.statusLabel}
-          </strong>
-          {state.payment !== undefined && (
-            <span className="block text-sm">
-              {copy.payment} {state.payment.label} · {account.paymentStatus[state.payment.status]}
+    <>
+      <output aria-live="polite" className="block text-sm" data-sf-live-order-status="">
+        {state.kind === "loading" && copy.loading}
+        {state.kind === "missing" && copy.missing}
+        {state.kind === "error" && copy.error}
+        {state.kind === "ready" && (
+          <>
+            {copy.current}{" "}
+            <strong>
+              {localizedStatus !== undefined && localizedStatus !== ""
+                ? localizedStatus
+                : state.statusLabel}
+            </strong>
+            {state.payment !== undefined && (
+              <span className="block text-sm">
+                {copy.payment} {state.payment.label} · {account.paymentStatus[state.payment.status]}
+              </span>
+            )}
+            <span className="block text-xs text-(--color-fg-secondary)">
+              {copy.updated} {formatTime(state.updatedAt, locale)}
             </span>
-          )}
-          <span className="block text-xs text-(--color-fg-secondary)">
-            {copy.updated} {formatTime(state.updatedAt, locale)}
-          </span>
-        </>
-      )}
-    </output>
+          </>
+        )}
+      </output>
+      {paymentDue && <OnlinePaymentDue clientRequestId={clientRequestId} orderId={orderId} />}
+    </>
   );
 };

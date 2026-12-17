@@ -4,7 +4,7 @@ import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
-import { signMockPaymentToken } from "@/ontos/mock-payment";
+import { onlinePaymentRedirectUrl } from "@/ontos/mock-payment";
 import {
   guard,
   jsonBody,
@@ -72,7 +72,6 @@ const confirmedOrderSchema = Schema.Struct({
   totalVatMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 const isConfirmedOrder = Schema.is(confirmedOrderSchema);
-type ConfirmedOrder = typeof confirmedOrderSchema.Type;
 
 const parseOrderBody = async (
   request: Request,
@@ -110,25 +109,6 @@ const parseOrderBody = async (
   };
 };
 
-const onlinePaymentRedirectUrl = (
-  request: Request,
-  order: ConfirmedOrder,
-  market: { readonly currency: "CZK" | "EUR" | "PLN" },
-): string | undefined => {
-  if (order.payment?.method !== "ONLINE_GATEWAY" || order.payment.status === "PAID") {
-    return undefined;
-  }
-  const rawLocale = request.headers.get(MARKET_LOCALE_HEADER) ?? "cs";
-  const locale = /^[a-z]{2,3}$/u.test(rawLocale) ? rawLocale : "cs";
-  const token = signMockPaymentToken({
-    currency: market.currency,
-    locale,
-    orderId: order.orderId,
-    orderNumber: order.orderNumber,
-    totalMinor: order.totalMinor,
-  });
-  return `/${locale}/platba/mock?token=${encodeURIComponent(token)}`;
-};
 const isOwnerIssue = Schema.is(Schema.JsonObject);
 const ownerText = Schema.decodeUnknownOption(Schema.String);
 const ownerNumber = Schema.decodeUnknownOption(Schema.Number);
@@ -347,7 +327,10 @@ export const POST = async (request: Request) => {
     if (!isConfirmedOrder(order)) {
       throw new Error(ORDER_UNCONFIRMED);
     }
-    const redirectUrl = onlinePaymentRedirectUrl(request, order, market);
+    const redirectUrl = onlinePaymentRedirectUrl(order, {
+      currency: market.currency,
+      locale: request.headers.get(MARKET_LOCALE_HEADER),
+    });
     if (redirectUrl === undefined) {
       return Response.json(order, { headers: responseHeaders });
     }
