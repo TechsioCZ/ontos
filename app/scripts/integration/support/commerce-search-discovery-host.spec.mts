@@ -99,6 +99,7 @@ import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
 import { runDiscoveryRestriction } from './commerce-search-discovery-restriction.mts';
+import { runDiscoveryScheduledChange } from './commerce-search-discovery-scheduled.mts';
 import { runDiscoverySynonymRetirement } from './commerce-search-discovery-synonym.mts';
 import {
   activateDiscoveryMerchandising,
@@ -1213,6 +1214,19 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     previous: retirement,
     productIds: [renamedProductId, limitProductIds[4]],
     slice,
+  });
+  // G4 (#1700): a scheduled Assortment change ends a hit at its instant, by time alone. Runs last: it hides a Product.
+  yield* Effect.logInfo('D26 scenario G4: scheduled Assortment change');
+  yield* runDiscoveryScheduledChange({
+    ...access,
+    ...slice,
+    admin,
+    bearer: (yield* mintDiscoveryGuestClient(guest)).bearer,
+    commercialScope,
+    d24BaseUrl: guest.d24BaseUrl,
+    legalEntityId,
+    rankingProductIds,
+    storefrontRegistrationId,
   });
   return {
     ...recovery,
