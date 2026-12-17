@@ -4,13 +4,14 @@ import { Deferred, Effect, Fiber, Schedule } from 'effect';
 import type { HttpClient } from 'effect/http';
 import type { Statement } from 'effect/sql';
 import { observeDiscoveryStage, verifyDiscoveryResumed } from './commerce-search-discovery-stage.mts';
-import { runDiscoveryReplacementCycle } from './commerce-search-discovery-runner-cycle.mts';
+import { runDiscoveryCycleAround, runDiscoveryReplacementCycle } from './commerce-search-discovery-runner-cycle.mts';
 
 type Input = Parameters<typeof runDiscoveryReplacementCycle>[0] & {
   readonly admin: PgClient.PgClient;
   readonly projectionRevision: string;
 };
 const failure = (reason: string) => new Error(`Discovery staged replacement: ${reason}`);
+const waiterUnavailable = () => failure('waiter unavailable');
 // Pin only this disposable fixture's existing serving lane. FK key-share checks remain compatible.
 export const discoveryLaneLock = (
   input: Pick<
@@ -62,7 +63,7 @@ export const checkDiscoveryWaiter = (rows: readonly Waiter[]) => {
 const interruptSuccessor = Effect.fnUntraced(function* interruptSuccessor(input: Input, holder: number) {
   const { admin } = input;
   const waiter = yield* discoveryWaiter(admin, holder).pipe(
-    Effect.mapError(() => failure('waiter unavailable')),
+    Effect.mapError(waiterUnavailable),
     Effect.flatMap(checkDiscoveryWaiter),
     Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (row) => row !== null }),
     Effect.timeoutOrElse({ duration: '45 seconds', orElse: () => Effect.fail(failure('no staged successor')) }),
@@ -120,4 +121,58 @@ export const interruptDiscoveryReplacement = Effect.fn('Discovery.interruptRepla
   );
   yield* verifyDiscoveryResumed(input, stage, projectionRevision);
   return projectionRevision;
+}, Effect.scoped);
+
+/**
+ * Hold a REBUILD of the serving lane exactly where its staged successor waits to go live, run `during` there, then let
+ * it go live. Unlike the interruption above it neither cancels nor proves the lane's generation history, so it also
+ * holds a lane that has been rebuilt before. Answers the serving revision after the rebuild went live.
+ */
+export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(function* holdReplacement<R>(
+  input: Input,
+  during: Effect.Effect<void, Error, R>,
+) {
+  const held = yield* Deferred.make<number>();
+  const lock = yield* input.admin
+    .withTransaction(
+      Effect.gen(function* hold() {
+        const rows = yield* discoveryLaneLock(input);
+        const [row] = rows;
+        if (rows.length !== 1 || row === undefined) {
+          return yield* Effect.fail(failure('missing lane'));
+        }
+        yield* Deferred.succeed(held, row.pid);
+        return yield* Effect.never;
+      }),
+    )
+    .pipe(
+      Effect.mapError(() => failure('lane lock unavailable')),
+      Effect.forkScoped,
+    );
+  const holder = yield* Effect.raceFirst(Deferred.await(held), Fiber.join(lock));
+  const { idle } = yield* runDiscoveryCycleAround(
+    input,
+    Effect.gen(function* whileHeld() {
+      yield* discoveryWaiter(input.admin, holder).pipe(
+        Effect.mapError(waiterUnavailable),
+        Effect.flatMap(checkDiscoveryWaiter),
+        Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (row) => row !== null }),
+        Effect.timeoutOrElse({ duration: '45 seconds', orElse: () => Effect.fail(failure('no staged successor')) }),
+      );
+      yield* during;
+      // The same staged successor must still be waiting: nothing went live while `during` ran.
+      const still = yield* discoveryWaiter(input.admin, holder).pipe(
+        Effect.mapError(waiterUnavailable),
+        Effect.flatMap(checkDiscoveryWaiter),
+      );
+      if (still === null) {
+        return yield* Effect.fail(failure('the staged successor stopped waiting while held'));
+      }
+      return yield* Fiber.interrupt(lock);
+    }),
+  );
+  if (idle.projectionRevision === input.projectionRevision) {
+    return yield* Effect.fail(failure('the held rebuild never went live'));
+  }
+  return idle.projectionRevision;
 }, Effect.scoped);

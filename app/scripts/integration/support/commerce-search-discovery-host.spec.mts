@@ -75,7 +75,7 @@ import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search
 import { runDiscoveryHidden } from './commerce-search-discovery-hidden.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
-import { interruptDiscoveryReplacement } from './commerce-search-discovery-barrier.mts';
+import { holdDiscoveryReplacement, interruptDiscoveryReplacement } from './commerce-search-discovery-barrier.mts';
 import { runDiscoveryInterruption } from './commerce-search-discovery-interruption.mts';
 import { startDiscoveryInventory } from './commerce-search-discovery-inventory.mts';
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
@@ -597,7 +597,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
             reconciled.requestId,
           );
           const request = yield* requestSlice(host, 'REBUILD', slice);
-          return yield* interruptDiscoveryReplacement(
+          return yield* holdDiscoveryReplacement(
             { ...host.worker, ...slice, ...request, admin, legalEntityId, projectionRevision, tenantId },
             during,
           );

@@ -339,6 +339,16 @@ export const runDiscoveryCycleUntil = <E, R>(
     }),
   );
 
+/** Run `during` while this worker runs, then until a fresh continuation settles serving the expected Catalog basis. */
+export const runDiscoveryCycleAround = <A, E, R>(input: DiscoveryRunnerInput, during: Effect.Effect<A, E, R>) =>
+  runCycle(input, (watermark, waitMs) =>
+    Effect.gen(function* cycleAround() {
+      const value = yield* during;
+      const idle = yield* observeDiscoveryIdle(readDelivery(input, watermark), waitMs);
+      return { idle, value };
+    }),
+  );
+
 /** No governed request: an owner notice alone must wake the seller's continuation, after it was acknowledged. */
 export const runDiscoveryNoticeCycle = <E, R>(
   input: DiscoveryRunnerInput,
