@@ -84,6 +84,7 @@ const capabilityKeys = [
   'commerce.customer-context.counterparty-access-administrator.bootstrap',
   'party.registry.party.create',
   'party.registry.counterparty.create',
+  'party.registry.counterparty-role.add',
   'party.registry.counterparty-current.read',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',

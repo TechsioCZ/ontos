@@ -8,7 +8,11 @@ import { BootstrapCounterpartyAccessAdministratorResultSchema } from '../../../v
 import { CreateCounterpartyPurchasingProfileResultSchema } from '../../../verticals/commerce-customer-context/shared/actions/create-counterparty-purchasing-profile.ts';
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/create-counterparty-purchasing-profile-action-client.ts';
-import { counterpartyCreateWithAuthorization, createPartyWithAuthorization } from '@app/party-registry/api/client';
+import {
+  counterpartyCreateWithAuthorization,
+  counterpartyRoleAddWithAuthorization,
+  createPartyWithAuthorization,
+} from '@app/party-registry/api/client';
 import { partySubjectKeyFromString } from '../../../verticals/party-registry/shared/domain/identity-contracts.ts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
@@ -140,6 +144,19 @@ const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(ac
   ).pipe(Effect.mapError(partyFailure('counterparty-create')));
   if (counterparty.legalEntityRef.resourceId !== access.legalEntityId) {
     return yield* Effect.fail(partyFailure('counterparty-create of another seller')());
+  }
+  // Customer Context onboards a purchasing profile only for a current, Party-owned CUSTOMER role period.
+  const role = yield* counterpartyRoleAddWithAuthorization(
+    {
+      counterpartyRef: counterparty.counterpartyRef,
+      provenance: { evidenceReference: evidenceDocument, method: 'SIGNED_CONTRACT', reason, source: 'operator' },
+      roleType: 'CUSTOMER',
+      validFrom: DateTime.formatIso(yield* DateTime.now),
+    },
+    ...(yield* options),
+  ).pipe(Effect.mapError(partyFailure('counterparty-role-add')));
+  if (role.roleType !== 'CUSTOMER') {
+    return yield* Effect.fail(partyFailure('counterparty-role-add of another role')());
   }
   return counterparty.counterpartyRef.resourceId;
 });
