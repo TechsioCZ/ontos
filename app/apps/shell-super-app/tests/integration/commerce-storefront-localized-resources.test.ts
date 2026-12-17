@@ -58,7 +58,16 @@ const homepageOf = Effect.fn(function* homepageOf(world: World, answer: Answer) 
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
   const reply = Schema.decodeUnknownSync(LocalizedResponse)(answer.text, { onExcessProperty: 'error' });
-  for (const field of ['binding', 'hosts', 'routing', 'tenantId', 'storefrontApplicationId']) {
+  for (const field of [
+    'page',
+    'target',
+    'texts',
+    'binding',
+    'hosts',
+    'routing',
+    'tenantId',
+    'storefrontApplicationId',
+  ]) {
     expect(answer.text).not.toContain(`"${field}"`);
   }
   return reply;

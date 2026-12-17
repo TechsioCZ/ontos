@@ -385,7 +385,7 @@ it.effect('no retained file names the temporary directory of the machine, in eit
 
 it.effect('a homepage cannot stand in for another resource or expose a routing snapshot', () =>
   Effect.sync(() => {
-    const homepage = {
+    const shared = {
       context: {
         channel: 'B2C',
         choices: [],
@@ -398,18 +398,18 @@ it.effect('a homepage cannot stand in for another resource or expose a routing s
       },
       hostRevision: 1,
       indexable: false,
-      page: {
-        _tag: 'FOUND',
-        alternates: { entries: [], revision: 1, status: 'COMPLETE' },
-        canonicalUrl: 'https://shop.example.test/cs',
-        disposition: 'CANONICAL',
-        host: 'shop.example.test',
-        language: 'cs',
-        path: '/cs',
-        revision: 1,
-        target: { kind: 'HOMEPAGE' },
-      },
     };
+    const address = {
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: 'https://shop.example.test/cs',
+      disposition: 'CANONICAL',
+      host: 'shop.example.test',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    const homepage = { ...shared, ...address, entries: [] };
     const body = JSON.stringify(homepage);
     const reference = {
       moduleId: 'commerce.catalog',
@@ -434,7 +434,7 @@ it.effect('a homepage cannot stand in for another resource or expose a routing s
     const withText = (title: string) =>
       JSON.stringify({
         ...homepage,
-        page: { ...homepage.page, texts: [{ content: { ...content, title }, contentScope: 'TENANT' }] },
+        entries: [{ content: { ...content, title }, contentScope: 'TENANT' }],
       });
     const qualified = withText('Intro');
     expect(declaredContentIds(identity.tenantId, 'contents', qualified)).toEqual([identity.tenantId]);
@@ -444,10 +444,60 @@ it.effect('a homepage cannot stand in for another resource or expose a routing s
     expect(
       declaredContentIds(identity.tenantId, 'contents', JSON.stringify({ ...homepage, tenantId: identity.tenantId })),
     ).toEqual([]);
-    expect(resourceAnswer('contents', body)).toEqual(homepage);
+    const decoded = resourceAnswer('contents', body);
+    expect(decoded).toEqual({ ...shared, page: { ...address, target: { kind: 'HOMEPAGE' }, texts: [] } });
+    expect(resourceAnswer('contents', JSON.stringify(decoded))).toBeNull();
+    expect(resourceAnswer('contents', JSON.stringify({ ...homepage, target: { kind: 'HOMEPAGE' } }))).toBeNull();
+    const article = JSON.stringify({
+      ...shared,
+      ...address,
+      content,
+      contentScope: 'TENANT',
+      productId: identity.marketId,
+    });
+    expect(resourceAnswer('contents/%2Fcs%2Farticle', article)).toEqual({
+      ...shared,
+      page: {
+        ...address,
+        content,
+        target: {
+          contentId: content.contentId,
+          contentScope: 'TENANT',
+          kind: 'CONTENT',
+          productId: identity.marketId,
+          useKey: content.useKey,
+        },
+      },
+    });
+    expect(resourceAnswer('contents', article)).toBeNull();
     expect(resourceAnswer('contents/%2Fcs%2Farticle', body)).toBeNull();
     expect(resourceAnswer('products/%2Fcs%2Fproduct', body)).toBeNull();
     expect(resourceAnswer('contents', JSON.stringify({ ...homepage, binding: { hosts: [] } }))).toBeNull();
+  }),
+);
+
+it.effect('unresolved and redirected reads use flat HTTP results for each resource', () =>
+  Effect.sync(() => {
+    const shared = {
+      context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+      hostRevision: 1,
+      indexable: false,
+    };
+    const redirect = {
+      _tag: 'REDIRECT',
+      canonicalUrl: 'https://shop.example.test/cs',
+      disposition: 'PERMANENT',
+      host: 'shop.example.test',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    for (const endpoint of ['contents', 'contents/%2Fcs%2Farticle', 'products/%2Fcs%2Fproduct']) {
+      for (const page of [{ _tag: 'UNKNOWN' }, { _tag: 'GONE' }, redirect]) {
+        expect(resourceAnswer(endpoint, JSON.stringify({ ...shared, ...page }))).toEqual({ ...shared, page });
+        expect(resourceAnswer(endpoint, JSON.stringify({ ...shared, page }))).toBeNull();
+      }
+    }
   }),
 );
 

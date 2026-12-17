@@ -77,12 +77,12 @@ const readProduct = (customerSession?: string) =>
       : facts.read({ context: context(), customerSession: Redacted.make(customerSession), productRef: productRef() }),
   );
 
-const unknownResource = {
+const resourceContext = {
   context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
   hostRevision: 3,
   indexable: true,
-  page: { _tag: 'UNKNOWN' },
 };
+const unknownResource = { ...resourceContext, _tag: 'UNKNOWN' };
 
 it.effect('sends scoped uses to the content collection in the same request as the homepage path', () =>
   Effect.gen(function* collection() {
@@ -92,7 +92,7 @@ it.effect('sends scoped uses to the content collection in the same request as th
     ]);
     const query = { homepageUses: 'TENANT:homepage,CHANNEL:banner', host: shopHost, path: '/cs' };
     const reply = yield* readLocalizedResource(decodeProfile(), query).pipe(Effect.provide(pageLayer(network)));
-    expect(reply).toEqual({ outcome: 'ANSWER', value: unknownResource });
+    expect(reply).toEqual({ outcome: 'ANSWER', value: { ...resourceContext, page: { _tag: 'UNKNOWN' } } });
     const requests = network.seen.filter((seen) => !isToken(seen));
     expect(requests.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
       { host: shopHost, path: '/cs', uses: query.homepageUses },
@@ -375,27 +375,24 @@ it.effect('uses the exact guest purchase in the product response without calling
     } as const;
     const ask = { ...purchase, context: context({ market }) };
     const response = Schema.decodeUnknownSync(LocalizedProductResponseSchema)({
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: 'https://shop.example.test/cs/cs-product/drill',
       catalogLocale: 'cs-CZ',
       context: { channel: 'B2C', choices: [], market, status: 'RESOLVED' },
+      disposition: 'CANONICAL',
+      host: 'shop.example.test',
       hostRevision: 3,
       indexable: true,
-      page: {
-        _tag: 'FOUND',
-        alternates: { entries: [], revision: 1, status: 'COMPLETE' },
-        canonicalUrl: 'https://shop.example.test/cs/cs-product/drill',
-        disposition: 'CANONICAL',
-        host: 'shop.example.test',
-        language: 'cs-CZ',
-        path: '/cs/cs-product/drill',
-        product: exampleBody('products.detail', 200),
-        purchase: {
-          availability: exampleBody('products.availability', 200, { quantity: '2' }),
-          price: exampleBody('products.price', 200, { quantity: '2' }),
-        },
-        revision: 1,
-        target: { kind: 'PRODUCT', productId },
-        variantId,
+      language: 'cs-CZ',
+      path: '/cs/cs-product/drill',
+      product: exampleBody('products.detail', 200),
+      purchase: {
+        availability: exampleBody('products.availability', 200, { quantity: '2' }),
+        price: exampleBody('products.price', 200, { quantity: '2' }),
       },
+      revision: 1,
+      variantId,
     });
     const check = Effect.gen(function* checkSelection() {
       const prices = yield* PriceFacts;
