@@ -106,7 +106,7 @@ const unavailableRead =
 const listOutages: readonly OwnerOutage[] = [
   {
     failedOwner: 'storefront-registry',
-    ownerCapability: registryRead,
+    // Admission and the batched destination read both use Registry. Only the owner is unambiguous.
     ownersCalled: ['storefront-registry'],
     unit: registry,
   },
