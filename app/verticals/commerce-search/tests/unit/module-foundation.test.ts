@@ -87,7 +87,7 @@ import {
 import {
   discoveryQueryCalls,
   discoveryQueryRequirements,
-  retailQueryCalls,
+  retailPricingCall,
 } from '../../src/requirements/query-calls.ts';
 import type { DiscoveryQueryCallSet } from '../../src/requirements/query-calls.ts';
 import { storefrontGroupRoutineReads } from '../../src/query/group-readers.ts';
@@ -1481,8 +1481,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     tenantId: pipelineTenant,
   });
   // The shared harness supports the listing call set, but a Retail call in these Guest tests has no answer.
-  const standIn = makeExecutionStandIn<DiscoveryQueryServices, DiscoveryQueryCallSet & typeof retailQueryCalls>(
-    { ...discoveryQueryCalls(entrypointKey), ...retailQueryCalls },
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, DiscoveryQueryCallSet & typeof retailPricingCall>(
+    { ...discoveryQueryCalls(entrypointKey), ...retailPricingCall },
     {
       answers: {
         coverage: () => {

@@ -5,17 +5,18 @@ import {
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
-import {
-  SignedInStorefrontDiscoveryContextRequestSchema,
-  SignedInStorefrontDiscoveryContextSchema,
-} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { DateTime, Schema, SchemaParser } from 'effect';
 import { constTrue, constUndefined } from 'effect/Function';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
+import {
+  StorefrontCompanySelectionSchema,
+  StorefrontRetailSelectionSchema,
+  oneSignedInAudience,
+} from '../domain/company-selection.ts';
 import { RetailPriceCohortSchema } from '../domain/retail-price-order.ts';
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
@@ -27,13 +28,15 @@ import {
 } from '../domain/storefront-search.ts';
 
 // Only the internal listing hop carries a proof. Adding it leaves the query-or-filter refinement intact.
-const { discoveryProof, marketId } = SignedInStorefrontDiscoveryContextRequestSchema.fields;
 const listing = StorefrontListingRequestSchema.mapFields(
   (fields) => ({
     ...fields,
     b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
     retail: Schema.optionalKey(
-      Schema.Struct({ discoveryProof, marketId, pricing: Schema.optionalKey(Schema.Literal('one_unit')) }),
+      StorefrontRetailSelectionSchema.mapFields((selection) => ({
+        ...selection,
+        pricing: Schema.optionalKey(Schema.Literal('one_unit')),
+      })),
     ),
   }),
   { unsafePreserveChecks: true },
@@ -42,8 +45,7 @@ const listing = StorefrontListingRequestSchema.mapFields(
     ({ cursor, retail }) =>
       retail?.pricing === undefined || cursor === undefined || 'Retail pricing requires a first page',
   ),
-  // One audience per request: a Retail shopper or a buyer acting for one company, never both.
-  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined || 'A listing names one audience'),
+  oneSignedInAudience,
   // Only the customer's own released prices can witness the price metric; a Guest or unpriced listing has none.
   Schema.makeFilter(
     (request) =>

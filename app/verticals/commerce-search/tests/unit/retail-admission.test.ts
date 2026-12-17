@@ -26,9 +26,9 @@ import { DateTime, Effect, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
-import { discoveryQueryCalls, retailQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
-import { admitStorefrontRetail } from '../../src/services/retail-admission.ts';
+import { admitStorefrontRetail, withRetailPricing } from '../../src/services/retail-admission.ts';
 
 const epoch = 1_800_000_000_000;
 const at = (offset: number) => DateTime.makeUnsafe(epoch + offset);
@@ -138,9 +138,10 @@ const disclosure = (refs: readonly ProductRef[], admission = renewed) => {
   });
 };
 
+const listingCalls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 const ok = <const A>(value: A) => Effect.succeed({ _tag: 'Ok', value } as const);
-const fixture = (answers: ExecutionStandInAnswers<typeof retailQueryCalls> = {}) => {
-  const { call, steps } = makeExecutionStandIn(retailQueryCalls, {
+const fixture = (answers: ExecutionStandInAnswers<typeof listingCalls> = {}) => {
+  const { call, steps } = makeExecutionStandIn(listingCalls, {
     answers: { signedIn: () => ok({ context: admitted, outcome: 'ADMITTED' }), ...answers },
     operationAt: at(0),
     services: () => ({}),
@@ -412,13 +413,12 @@ const pairedAnswer = ({ expectedBasis, response }: ReturnType<typeof wireUntil>)
   });
 const verifiedPricing = pairedAnswer(pricingWire);
 const pricedAdmission = Effect.fnUntraced(function* pricedAdmission(
-  catalogPricing: NonNullable<ExecutionStandInAnswers<typeof retailQueryCalls>['catalogPricing']>,
+  catalogPricing: NonNullable<ExecutionStandInAnswers<typeof listingCalls>['catalogPricing']>,
 ) {
   const { call, steps } = fixture({ catalogPricing });
-  const { pricing } = yield* admitStorefrontRetail(
-    'cs-CZ',
-    { ...selection, pricing: 'one_unit' },
-    { call, scope: trusted },
+  const { pricing } = withRetailPricing(
+    yield* admitStorefrontRetail('cs-CZ', selection, { call, scope: trusted }),
+    call,
   );
   if (!pricing) {
     throw new Error('Missing one-unit relay');

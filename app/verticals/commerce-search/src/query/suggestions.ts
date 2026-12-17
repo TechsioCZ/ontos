@@ -189,6 +189,10 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       }
       return response;
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* suggestions(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

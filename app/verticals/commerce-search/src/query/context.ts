@@ -79,6 +79,15 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
 
 type RequestedMarketId = NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>;
 
+/** The Market Customer Context admitted a signed-in shopper for, as the requested Market; a Guest names none. */
+export const admittedMarket = ({
+  company,
+  retail,
+}: Pick<DiscoveryRunContext, 'company' | 'retail'>): { readonly requestedMarketId?: RequestedMarketId } => {
+  const marketId = company?.context.marketId ?? retail?.context.marketId;
+  return marketId === undefined ? {} : { requestedMarketId: marketId };
+};
+
 export const admitDiscoveryGuest = Effect.fn('CommerceSearch.admitDiscoveryGuest')(
   (languageTag: string, context: GuestAdmissionContext, requestedMarketId?: RequestedMarketId) =>
     admitStorefrontGuest(languageTag, context, requestedMarketId).pipe(

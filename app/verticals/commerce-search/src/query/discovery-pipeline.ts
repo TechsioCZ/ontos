@@ -1160,7 +1160,7 @@ const matchesBoundTarget = (
   context: QueryContext,
 ) =>
   group === productGroup &&
-  (context.retail === undefined || intent.kind === 'listing') &&
+  (context.retail?.pricing === undefined || intent.kind === 'listing') &&
   bound.discovery.guest.languageTag === intent.languageTag;
 
 /** Only a complete, nonempty first listing page can ask Catalog about all matched Products. */

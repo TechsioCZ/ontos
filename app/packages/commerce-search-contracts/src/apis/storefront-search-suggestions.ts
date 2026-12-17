@@ -4,17 +4,22 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
+import {
+  StorefrontCompanySelectionSchema,
+  StorefrontRetailSelectionSchema,
+  oneSignedInAudience,
+} from '../domain/company-selection.ts';
 import {
   StorefrontSuggestionsRequestSchema,
   StorefrontSuggestionsResponseSchema,
 } from '../domain/storefront-search.ts';
 
-/** Suggestions; only the internal storefront hop adds a business buyer's company selection. */
+/** Suggestions; only the internal storefront hop adds a Retail shopper's or a business buyer's selection. */
 export const StorefrontSearchSuggestionsRequestSchema = Schema.Struct({
   ...StorefrontSuggestionsRequestSchema.fields,
   b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
-});
+  retail: Schema.optionalKey(StorefrontRetailSelectionSchema),
+}).check(oneSignedInAudience);
 export type StorefrontSearchSuggestionsRequest = typeof StorefrontSearchSuggestionsRequestSchema.Type;
 export const StorefrontSearchSuggestionsResponseSchema = StorefrontSuggestionsResponseSchema;
 

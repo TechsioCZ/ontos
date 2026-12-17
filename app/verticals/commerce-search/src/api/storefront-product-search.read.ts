@@ -22,10 +22,10 @@ import {
   StorefrontProductSearchResponseSchema,
 } from '@app/commerce-search-contracts/storefront-product-search';
 import { runProductListing } from '../query/listing.ts';
-import { retailQueryCalls } from '../requirements/query-calls.ts';
+import { retailPricingCall } from '../requirements/query-calls.ts';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import type { CompanyAdmission } from '../services/company-admission.ts';
-import { admitStorefrontRetail } from '../services/retail-admission.ts';
+import { admitStorefrontRetail, withRetailPricing } from '../services/retail-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 
 import { withGuestTiming } from '../query/guest-timing.ts';
@@ -34,7 +34,7 @@ import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-
 const entrypointKey = 'commerce.search.api.storefront-product-search';
 
 const storefrontProductSearchCalls = {
-  catalogPricing: declaredCall(catalogRetailSearchPricingOperation, retailQueryCalls.catalogPricing.requirementKey),
+  catalogPricing: declaredCall(catalogRetailSearchPricingOperation, retailPricingCall.catalogPricing.requirementKey),
   companyCoverage: declaredCall(
     verifyCounterpartyDiscoveryCoverageOperation,
     'commerce.search.api.storefront-product-search.requirement.verify-counterparty-discovery-coverage',
@@ -47,12 +47,18 @@ const storefrontProductSearchCalls = {
     decideGuestDiscoveryNowOperation,
     'commerce.search.api.storefront-product-search.requirement.decide-guest-discovery-now',
   ),
-  disclosure: declaredCall(discoveryDisclosureOperation, retailQueryCalls.disclosure.requirementKey),
+  disclosure: declaredCall(
+    discoveryDisclosureOperation,
+    'commerce.search.api.storefront-product-search.requirement.signed-in-discovery-disclosure',
+  ),
   guest: declaredCall(
     guestStorefrontDiscoveryContextOperation,
     'commerce.search.api.storefront-product-search.requirement.guest-discovery-context',
   ),
-  signedIn: declaredCall(signedInStorefrontDiscoveryContextOperation, retailQueryCalls.signedIn.requirementKey),
+  signedIn: declaredCall(
+    signedInStorefrontDiscoveryContextOperation,
+    'commerce.search.api.storefront-product-search.requirement.signed-in-discovery-context',
+  ),
 };
 
 const storefrontProductSearchEntrypoint = defineTenantModuleEntrypoint({
@@ -115,6 +121,9 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
     retail === undefined
       ? listingOf(context, intent).pipe(withGuestTiming(context.scope, 'listing'))
       : admitStorefrontRetail(intent.languageTag, retail, context).pipe(
+          Effect.map((admitted) =>
+            retail.pricing === 'one_unit' ? withRetailPricing(admitted, context.call) : admitted,
+          ),
           Effect.flatMap((admission) => listingOf({ ...context, retail: admission }, intent, admission.context)),
         );
   return yield* answerStorefrontQuery(query, StorefrontProductSearchResponseSchema);

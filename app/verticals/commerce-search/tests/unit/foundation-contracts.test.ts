@@ -434,7 +434,7 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares Retail owner calls only for listings, company calls only for storefront reads, no group call', () => {
+  it('declares Retail pricing only for listings, signed-in calls for every storefront read, no group call', () => {
     for (const [read, entrypointKey] of [
       [guestPreviewRead, 'commerce.search.api.guest-preview'],
       [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
@@ -454,11 +454,19 @@ describe('storefront read calls', () => {
           'guest',
           'signedIn',
         ],
-        'commerce.search.api.storefront-search': ['companyCoverage', 'coverage', 'decideNow', 'guest', 'signedIn'],
+        'commerce.search.api.storefront-search': [
+          'companyCoverage',
+          'coverage',
+          'decideNow',
+          'disclosure',
+          'guest',
+          'signedIn',
+        ],
         'commerce.search.api.storefront-search-suggestions': [
           'companyCoverage',
           'coverage',
           'decideNow',
+          'disclosure',
           'guest',
           'signedIn',
         ],

@@ -202,7 +202,7 @@ describe('discovery release', () => {
     }),
   );
 
-  it('declares distinct requirements for all Guest calls, the company calls and the listing-only Retail calls', () => {
+  it('declares distinct requirements for all Guest calls, the signed-in calls and the listing-only Retail pricing', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({
       coreCapabilities: [],
@@ -218,9 +218,9 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    // Nine Guest, three Retail, and per storefront read the company coverage plus (outside the listing, whose Retail
-    // admission it shares) the company admission.
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(17);
+    // Nine Guest, per storefront read the signed-in admission, the Retail disclosure and the company coverage, and the
+    // listing's Retail pricing.
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(19);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -261,6 +261,11 @@ describe('discovery release', () => {
           [{ kind: 'person', legalEntityScope: 'subject' }],
         ],
         [
+          'disclosure',
+          'commerce.assortment.api.discovery-disclosure',
+          [{ kind: 'person', legalEntityScope: 'subject' }],
+        ],
+        [
           'signedIn',
           'commerce.customer-context.api.signed-in-storefront-discovery-context',
           [{ kind: 'person', legalEntityScope: 'subject' }],
@@ -270,11 +275,6 @@ describe('discovery release', () => {
               [
                 'catalogPricing',
                 'commerce.catalog.api.catalog-retail-search-pricing',
-                [{ kind: 'person', legalEntityScope: 'subject' }],
-              ],
-              [
-                'disclosure',
-                'commerce.assortment.api.discovery-disclosure',
                 [{ kind: 'person', legalEntityScope: 'subject' }],
               ],
             ]
