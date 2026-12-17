@@ -250,11 +250,8 @@ const UnsupportedSortProblemSchema = Schema.Struct({
 });
 export type UnsupportedSortProblem = typeof UnsupportedSortProblemSchema.Type;
 
-/**
- * Texts no group owner hands over: Catalog's public Category read carries the label only. Content's published page read
- * carries the title and its public text (the summary and description of the published revision).
- */
-const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION']);
+/** Texts no group owner matches: Catalog's public Category search reads the label, Content's page search the title. */
+const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION', 'CONTENT_TEXT']);
 const UnsupportedFieldProblemSchema = Schema.Struct({
   code: Schema.Literal('UNSUPPORTED_FIELD'),
   path: Schema.Tuple([Schema.Literal(FIELDS), unsupportedFields, Schema.Literal(ENABLED)]),
@@ -277,15 +274,8 @@ const UnsupportedLimitProblemSchema = Schema.Struct({
 });
 export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
 
-/**
- * A Category or Content group in use with no enabled field its owner hands over could only ever answer empty. A
- * Category matches its label; a Content page its title or its public text, so a page with the title off and the text
- * on still matches.
- */
-const groupFields = {
-  [CATEGORIES]: ['CATEGORY_TITLE'],
-  [CONTENT]: ['CONTENT_TITLE', 'CONTENT_TEXT'],
-} as const satisfies Record<typeof CATEGORIES | typeof CONTENT, readonly FieldKey['kind'][]>;
+/** A Category or Content group in use whose owner has no enabled field to match: it could only ever answer empty. */
+const groupTitles = { [CATEGORIES]: 'CATEGORY_TITLE', [CONTENT]: 'CONTENT_TITLE' } as const;
 const UnmatchableGroupProblemSchema = Schema.Struct({
   code: Schema.Literal('UNMATCHABLE_GROUP'),
   path: Schema.Tuple([Schema.Literals([FULL_SEARCH, AUTOCOMPLETE_LIMITS]), Schema.Literals([CATEGORIES, CONTENT])]),
@@ -369,9 +359,7 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
-    const matchable = options.fields.some(
-      ({ enabled, key }) => enabled && groupFields[group].some((kind) => kind === key.kind),
-    );
+    const matchable = options.fields.some(({ enabled, key }) => enabled && key.kind === groupTitles[group]);
     if (search || suggestions) {
       activeGroups.push(searchGroup);
     }

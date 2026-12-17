@@ -186,39 +186,28 @@ const overtakenBy = (services: PublishedContentQueries, work: readonly Effect.Ef
 
 describe('the statements of the published reads', () => {
   it.live(
-    'the published_content_search routine hands over only current tenant pages with their published title and summaries',
+    'the published_content_search routine matches and limits only current tenant page titles',
     () =>
       Effect.gen(function* publishedSearch() {
         const model = yield* newModel();
-        const summarized = yield* model.publishing({
-          ...text('Židle'),
-          seo: {
-            entries: [
-              { field: 'summary', text: 'Jak vybrat židli' },
-              { field: 'shareTitle', text: 'Sdílený titulek' },
-              { field: 'description', text: 'Návod pro jídelní stoly' },
-            ],
-          },
-        });
-        const plain = yield* model.publishing(text('Zahradní židle'));
+        const exact = yield* model.publishing(text('Židle'));
+        const leading = yield* model.publishing(text('Židle zahradní'));
+        const unordered = yield* model.publishing(text('Zahradní židle'));
         const block = yield* model.publishing(text('Židle'), { kind: 'NAMED_BLOCK' });
         const foreignLanguage = yield* model.publishing(text('Židle'), { language: 'en' });
-        const drafted = yield* model.publishing(text('Stůl'));
-        // A later draft never replaces the published title or summary.
-        yield* model.saveDocument(
-          drafted,
-          { ...text('Židle'), seo: { entries: [{ field: 'summary', text: 'Koncept' }] } },
-          drafted.revisionId,
-        );
+        const nonmatch = yield* model.publishing(text('Stůl'));
+        // A later draft never replaces the published title.
+        yield* model.saveDocument(nonmatch, text('Židle'), nonmatch.revisionId);
         // Just withdrawn: selected for a use but no longer published.
         const withdrawn = yield* model.publishing(text('Židle stará'));
         // Not selected for any use.
         yield* model.publishing(text('Židle'));
         for (const [useKey, page] of [
-          ['summarized-page', summarized],
-          ['plain-page', plain],
+          ['exact-page', exact],
+          ['leading-page', leading],
+          ['unordered-page', unordered],
           ['search-block', block],
-          ['drafted-page', drafted],
+          ['search-nonmatch', nonmatch],
           ['withdrawn-page', withdrawn],
         ] as const) {
           yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
@@ -230,23 +219,22 @@ describe('the statements of the published reads', () => {
           useKey: 'foreign-page',
           variantId: foreignLanguage.variantId,
         });
-        const rows = yield* model.inTenant((transaction) =>
-          transaction.invoke(publishedContentSearchRoutine, publishedContentSearchArguments({ language: 'cs' })),
-        );
-        expect(
-          rows
-            .map(({ revisionId, summaries, title, useKey }) => ({ revisionId, summaries, title, useKey }))
-            .toSorted((left, right) => (left.useKey < right.useKey ? -1 : 1)),
-        ).toEqual([
-          { revisionId: drafted.revisionId, summaries: [], title: 'Stůl', useKey: 'drafted-page' },
-          { revisionId: plain.revisionId, summaries: [], title: 'Zahradní židle', useKey: 'plain-page' },
-          {
-            revisionId: summarized.revisionId,
-            summaries: ['Jak vybrat židli', 'Návod pro jídelní stoly'],
-            title: 'Židle',
-            useKey: 'summarized-page',
-          },
+        const search = (query: string, wordPrefix: boolean, limit: number) =>
+          model.inTenant((transaction) =>
+            transaction.invoke(
+              publishedContentSearchRoutine,
+              publishedContentSearchArguments({ language: 'cs', limit, query, wordPrefix }),
+            ),
+          );
+        const shortened = yield* search('zidl', true, 1);
+        expect(shortened.map(({ revisionId, title }) => ({ revisionId, title }))).toEqual([
+          { revisionId: exact.revisionId, title: 'Židle' },
         ]);
+        const whole = yield* search('zidle', false, 24);
+        expect(whole.map(({ useKey }) => useKey)).toEqual(['exact-page', 'leading-page', 'unordered-page']);
+        expect(yield* search('zidl', false, 24)).toEqual([]);
+        // A query with no word token matches nothing.
+        expect(yield* search('---', true, 24)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

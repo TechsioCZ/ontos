@@ -1153,7 +1153,6 @@ const pipelineRoutineRows = {
     {
       contentId: pipelineId('7'),
       revisionId: pipelineId('8'),
-      summaries: [],
       title: 'Table care',
       useKey: 'table-care',
       variantId: pipelineId('9'),
@@ -2138,14 +2137,14 @@ describe('storefront reads on the discovery pipeline', () => {
   );
 
   it.effect(
-    'asks the group owners for their public rows in the language, and no owner whose fields are not matched',
+    'asks the group owners with the effective word-prefix setting, and no owner whose title is not matched',
     () =>
       Effect.gen(function* groupMatchingPolicy() {
         const pipeline = yield* storefrontPipeline(fullSearchKey, {
           patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
         });
         const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
-        expect(pipeline.routineInputs('public_category_search')).toEqual([[pipelineLanguage]]);
+        expect(pipeline.routineInputs('public_category_search')).toEqual([[pipelineLanguage, 'table', false, 24]]);
         expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
         expect(pipeline.calls()).toEqual(['coverage']);
         expect(pipeline.releaseReads()).toEqual(['catalogStamp', 'coverage', 'public_category_search', 'catalogStamp']);

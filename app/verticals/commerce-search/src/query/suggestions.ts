@@ -18,7 +18,6 @@ import {
   content,
   copyAdapterBinding,
   explicitSetting,
-  groupLexicalTerms,
   prepareOptionalGroup,
   readOptionalGroups,
 } from './full-search.ts';
@@ -66,13 +65,11 @@ const prepareSuggestionGroup = <Group extends keyof OptionalHit, E, R>(
     intent,
     readers,
     states,
-    terms,
   }: {
     readonly binding: Parameters<typeof prepareOptionalGroup>[2];
     readonly intent: Parameters<typeof prepareOptionalGroup>[1];
     readonly readers: OptionalGroupReaders<E, R>;
     readonly states: Parameters<typeof prepareOptionalGroup>[4];
-    readonly terms: Parameters<typeof prepareOptionalGroup>[6] | undefined;
   },
 ): Effect.Effect<
   Effect.Effect<
@@ -81,16 +78,12 @@ const prepareSuggestionGroup = <Group extends keyof OptionalHit, E, R>(
     R
   >,
   ReturnType<typeof unavailableCoreQuery>
-> => {
-  if (limit === 0) {
-    return Effect.succeed(Effect.succeed(suppressed));
-  }
-  return terms === undefined
-    ? Effect.fail(unavailableCoreQuery())
-    : prepareOptionalGroup(group, intent, binding, limit, states, readers, terms).pipe(
+> =>
+  limit === 0
+    ? Effect.succeed(Effect.succeed(suppressed))
+    : prepareOptionalGroup(group, intent, binding, limit, states, readers).pipe(
         Effect.map(Effect.map((hits) => ready(hits, limit))),
       );
-};
 
 export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
   request: typeof StorefrontSuggestionsRequestSchema.Encoded,
@@ -129,8 +122,7 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       const prepareGroups = Effect.fnUntraced(function* prepareGroups() {
         const registry = yield* CommerceSearchCapabilities;
         const states = yield* registry.read;
-        const terms = categoryLimit > 0 || contentLimit > 0 ? yield* groupLexicalTerms(binding, options) : undefined;
-        const read = { binding, intent, readers, states, terms };
+        const read = { binding, intent, readers, states };
         const [categoryRead, contentRead] = yield* Effect.all(
           [
             prepareSuggestionGroup(categories, categoryLimit, read),

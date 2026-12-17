@@ -812,37 +812,35 @@ it.live(
 );
 
 it.live(
-  'the public_category_search routine hands over exactly the public categories with their current approved label',
+  'the public_category_search routine ranks and limits public categories after all three grants and the current label',
   () =>
     Effect.gen(function* publicCategorySearch() {
       const { admin, principalId, runtime } = yield* setup();
       const tenant = yield* uuid;
       const seed = (title: string, omit: CategoryOmission, revisions?: readonly LabelRevision[]) =>
         seedPublicCategory(admin, tenant, title, omit, revisions);
-      // A Category without each of the three grants, with a future MATCH grant or only another language is hidden.
       for (const omission of ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const) {
         yield* seed('Židle', omission);
+        yield* seed('Židle', omission);
       }
-      // Fully granted: the current approved label is handed over, a retired one never.
-      const relabeled = yield* seed('Židle', 'none', [
+      // Fully granted, but the label that matched best is no longer the current approved decision.
+      yield* seed('Židle', 'none', [
         ['Židle', 'APPROVED'],
         ['Stoly', 'APPROVED'],
       ]);
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
-      const wooden = yield* seed('Židle dřevěné', 'none');
-      const chairs = yield* seed('Dřevěné židle', 'none');
+      const shown = yield* seed('Židle dřevěné', 'none');
+      yield* seed('Dřevěné židle', 'none');
       // Another Tenant's fully granted Category is never answered.
       yield* seedPublicCategory(admin, yield* uuid, 'Židle dřevěné', 'none');
-      const rows = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
-        transaction.invoke(publicCategorySearchRoutine, [locale]),
-      );
-      expect(rows).toEqual(
-        [
-          { categoryId: relabeled, title: 'Stoly' },
-          { categoryId: wooden, title: 'Židle dřevěné' },
-          { categoryId: chairs, title: 'Dřevěné židle' },
-        ].toSorted((left, right) => (left.categoryId < right.categoryId ? -1 : 1)),
-      );
+      const search = (query: string, wordPrefix: boolean, limit: number) =>
+        inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
+          transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, limit]),
+        );
+      expect(yield* search('zidl', true, 1)).toEqual([{ categoryId: shown, title: 'Židle dřevěné' }]);
+      // Leading match first, then every token anywhere; ties by label.
+      expect((yield* search('zidle', false, 24)).map(({ title }) => title)).toEqual(['Židle dřevěné', 'Dřevěné židle']);
+      expect(yield* search('zidl', false, 24)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );

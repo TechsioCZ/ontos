@@ -19,51 +19,49 @@ import { Context, Effect, Option, Schema } from 'effect';
 
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
-import { matchGroupCandidates, planGroupMatch } from './group-match.ts';
-import type { GroupMatchPlan, MatchedGroup } from './group-match.ts';
-import { planLexical } from './lexical-plan.ts';
-import type { LexicalTerms } from './lexical-plan.ts';
 import { unavailableCoreQuery } from './order.ts';
 
 /** An owner's rows as Search hits; rows Search cannot read are unavailable, never an empty group. */
 const decodeCategoryHits = Schema.decodeUnknownEffect(Schema.Array(CommerceSearchCategoryHitSchema));
 const decodeContentHits = Schema.decodeUnknownEffect(Schema.Array(CommerceSearchContentHitSchema));
 
+/** Whether the effective policy matches the group's title; with it off the group has no text to match. */
+const titleMatched = (binding: DiscoveryQueryBinding, kind: 'CATEGORY_TITLE' | 'CONTENT_TITLE') =>
+  binding.configuration.options.fields.some(({ enabled, key }) => enabled && key.kind === kind);
+
 const decodeCategoryRequest = Schema.decodeUnknownEffect(PublicCategorySearchRequestSchema);
 const decodeContentRequest = Schema.decodeUnknownEffect(PublishedContentSearchRequestSchema);
 
-/** What one optional group asks: the admitted Guest's language, the group's limit and how its rows are matched. */
+/** What one optional group asks its owner: the admitted Guest's language, the query and the word-prefix setting. */
 interface GroupQuestion {
   readonly languageTag: string;
   readonly limit: number;
-  readonly plan: GroupMatchPlan;
+  readonly query: string;
+  readonly wordPrefix: boolean;
 }
 
 /**
  * The same two groups read through the owners' published SQL reads (`catalog.public_category_search`,
- * `content.published_content_search`) inside the caller's own scoped transaction: no owner call. Each owner hands over
- * only what the shopper may see in the language (its question is decoded with the owner's request schema first, so the
- * routine answers exactly what the owner read would); Search matches the query against those rows with Core's lexical
- * matching under the group's plan and keeps the best `limit`.
+ * `content.published_content_search`) inside the caller's own scoped transaction: no owner call. Each question is
+ * decoded with its owner's request schema first, so the routine answers exactly what the owner read would.
  */
 export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionExecutor, 'invoke' | 'scope'>) => {
   const { tenantId } = transaction.scope;
   return {
-    categories: ({ languageTag, limit, plan }: GroupQuestion) =>
-      decodeCategoryRequest({ locale: languageTag }).pipe(
-        Effect.flatMap((request) => transaction.invoke(publicCategorySearchRoutine, [request.locale])),
-        Effect.flatMap((rows) =>
-          matchGroupCandidates(
-            plan,
-            rows.map((row) => ({
-              identity: row.categoryId,
-              revision: row.categoryId,
-              row,
-              texts: [],
-              title: row.title,
-            })),
-            Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
-          ),
+    categories: ({ languageTag, limit, query, wordPrefix }: GroupQuestion) =>
+      decodeCategoryRequest({
+        limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
+        locale: languageTag,
+        query,
+        wordPrefix,
+      }).pipe(
+        Effect.flatMap((request) =>
+          transaction.invoke(publicCategorySearchRoutine, [
+            request.locale,
+            request.query,
+            request.wordPrefix,
+            request.limit,
+          ]),
         ),
         Effect.mapError(unavailableCoreQuery),
         Effect.flatMap((rows) =>
@@ -83,25 +81,17 @@ export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionE
           ).pipe(Effect.mapError(unavailableCoreQuery)),
         ),
       ),
-    content: ({ languageTag, limit, plan }: GroupQuestion) =>
-      decodeContentRequest({ language: languageTag }).pipe(
+    content: ({ languageTag, limit, query, wordPrefix }: GroupQuestion) =>
+      decodeContentRequest({
+        language: languageTag,
+        limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
+        query,
+        wordPrefix,
+      }).pipe(
         Effect.flatMap((request) =>
           transaction
             .invoke(publishedContentSearchRoutine, publishedContentSearchArguments(request))
             .pipe(Effect.map((rows) => ({ language: request.language, rows }))),
-        ),
-        Effect.flatMap(({ language, rows }) =>
-          matchGroupCandidates(
-            plan,
-            rows.map((row) => ({
-              identity: `${row.contentId}|${row.useKey}`,
-              revision: row.revisionId,
-              row,
-              texts: row.summaries,
-              title: row.title,
-            })),
-            Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
-          ).pipe(Effect.map((matched) => ({ language, rows: matched }))),
         ),
         Effect.mapError(unavailableCoreQuery),
         Effect.flatMap(({ language, rows }) =>
@@ -156,35 +146,19 @@ export const inGroupTransaction = <A, E, R>(
     Effect.updateService(StorefrontGroupTransaction, () => Option.some(services.groups ?? unavailableGroupReads)),
   );
 
-/**
- * How `group` matches the admitted Guest's query: the Product query's own lexical plan (the active configuration and
- * Lexicon, the scope's analyzer and protected identity terms) under the group's enabled fields. None when no word of the
- * query can match text or the group matches no field: nothing is read then.
- */
-const groupPlan = Effect.fn('CommerceSearch.groupPlan')(function* groupPlan(
-  group: MatchedGroup,
-  intent: { readonly query: string },
-  { configuration }: DiscoveryQueryBinding,
-  terms: LexicalTerms,
-) {
-  const lexical = yield* planLexical(
-    intent.query,
-    { ...configuration, protectedIdentityTerms: terms.protectedIdentityTerms },
-    terms.analyzer,
-  );
-  return lexical.kind === 'lexical'
-    ? yield* planGroupMatch(group, lexical, configuration.options)
-    : Option.none<GroupMatchPlan>();
-}, Effect.mapError(unavailableCoreQuery));
-
-const languageTagOf = (binding: DiscoveryQueryBinding) => binding.discovery.guest.languageTag;
+/** The question one group asks its owner of the admitted Guest's request. */
+const questionOf = (intent: { readonly query: string }, binding: DiscoveryQueryBinding, limit: number) => ({
+  languageTag: binding.discovery.guest.languageTag,
+  limit,
+  query: intent.query,
+  wordPrefix: binding.configuration.options.wordPrefixEnabled,
+});
 
 /**
  * The Category and Content groups of Full Search and suggestions, read through the owners' published SQL reads in the
- * admitted Guest's actual language: no owner call. Catalog hands over its public Category labels, Content its
- * published titles and summaries; Search matches them exactly as it matches Products (direct and word prefix, Czech
- * word forms with the installed dictionary, active Lexicon synonyms and typos, each as the effective configuration and
- * the field allow) and ranks them by the configured tier order. Nothing is read while the group matches no field.
+ * admitted Guest's actual language with the effective word-prefix setting: no owner call. Each owner matches its public
+ * title only; policy validation refuses the description and text fields no owner matches. Nothing is read while the
+ * group's title is not matched.
  */
 export const storefrontGroupReaders = (context: {
   readonly transaction: TransactionCapability<{ readonly groups?: GroupRoutineReads | undefined }>;
@@ -204,23 +178,13 @@ export const storefrontGroupReaders = (context: {
       ),
     );
   return {
-    categories: (intent, binding, limit, terms) =>
-      groupPlan('CATEGORIES', intent, binding, terms).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.succeed([]),
-            onSome: (plan) => read((reads) => reads.categories({ languageTag: languageTagOf(binding), limit, plan })),
-          }),
-        ),
-      ),
-    content: (intent, binding, limit, terms) =>
-      groupPlan('CONTENT', intent, binding, terms).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.succeed([]),
-            onSome: (plan) => read((reads) => reads.content({ languageTag: languageTagOf(binding), limit, plan })),
-          }),
-        ),
-      ),
+    categories: (intent, binding, limit) =>
+      titleMatched(binding, 'CATEGORY_TITLE')
+        ? read((reads) => reads.categories(questionOf(intent, binding, limit)))
+        : Effect.succeed([]),
+    content: (intent, binding, limit) =>
+      titleMatched(binding, 'CONTENT_TITLE')
+        ? read((reads) => reads.content(questionOf(intent, binding, limit)))
+        : Effect.succeed([]),
   };
 };

@@ -26,9 +26,8 @@ const builtInFacet = (
  * installed capability at validation and at the request, never by rewriting a default. Semantic
  * retrieval is off, with EXPAND as the membership mode it gets once it is explicitly enabled.
  * Descriptive attributes are neither searched nor faceted until a Tenant opts them in. Category
- * and Content fields are weighted inside their own group; the Category description is off, as
- * Catalog hands over no Category description, and the Content text (the published summary and
- * description) is off until a Tenant opts it in. A semantic-only match ranks below every
+ * and Content fields are weighted inside their own group; the Category description and Content text
+ * are off, as no group owner matches them yet. A semantic-only match ranks below every
  * other ordinary tier.
  */
 export const discoveryDefaultsV1: BusinessDefaults = {

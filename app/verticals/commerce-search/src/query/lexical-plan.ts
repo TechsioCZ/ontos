@@ -39,12 +39,6 @@ export interface LexicalAnalyzer {
   readonly identity?: MorphologyIdentity;
 }
 
-/** What a query is planned with beyond the configuration: the scope's analyzer and its protected identity terms. */
-export interface LexicalTerms {
-  readonly analyzer: LexicalAnalyzer;
-  readonly protectedIdentityTerms: readonly string[];
-}
-
 /**
  * `unrepresentable`: the input has a token Core cannot prepare (a normalized token longer than Core's token
  * bound). It is never cut and never browse: only a whole-input exact code probe may still answer it.
