@@ -28,6 +28,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 | `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                         |
 | `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                   |
 | `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound. |
+| `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                       |
+| `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                             |
 
 ## What one run proves
 
@@ -141,13 +143,40 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    - The cleanup always runs, also on a failure or interruption: Catalog retires the three Products, then `child`,
      `other` and `parent`. Their Assortment rules stay, naming retired Products only.
 
-9. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
-   run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
-   serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
-   second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
-   passes. Three checks: every 5xx is a declared retryable 503/504 problem and every question is answered (a run that
-   saw no 503 reports this BLOCKED: DEV stayed available); no complete answer (no next page, an explicit total) leaves
-   out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
-   metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
+9. **Signed-in customers** (`retail.mts`, `business.mts`, `business-seed.mts`), after the filters and before the
+   outage. Commerce Portal people cannot be created through an owner, so the operator provisions them once and lists
+   them in `--customers` (`customers.mts`: `schemaVersion: 1`, `portal {authBaseUrl, trustedOrigin}`, optional
+   `retail {shopper, retailProfileId, pricedQuery}` and `b2b {client, languageTag, administrator, buyerA, buyerB}`, each
+   person `{email, password, principalId}`); a missing part is `MISSING` with what DEV lacks.
+   - **Retail** (#1626, #1696, #1705), on the Storefront Client's B2C storefront: a Retail listing without the
+     shopper's session must answer 401 `CUSTOMER_SESSION_REQUIRED`; signed in, the `pricing: "one_unit"` listing for
+     `pricedQuery` must give every Product its one-unit prices (an empty list when Pricing holds none) and at least one
+     priced Product, or the check is BLOCKED; the Guest's same listing carries no price; the signed-in listing
+     continues to its next page; no answer names the shopper. After the portal's sign-out the stored next page and a
+     priced listing must answer 401 `CUSTOMER_SESSION_INVALID` or `_EXPIRED`, never a Guest answer. The session is
+     signed out on every path.
+   - **Business buyers** (#1626, #1645, #1691, #1705), on the B2B storefront of `b2b.client`, as demo-owner through the
+     owners' Actions with the check's own run id: companies A and B (a Party, a CUSTOMER Counterparty of the
+     storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator); a
+     shared Product and a private Product of A, ACTIVE in Catalog and published by Assortment on B2B (SHARED, and A
+     as SUBJECT); the administrator grants buyer A and buyer B on the storefront API; Search is asked to reconcile the
+     B2B slice. Once A's listing serves exactly both Products (polled to `--company-timeout-seconds`): A finds its
+     private Product on the listing, full search and suggestions (a 503 on the last two while the listing serves names
+     the route limits, 3 owner attempts, in `needsOnDev`); B lists exactly the shared Product; B and a Guest asking for
+     the private word get no hit, no word, a complete listing and no facet count above it (a Guest may instead be
+     refused the Channel); A naming B is refused 403 `PROFILE_ACCESS_DENIED` identically to naming an unknown company
+     on every route; after the administrator revokes A's grant, A's next request on every route and its stored cursor
+     answer 403 `PROFILE_ACCESS_DENIED`, never a Guest answer. Cleanup, on every path: the remaining grants are
+     revoked, both Products retired, both purchasing profiles archived and every portal session signed out; the
+     Parties and Counterparties stay as inert records under the run word.
+
+10. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+    run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
+    serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
+    second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
+    passes. Three checks: every 5xx is a declared retryable 503/504 problem and every question is answered (a run that
+    saw no 503 reports this BLOCKED: DEV stayed available); no complete answer (no next page, an explicit total) leaves
+    out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
+    metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
 
 Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted.

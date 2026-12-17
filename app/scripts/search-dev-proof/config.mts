@@ -134,7 +134,7 @@ type ReadOutcome<A> =
 const failed = (step: string, expected: string, path: string) =>
   record(check(PHASE, step, 'FAIL', { expected, fields: { path } }));
 
-const readJson = <A, I>(step: string, path: string, schema: Schema.Codec<A, I>, secret: boolean) =>
+export const readJson = <A, I>(step: string, path: string, schema: Schema.Codec<A, I>, secret: boolean) =>
   Effect.gen(function* readInput() {
     const fileSystem = yield* FileSystem.FileSystem;
     const info = yield* Effect.option(fileSystem.stat(path));

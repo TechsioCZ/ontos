@@ -6,10 +6,13 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { runToken } from '../search-local/seed-data.mts';
+import { runBusinessProof } from './business.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
 import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
+import { loadCustomers } from './customers.mts';
+import type { StorefrontCustomers } from './customers.mts';
 import { runFilterChecks } from './filters.mts';
 import type { ProofPhase, ProofRunId } from './report.mts';
 import {
@@ -23,6 +26,7 @@ import {
   record,
 } from './report.mts';
 import { runStaffProof, signInAll } from './staff.mts';
+import { runRetailProof } from './retail.mts';
 import { openGuestReader, runStorefrontProof } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
@@ -35,6 +39,8 @@ import { runTimings } from './timing.mts';
 
 interface ProofOptions {
   readonly accounts: string;
+  readonly companyTimeoutSeconds: number;
+  readonly customers: string;
   readonly devConfig: string;
   readonly dryRun: boolean;
   readonly existingQueries: readonly string[];
@@ -60,6 +66,7 @@ const orHome = (flag: Option.Option<string>, relative: string) =>
 const runProof = (
   options: ProofOptions,
   config: DevProofConfig,
+  customers: Option.Option<StorefrontCustomers>,
   runId: ProofRunId,
   token: string,
   enter: (phase: ProofPhase) => void,
@@ -125,6 +132,16 @@ const runProof = (
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });
+    // Signed-in customers: their seeds and sessions never run under a timed read or a configuration change.
+    enter('storefront');
+    yield* runRetailProof({ config, customers });
+    yield* runBusinessProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      customers,
+      timeout: Duration.seconds(options.companyTimeoutSeconds),
+      token,
+    });
     // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
     enter('storefront');
     yield* runOutageProof({
@@ -152,12 +169,15 @@ const prove = (options: ProofOptions) =>
       storefrontApi: options.storefrontApi,
       storefrontClient: options.storefrontClient,
     });
+    const customers = Option.isSome(config)
+      ? yield* loadCustomers(options.customers)
+      : Option.none<StorefrontCustomers>();
     if (Option.isSome(config) && !options.dryRun) {
       let phase: ProofPhase = 'sign-in';
       // Close the proof scope before recording a defect so cleanup evidence is included too.
       const result = yield* Effect.exit(
         Effect.scoped(
-          runProof(options, config.value, runId, token, (next) => {
+          runProof(options, config.value, customers, runId, token, (next) => {
             phase = next;
           }),
         ),
@@ -219,6 +239,16 @@ const cli = Command.make(
       Flag.withDescription('DEV service accounts (default ~/.config/ontos-dev/accounts.json); read, never printed'),
       Flag.optional,
     ),
+    companyTimeoutSeconds: Flag.Int('company-timeout-seconds').pipe(
+      Flag.withDescription("How long company A's Search index may take to serve the run's company Products"),
+      Flag.withDefault(960),
+    ),
+    customers: Flag.String('customers').pipe(
+      Flag.withDescription(
+        'DEV storefront customers (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
+      ),
+      Flag.optional,
+    ),
     devConfig: Flag.String('dev-config').pipe(
       Flag.withDescription('DEV ids and origins (default ~/.config/ontos-zerops/dev-config.json)'),
       Flag.optional,
@@ -258,6 +288,8 @@ const cli = Command.make(
     Effect.gen(function* command() {
       return yield* prove({
         accounts: yield* orHome(flags.accounts, '.config/ontos-dev/accounts.json'),
+        companyTimeoutSeconds: Math.max(1, flags.companyTimeoutSeconds),
+        customers: yield* orHome(flags.customers, '.config/ontos-dev/storefront-customers.json'),
         devConfig: yield* orHome(flags.devConfig, '.config/ontos-zerops/dev-config.json'),
         dryRun: flags.dryRun,
         existingQueries: flags.existingQueries,
