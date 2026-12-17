@@ -476,6 +476,40 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured generat
       expect(yield* read(2)).toBe('drift');
     }),
   );
+  suite.effect('fences stale rebuild readers before reporting a tombstoned document at an intact ordinal', () =>
+    Effect.gen(function* readTombstonedPage() {
+      yield* installSearchTestAuthority();
+      const fixture = yield* fixtureEffect();
+      const {
+        admin,
+        context,
+        postgres: { projectionStore },
+        unit,
+      } = fixture;
+      yield* seed(fixture, id);
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 1, offset: 0, unit };
+      const read = (request = page) => projectionStore.readRebuildPageForWorker(request, context);
+      expect(yield* read()).toEqual([{ resourceId: id, sourceRevision: 'rev-1' }]);
+      const before = yield* projectionStore.readGenerationForWorker(unit, context);
+      const tombstoned = yield* admin.unsafe(
+        `update core.search_index_entries set deleted = true
+         where tenant_id = $1 and source_resource_id = $2 and not deleted returning search_index_entry_id`,
+        [unit.tenantId, id],
+      );
+      expect(tombstoned).toHaveLength(1);
+      const intact = yield* admin.unsafe(
+        `select 1 from core.search_structured_entries e
+         join core.search_structured_scopes s using (tenant_id, scope_id)
+         where e.tenant_id = $1 and e.resource_id = $2 and e.entry_ordinal = 0 and s.next_entry_ordinal = 1`,
+        [unit.tenantId, id],
+      );
+      expect(intact).toHaveLength(1);
+      expect(yield* projectionStore.readGenerationForWorker(unit, context)).toEqual(before);
+      expect(yield* read()).toBe('drift');
+      expect(yield* failed(read({ ...page, expectedActiveRevision: '0' }))).toBe(unavailable);
+      expect(yield* failed(read({ ...page, expectedInvalidationRevision: '1' }))).toBe(unavailable);
+    }),
+  );
   suite.effect('matches memory on generation fences and preserves delete replay', () =>
     installSearchTestAuthority().pipe(Effect.andThen(fixtureEffect()), Effect.flatMap(checkFences)),
   );

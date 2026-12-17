@@ -582,7 +582,7 @@ const candidateRelationsOf = (plan: StructuredSqlPlan, candidates: SQL): readonl
     ? [relation('cand', candidates)]
     : [
         relation('cand0', candidates),
-        relation('cand', sql`select c.entry_id from cand0 c union ${relatedCandidatesSql(plan.scope)}`),
+        relation('cand', sql`select c.entry_id from cand0 c union all ${relatedCandidatesSql(plan.scope)}`),
       ];
 
 /** The relations every evaluation of paths starts from: the code probe and the candidate superset. */
