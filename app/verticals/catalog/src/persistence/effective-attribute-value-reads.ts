@@ -567,7 +567,14 @@ export const effectiveAttributeValueReadsForScope = (
               .read(
                 'attributeValueSets',
                 { productId: productIds, tenantId },
-                (condition) => transaction.select().from(attributeValueSets).where(condition),
+                // The entries become the selection basis in this order, and a revalidation compares that basis in
+                // order: the order is the loaded rows' one, never the plan's.
+                (condition) =>
+                  transaction
+                    .select()
+                    .from(attributeValueSets)
+                    .where(condition)
+                    .orderBy(attributeValueSets.attributeValueSetId),
                 wholeRow,
               )
               .pipe(Effect.mapError(unavailable)),
