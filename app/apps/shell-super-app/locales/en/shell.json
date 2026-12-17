@@ -580,7 +580,12 @@
         "label": "App",
         "recent": "Recent",
         "recentLabel": "Recently used apps",
-        "accessHint": "Roles, people and access approvals"
+        "groups": {
+          "operations": "Company operations",
+          "business": "Business",
+          "team": "Team",
+          "administration": "Administration"
+        }
       },
       "contextSwitch": {
         "label": "Tenant and company",

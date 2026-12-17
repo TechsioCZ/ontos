@@ -534,13 +534,19 @@ const appTints = new Map([
   [accessAppKey, 'text-tag-red'],
 ]);
 const appTint = (key: string): string => appTints.get(key) ?? 'text-fg-secondary';
-const describedSections = new Set(navigationSections.map(({ key }) => key));
-const appDescriptionKey = (key: string): string | undefined => {
-  if (key === accessAppKey) {
-    return 'shell.dashboard.apps.accessHint';
-  }
-  return describedSections.has(key) ? `shell.dashboard.home.groupHints.${key}` : undefined;
-};
+
+/** The headings of the app switch and the apps below each, in reading order. An app no heading names is listed last. */
+const appGroups = [
+  { apps: ['realEstate', 'facility', 'finance'], key: 'operations' },
+  { apps: ['sales', 'commerce'], key: 'business' },
+  { apps: ['team'], key: 'team' },
+  { apps: ['settings', accessAppKey, 'other'], key: 'administration' },
+] as const;
+const lastAppGroup = 'administration';
+const appGroupOf = new Map<string, string>(
+  appGroups.flatMap(({ apps, key }) => apps.map((app) => [app, key] as const)),
+);
+const appOrder = new Map<string, number>(appGroups.flatMap(({ apps }) => apps).map((app, index) => [app, index]));
 
 /**
  * Access administration is tenant work, so it is offered whether or not a company is selected. It is a Shell-owned app
@@ -767,16 +773,18 @@ const DashboardAppSwitch = ({
     <FormRoot className="min-w-0 flex-1" defaultValues={{ app: shown.key }} form={appSwitchForm} translateMessage={t}>
       <appSwitchForm.app
         collapsed={collapsed}
-        items={apps.map((app) => {
-          const descriptionKey = appDescriptionKey(app.key);
-          return {
-            description: descriptionKey === undefined ? undefined : t(descriptionKey),
+        groups={appGroups.map(({ key }) => ({ key, label: t(`shell.dashboard.apps.groups.${key}`) }))}
+        items={apps
+          .toSorted(
+            (left, right) => (appOrder.get(left.key) ?? appOrder.size) - (appOrder.get(right.key) ?? appOrder.size),
+          )
+          .map((app) => ({
+            group: appGroupOf.get(app.key) ?? lastAppGroup,
             icon: app.icon,
             iconClassName: appTint(app.key),
             label: app.label,
             value: app.key,
-          };
-        })}
+          }))}
         label={t('shell.dashboard.apps.label')}
         onChoose={onPick}
         placement={desktop ? 'right-start' : 'bottom-start'}

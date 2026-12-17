@@ -33,6 +33,10 @@ const copy = shellTestCopy('en', {
   'shell.auth.logout.action': 'Logout',
   'shell.auth.logout.pending': 'Logging out…',
   'shell.dashboard.account.label': 'Account menu',
+  'shell.dashboard.apps.groups.administration': 'Administration',
+  'shell.dashboard.apps.groups.business': 'Business',
+  'shell.dashboard.apps.groups.operations': 'Company operations',
+  'shell.dashboard.apps.groups.team': 'Team',
   'shell.dashboard.apps.label': 'App',
   'shell.dashboard.apps.recent': 'Recent',
   'shell.dashboard.apps.recentLabel': 'Recently used apps',
@@ -717,14 +721,22 @@ it.effect('offers the Shell sections as apps and shows the menu of the current p
     ).toBe(true);
 
     yield* Effect.promise(() => user.click(appSwitch()));
-    const options = yield* Effect.promise(() => screen.findAllByRole('option'));
-    expect(options.map((option) => option.dataset['value'])).toEqual([
-      'realEstate',
-      'finance',
-      'sales',
-      'commerce',
-      'team',
-      'other',
+    yield* Effect.promise(() => screen.findAllByRole('option'));
+    expect(
+      screen.getAllByRole('group').map((group) => {
+        const heading = document.querySelector(`[id="${group.getAttribute('aria-labelledby')}"]`)?.textContent;
+        return [
+          heading,
+          ...within(group)
+            .getAllByRole('option')
+            .map((option) => option.textContent),
+        ];
+      }),
+    ).toEqual([
+      ['Company operations', 'Real estate and leases', 'Finance'],
+      ['Business', 'Sales and CRM', 'E-commerce'],
+      ['Team', 'People and tasks'],
+      ['Administration', 'Other modules'],
     ]);
   }),
 );

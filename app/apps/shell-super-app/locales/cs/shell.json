@@ -586,7 +586,12 @@
         "label": "Aplikace",
         "recent": "Nedávné",
         "recentLabel": "Nedávno použité aplikace",
-        "accessHint": "Role, lidé a schvalování přístupů"
+        "groups": {
+          "operations": "Provoz firmy",
+          "business": "Obchod",
+          "team": "Tým",
+          "administration": "Správa"
+        }
       },
       "contextSwitch": {
         "label": "Organizace a firma",

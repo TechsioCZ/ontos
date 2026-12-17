@@ -26,7 +26,6 @@ export const showApp = (page: Page, app: string, language: FrameLanguage = 'en')
       return;
     }
     await trigger.click();
-    // An option is named by its app and then its description, which can mention another app.
     await page.getByRole('option', { name: new RegExp(`^${app}`, 'u') }).click();
     await expect(trigger).toContainText(app);
   });
