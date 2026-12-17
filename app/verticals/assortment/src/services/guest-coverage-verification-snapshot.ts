@@ -43,6 +43,8 @@ const VerificationPayloadSchema = Schema.Struct({
       build: Schema.Struct({
         buildId: ownerId,
         channel: ownerText,
+        /** The one Counterparty of a B2B set; null for a Guest set. */
+        counterpartyId: Schema.OptionFromNullOr(ownerId),
         languageTag: ownerText,
         legalEntityId: ownerId,
         marketId: ownerId,

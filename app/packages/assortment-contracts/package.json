@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./counterparty-discovery-coverage": "./src/counterparty-discovery-coverage.ts",
     "./decide-guest-discovery-now": "./src/apis/decide-guest-discovery-now.ts",
     "./decide-guest-discovery-now/client": "./src/api/decide-guest-discovery-now-client.ts",
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",

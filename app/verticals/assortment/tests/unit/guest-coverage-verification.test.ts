@@ -59,11 +59,12 @@ const catalogBasis = catalogSearchBasisStamp(
     tenantId: scope.tenantId,
   }),
 );
-/** The build, seal and member exactly as the owner routine states them. */
+/** The build, seal and member exactly as the owner routine states them. A Guest build names no Counterparty. */
 const build = {
   ...scope,
   ...slice,
   buildId,
+  counterpartyId: null,
   storefrontApplicationId,
 };
 const sealWire = {

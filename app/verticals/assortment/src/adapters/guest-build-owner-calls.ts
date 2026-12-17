@@ -1,5 +1,5 @@
 import { GuestCoverageProductRefSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type { GuestCoveragePageInterval, GuestCoverageSlice } from '@app/assortment-contracts/guest-discovery-coverage';
+import type { GuestCoveragePageInterval } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CatalogSearchIntervalSchema,
   CatalogSearchPositionSchema,
@@ -19,6 +19,10 @@ import type {
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
+  GuestMaterialBasisSchema,
+  GuestProjectionTupleSchema,
+} from '@app/commerce-customer-context-contracts/guest-projection-basis';
+import {
   GuestDiscoverySliceBasisRequestSchema,
   GuestDiscoverySliceBasisResponseSchema,
   guestDiscoverySliceBasisOperation,
@@ -34,6 +38,8 @@ import type {
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+
+import type { CoverageSlice } from '../services/coverage-audience.ts';
 
 /** A retryable failure: an owner, its transport or Assortment's own store could not answer now. */
 export class GuestBuildOwnerUnavailable extends Schema.TaggedError<GuestBuildOwnerUnavailable>()(
@@ -111,6 +117,28 @@ export const GuestBuildSliceAnswerSchema = Schema.Union([
 export type GuestBuildSliceAnswer = typeof GuestBuildSliceAnswerSchema.Type;
 export type GuestBuildSliceBasis = Extract<GuestBuildSliceAnswer, { readonly basis: unknown }>['basis'];
 
+/**
+ * The owner-attested material basis of one exact storefront slice, of either Channel: the storefront, Market, seller
+ * and language tuple, the Storefront Registry application the slug names, the stable key issued over those facts and
+ * how long they hold. Customer Context attests it; Assortment never takes it from a caller. A Counterparty slice is
+ * attested by the B2B basis of its storefront tuple: the basis names no Counterparty.
+ */
+const materialFields = GuestMaterialBasisSchema.fields;
+export const CoverageSliceBasisSchema = Schema.Struct({
+  basisKey: materialFields.basisKey,
+  interval: materialFields.interval,
+  storefrontApplicationId: materialFields.storefrontApplicationId,
+  tuple: Schema.Struct({ ...GuestProjectionTupleSchema.fields, channel: Schema.Literals(['B2B', 'B2C']) }),
+});
+export type CoverageSliceBasis = typeof CoverageSliceBasisSchema.Type;
+
+/** The basis of the exact slice, or the owner's statement that the slice has none. */
+export const CoverageSliceAnswerSchema = Schema.Union([
+  Schema.TaggedStruct('ELIGIBLE', { basis: CoverageSliceBasisSchema }),
+  verdict('NOT_APPLICABLE'),
+]);
+export type CoverageSliceAnswer = typeof CoverageSliceAnswerSchema.Type;
+
 /** The Catalog-attested page, in the form the coverage store takes as its trusted owner cover. */
 export const GuestBuildOwnerCoverSchema = Schema.Struct({
   catalogBasis: Schema.String,
@@ -173,7 +201,7 @@ export interface GuestBuildOwnerCalls {
     productRefs: ProductRefs,
   ) => Effect.Effect<GuestBuildObserveAnswer, GuestBuildOwnerUnavailable>;
   readonly observeFence: () => Effect.Effect<GuestBuildFenceAnswer, GuestBuildOwnerUnavailable>;
-  readonly sliceBasis: (slice: GuestCoverageSlice) => Effect.Effect<GuestBuildSliceAnswer, GuestBuildOwnerUnavailable>;
+  readonly sliceBasis: (slice: CoverageSlice) => Effect.Effect<CoverageSliceAnswer, GuestBuildOwnerUnavailable>;
   readonly verify: (
     observations: readonly DiscoveryClassificationObservation[],
   ) => Effect.Effect<GuestBuildVerifyAnswer, GuestBuildOwnerUnavailable>;
@@ -289,7 +317,11 @@ export const guestBuildOwnerCalls = (
     return discoveryClassificationsMatchRequest(request, answer) ? answer : UNAVAILABLE_ANSWER;
   });
 
-  const sliceBasis = Effect.fn('GuestBuildOwnerCalls.sliceBasis')(function* sliceBasis(slice: GuestCoverageSlice) {
+  /** Customer Context's Guest basis attests B2C slices only: a Counterparty slice is never a Guest slice. */
+  const sliceBasis = Effect.fn('GuestBuildOwnerCalls.sliceBasis')(function* sliceBasis(slice: CoverageSlice) {
+    if (slice.channel !== 'B2C') {
+      return { _tag: 'NOT_APPLICABLE' } as const;
+    }
     const decoded = Schema.decodeUnknownOption(GuestDiscoverySliceBasisRequestSchema)(
       {
         channel: slice.channel,

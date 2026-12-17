@@ -178,7 +178,7 @@ const buildId = '018f8b4e-35a2-7b51-8d56-91a4f37d6b02';
 const verificationPayload = {
   generation: sealWire.policyEpoch,
   sealed: {
-    build: { ...scope, ...slice, buildId, storefrontApplicationId },
+    build: { ...scope, ...slice, buildId, counterpartyId: null, storefrontApplicationId },
     members: [],
     seal: { ...sealWire, buildId },
   },

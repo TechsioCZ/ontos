@@ -104,6 +104,7 @@ const sealWire = {
 const build = {
   buildId: id(21),
   channel: 'B2C',
+  counterpartyId: null,
   languageTag,
   legalEntityId,
   marketId,

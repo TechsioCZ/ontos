@@ -1,0 +1,3 @@
+ALTER TABLE "assortment"."guest_coverage_builds" DROP CONSTRAINT "guest_coverage_builds_channel_ck";--> statement-breakpoint
+ALTER TABLE "assortment"."guest_coverage_builds" ADD COLUMN "counterparty_id" uuid;--> statement-breakpoint
+ALTER TABLE "assortment"."guest_coverage_builds" ADD CONSTRAINT "guest_coverage_builds_audience_ck" CHECK (("channel" = 'B2C' and "counterparty_id" is null) or ("channel" = 'B2B' and "counterparty_id" is not null));

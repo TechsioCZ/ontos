@@ -4,6 +4,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import {
+  applicabilityCounterpartyRef,
   coverageRefKey,
   coverageRefParts,
   encodeCoverageParts,
@@ -14,7 +15,7 @@ import {
   isInsideCoveragePage,
 } from '../../shared/domain/guest-coverage-set.ts';
 import type {
-  GuestCoverageApplicability,
+  CoverageApplicability,
   GuestCoverageBuildId,
   GuestCoverageMember,
   GuestCoveragePageReceipt,
@@ -70,7 +71,7 @@ export const GuestCoverageSealRejected = Schema.TaggedError<typeof SealRejectedS
 
 /** The bases every proof of one set was proven on, and the interval the build itself may claim. */
 export interface GuestCoverageBuildBasis {
-  readonly applicability: GuestCoverageApplicability;
+  readonly applicability: CoverageApplicability;
   readonly buildId: GuestCoverageBuildId;
   readonly catalogBasis: GuestCoverageSet['catalogBasis'];
   readonly classificationBasis: GuestCoverageSet['classificationBasis'];
@@ -110,17 +111,20 @@ export const guestCoveragePagePositivesDigest = (input: {
 /**
  * The identity of a sealed set: its build, its exact applicability, its bases, its interval and every exact
  * (Product, proof) pair with the complete owner-qualified identity of both. Members are ordered as a set, so
- * staging order cannot alter the digest; each part is length-prefixed, so no value can be read as two.
+ * staging order cannot alter the digest; each part is length-prefixed, so no value can be read as two. A Counterparty
+ * set also binds its Counterparty right after its subject class; a Guest set has no such part.
  */
 export const guestCoverageSetDigest = (input: {
   readonly basis: GuestCoverageBuildBasis;
   readonly members: readonly GuestCoverageMember[];
 }): string => {
   const { applicability } = input.basis;
+  const counterpartyRef = applicabilityCounterpartyRef(applicability);
   const parts = [
     input.basis.buildId,
     applicability.tenantId,
     applicability.subjectClass,
+    ...(counterpartyRef === undefined ? [] : coverageRefParts(counterpartyRef)),
     applicability.decisionPurpose,
     ...coverageRefParts(applicability.sellingLegalEntityRef),
     ...coverageRefParts(applicability.storefrontRef),

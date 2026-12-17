@@ -186,6 +186,7 @@ const fixture = () => {
           row = {
             ...value,
             ...scope,
+            counterpartyId: value.counterpartyId ?? null,
             previousDigest: value.previousDigest ?? null,
             previousSetId: value.previousSetId ?? null,
             recordedAt,

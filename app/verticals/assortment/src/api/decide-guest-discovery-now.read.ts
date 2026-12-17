@@ -19,7 +19,7 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import { decideSliceVisibilityNow } from '../services/guest-coverage-evaluator.ts';
@@ -85,6 +85,7 @@ export const runDecideGuestDiscoveryNow = Effect.fn('AssortmentDecideGuestDiscov
         const { joined, operationTime } = yield* readGuestCoverageVerificationSnapshot(transaction, input.seal, []);
         if (
           joined === undefined ||
+          Option.isSome(joined.build.counterpartyId) ||
           joined.build.tenantId !== tenantId ||
           joined.build.legalEntityId !== legalEntityId ||
           joined.build.storefrontAppId !== trustedStorefrontId ||
