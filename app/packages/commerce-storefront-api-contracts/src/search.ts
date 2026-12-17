@@ -160,15 +160,49 @@ export type StorefrontSearchAttributeFilter = typeof StorefrontSearchAttributeFi
 const filterList = <Item extends Schema.Top>(item: Item) =>
   Schema.optionalKey(Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_FILTER_MAXIMUM)));
 
+/** A price is never below zero. */
+const priceBound = decimal.check(Schema.makeFilter((value) => !value.startsWith('-')));
+
+/**
+ * The Product price range, inclusive at both bounds: at least one bound, never a lower bound above the upper one. It
+ * compares the lowest comparable price of each Product's relevant Variants and packages in the customer's own
+ * one-unit price basis; a Product without such a price never matches.
+ */
+export const StorefrontSearchPriceRangeSchema = Schema.Struct({
+  max: Schema.optionalKey(priceBound),
+  min: Schema.optionalKey(priceBound),
+})
+  .check(
+    Schema.makeFilter(({ max, min }) =>
+      max === undefined ? min !== undefined : min === undefined || compareDecimals(min, max) <= 0,
+    ),
+  )
+  .annotate({
+    description:
+      'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest comparable one-unit pre-tax price of its relevant Variants and packages lies within the bounds. A Product without such a price never matches.',
+  });
+export type StorefrontSearchPriceRange = typeof StorefrontSearchPriceRangeSchema.Type;
+
 export const StorefrontSearchFiltersSchema = Schema.Struct({
   attributes: filterList(StorefrontSearchAttributeFilterSchema),
   brandIds: filterList(brandId),
   categoryIds: filterList(categoryId),
+  /** Narrows a query or another filter; on its own it is no browse. */
+  price: Schema.optionalKey(StorefrontSearchPriceRangeSchema),
 });
 export type StorefrontSearchFilters = typeof StorefrontSearchFiltersSchema.Type;
 
-/** The orders a storefront may ask for. */
-export const StorefrontSearchSortSchema = Schema.Literals(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC']);
+/**
+ * The orders a storefront may ask for. `PRICE_ASC` and `PRICE_DESC` order by the same lowest comparable price of each
+ * Product, with Products without one last; only signed-in B2C listings with `retail.pricing: "one_unit"` have it.
+ */
+export const StorefrontSearchSortSchema = Schema.Literals([
+  'RELEVANCE',
+  'TITLE_ASC',
+  'TITLE_DESC',
+  'PRICE_ASC',
+  'PRICE_DESC',
+]);
 export type StorefrontSearchSort = typeof StorefrontSearchSortSchema.Type;
 
 const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
@@ -185,7 +219,7 @@ export const StorefrontProductSearchRetailSchema = Schema.Struct({
   retailProfileId: Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId'))),
 }).annotate({
   description:
-    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: "one_unit"` requests authorized display prices. Omit pricing when using a cursor.',
+    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: "one_unit"` requests authorized display prices, and only it allows a price range or price order. Omit pricing when using a cursor.',
 });
 export type StorefrontProductSearchRetail = typeof StorefrontProductSearchRetailSchema.Type;
 
@@ -205,6 +239,11 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
 }).check(
   Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)),
   Schema.makeFilter(({ cursor, retail }) => cursor === undefined || retail?.pricing === undefined),
+  // Only the signed-in customer's own released prices can order or narrow by price.
+  Schema.makeFilter(
+    ({ filters, retail, sort }) =>
+      (filters?.price === undefined && sort !== 'PRICE_ASC' && sort !== 'PRICE_DESC') || retail?.pricing === 'one_unit',
+  ),
 );
 export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
 
@@ -515,7 +554,7 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
             'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read.',
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. No price sorting or purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
         }),
         suggestions: publicRead({
           audience: anonymousVisitor,

@@ -7318,6 +7318,21 @@
           "required": true,
           "type": "string"
         },
+        "body.filters.price": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.price.max": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.filters.price.min": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.limit": {
           "enum": [],
           "required": false,
@@ -7357,6 +7372,8 @@
         },
         "body.sort": {
           "enum": [
+            "PRICE_ASC",
+            "PRICE_DESC",
             "RELEVANCE",
             "TITLE_ASC",
             "TITLE_DESC"
@@ -7747,6 +7764,8 @@
         },
         "200.sort": {
           "enum": [
+            "PRICE_ASC",
+            "PRICE_DESC",
             "RELEVANCE",
             "TITLE_ASC",
             "TITLE_DESC"

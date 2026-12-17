@@ -1,6 +1,10 @@
+import { RetailPriceCohortSchema } from '@app/commerce-search-contracts/domain/retail-price-order';
 import { StorefrontListingResultsSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import { RetailListingPricingSchema } from '@app/commerce-search-contracts/storefront-product-search';
-import type { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import type {
+  RetailListingPricing,
+  StorefrontProductSearchResponseSchema,
+} from '@app/commerce-search-contracts/storefront-product-search';
 import { Schema, Struct } from 'effect';
 
 type Listing = typeof StorefrontProductSearchResponseSchema.Type;
@@ -11,6 +15,10 @@ const sameScope = Schema.toEquivalence(
 );
 // The decoded Catalog contract binds pricing to this exact basis and ordered roster.
 const sameSelections = Schema.toEquivalence(catalog.fields.selections);
+const sameCohortList = Schema.toEquivalence(Schema.Array(RetailPriceCohortSchema));
+type Cohorts = RetailListingPricing['priceCohorts'];
+const sameCohorts = (before: Cohorts, after: Cohorts) =>
+  before === undefined || after === undefined ? before === after : sameCohortList(before, after);
 const handoff = catalog.fields.pricing.fields.handoffs.value;
 const sameHandoff = Schema.toEquivalence(handoff);
 type Handoff = typeof handoff.Type;
@@ -58,6 +66,8 @@ export const sameRetailListing = (original: Listing, renewed: Listing): boolean 
     sameScope(before.context, after.context) &&
     samePage(original, renewed) &&
     sameSelections(before.catalog.selections, after.catalog.selections) &&
+    // The renewed observation must name the same relevant selections the prices were asked for.
+    sameCohorts(before.priceCohorts, after.priceCohorts) &&
     left.length === right.length &&
     issued.size === left.length + right.length &&
     left.every((item, index) => {

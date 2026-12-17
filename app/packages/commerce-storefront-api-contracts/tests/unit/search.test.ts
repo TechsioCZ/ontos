@@ -59,6 +59,27 @@ describe('Storefront Product listing selection', () => {
     expect(Option.isNone(decodeListing({ ...question, retail: { ...retail, pricing: 'bulk' } }))).toBe(true);
   });
 
+  it('lets only a priced signed-in listing ask for a price range or price order', () => {
+    const priced = { ...question, retail: { ...retail, pricing: 'one_unit' } };
+    for (const ask of [
+      { sort: 'PRICE_ASC' },
+      { sort: 'PRICE_DESC' },
+      { filters: { price: { max: '500', min: '150' } } },
+    ]) {
+      expect(Option.isSome(decodeListing({ ...priced, ...ask })), JSON.stringify(ask)).toBe(true);
+      expect(Option.isNone(decodeListing({ ...question, ...ask }))).toBe(true);
+      expect(Option.isNone(decodeListing({ ...question, retail, ...ask }))).toBe(true);
+    }
+    expect(Option.isSome(decodeListing({ ...priced, filters: { price: { max: '0' } } }))).toBe(true);
+    for (const price of [{}, { min: '-1' }, { max: '10', min: '10.5' }, { min: '1,5' }]) {
+      expect(Option.isNone(decodeListing({ ...priced, filters: { price } })), JSON.stringify(price)).toBe(true);
+    }
+    // A price range narrows a query or another filter; alone it is no browse.
+    expect(
+      Option.isNone(decodeListing({ filters: { price: { min: '1' } }, locale: 'cs-CZ', retail: priced.retail })),
+    ).toBe(true);
+  });
+
   it('keeps Full Search and Suggestions anonymous and declares the two listing identities in call order', () => {
     for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
       expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);

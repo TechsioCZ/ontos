@@ -1385,8 +1385,19 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   Registry, versus a minimum of 3 for unpriced signed-in discovery.
   Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
   `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
-  `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero. Prices do not affect
-  sorting or filtering and establish neither a minimum price nor availability.
+  `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no
+  availability.
+- **Price range and price order** (E-PRICE-BASIS/A, #1687/#1696). Only that priced request accepts
+  `filters.price` (`min`/`max`, inclusive) and `sort: PRICE_ASC | PRICE_DESC`; a Guest or unpriced one is
+  `REQUEST_INVALID`. Search admits them only where the storefront's effective configuration offers them (a price
+  sort in `allowedSorts`, the Price facet for a range) and names, per Product, its relevant selections
+  (`MATCHING_SELECTIONS`: the Variants Core matched after every other condition; `STRICT_COMPATIBILITY` with an
+  exact code match: that target; `PRODUCT_LEVEL`: all). After Pricing, the edge applies
+  `orderRetailListingByPrice` of `@app/commerce-search-contracts`: a Product's metric is the lowest released price
+  of those selections, known only when every one is priced in one Unit and currency; the range and both orders use
+  that same minimum over the complete answer; unknown is last in both orders and never matches a range; ties go by
+  Product id. Minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`), never compared. A
+  range answers `facets: unavailable` and `total` of what remains. Search computes no price, and Core holds none.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.

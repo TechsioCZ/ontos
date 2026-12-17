@@ -89,7 +89,7 @@ import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-rout
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
-import { attachRetailPrices } from './retail-display-prices.ts';
+import { attachRetailPrices, orderRetailPrices } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
 import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
 import { ownerCall } from './visible-product.ts';
@@ -114,12 +114,16 @@ const catalogRef = <const ResourceType extends string>(
 ) => ({ moduleId: 'commerce.catalog', resourceId, resourceType, tenantId }) as const;
 
 const ownerSorts = {
+  PRICE_ASC: 'PRICE_ASC',
+  PRICE_DESC: 'PRICE_DESC',
   RELEVANCE: 'RELEVANCE',
   TITLE_ASC: 'TITLE_ASC',
   TITLE_DESC: 'TITLE_DESC',
 } as const satisfies Record<StorefrontSearchSort, StorefrontSortKey>;
 
 const publicSorts = {
+  PRICE_ASC: 'PRICE_ASC',
+  PRICE_DESC: 'PRICE_DESC',
   RELEVANCE: 'RELEVANCE',
   TITLE_ASC: 'TITLE_ASC',
   TITLE_DESC: 'TITLE_DESC',
@@ -184,6 +188,12 @@ export const productSearchQuestion = (
             filters.categoryIds?.map((categoryId) =>
               catalogRef('commerce.catalog.product-category', categoryId, tenantId),
             ),
+          ),
+          ...stated(
+            'price',
+            filters.price === undefined
+              ? undefined
+              : { ...stated('max', filters.price.max), ...stated('min', filters.price.min) },
           ),
         },
   ),
@@ -730,7 +740,9 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
       channel.startedAtMillis + admitted.value.deadlineMillis,
     );
     const projected = yield* projectProductSearchAnswer(listing, channel);
-    const priced = projected.state === 'results' ? attachRetailPrices(projected, pairs) : undefined;
+    const attached = projected.state === 'results' ? attachRetailPrices(projected, pairs) : undefined;
+    const cohorts = listing.state === 'results' ? listing.retailPricing?.priceCohorts : undefined;
+    const priced = attached === undefined ? undefined : orderRetailPrices(attached, cohorts, pairs, payload);
     if (priced === undefined) {
       return yield* unavailable();
     }

@@ -1,5 +1,8 @@
+import { orderRetailListingByPrice } from '@app/commerce-search-contracts/domain/retail-price-order';
+import type { RetailPriceCohort } from '@app/commerce-search-contracts/domain/retail-price-order';
 import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type {
+  StorefrontProductSearchRequest,
   StorefrontProductSearchResults,
   StorefrontSearchDisplayPrice,
 } from '@app/commerce-storefront-api-contracts/search';
@@ -7,9 +10,11 @@ import type { Effect } from 'effect';
 
 import type { readRetailPricingAlternatives } from './retail-pricing-alternatives.ts';
 
+type Pairs = Effect.Success<ReturnType<typeof readRetailPricingAlternatives>>['pairs'];
+
 export const attachRetailPrices = (
   results: StorefrontProductSearchResults,
-  pairs: Effect.Success<ReturnType<typeof readRetailPricingAlternatives>>['pairs'],
+  pairs: Pairs,
 ): StorefrontProductSearchResults | undefined => {
   const groups = new Map<string, StorefrontSearchDisplayPrice[]>();
   for (const { productId } of results.items) {
@@ -79,4 +84,78 @@ export const attachRetailPrices = (
     items.push({ ...item, prices: [exact] });
   }
   return { ...results, items };
+};
+
+interface PricedRef {
+  readonly resourceId: string;
+}
+/** What the order reads of one released price and the Catalog selection it was asked for. */
+interface ReleasedPrice {
+  readonly price: { readonly amount: string; readonly currencyCode: string };
+  readonly purchase: {
+    readonly decision: {
+      readonly lines: readonly {
+        readonly catalog: {
+          readonly selection: {
+            readonly packageOption?: { readonly optionRef: PricedRef };
+            readonly productRef: PricedRef;
+            readonly variantRef: PricedRef;
+          };
+          readonly unitRef: PricedRef;
+        };
+      }[];
+    };
+  };
+}
+
+/**
+ * A price range or price order of a priced Retail answer, applied once Pricing released every price of the complete
+ * answer (E-PRICE-BASIS/A). Search named each Product's relevant selections; the order compares only those released
+ * prices and states none of its own. A range keeps the facet groups from counting Products it removed, so they answer
+ * `unavailable`. `undefined` when the answer cannot be ordered in one price basis: never a partial or guessed order.
+ */
+export const orderRetailPrices = (
+  results: StorefrontProductSearchResults,
+  cohorts: readonly RetailPriceCohort[] | undefined,
+  pairs: readonly ReleasedPrice[],
+  { filters, sort }: Pick<StorefrontProductSearchRequest, 'filters' | 'sort'>,
+): StorefrontProductSearchResults | undefined => {
+  const range = filters?.price;
+  const priceSort = sort === 'PRICE_ASC' || sort === 'PRICE_DESC' ? sort : undefined;
+  if (range === undefined && priceSort === undefined) {
+    return results;
+  }
+  if (cohorts === undefined || results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
+    return undefined;
+  }
+  const prices = [];
+  for (const { price, purchase } of pairs) {
+    const [line] = purchase.decision.lines;
+    if (line === undefined || purchase.decision.lines.length !== 1) {
+      return undefined;
+    }
+    const { selection, unitRef } = line.catalog;
+    prices.push({
+      amount: price.amount,
+      currencyCode: price.currencyCode,
+      packageId: selection.packageOption?.optionRef.resourceId,
+      productId: selection.productRef.resourceId,
+      unitId: unitRef.resourceId,
+      variantId: selection.variantRef.resourceId,
+    });
+  }
+  const order = orderRetailListingByPrice({ cohorts, prices, range, sort: priceSort });
+  const byProduct = new Map(results.items.map((item) => [item.productId, item]));
+  if (order.kind !== 'ordered' || cohorts.length !== byProduct.size) {
+    return undefined;
+  }
+  const items = order.productIds.flatMap((productId) => byProduct.get(productId) ?? []);
+  if (items.length !== order.productIds.length) {
+    return undefined;
+  }
+  const answer = { ...results, items, total: items.length };
+  if (range === undefined || answer.facets === undefined) {
+    return answer;
+  }
+  return { ...answer, facets: { state: 'unavailable' } };
 };

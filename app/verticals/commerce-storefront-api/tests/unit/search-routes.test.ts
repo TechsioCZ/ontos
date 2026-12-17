@@ -65,6 +65,7 @@ import {
   answerSearchFull,
   answerSearchList,
   answerSearchSuggestions,
+  productSearchQuestion,
   searchChannelEntrypoint,
 } from '../../api/ingress/search-ingress.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -2233,4 +2234,33 @@ describe('Commerce Search routes: the answer', () => {
       });
     }),
   );
+});
+
+describe('Commerce Search routes: price range and price order', () => {
+  it.effect('refuses a Guest price question as REQUEST_INVALID without a Search credential', () =>
+    Effect.gen(function* guestPrice() {
+      const edge = yield* makeEdge();
+      const asks = [{ sort: 'PRICE_ASC' }, { sort: 'PRICE_DESC' }, { filters: { price: { max: '500', min: '150' } } }];
+      for (const ask of asks) {
+        const answered = yield* edge.send('search.list', { body: { locale, query: 'drill', ...ask } });
+        expect([answered.status, problemCode(answered.text)]).toEqual([400, 'REQUEST_INVALID']);
+      }
+      expect(kindsOf(edge.owners.calls)).not.toContain(searchAudience);
+    }),
+  );
+
+  it('asks Search for the same price range and order, with no currency or Unit of its own', () => {
+    const question = productSearchQuestion(
+      {
+        filters: { categoryIds: [attributeId], price: { min: '150' } },
+        locale,
+        query: 'drill',
+        retail: { ...retail, pricing: 'one_unit' },
+        sort: 'PRICE_DESC',
+      },
+      tenantId,
+    );
+    expect(question.sort).toBe('PRICE_DESC');
+    expect(question.filters?.price).toStrictEqual({ min: '150' });
+  });
 });

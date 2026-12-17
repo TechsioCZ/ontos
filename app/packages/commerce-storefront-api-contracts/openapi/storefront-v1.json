@@ -25474,7 +25474,9 @@
                           "enum": [
                             "RELEVANCE",
                             "TITLE_ASC",
-                            "TITLE_DESC"
+                            "TITLE_DESC",
+                            "PRICE_ASC",
+                            "PRICE_DESC"
                           ]
                         },
                         "state": {
@@ -25658,7 +25660,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. No price sorting or purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -25868,6 +25870,22 @@
                           ]
                         },
                         "maxItems": 20
+                      },
+                      "price": {
+                        "type": "object",
+                        "properties": {
+                          "max": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                          },
+                          "min": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false
@@ -25918,14 +25936,16 @@
                       "retailProfileId"
                     ],
                     "additionalProperties": false,
-                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: \"one_unit\"` requests authorized display prices. Omit pricing when using a cursor."
+                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: \"one_unit\"` requests authorized display prices, and only it allows a price range or price order. Omit pricing when using a cursor."
                   },
                   "sort": {
                     "type": "string",
                     "enum": [
                       "RELEVANCE",
                       "TITLE_ASC",
-                      "TITLE_DESC"
+                      "TITLE_DESC",
+                      "PRICE_ASC",
+                      "PRICE_DESC"
                     ]
                   }
                 },

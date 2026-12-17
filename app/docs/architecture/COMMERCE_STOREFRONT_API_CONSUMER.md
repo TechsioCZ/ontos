@@ -164,7 +164,11 @@ For one-unit display prices, add `"pricing": "one_unit"` inside `retail` on this
 all results must fit one page of 1–24 Products with at most 30 owner selections. Display only authorized entries
 returned in each item's `prices[]`, limited to `exactTarget` when present. Each entry identifies `variantId`, optional
 `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode` and `evaluatedAt` (`DISPLAY_ONLY`, `PRE_TAX`,
-`PRICED`). Never substitute zero for a missing price, infer a minimum or availability, or sort or filter by price.
+`PRICED`). Never substitute zero for a missing price or infer a minimum or availability yourself. The same priced
+request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
+`"PRICE_DESC"` where the storefront offers them: Products are compared by the lowest comparable price of their
+relevant Variants and packages, those without one come last and never match a range, and a range answers facets
+`unavailable`. There is no stock filter.
 
 ### Browser origins
 
