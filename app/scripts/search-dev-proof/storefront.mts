@@ -252,7 +252,7 @@ export const judgeStorefrontAnswer = (
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
 /** A fresh Tenant-context assertion of demo-owner's API key: Assortment runs its Actions in the Tenant context. */
-const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audience: string, step: string) =>
+export const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audience: string, step: string) =>
   Effect.gen(function* issueTenantContext() {
     const context = yield* issueApiKeyGatewayContext(
       { audience, compositionRevision: session.compositionRevision },
@@ -265,7 +265,7 @@ const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audienc
     } satisfies OwnerCallContext;
   });
 
-const tenantRef = (session: StaffSession, moduleId: string, resourceType: string, resourceId: string) => ({
+export const tenantRef = (session: StaffSession, moduleId: string, resourceType: string, resourceId: string) => ({
   moduleId,
   resourceId,
   resourceType,

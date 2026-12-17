@@ -117,7 +117,31 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    failure or interruption: it saves the original layer again, validates it and rolls back to the original
    activation, then requires the original effective options, fingerprint, draft head and live answer.
 
-8. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+8. **Filters, paging and disclosure** (`filters.mts`), after the configuration lifecycle, as demo-owner on the
+   Storefront Client's storefront. `catalog-run.mts` creates three Products with one run word (`alfa<token>eb`) and a
+   Category tree: `parent` with `child` under it and an empty `other`. Product 1 is assigned to `child`, Products 2
+   and 3 to `parent`; the three Categories get guest `FACET` grants; the Products are activated and published
+   (Assortment `ALLOW`). Every question waits out a lane catching up (no total, unavailable facets) or a declared 503,
+   and is asked once a second until its answer is right or the freshness bound passes (`settle.mts`); only a complete
+   HTTP 200 listing proves membership.
+   - **Disclosure** (`assortment-disclosure.mts`, #1693): the run word first lists and counts all three. An Assortment
+     `DENY` rule then hides Product 3: the run word, the `parent` filter and Full Search must list, total and count only
+     Products 1 and 2. The company (B2B) side is BLOCKED: the proof has no signed-in company representative.
+   - **Paging** (`paging.mts`, #1685, #1629): one page short of both visible Products on Full Search and the listing.
+     The two routes must agree on the explicit total and ordered hits (one disagreement is asked again once), the second
+     page must complete the set with the same total, sort and facets, a Full Search cursor on the listing must answer
+     409 `SEARCH_RESTART_REQUIRED`, and the `parent` filter must list and count the same two Products.
+   - **Category branch** (`category-moves.mts`, #1684, #1686): browsing `parent` lists Products 1 and 2 (its whole
+     branch), `child` only Product 1, `other` nothing, and the run word counts parent 2, child 1, other 0. Catalog then
+     moves `child` under `other` without touching a Product: the counts must become 1, 1, 1 and `other` must list
+     Product 1, `parent` only Product 2.
+   - **Units** (`units.mts`, #1683, #1686): a Variant Axis in cm with a range asked in mm, an axis value change and a
+     Unit change are BLOCKED. A Variant Axis needs a Product Type assignment, which Catalog validates against a Cart
+     impact basis no staff read answers; `needsOnDev` names it.
+   - The cleanup always runs, also on a failure or interruption: Catalog retires the three Products, then `child`,
+     `other` and `parent`. Their Assortment rules stay, naming retired Products only.
+
+9. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
    run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
    serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
    second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
@@ -126,4 +150,4 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
    metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
 
-Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.
+Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted.

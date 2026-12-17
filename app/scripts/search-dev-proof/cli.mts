@@ -10,6 +10,7 @@ import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
 import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
+import { runFilterChecks } from './filters.mts';
 import type { ProofPhase, ProofRunId } from './report.mts';
 import {
   ProofRecorder,
@@ -115,7 +116,16 @@ const runProof = (
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });
-    // Last, so the rebuild it brings about runs under no timed read and no configuration change.
+    // Filters, paging and disclosure change Catalog and Assortment, so they too run after the timings.
+    enter('storefront');
+    yield* runFilterChecks({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
     enter('storefront');
     yield* runOutageProof({
       product: storefront.pipe(Option.map(({ productId, query }) => ({ productId, query }))),
