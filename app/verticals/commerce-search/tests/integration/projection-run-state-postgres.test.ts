@@ -37,7 +37,12 @@ import { buildGroupUnits } from '../../src/projection/groups/build.ts';
 import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
 import { catchUpGroupUnits } from '../../src/projection/groups/catch-up.ts';
 import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
-import { groupRegistration, GroupUnitRowSchema, groupUnitState } from '../../src/projection/groups/units.ts';
+import {
+  groupRegistration,
+  groupUnavailable,
+  GroupUnitIdSchema,
+  groupUnitState,
+} from '../../src/projection/groups/units.ts';
 import type { DesiredGroupUnit, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import {
@@ -54,7 +59,7 @@ import {
   rotateProjectionRequests,
   writeReconcilePass,
 } from '../../src/projection/run/run-state.ts';
-import { catalogOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
+import { catalogOf, changesAnswer, inventoryOf } from '../support/group-unit-fakes.ts';
 
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
 const owner = 'runner-first';
@@ -2060,180 +2065,335 @@ it.live('points a serving slice only at a serving group unit and retires a unit 
 );
 
 /*
- * D26 review finding 1, against PostgreSQL Core: Core accepts a covered change only above the unit's rebuild version,
- * so group versions are the unit's own line, not owner positions. An effective edge with no new Catalog epoch, a
- * second one at the same epoch, the first change after a RECOVER rebuild and a withdrawal are all keyed changes; the
- * unit is never rebuilt for them and Core's rebuild version only moves with the RECOVER rebuild.
+ * D26 review finding 1, against PostgreSQL Core and the seller's PostgreSQL unit rows: Core accepts a covered change
+ * only above the unit's rebuild version, a delete only above the live row's version, and a change key only once, so
+ * group versions are the unit's own line, not owner positions. One Category unit of one seller, built and caught up by
+ * the runner's own build and catch-up over Core's projection and catch-up stores, under a live runner lease; Catalog
+ * answers as scripted. A keyed change leaves the active generation and the rebuild version as they were and never
+ * marks the unit to rebuild.
  */
-it.live('applies Category edge changes, a change after RECOVER and a withdrawal as keyed changes in Core', () =>
-  Effect.gen(function* groupVersionProof() {
-    const { admin, connections, tenant } = yield* fixture;
-    const compositionRevision = yield* installCoreAuthority(admin);
-    const slug = `group-test-${tenant}`;
-    yield* admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
-      values (${tenant}, ${slug}, 'Group version test', 'active', 'cs')`;
-    yield* Effect.addFinalizer(() =>
-      Effect.gen(function* cleanCoreFixture() {
-        yield* admin`delete from core.search_projection_invalidations where tenant_id = ${tenant}`;
-        yield* admin`delete from core.search_projection_rebuilds where tenant_id = ${tenant}`;
-        yield* admin`delete from core.search_index_entries where tenant_id = ${tenant}`;
-        yield* admin`delete from core.search_structured_scopes where tenant_id = ${tenant}`;
-        yield* admin`delete from core.tenants where tenant_id = ${tenant}`;
-      }).pipe(Effect.orDie),
-    );
-    const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
-    const groupProfile = yield* discoveryStructuredProfile({
-      analyzer: { kind: 'none' },
-      group: 'CATEGORIES',
-      language: 'cs',
-      metrics: [],
-      options,
-    });
-    const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
-      analyzerIdentity: 'none',
-      build: {},
-      coreActiveRevision: null,
-      coreInvalidationRevision: null,
-      coveredAtMs: null,
-      coveredPosition: null,
-      groupKind: 'CATEGORIES',
-      incarnation: null,
-      languageTag: 'cs',
-      nextEdgeMs: null,
-      profile: groupProfile,
-      profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
-      skippedCount: 0,
-      state: 'REQUESTED',
-      storefrontAppId: 'sample-store',
-      unitId: crypto.randomUUID(),
-    });
-    const { registration, unit } = yield* groupRegistration(row, tenant);
-    const binding = yield* Effect.fromNullishOr(
-      Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
-    );
-    const database = Layer.succeed(
-      CoreDatabase,
-      yield* makeCoreDatabase(connections.runtime, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 }),
-    );
-    const built = yield* Layer.build(
-      Layer.mergeAll(
-        makeCoreSearchProjectionStoreLive([registration]),
-        makeCoreSearchCatchUpLive([registration]),
-        makeCoreSearchStructuredStoreLive([registration]),
-      ).pipe(Layer.provide(database)),
-    );
-    const projection = Context.get(built, CoreSearchProjectionStore);
-    const catchUpStore = Context.get(built, CoreSearchCatchUpStore);
-    const structured = Context.get(built, CoreSearchStructuredStore);
-    const worker = attestOutboxWorkerHandlerContext({
-      attemptNumber: 1,
-      claimId: row.unitId,
-      compositionRevision,
-      consumerModuleKey: unit.projection.writerModuleKey,
-      deliveryId: row.unitId,
-      domainEventId: row.unitId,
-      legalEntityScope: 'required',
-      messageId: row.unitId,
-      ...discoveryProjectionWorker,
+const groupCoreHarness = Effect.fn('CommerceSearchTest.groupCoreHarness')(function* groupCoreHarness() {
+  const { admin, connections, first, laneOperations, runner, tenant } = yield* fixture;
+  const compositionRevision = yield* installCoreAuthority(admin);
+  const slug = `group-test-${tenant}`;
+  yield* admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+    values (${tenant}, ${slug}, 'Group version test', 'active', 'cs')`;
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* cleanCoreFixture() {
+      yield* admin`delete from core.search_projection_invalidations where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_projection_rebuilds where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_index_entries where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_structured_scopes where tenant_id = ${tenant}`;
+      yield* admin`delete from core.tenants where tenant_id = ${tenant}`;
+    }).pipe(Effect.orDie),
+  );
+  // The seller's runner holds its lease; the unit rows are written only through the leased runner routines.
+  const seller = crypto.randomUUID();
+  expect(yield* laneOperations(first, seller).enroll(crypto.randomUUID())).toHaveLength(1);
+  expect(yield* runner(first, seller, owner)).toEqual(applied);
+  const governed = yield* governedRoutines(connections, tenant);
+  const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>) =>
+    governed(seller, (invoker) => work(groupUnitState(invoker, owner)));
+
+  const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+  const groupProfile = yield* discoveryStructuredProfile({
+    analyzer: { kind: 'none' },
+    group: 'CATEGORIES',
+    language: 'cs',
+    metrics: [],
+    options,
+  });
+  const desired: DesiredGroupUnit = {
+    analyzerIdentity: 'none',
+    group: 'CATEGORIES',
+    languageTag: 'cs',
+    profile: groupProfile,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+    storefrontAppId: 'sample-store',
+  };
+  const unitId = yield* Schema.decodeUnknownEffect(GroupUnitIdSchema)(crypto.randomUUID());
+  expect(yield* units((state) => state.requestUnit(desired, unitId))).toBe(true);
+  const { registration, unit } = yield* groupRegistration(
+    { groupKind: 'CATEGORIES', languageTag: 'cs', profile: groupProfile, storefrontAppId: 'sample-store', unitId },
+    tenant,
+  );
+  const binding = yield* Effect.fromNullishOr(
+    Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+  );
+  const database = Layer.succeed(
+    CoreDatabase,
+    yield* makeCoreDatabase(connections.runtime, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 }),
+  );
+  const built = yield* Layer.build(
+    Layer.mergeAll(
+      makeCoreSearchProjectionStoreLive([registration]),
+      makeCoreSearchCatchUpLive([registration]),
+      makeCoreSearchStructuredStoreLive([registration]),
+    ).pipe(Layer.provide(database)),
+  );
+  const projection = Context.get(built, CoreSearchProjectionStore);
+  const catchUpStore = Context.get(built, CoreSearchCatchUpStore);
+  const structured = Context.get(built, CoreSearchStructuredStore);
+  const worker = attestOutboxWorkerHandlerContext({
+    attemptNumber: 1,
+    claimId: unitId,
+    compositionRevision,
+    consumerModuleKey: unit.projection.writerModuleKey,
+    deliveryId: unitId,
+    domainEventId: unitId,
+    legalEntityScope: 'required',
+    messageId: unitId,
+    ...discoveryProjectionWorker,
+    tenantId: tenant,
+    tenantSequenceNo: 1n,
+  });
+  const operational = {
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: crypto.randomUUID(),
+      authContextRef: 'better-auth-session:group-versions',
+      authMethod: 'session',
+      principalId: crypto.randomUUID(),
       tenantId: tenant,
-      tenantSequenceNo: 1n,
-    });
-    const operational = {
-      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-        authBindingId: crypto.randomUUID(),
-        authContextRef: 'better-auth-session:group-versions',
-        authMethod: 'session',
-        principalId: crypto.randomUUID(),
-        tenantId: tenant,
-      })),
-      correlationId: row.unitId,
-    };
+    })),
+    correlationId: unitId,
+  };
 
-    const inventory = inventoryOf(3);
-    const [first = '', second = '', third = ''] = [...inventory.keys()];
-    const answers: unknown[] = [changesAnswer()];
-    const catalog = catalogOf(inventory, answers);
-    const seller = sellerOf(row);
-    const ports: GroupBuildPorts & GroupCatchUpPorts = {
-      context: worker,
-      leased: (work) => work({ owners: catalog.owners, state: seller.state }),
-      newId: Effect.sync(() => crypto.randomUUID()),
-      storeFor: () => Effect.succeed({ binding, catchUp: catchUpStore, projection, unit }),
-    };
-    const total = (query: string) =>
-      structured
-        .queryPage(
-          {
-            binding: 'configuration-1',
-            counts: [],
-            filters: [],
-            include: { matchedMembers: 0, total: true },
-            lexical: {
-              query,
-              request: {
-                policy: {
-                  morphology: { kind: 'disabled' },
-                  prefix: false,
-                  synonyms: false,
-                  typo: { kind: 'disabled' },
-                },
-                rules: [],
-                scope: {
-                  actualLanguage: 'cs',
-                  consumer: 'commerce-search',
-                  storefrontId: 'sample-store',
-                  tenantId: tenant,
-                },
-                slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+  const inventory = inventoryOf(3);
+  const keys = [...inventory.keys()];
+  const answers: unknown[] = [];
+  const catalog = catalogOf(inventory, answers);
+  const ports: GroupBuildPorts & GroupCatchUpPorts = {
+    context: worker,
+    leased: (work) =>
+      governed(seller, (invoker) => work({ owners: catalog.owners, state: groupUnitState(invoker, owner) })).pipe(
+        Effect.mapError((cause) => groupUnavailable('The leased seller transaction failed', cause)),
+      ),
+    newId: Effect.sync(() => crypto.randomUUID()),
+    storeFor: () => Effect.succeed({ binding, catchUp: catchUpStore, projection, unit }),
+  };
+  // Every Catalog answer is read at a later instant than the one before: the edges it covers end there.
+  let reads = 0;
+  const nextInstant = () => {
+    reads += 1;
+    return `2026-12-17T11:${String(reads).padStart(2, '0')}:00.000000Z`;
+  };
+  /** One rebuild turn of the unit, starting from Catalog `epoch`. */
+  const build = (epoch: string) => {
+    answers.push(changesAnswer({ edgesAt: nextInstant(), sourceEpoch: epoch }));
+    return buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [desired] });
+  };
+  /** One catch-up turn: Catalog answers `categoryIds` up to `epoch`, at a later instant. */
+  const catchUp = (
+    categoryIds: readonly string[],
+    epoch: string,
+    fields: NonNullable<Parameters<typeof changesAnswer>[0]> = {},
+  ) => {
+    answers.push(
+      changesAnswer({
+        categoryIds: [...categoryIds],
+        edgesAt: nextInstant(),
+        sourceEpoch: epoch,
+        watermark: epoch,
+        ...fields,
+      }),
+    );
+    return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+  };
+  const generation = () => projection.readGenerationForWorker(unit, worker);
+  const unitRow = () =>
+    units((state) => state.readUnits()).pipe(
+      Effect.flatMap((rows) => Effect.fromNullishOr(rows.find((row) => row.unitId === unitId))),
+    );
+  /** The Core index row of one Category in the unit's generation `generationKey`. */
+  const entry = (resourceId: string, generationKey: string) =>
+    admin<{ deleted: boolean; version: string }>`select deleted, projection_version::text as version
+      from core.search_index_entries where tenant_id = ${tenant} and slice_key = ${unitId}
+      and generation_key = ${generationKey} and source_resource_id = ${resourceId}`;
+  const total = (query: string) =>
+    structured
+      .queryPage(
+        {
+          binding: 'configuration-1',
+          counts: [],
+          filters: [],
+          include: { matchedMembers: 0, total: true },
+          lexical: {
+            query,
+            request: {
+              policy: {
+                morphology: { kind: 'disabled' },
+                prefix: false,
+                synonyms: false,
+                typo: { kind: 'disabled' },
               },
+              rules: [],
+              scope: {
+                actualLanguage: 'cs',
+                consumer: 'commerce-search',
+                storefrontId: 'sample-store',
+                tenantId: tenant,
+              },
+              slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
             },
-            order: {
-              adjustments: [],
-              classWeights: { A: 1000, B: 300, C: 100, D: 10 },
-              kind: 'relevance',
-              priorities: CORE_SEARCH_TIER_MECHANISMS,
-            },
-            pageSize: 5,
-            profileFingerprint: binding.fingerprint,
-            unit,
           },
-          operational,
-        )
-        .pipe(Effect.map((page) => page.total));
-    // Each change read answers a later instant: the edges it covers end there.
-    let reads = 0;
-    const catchUp = (categoryIds: readonly string[], epoch: string) => {
-      reads += 1;
-      const edgesAt = `2026-12-17T11:${String(reads).padStart(2, '0')}:00.000000Z`;
-      answers.push(changesAnswer({ categoryIds: [...categoryIds], edgesAt, sourceEpoch: epoch, watermark: epoch }));
-      return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
-    };
-    const rebuildVersion = () =>
-      projection.readGenerationForWorker(unit, worker).pipe(Effect.map((state) => state.rebuildVersion));
+          order: {
+            adjustments: [],
+            classWeights: { A: 1000, B: 300, C: 100, D: 10 },
+            kind: 'relevance',
+            priorities: CORE_SEARCH_TIER_MECHANISMS,
+          },
+          pageSize: 5,
+          profileFingerprint: binding.fingerprint,
+          unit,
+        },
+        operational,
+      )
+      .pipe(Effect.map((page) => page.total));
+  type Generation = Effect.Success<ReturnType<typeof generation>>;
+  /**
+   * The catch-up just run applied exactly one covered change in Core, and only that: Core's invalidation revision moved
+   * by one and wrote a version above the rebuild version, while the active generation and the rebuild version stayed;
+   * the unit row was never marked to rebuild and covers `position` at Core's new fence.
+   */
+  const keyedChange = Effect.fnUntraced(function* keyedChange(before: Generation, position: string) {
+    const after = yield* generation();
+    expect({
+      activeGenerationKey: after.activeGenerationKey,
+      invalidationRevision: BigInt(after.invalidationRevision),
+      rebuildVersion: after.rebuildVersion,
+    }).toEqual({
+      activeGenerationKey: before.activeGenerationKey,
+      invalidationRevision: BigInt(before.invalidationRevision) + 1n,
+      rebuildVersion: before.rebuildVersion,
+    });
+    expect(BigInt(after.latestProjectionVersion)).toBeGreaterThan(BigInt(after.rebuildVersion));
+    expect(yield* unitRow()).toMatchObject({
+      build: Option.none(),
+      coreActiveRevision: Option.some(after.activeRevision),
+      coreInvalidationRevision: Option.some(after.invalidationRevision),
+      coveredPosition: Option.some(position),
+      state: 'SERVING',
+    });
+    return after;
+  });
+  /** The unit serves a newly activated generation from `position`, above every version the unit held before. */
+  const rebuilt = Effect.fnUntraced(function* rebuilt(before: Generation, position: string) {
+    const after = yield* generation();
+    expect(after.activeGenerationKey).not.toBe(before.activeGenerationKey);
+    expect(BigInt(after.rebuildVersion)).toBeGreaterThan(BigInt(before.latestProjectionVersion));
+    expect(yield* unitRow()).toMatchObject({ build: Option.none(), coveredPosition: Option.some(position) });
+    return after;
+  });
+  /** The first build of the unit from Catalog epoch 7: three Categories serve. */
+  const firstBuild = Effect.fnUntraced(function* firstBuild() {
+    const before = yield* generation();
+    yield* build('7');
+    const served = yield* rebuilt(before, '7');
+    expect(yield* unitRow()).toMatchObject({ state: 'SERVING' });
+    expect(yield* total('kategorie')).toBe(3);
+    return served;
+  });
+  return {
+    build,
+    catchUp,
+    entry,
+    firstBuild,
+    generation,
+    inventory,
+    keyedChange,
+    keys,
+    rebuilt,
+    total,
+    unitRow,
+    units,
+  };
+});
 
-    yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
-    expect(seller.current()).toMatchObject({ coveredPosition: Option.some('7'), state: 'SERVING' });
-    const builtVersion = yield* rebuildVersion();
+it.live('applies Category effective edges at an unchanged Catalog epoch as keyed changes in Core', () =>
+  Effect.gen(function* groupEdgeProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
 
-    // Two grant edges take effect with no Catalog epoch since the build.
-    inventory.set(first, { label: 'Židle', labelRevision: 2 });
-    yield* catchUp([first], '7');
-    inventory.set(second, { label: 'Stoly', labelRevision: 2 });
-    yield* catchUp([second], '7');
-    expect([yield* total('zidle'), yield* total('stoly'), yield* total('kategorie')]).toEqual([1, 1, 1]);
-    expect(yield* rebuildVersion()).toBe(builtVersion);
+    // A grant takes effect with no Catalog epoch since the build, then a second one at the same epoch.
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '7');
+    const firstEdge = yield* group.keyedChange(served, '7');
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '7');
+    yield* group.keyedChange(firstEdge, '7');
+    expect([yield* group.total('zidle'), yield* group.total('stoly'), yield* group.total('kategorie')]).toEqual([
+      1, 1, 1,
+    ]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
 
-    // RECOVER rebuilds the unit at the same epoch; the next one-epoch change, a withdrawal, is a keyed delete.
-    yield* seller.state.rebuildUnits();
-    answers.push(changesAnswer());
-    yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
-    expect(seller.current()).toMatchObject({ build: Option.none(), state: 'SERVING' });
-    const recoveredVersion = yield* rebuildVersion();
-    inventory.delete(third);
-    yield* catchUp([third], '8');
-    expect(yield* total('kategorie')).toBe(0);
-    expect(seller.current().coveredPosition).toEqual(Option.some('8'));
-    expect(yield* rebuildVersion()).toBe(recoveredVersion);
-    expect(seller.writes.filter((write) => write === 'rebuild')).toEqual([]);
+it.live('applies the first change after a rebuild activates as a keyed change in Core', () =>
+  Effect.gen(function* groupAfterRebuildProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
+
+    // The first change right after the first activation.
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '8');
+    const changed = yield* group.keyedChange(served, '8');
+
+    // Catalog restarts its history: the unit rebuilds from empty at the epoch it covers, then serves again.
+    yield* group.catchUp([], '8', { restart: true });
+    expect((yield* group.unitRow()).build).toEqual(Option.some({}));
+    yield* group.build('8');
+    const restarted = yield* group.rebuilt(changed, '8');
+
+    // The first one-epoch change after that activation is a keyed change, not another rebuild.
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '9');
+    yield* group.keyedChange(restarted, '9');
+    expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('applies the first change after a RECOVER rebuild as a keyed change in Core', () =>
+  Effect.gen(function* groupAfterRecoverProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '8');
+    const changed = yield* group.keyedChange(served, '8');
+
+    // RECOVER marks every live unit to rebuild through the runner routine; the unit rebuilds at the epoch it covers.
+    const [unitId] = yield* group.units((state) => state.rebuildUnits());
+    expect(unitId).toBe((yield* group.unitRow()).unitId);
+    yield* group.build('8');
+    const recovered = yield* group.rebuilt(changed, '8');
+
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '9');
+    yield* group.keyedChange(recovered, '9');
+    expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('withdraws a hidden Category by a keyed delete in Core, never by a rebuild', () =>
+  Effect.gen(function* groupWithdrawalProof() {
+    const group = yield* groupCoreHarness();
+    const [, second = '', third = ''] = group.keys;
+    const served = yield* group.firstBuild();
+
+    // The grant that made the third Category public expires with no Catalog epoch: a keyed delete, a tombstone.
+    group.inventory.delete(third);
+    yield* group.catchUp([third], '7');
+    const lapsed = yield* group.keyedChange(served, '7');
+    const [tombstone] = yield* group.entry(third, lapsed.activeGenerationKey);
+    expect(tombstone?.deleted).toBe(true);
+    expect(BigInt(tombstone?.version ?? '0')).toBeGreaterThan(BigInt(served.rebuildVersion));
+
+    // A Catalog write hides the second one at the next epoch: a keyed delete as well.
+    group.inventory.delete(second);
+    yield* group.catchUp([second], '8');
+    const hidden = yield* group.keyedChange(lapsed, '8');
+    expect(yield* group.entry(second, hidden.activeGenerationKey)).toMatchObject([{ deleted: true }]);
+    expect(yield* group.total('kategorie')).toBe(1);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
