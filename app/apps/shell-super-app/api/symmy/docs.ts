@@ -125,8 +125,9 @@ page can hold fewer than \`limit\` customers; \`count\` still counts it. Page wi
 \`GET /orders\` and \`GET /orders/{id}\` export existing orders of the credential's selected company.
 They do not create an invoice, push an order into ABRA, or confirm an ERP import.
 After every import attempt, report its result with \`POST /orders/{id}/erp-import\`: the ABRA document number when the
-order was imported, or ABRA's reason when it was refused. Staff see the result on the order; an order without a
-report is shown as waiting for the ERP.
+order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
+any reported order, every order that is not cancelled and has no report is shown as waiting for the ERP, including
+orders placed before reporting started: report those too, or staff see them waiting.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
@@ -367,6 +368,9 @@ This operation does not change the order or create an invoice.`,
 - \`{"outcome": "rejected", "reason": "…"}\`: the ERP refused the order; send the ERP's own error text (at most 1 000
   characters). Report every failed attempt: the same reason again changes nothing, OntOS keeps when the order was first
   refused.
+
+Send every report with a new \`idempotency-key\`; reuse a key only to retry the same report after a timeout, lost
+response, \`429\` or \`503\`. A reused key with another body answers \`409\` like a conflicting report does.
 
 An imported order stays imported: a different document number or a later refusal answers \`409\`. An order outside the
 credential's company answers \`404\`. The report never changes the order itself, its status or its stock.`,

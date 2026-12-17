@@ -936,7 +936,7 @@ it.effect('the ERP integrator report is stored on the order: refused since the f
     const reason = 'Množství 2 ks není násobkem nedělitelného množství 10 ks';
     const refused = yield* report(placed.state, refusal(reason));
     const refusedOrder = EffectArray.getUnsafe(refused.state.orders, 0);
-    const firstRefusal = OrderErpRejectedSchema.make({ reason, rejectedSince: t0, reportedAt: t0 });
+    const firstRefusal = OrderErpRejectedSchema.make({ reason, rejectedSince: t0 });
     expect(refusedOrder.erpImport).toEqual(firstRefusal);
     // An ERP report is not an order edit.
     expect(refusedOrder.updatedAt).toEqual(order.updatedAt);
@@ -945,7 +945,7 @@ it.effect('the ERP integrator report is stored on the order: refused since the f
     expect((yield* report(refused.state, refusal(reason), t1)).state).toBe(refused.state);
     const otherReason = 'Skladová karta je zablokovaná';
     const stillRefused = yield* report(refused.state, refusal(otherReason), t1);
-    const laterRefusal = OrderErpRejectedSchema.make({ reason: otherReason, rejectedSince: t0, reportedAt: t1 });
+    const laterRefusal = OrderErpRejectedSchema.make({ reason: otherReason, rejectedSince: t0 });
     expect(EffectArray.getUnsafe(stillRefused.state.orders, 0).erpImport).toEqual(laterRefusal);
     const imported = yield* report(stillRefused.state, document('OPP-47/2025'), t1);
     const importedOrder = EffectArray.getUnsafe(imported.state.orders, 0);

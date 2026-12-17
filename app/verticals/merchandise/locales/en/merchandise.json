@@ -278,7 +278,7 @@
           "imported": "In ERP: {{documentNumber}}",
           "importedDetail": "Document {{documentNumber}} (reported {{reportedAt}})",
           "rejected": "Refused by ERP",
-          "rejectedDetail": "The ERP has refused the order since {{rejectedSince}} (last {{reportedAt}}): {{reason}}",
+          "rejectedDetail": "The ERP has refused the order since {{rejectedSince}}: {{reason}}",
           "waiting": "Waiting for ERP",
           "waitingDetail": "The ERP integration has not yet reported whether it took the order"
         }

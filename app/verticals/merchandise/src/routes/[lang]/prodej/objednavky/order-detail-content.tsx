@@ -410,12 +410,11 @@ const erpImportValue = (order: Order, erpReporting: boolean, t: Translate) =>
               reportedAt: formatInstant(reportedAt),
             }),
           ),
-          Match.tag('Rejected', ({ reason, rejectedSince, reportedAt }) => (
+          Match.tag('Rejected', ({ reason, rejectedSince }) => (
             <StatusText showIcon status="error">
               {t('merchandise.pages.orders.erpImport.rejectedDetail', {
                 reason,
                 rejectedSince: formatInstant(rejectedSince),
-                reportedAt: formatInstant(reportedAt),
               })}
             </StatusText>
           )),
