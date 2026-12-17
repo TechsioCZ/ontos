@@ -40,7 +40,8 @@ const fixture = Effect.gen(function* baseCoreFixture() {
   const path = yield* Path.Path;
   const directory = yield* filesystem.makeTempDirectoryScoped({ prefix: 'composition-base-schema-' });
   // These are the only Core migrations added by this PR. All remaining folders are the
-  // origin/main Core schema, including the later trusted-scope migrations already present there.
+  // origin/main Core schema, including the later trusted-scope migrations already present there, except the later
+  // completion debt carry-over, which replaces the completion trigger and so presumes it.
   // A fresh database takes the main lineage of each reviewed equivalent pair, as Core's convergent migrator does.
   const demoLineage = new Set<string>(
     MIGRATION_EQUIVALENCES.filter(({ history }) => history === 'core').map(({ demo }) => demo),
@@ -49,6 +50,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     if (
       name === completionMigration ||
       name === resolutionMigration ||
+      name === '20261217230000_outbox-completion-carry-over' ||
       name === '20261019193926_retained-owner-change-history' ||
       demoLineage.has(name)
     ) {

@@ -11,7 +11,6 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import {
-  applicationCompositionAuthority,
   applicationCompositionDurableWork,
   outboxDeliveries,
   outboxDeliveryResolutions,
@@ -108,6 +107,8 @@ export interface ReleaseCarryOverKeys {
   readonly idleCarriedOverWorkerKeys: readonly string[];
   /** Core-system consumers of the next release, for the live-consumer term (see `backgroundEligibleConsumer`). */
   readonly liveCoreSystemConsumers: readonly OutboxConsumerKey[];
+  /** The revision handing over: the one the authority row names as these keys are read (`null`: no authority). */
+  readonly retiringRevision: string | null;
   /**
    * The one condition that keeps a worker key's tried work from crossing (`undefined` when the key itself qualifies
    * and only the row can still deny it): a refusal names it per delivery, never a bare "no".
@@ -121,18 +122,15 @@ const keyList = (workerKeys: readonly string[]) =>
     sql`, `,
   );
 
-/** The revision of the authority row that is handing over: the retiring release, while it holds the row. */
-const retiringRevision = sql`(select ${applicationCompositionAuthority.revision} from ${applicationCompositionAuthority} where ${applicationCompositionAuthority.authorityKey} = 'active')`;
-
 /**
  * Whether the message's completion debt may cross: it is debt of the retiring revision, under a subscription whose
  * worker set is identical and carried over in both releases. Asked on `outbox_messages` in scope.
  */
 const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
-  keys.completionCarryingSubscriptions.length === 0
+  keys.retiringRevision === null || keys.completionCarryingSubscriptions.length === 0
     ? sql`false`
     : sql`(
-        ${outboxMessages.completionOriginalRevision} = ${retiringRevision}
+        ${outboxMessages.completionOriginalRevision} = ${keys.retiringRevision}
         and (${outboxMessages.producerModuleKey}, ${outboxMessages.topic}, ${outboxMessages.completionConsumerModuleKey}) in (${sql.join(
           keys.completionCarryingSubscriptions.map(
             ({ consumerModuleKey, producerModuleKey, topic }) =>
@@ -250,7 +248,7 @@ export const carryOverRowDenial = (keys: ReleaseCarryOverKeys) => sql<string | n
     when ${outboxDeliveries.claimedBy} is not null then 'claimed by ' || ${outboxDeliveries.claimedBy} || ' of the retiring release'
     when ${outboxMessages.matchedAt} is null then 'its message is not matched yet'
     when ${outboxMessages.completionOriginalRevision} is not null
-      and ${outboxMessages.completionOriginalRevision} is distinct from ${retiringRevision}
+      and ${outboxMessages.completionOriginalRevision} is distinct from ${keys.retiringRevision}
       then 'completion debt of revision ' || ${outboxMessages.completionOriginalRevision} || ', not of the retiring revision'
     when ${outboxMessages.completionOriginalRevision} is not null and not ${completionDebtCarries(keys)}
       then 'completion debt of revision ' || ${outboxMessages.completionOriginalRevision} || ' for consumer ' || ${outboxMessages.completionConsumerModuleKey} || ' under a subscription whose worker keys the next release changes or does not carry over'

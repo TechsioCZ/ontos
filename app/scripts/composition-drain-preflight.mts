@@ -87,6 +87,7 @@ const preflight = (budgetMs: number, limit: number) =>
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           limit,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         }),
       ],
@@ -126,6 +127,7 @@ const preflight = (budgetMs: number, limit: number) =>
       coreSystemConsumers: sets.liveCoreSystemConsumers,
       idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+      retiringRevision: sets.retiringRevision,
       workerKeyDenial: sets.workerKeyDenial,
     });
     const described = describeUndrainableOutboxWork(undrainable.filter((delivery) => delivery.reason !== 'dead'));
