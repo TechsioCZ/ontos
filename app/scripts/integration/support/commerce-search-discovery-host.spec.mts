@@ -573,14 +573,14 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
   const { deniedProductId, deniedVariantId } = yield* seedDiscoveryDeniedProduct(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const { axis, dualVariantId, gtinVariantId, limitProductIds } = yield* seedDiscoveryLimitProducts(
+  const { axis, dualVariantId, gtinVariantId, limitProductIds, pieceUnit } = yield* seedDiscoveryLimitProducts(
     access,
     definitionRef,
     population.generation,
   );
   const { knownVariantId, rankingProductIds, revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
   const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
-  const packaging = yield* seedDiscoveryPackage(access, permittedSources);
+  const packaging = yield* seedDiscoveryPackage(access, permittedSources, pieceUnit);
   const categories = yield* seedDiscoveryCategories(access, catalog);
   const content = yield* seedDiscoveryContent(access);
   const policy = {

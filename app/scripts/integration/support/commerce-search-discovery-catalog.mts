@@ -351,6 +351,44 @@ const activateMug = Effect.fn('Discovery.activateMug')(function* activateMug(
   };
 });
 
+type CatalogSources = Effect.Success<ReturnType<typeof activateMug>>['sources'];
+
+/** Catalog's purchase acceptance needs an owner-confirmed decision before an untyped Product is selectable. */
+const decideUntyped = Effect.fn('Discovery.decideUntyped')(function* decideUntyped(
+  act: ReturnType<typeof catalogActions>,
+  axisRevision: number,
+  { product, variant }: CatalogSources,
+) {
+  const action = 'decide-product-type-unnecessary';
+  const decision = yield* act(action, DecideProductTypeUnnecessaryResultSchema, (...args) =>
+    executeDecideProductTypeUnnecessaryWithAuthorization(
+      {
+        decisionState: 'CONFIRMED',
+        evidenceRefs,
+        expectedAxisRevision: axisRevision,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: product.revision,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${variant.resourceRef.resourceId}:${variant.revision}`],
+        productRef: product.resourceRef,
+        reason,
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      },
+      ...args,
+    ),
+  );
+  if (
+    !decision.changed ||
+    decision.decisionState !== 'CONFIRMED' ||
+    decision.decisionRevision !== 1 ||
+    !sameProduct(decision.productRef, product.resourceRef)
+  ) {
+    return yield* unexpected(action);
+  }
+  return yield* Effect.void;
+});
+
 const confirmGtin = Effect.fn('Discovery.confirmGtin')(function* confirmGtin(
   act: ReturnType<typeof catalogActions>,
   code: string,
@@ -515,34 +553,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
     discoveryEnglish.permittedTitle,
   );
   yield* activateMug(act, hidden, discoveryEnglish.hiddenTitle);
-  const action = 'decide-product-type-unnecessary';
-  const { product, variant } = permittedSources;
-  const decision = yield* act(action, DecideProductTypeUnnecessaryResultSchema, (...args) =>
-    executeDecideProductTypeUnnecessaryWithAuthorization(
-      {
-        decisionState: 'CONFIRMED',
-        evidenceRefs,
-        expectedAxisRevision: axisRevision,
-        expectedDecisionRevision: 0,
-        expectedProductRevision: product.revision,
-        expectedValueRevisionTokens: [],
-        expectedVariantRevisionTokens: [`${variant.resourceRef.resourceId}:${variant.revision}`],
-        productRef: product.resourceRef,
-        reason,
-        structuredAttributesRequired: false,
-        variantAxesRequired: false,
-      },
-      ...args,
-    ),
-  );
-  if (
-    !decision.changed ||
-    decision.decisionState !== 'CONFIRMED' ||
-    decision.decisionRevision !== 1 ||
-    !sameProduct(decision.productRef, product.resourceRef)
-  ) {
-    return yield* unexpected(action);
-  }
+  yield* decideUntyped(act, axisRevision, permittedSources);
   const expectedRevision = yield* assignCurrentSku(act, permitted.variantRef, discoveryFormerSku);
   const renamed = yield* act('rename-sku', RenameSkuResultSchema, (...args) =>
     executeRenameSkuWithAuthorization(
@@ -707,6 +718,75 @@ const createBlue = Effect.fn('Discovery.createBlue')(function* createBlue(
   return blue;
 });
 const sameResource = Schema.toEquivalence(CatalogResourceRefSchema);
+const sameUnitAssignment = Schema.toEquivalence(SetProductUnitTargetDivisibilityResultSchema);
+
+/** The Tenant's one purchase Unit. Each Product Unit code is unique within the Tenant. */
+const createPieceUnit = Effect.fn('Discovery.createPieceUnit')(function* createPieceUnit(
+  act: ReturnType<typeof catalogActions>,
+  tenantId: string,
+) {
+  const unitRef = {
+    moduleId: catalogModuleId,
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.product-unit',
+    tenantId,
+  } as const;
+  const rule = { rounding: 'UP', step: '1' } as const;
+  const unit = yield* act('create-product-unit', CreateProductUnitResultSchema, (...args) =>
+    executeCreateProductUnitWithAuthorization(
+      { code: 'D24-PCS', evidenceRefs, label: 'Kus', reason, rule, unitRef },
+      ...args,
+    ),
+  );
+  if (
+    !sameResource(unit.unit, unitRef) ||
+    !sameResource(unit.ruleRevision.unit, unitRef) ||
+    unit.ruleRevision.revision !== 1 ||
+    unit.ruleRevision.step !== rule.step ||
+    unit.ruleRevision.rounding !== rule.rounding ||
+    unit.targetDivisibility !== undefined
+  ) {
+    return yield* unexpected('create-product-unit');
+  }
+  return unit;
+});
+
+type PieceUnit = Effect.Success<ReturnType<typeof createPieceUnit>>;
+
+/** Catalog accepts a Variant as a purchase target only while its Product and Variant are Current and active. */
+const assignPieceUnit = Effect.fn('Discovery.assignPieceUnit')(function* assignPieceUnit(
+  act: ReturnType<typeof catalogActions>,
+  unit: PieceUnit,
+  expectedSources: CatalogSources,
+) {
+  const { resourceRef } = expectedSources.variant;
+  const target = {
+    targetId: resourceRef.resourceId,
+    targetType: resourceRef.resourceType,
+    tenantId: resourceRef.tenantId,
+    unit: unit.unit,
+  };
+  const assignment = yield* act(
+    'set-product-unit-target-divisibility',
+    SetProductUnitTargetDivisibilityResultSchema,
+    (...args) =>
+      executeSetProductUnitTargetDivisibilityWithAuthorization(
+        { divisible: false, evidenceRefs, expectedSources, reason, target },
+        ...args,
+      ),
+  );
+  if (
+    !sameUnitAssignment(assignment, {
+      ...unit,
+      changed: true,
+      targetDivisibility: { ...target, divisible: false, revision: 1 },
+    })
+  ) {
+    return yield* unexpected('set-product-unit-target-divisibility');
+  }
+  return yield* Effect.void;
+});
+
 const createCapacity = Effect.fn('Discovery.createCapacity')(function* createCapacity(
   act: ReturnType<typeof catalogActions>,
   productRef: Mug['productRef'],
@@ -778,6 +858,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   generation: string,
   englishTitle: string,
   identities: Set<string>,
+  pieceUnit: PieceUnit,
 ) {
   const { productRef, variantRef: red } = mug;
   const { tenantId } = productRef;
@@ -934,7 +1015,17 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   if (first.combinationKey === second.combinationKey) {
     return yield* unexpected(confirmAction);
   }
-  yield* publishMug(act, typed, englishTitle, [red, blue]);
+  const published = yield* publishMug(act, typed, englishTitle, [red, blue]);
+  const product = { resourceRef: published.productRef, revision: published.revision };
+  for (const [variantRef, { variantRevision }] of [
+    [red, first],
+    [blue, second],
+  ] as const) {
+    yield* assignPieceUnit(act, pieceUnit, {
+      product,
+      variant: { resourceRef: variantRef, revision: variantRevision },
+    });
+  }
   yield* assignCurrentSku(act, red, discoveryAxisSku);
   yield* grantCode(act, red, red.resourceId, 'SKU');
   const attributeId = color.basis.attributeDefinitionRef.resourceId;
@@ -1165,6 +1256,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   const gtinVariantId = gtin.variantRef.resourceId;
   let axis: DiscoveryAxis | undefined;
   const dualVariantId = dual.variantRef.resourceId;
+  const pieceUnit = yield* createPieceUnit(act, access.tenantId);
   for (const [index, product] of products.entries()) {
     const draft = index === 0 ? yield* typeMug(act, product, [definitionRef], generation, 'PRODUCT') : product;
     const englishTitle = discoveryEnglish.products[index];
@@ -1172,13 +1264,18 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));
     }
     if (index === 5) {
-      axis = yield* seedAxis(act, draft, generation, englishTitle, identities);
+      axis = yield* seedAxis(act, draft, generation, englishTitle, identities, pieceUnit);
       continue;
     }
     if (index === 0) {
       yield* applyAttribute(act, draft, definitionRef, false);
     }
-    yield* activateMug(act, draft, englishTitle, discoveryLimitDescription(index));
+    const { axisRevision, sources } = yield* activateMug(act, draft, englishTitle, discoveryLimitDescription(index));
+    // The first limit Product is typed; the others are untyped and need Catalog's confirmed decision.
+    if (index !== 0) {
+      yield* decideUntyped(act, axisRevision, sources);
+    }
+    yield* assignPieceUnit(act, pieceUnit, sources);
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
     } else if (product === dual) {
@@ -1201,37 +1298,20 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     dualVariantId,
     gtinVariantId,
     limitProductIds: products.map(({ productRef }) => productRef.resourceId),
+    pieceUnit,
   };
 });
 
 export const discoveryPackageGtin = '4006381333931';
-const sameUnitAssignment = Schema.toEquivalence(SetProductUnitTargetDivisibilityResultSchema);
 
 export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function* seedPackage(
   access: DiscoveryCatalogAccess,
-  expectedSources: Effect.Success<ReturnType<typeof activateMug>>['sources'],
+  expectedSources: CatalogSources,
+  unit: PieceUnit,
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;
   const scope = { moduleId: catalogModuleId, tenantId } as const;
-  const unitRef = { ...scope, resourceId: randomUUID(), resourceType: 'commerce.catalog.product-unit' } as const;
-  const rule = { rounding: 'UP', step: '1' } as const;
-  const unit = yield* act('create-product-unit', CreateProductUnitResultSchema, (...args) =>
-    executeCreateProductUnitWithAuthorization(
-      { code: 'D24-PCS', evidenceRefs, label: 'Kus', reason, rule, unitRef },
-      ...args,
-    ),
-  );
-  if (
-    !sameResource(unit.unit, unitRef) ||
-    !sameResource(unit.ruleRevision.unit, unitRef) ||
-    unit.ruleRevision.revision !== 1 ||
-    unit.ruleRevision.step !== rule.step ||
-    unit.ruleRevision.rounding !== rule.rounding ||
-    unit.targetDivisibility !== undefined
-  ) {
-    return yield* unexpected('create-product-unit');
-  }
   const definitionRef = {
     ...scope,
     resourceId: randomUUID(),
@@ -1239,30 +1319,7 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
   } as const;
   // Current Product detail checks the bare Variant, independently of its package content.
   const form = { productRef: expectedSources.product.resourceRef, variantRef: expectedSources.variant.resourceRef };
-  const target = {
-    targetId: form.variantRef.resourceId,
-    targetType: form.variantRef.resourceType,
-    tenantId,
-    unit: unit.unit,
-  };
-  const assignment = yield* act(
-    'set-product-unit-target-divisibility',
-    SetProductUnitTargetDivisibilityResultSchema,
-    (...args) =>
-      executeSetProductUnitTargetDivisibilityWithAuthorization(
-        { divisible: false, evidenceRefs, expectedSources, reason, target },
-        ...args,
-      ),
-  );
-  if (
-    !sameUnitAssignment(assignment, {
-      ...unit,
-      changed: true,
-      targetDivisibility: { ...target, divisible: false, revision: 1 },
-    })
-  ) {
-    return yield* unexpected('set-product-unit-target-divisibility');
-  }
+  yield* assignPieceUnit(act, unit, expectedSources);
   const content = { amount: '6', effectiveAt: DateTime.formatIso(yield* DateTime.now), form, unitRef: unit.unit };
   const draft = yield* act('create-package-definition', CreatePackageDefinitionResultSchema, (...args) =>
     executeCreatePackageDefinitionWithAuthorization({ content, definitionRef, evidenceRefs, reason }, ...args),
