@@ -6,7 +6,15 @@ import { Link } from '@techsio/ui-kit/atoms/link';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Table } from '@techsio/ui-kit/organisms/table';
 import { Dialog } from '@techsio/ui-kit/molecules/dialog';
-import { DetailList, formatDateTime, formatMoney, SectionCard, StatusBadge, surfaceTileClassName } from '@app/admin-ui';
+import {
+  DetailList,
+  formatDateTime,
+  formatMoney,
+  formatNumber,
+  SectionCard,
+  StatusBadge,
+  surfaceTileClassName,
+} from '@app/admin-ui';
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomValue } from '@app/core-runtime/ui/form';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { useState } from 'react';
@@ -25,10 +33,10 @@ import {
   historyKindKeys,
   isOrderEditable,
   isStorefrontOrder,
-  orderCustomerName,
   workflowIndex,
   workflowSteps,
 } from './order-eshop.ts';
+import { OrderParties } from './order-parties.tsx';
 import { actionLabelKey, transitionsFrom } from './orders-model.ts';
 import { removeDemoOrder } from './orders-records.ts';
 import type { OrderDetailState } from './orders-records.ts';
@@ -345,40 +353,10 @@ const orderDetailAffordances = (
 const pickupBrandOf = (products: readonly ProductRecord[], brand: string | undefined) =>
   products.some((product) => product.sourceGroupId !== undefined) ? brand : undefined;
 
-const deliveryAddressValue = (address: NonNullable<Order['deliveryAddress']>): string =>
-  `${address.street}, ${address.postalCode} ${address.city}${
-    address.country === undefined ? '' : `, ${address.country}`
-  }`;
-
 /** Read-only header from the authorized list row, shown until the enriched detail lands. */
-const renderOrderSummary = ({
-  customers,
-  order,
-  t,
-}: {
-  readonly customers: CustomerDirectory;
-  readonly order: Order;
-  readonly t: Translate;
-}) => (
+const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: Translate }) => (
   <DetailList
     items={[
-      {
-        label: t('merchandise.pages.orders.detail.customer'),
-        value: orderCustomerName(order, customers) ?? t('merchandise.pages.orders.customers.unknown'),
-      },
-      ...(order.contact?.email === undefined ? [] : [{ label: t('merchandise.ui.email'), value: order.contact.email }]),
-      ...(order.contact?.phone === undefined ? [] : [{ label: t('merchandise.ui.phone'), value: order.contact.phone }]),
-      ...(order.deliveryAddress === undefined
-        ? []
-        : [{ label: t('merchandise.ui.deliveryAddress'), value: deliveryAddressValue(order.deliveryAddress) }]),
-      ...(order.shipping === undefined
-        ? []
-        : [
-            {
-              label: t('merchandise.ui.shipping'),
-              value: `${order.shipping.label} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`,
-            },
-          ]),
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
         value: formatDateTime(DateTime.formatIso(order.createdAt)),
@@ -391,54 +369,46 @@ const renderOrderSummary = ({
   />
 );
 
+const paymentValue = (order: Order, t: Translate) => {
+  if (order.payment === undefined) {
+    return t(
+      order.demo === true
+        ? 'merchandise.pages.orders.detail.paymentNone'
+        : 'merchandise.pages.orders.detail.paymentUnavailable',
+    );
+  }
+  const summary = [
+    order.payment.label,
+    t(`merchandise.pages.orders.detail.paymentStatus.${order.payment.status ?? 'UNPAID'}`),
+  ].join(' · ');
+  return order.payment.providerRef === undefined ? (
+    summary
+  ) : (
+    <span className="flex flex-col">
+      <span>{summary}</span>
+      <span className="text-fg-secondary text-xs wrap-anywhere">
+        {t('merchandise.pages.orders.detail.paymentReference', { reference: order.payment.providerRef })}
+      </span>
+    </span>
+  );
+};
+
+/** The order's own facts below its parties: market, payment, note, source and dates. */
 const renderOrderFields = ({
   brand,
-  customers,
   opportunityHref,
   order,
-  pickupBrand,
   storefront,
   t,
 }: {
   readonly brand: string | undefined;
-  readonly customers: CustomerDirectory;
   readonly opportunityHref: string;
   readonly order: Order;
-  readonly pickupBrand: string | undefined;
   readonly storefront: boolean;
   readonly t: Translate;
 }) => (
   <DetailList
     items={[
-      {
-        label: t('merchandise.pages.orders.detail.customer'),
-        value: orderCustomerName(order, customers) ?? t('merchandise.pages.orders.customers.unknown'),
-      },
-      ...(order.contact === undefined
-        ? []
-        : [
-            {
-              label: t('merchandise.pages.orders.detail.contact'),
-              value: [order.contact.email, order.contact.phone].filter((part) => part !== undefined).join(' · '),
-            },
-          ]),
-      ...(order.deliveryAddress === undefined
-        ? []
-        : [
-            {
-              label: t('merchandise.ui.deliveryAddress'),
-              value: deliveryAddressValue(order.deliveryAddress),
-            },
-          ]),
-      ...(order.shipping === undefined
-        ? []
-        : [
-            {
-              label: t('merchandise.ui.shipping'),
-              // Seeded pickup orders of an imported catalog name the seed's pickup point; show the company's own.
-              value: `${pickupBrand === undefined ? order.shipping.label : order.shipping.label.replace('Kavárna Doma, Brno', pickupBrand)} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`,
-            },
-          ]),
       ...(order.market === undefined
         ? []
         : [
@@ -454,24 +424,7 @@ const renderOrderFields = ({
               ),
             },
           ]),
-      ...(storefront
-        ? [
-            {
-              label: t('merchandise.pages.orders.detail.payment'),
-              value:
-                order.payment === undefined
-                  ? t(
-                      order.demo === true
-                        ? 'merchandise.pages.orders.detail.paymentNone'
-                        : 'merchandise.pages.orders.detail.paymentUnavailable',
-                    )
-                  : [
-                      order.payment.label,
-                      t(`merchandise.pages.orders.detail.paymentStatus.${order.payment.status ?? 'UNPAID'}`),
-                    ].join(' · '),
-            },
-          ]
-        : []),
+      ...(storefront ? [{ label: t('merchandise.pages.orders.detail.payment'), value: paymentValue(order, t) }] : []),
       ...(order.note === undefined || order.note === ''
         ? []
         : [{ label: t('merchandise.pages.orders.detail.note'), value: order.note }]),
@@ -525,7 +478,8 @@ export const OrderPendingBody = ({
           </Badge>
         )}
       </div>
-      {renderOrderSummary({ customers, order: summary.order, t })}
+      <OrderParties customers={customers} order={summary.order} pickupBrand={undefined} />
+      {renderOrderSummary({ order: summary.order, t })}
       <StatusText showIcon status="default">
         {t(pendingDetailKeys.loading)}
       </StatusText>
@@ -752,7 +706,8 @@ export const OrderDetailContent = ({
         />
       )}
       <WorkflowSteps status={order.status} />
-      {renderOrderFields({ brand, customers, opportunityHref, order, pickupBrand, storefront, t })}
+      <OrderParties customers={customers} order={order} pickupBrand={pickupBrand} />
+      {renderOrderFields({ brand, opportunityHref, order, storefront, t })}
       <SectionCard flush title={t('merchandise.pages.orders.detail.lines')}>
         <Table appearance="line" size="sm">
           <Table.Header>
@@ -794,7 +749,9 @@ export const OrderDetailContent = ({
                   </div>
                 </Table.Cell>
                 <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {line.quantity}
+                  {line.unit === undefined
+                    ? formatNumber(line.quantity)
+                    : `${formatNumber(line.quantity)} ${line.unit}`}
                 </Table.Cell>
                 <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
                   {formatMoney(line.unitPriceMinor, orderCurrency(order))}
