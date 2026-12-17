@@ -37,6 +37,7 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   COUNTERPARTY_SLICE_ROUTINE_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
+  GROUP_POINTER_ROUTINE_SQL,
   GROUP_UNIT_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
@@ -366,7 +367,10 @@ describe('Commerce Search database contract', () => {
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
       'read_discovery_tuples(uuid, uuid)',
+      'attach_group_units(uuid, uuid, text, jsonb)',
       'read_group_units(uuid, uuid)',
+      'rebuild_group_units(uuid, uuid, text)',
+      'retire_group_units(uuid, uuid, text, jsonb)',
       'record_group_build(uuid, uuid, text, uuid, jsonb)',
       'record_group_catch_up(uuid, uuid, text, uuid, bigint, bigint, bigint, timestamptz, timestamptz, integer)',
       'request_group_unit(uuid, uuid, text, uuid, text, text, text, text, jsonb, text)',
@@ -700,8 +704,7 @@ describe('Commerce Search database contract', () => {
 
   it('adds the seller group units and the slice pointers after the enrolled tuples, written by runner routines alone', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(14);
-    const [tuples, folder] = folders.slice(12);
+    const [tuples, folder] = folders.slice(12, 14);
     expect(tuples).toMatch(/_discovery_tuples$/u);
     expect(folder).toMatch(/_discovery_group_units$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -736,6 +739,21 @@ describe('Commerce Search database contract', () => {
       ],
     );
     expect(primaryKeyColumns(discoveryGroupUnits)).toEqual([['tenant_id', 'unit_id']]);
+  });
+
+  it('adds the routines that point slices at serving group units, retire and rebuild them, without schema changes', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(15);
+    const [units, folder] = folders.slice(13);
+    expect(units).toMatch(/_discovery_group_units$/u);
+    expect(folder).toMatch(/_group_unit_pointers$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${GROUP_POINTER_ROUTINE_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(units));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {

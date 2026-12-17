@@ -5,7 +5,7 @@ import {
   resolveCoreSearchStructuredProfile,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
-import type { OperationalScope } from '@app/core-runtime';
+import type { OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { CORE_SEARCH_TIER_MECHANISMS } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
@@ -20,7 +20,9 @@ import { buildGroupUnits, GROUP_STAGE_ROWS } from '../../src/projection/groups/b
 import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
 import { catchUpGroupUnits, GROUP_CATCH_UP_BOUND, groupUnitWithinBound } from '../../src/projection/groups/catch-up.ts';
 import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
+import { groupRecoverStep } from '../../src/projection/groups/runner.ts';
 import { groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
+import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
 
 /*
@@ -120,7 +122,18 @@ const sellerOf = (initial: GroupUnitRow) => {
   let row = initial;
   const writes: string[] = [];
   const state: GroupUnitState = {
+    attachUnits: () =>
+      Effect.sync(() => {
+        writes.push('attach');
+        return [];
+      }),
     readUnits: () => Effect.sync(() => [row]),
+    rebuildUnits: () =>
+      Effect.sync(() => {
+        writes.push('rebuild-all');
+        row = { ...row, build: Option.some({}) };
+        return [row.unitId];
+      }),
     recordBuild: (_unitId, build) =>
       Effect.sync(() => {
         writes.push(Option.isSome(build) && build.value.begun !== undefined ? 'checkpoint' : 'rebuild');
@@ -140,6 +153,11 @@ const sellerOf = (initial: GroupUnitRow) => {
         };
       }),
     requestUnit: () => Effect.succeed(false),
+    retireUnits: () =>
+      Effect.sync(() => {
+        writes.push('retire');
+        return [];
+      }),
     serveUnit: (_unitId, coverage, incarnation, skipped) =>
       Effect.sync(() => {
         writes.push(`serve:${coverage.coveredPosition}`);
@@ -263,7 +281,8 @@ describe('Category group unit', () => {
         // The position first, then Catalog pages of 500 staged 1,000 rows at a time: 3 reads, 2 Core pages, 1 activation.
         expect(catalog.reads).toEqual(['changes:0:0', 'page:500', 'page:500', 'page:500']);
         expect(GROUP_STAGE_ROWS).toBe(1000);
-        expect(seller.writes).toEqual(['checkpoint', 'checkpoint', 'checkpoint', 'serve:7']);
+        // Then the serving slices are pointed at what serves, and what nothing asks for retires.
+        expect(seller.writes).toEqual(['checkpoint', 'checkpoint', 'checkpoint', 'serve:7', 'attach', 'retire']);
         const served = seller.current();
         expect(served).toMatchObject({ coveredPosition: Option.some('7'), skippedCount: 1, state: 'SERVING' });
         expect(served.nextEdgeMs).toEqual(Option.some(String(Date.parse('2099-01-01T00:00:00.000Z'))));
@@ -351,4 +370,45 @@ describe('group staleness bound', () => {
     expect(groupUnitWithinBound({ nextEdgeMs: Option.some(now + 1) }, Option.none(), now)).toBe(true);
     expect(groupUnitWithinBound({ nextEdgeMs: Option.some(now - bound - 1) }, Option.none(), now)).toBe(false);
   });
+});
+
+/** A RECOVER step's input over a routine invoker that records every routine it runs. */
+const recoverInput = (routines: string[]): Parameters<typeof groupRecoverStep>[0] => {
+  const routineInvoker: ScopedRoutineInvoker = {
+    invoke: (routine) => {
+      routines.push(routine.routineKey);
+      return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))([{ unitId }]).pipe(
+        Effect.orDie,
+      );
+    },
+  };
+  const store: RunnerStore = {
+    acknowledge: () => Effect.die('No queue is touched'),
+    claimLease: () => Effect.die('No queue is touched'),
+    readRequests: () => Effect.die('No queue is touched'),
+    release: () => Effect.die('No queue is touched'),
+    rotateEnrollment: () => Effect.die('No queue is touched'),
+  };
+  return {
+    completeEnrollment: () => Effect.die('No enrollment completes here'),
+    completeRebuild: () => Effect.die('No rebuild completes here'),
+    deadlineMs: Number.MAX_SAFE_INTEGER,
+    requests: [],
+    runnerId: 'runner',
+    withLease: (work) => work({ legalEntityId: tenantId, routineInvoker, tenantId }, store),
+  };
+};
+
+describe('group units under RECOVER', () => {
+  it.effect('rebuilds every live group unit once the recovery fence committed, and nothing before', () =>
+    Effect.gen(function* recover() {
+      const routines: string[] = [];
+      const fenced = yield* groupRecoverStep(recoverInput(routines), { pending: false, recoveryFenceCommitted: true });
+      expect(fenced).toEqual({ pending: false, recoveryFenceCommitted: true });
+      expect(routines).toEqual(['projection.rebuild_group_units']);
+      const unfenced = yield* groupRecoverStep(recoverInput(routines), { pending: true });
+      expect(unfenced).toEqual({ pending: true });
+      expect(routines).toHaveLength(1);
+    }),
+  );
 });

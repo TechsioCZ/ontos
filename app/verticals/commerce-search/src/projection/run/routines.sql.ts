@@ -35,6 +35,7 @@ const bigint = { source: 'input', type: 'bigint' } as const;
 const timestamp = { source: 'input', type: 'timestamptz' } as const;
 const uuids = { source: 'input', type: 'uuid[]' } as const;
 const applied = 'applied boolean';
+const sliceIdResult = '"sliceId" uuid';
 const sliceScope = 's.tenant_id = $1 AND s.selling_legal_entity_id = $2';
 const laneScope = `l.tenant_id = $1 AND EXISTS (
   SELECT 1 FROM commerce_search.discovery_slices s
@@ -158,6 +159,22 @@ const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_f
 const groupLease = `${leaseInput}${lockRunner()}${requireRunnerLease}`;
 const groupScope = 'u.tenant_id = $1 AND u.selling_legal_entity_id = $2';
 const groupUnit = `${groupScope} AND u.unit_id = $4`;
+// The group units the seller's configuration asks for: $4 is a JSON array of {storefrontAppId, languageTag, group,
+// profileFingerprint}.
+const wantedGroups = `SELECT w->>'storefrontAppId' AS storefront, w->>'languageTag' AS language, w->>'group' AS grp,
+        w->>'profileFingerprint' AS fingerprint
+      FROM jsonb_array_elements($4) AS wanted(w)`;
+// The pointer of one group of slice s: the SERVING unit of the wanted profile; the current pointer while that unit does
+// not serve yet; none when the configuration does not ask for the group.
+const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
+        SELECT 1 FROM wanted w WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+      ) THEN coalesce((
+        SELECT u.unit_id FROM wanted w JOIN commerce_search.discovery_group_units u
+          ON u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
+          AND u.storefront_app_id = w.storefront AND u.language_tag = w.language AND u.group_kind = w.grp
+          AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
+        WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+      ), s.${column}) END`;
 const groupNaturalKey = `${groupScope} AND u.storefront_app_id = $5 AND u.language_tag = $6
         AND u.group_kind = $7 AND u.profile_fingerprint = $8 AND u.state <> 'RETIRED'`;
 
@@ -327,6 +344,31 @@ export const runRoutines = {
     SELECT r.status FROM commerce_search.slice_runs r
     WHERE ${runScope} AND r.lane_id = $3 AND r.run_id = $4`,
   ),
+  // Point every serving slice of the seller at the serving unit of each group its configuration asks for, and away
+  // from a group it no longer asks for. A pointer only ever moves to a unit that serves: while the wanted unit is still
+  // building, the slice keeps the unit it has (or none). Answers the slices it changed.
+  attachGroupUnits: routine(
+    'attach_group_units',
+    [text, json],
+    sliceIdResult,
+    `
+    WITH wanted AS (${wantedGroups}),
+    next AS (
+      SELECT s.slice_id,
+        ${groupPointer('CATEGORIES', 'category_unit_id')} AS category,
+        ${groupPointer('CONTENT', 'content_unit_id')} AS content
+      FROM commerce_search.discovery_slices s
+      WHERE ${sliceScope} AND s.state = 'ACTIVE'
+    )
+    UPDATE commerce_search.discovery_slices s
+    SET category_unit_id = n.category, content_unit_id = n.content
+    FROM next n
+    WHERE s.tenant_id = $1 AND s.slice_id = n.slice_id
+      AND (s.category_unit_id IS DISTINCT FROM n.category OR s.content_unit_id IS DISTINCT FROM n.content)
+    RETURNING s.slice_id`,
+    `${groupLease}
+    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+  ),
   // The seller's live group units, one document each, in unit order.
   readGroupUnits: routine(
     'read_group_units',
@@ -359,7 +401,7 @@ export const runRoutines = {
   readPendingSlices: routine(
     'read_pending_slices',
     [],
-    '"sliceId" uuid',
+    sliceIdResult,
     `
     SELECT s.slice_id FROM commerce_search.discovery_slices s
     WHERE ${liveSlice} AND s.serving_lane_id IS NULL
@@ -732,6 +774,41 @@ export const runRoutines = {
     rewriteQueue('true', `${isNamedEntry}, entry.ordinal`),
     leasedQueue,
   ),
+  // RECOVER: every live group unit of the seller rebuilds from empty; each keeps serving until its rebuild activates.
+  rebuildGroupUnits: routine(
+    'rebuild_group_units',
+    [text],
+    '"unitId" uuid',
+    `
+    UPDATE commerce_search.discovery_group_units u SET build = '{}'::jsonb, updated_at = statement_timestamp()
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    RETURNING u.unit_id`,
+    groupLease,
+  ),
+  // Retire every live unit the configuration no longer asks for that no live slice points at.
+  retireGroupUnits: routine(
+    'retire_group_units',
+    [text, json],
+    '"unitId" uuid',
+    `
+    WITH wanted AS (${wantedGroups})
+    UPDATE commerce_search.discovery_group_units u
+    SET state = 'RETIRED', build = NULL, updated_at = statement_timestamp()
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+      AND NOT EXISTS (
+        SELECT 1 FROM wanted w
+        WHERE w.storefront = u.storefront_app_id AND w.language = u.language_tag AND w.grp = u.group_kind
+          AND w.fingerprint = u.profile_fingerprint
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM commerce_search.discovery_slices s
+        WHERE s.tenant_id = u.tenant_id AND s.state <> 'RETIRED'
+          AND (s.category_unit_id = u.unit_id OR s.content_unit_id = u.unit_id)
+      )
+    RETURNING u.unit_id`,
+    `${groupLease}
+    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+  ),
   // A rebuilt group unit serves its new generation from the owner position its traversal started at.
   sealLane: routine(
     'seal_lane',
@@ -827,7 +904,7 @@ export const runRoutines = {
   upsertSlicePlan: routine(
     'upsert_slice_plan',
     [uuid, text, text, text, json, { ...uuid, nullable: true }],
-    '"sliceId" uuid',
+    sliceIdResult,
     `
     INSERT INTO commerce_search.discovery_slices AS s
       (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class,
@@ -962,6 +1039,15 @@ export const GROUP_UNIT_ROUTINE_SQL = [
   runRoutines.recordGroupBuild,
   runRoutines.serveGroupUnit,
   runRoutines.recordGroupCatchUp,
+]
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);
+
+/** The slices' group pointers and the group units' rebuild and retirement (D26), runner routines alone. */
+export const GROUP_POINTER_ROUTINE_SQL = [
+  runRoutines.attachGroupUnits,
+  runRoutines.retireGroupUnits,
+  runRoutines.rebuildGroupUnits,
 ]
   .map((definition) => renderRoutine(definition))
   .join(statementBreakpoint);

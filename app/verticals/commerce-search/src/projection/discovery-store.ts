@@ -8,7 +8,13 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../capabilities/registry.ts';
-import { groupBuildStep, groupCatchUpStep, GroupUnitStores, GroupUnitStoresLive } from './groups/runner.ts';
+import {
+  groupBuildStep,
+  groupCatchUpStep,
+  groupRecoverStep,
+  GroupUnitStores,
+  GroupUnitStoresLive,
+} from './groups/runner.ts';
 import { buildRequestedLanes } from './lane-build/build.ts';
 import { DiscoveryLaneStores, DiscoveryLaneStoresLive } from './lane-build/core-store.ts';
 import { deliveryLaneBuildPorts } from './lane-build/live.ts';
@@ -243,7 +249,8 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
       catchUp: (input) => catchUpStep(owners)(input).pipe(Effect.flatMap((lanes) => catchUpGroups(input, lanes))),
       plan: planStep(runState, owners, companies, seller),
       reconcile: reconcileStep(delivery, maintainCompanies(runState, companies, seller)),
-      recover: recoverStep(runState),
+      recover: (input) =>
+        recoverStep(runState)(input).pipe(Effect.flatMap((product) => groupRecoverStep(input, product))),
       retire: retireStep(runState, owners),
     };
   };

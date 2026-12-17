@@ -421,8 +421,9 @@ const buildInTurn = Effect.fnUntraced(function* buildInTurn(
 });
 
 /**
- * The rebuild slot's group work after the Product lanes: request the units the configuration asks for, then advance
- * every unit that needs a build, one after another, until each serves or the deadline. `pending` when any is left.
+ * The rebuild slot's group work after the Product lanes: request the units the configuration asks for, advance every
+ * unit that needs a build, one after another, until each serves or the deadline, then point the serving slices at the
+ * serving units and retire what nothing asks for or points at. `pending` when a build is left.
  */
 export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(function* buildGroupUnits(
   ports: GroupBuildPorts,
@@ -435,5 +436,8 @@ export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(funct
   const finished = yield* Effect.forEach(waiting, (row) => buildInTurn({ ports, row }, input.deadlineMs), {
     concurrency: 1,
   });
+  // Pointers move only to units that serve; then what nothing asks for or points at retires.
+  yield* ports.leased(({ state }) => state.attachUnits(input.desired));
+  yield* ports.leased(({ state }) => state.retireUnits(input.desired));
   return { pending: finished.some((done) => !done) };
 });

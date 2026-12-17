@@ -34,7 +34,12 @@ import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts'
 import { discoveryGroupActive } from '../../configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
 import { DISCOVERY_GROUP_KINDS } from '../../database/schema.ts';
-import { discoveryLexicalScope, effectiveOptions, laneStructured } from '../lane-build/descriptor.ts';
+import {
+  DiscoverySliceIdSchema,
+  discoveryLexicalScope,
+  effectiveOptions,
+  laneStructured,
+} from '../lane-build/descriptor.ts';
 import type { LaneWork } from '../lane-build/descriptor.ts';
 import { runRoutines } from '../run/routines.sql.ts';
 import { discoveryProjectionWorker, isDiscoveryRunner } from '../run/registration.ts';
@@ -164,10 +169,13 @@ type Parameters_ = (typeof runRoutines)[keyof typeof runRoutines]['parameters'];
 
 const applied = Schema.Struct({ applied: Schema.Literal(true) });
 const routines = {
+  attachGroupUnits: define(runRoutines.attachGroupUnits, Schema.Struct({ sliceId: DiscoverySliceIdSchema })),
   readGroupUnits: define(runRoutines.readGroupUnits, Schema.Struct({ unit: Schema.Json })),
+  rebuildGroupUnits: define(runRoutines.rebuildGroupUnits, Schema.Struct({ unitId: GroupUnitIdSchema })),
   recordGroupBuild: define(runRoutines.recordGroupBuild, applied),
   recordGroupCatchUp: define(runRoutines.recordGroupCatchUp, applied),
   requestGroupUnit: define(runRoutines.requestGroupUnit, applied),
+  retireGroupUnits: define(runRoutines.retireGroupUnits, Schema.Struct({ unitId: GroupUnitIdSchema })),
   serveGroupUnit: define(runRoutines.serveGroupUnit, applied),
 };
 
@@ -191,8 +199,30 @@ export interface GroupCoverage {
 const instant = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 const edge = (nextEdgeMs: Option.Option<number>) => Option.getOrNull(nextEdgeMs.pipe(Option.map(instant)));
 
+/** The units a configuration asks for, as the pointer and retirement routines take them. */
+const wantedOf = (units: readonly DesiredGroupUnit[]) =>
+  units.map(({ group, languageTag, profileFingerprint, storefrontAppId }) => ({
+    group,
+    languageTag,
+    profileFingerprint,
+    storefrontAppId,
+  }));
+
 /** The seller's group unit rows under the runner lease of `runnerId`, over one seller-scoped routine invoker. */
 export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) => ({
+  /** Point the serving slices at the serving unit of each wanted group; the slices whose pointers moved. */
+  attachUnits: (wanted: readonly DesiredGroupUnit[]) =>
+    invoker.invoke(routines.attachGroupUnits, [runnerId, wantedOf(wanted)]).pipe(
+      Effect.mapError(failed(runRoutines.attachGroupUnits.routineKey)),
+      Effect.map((rows) => rows.map(({ sliceId }) => sliceId)),
+    ),
+  /** RECOVER: every live unit rebuilds from empty; the units that will. */
+  rebuildUnits: () =>
+    invoker.invoke(routines.rebuildGroupUnits, [runnerId]).pipe(
+      Effect.mapError(failed(runRoutines.rebuildGroupUnits.routineKey)),
+      Effect.map((rows) => rows.map(({ unitId }) => unitId)),
+    ),
+  /** Retire the live units no wanted group names and no live slice points at; the units retired. */
   readUnits: () =>
     invoker.invoke(routines.readGroupUnits, []).pipe(
       Effect.mapError(failed(runRoutines.readGroupUnits.routineKey)),
@@ -242,6 +272,11 @@ export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) 
         Effect.mapError(failed(runRoutines.requestGroupUnit.routineKey)),
         Effect.map((rows) => rows.length === 1),
       ),
+  retireUnits: (wanted: readonly DesiredGroupUnit[]) =>
+    invoker.invoke(routines.retireGroupUnits, [runnerId, wantedOf(wanted)]).pipe(
+      Effect.mapError(failed(runRoutines.retireGroupUnits.routineKey)),
+      Effect.map((rows) => rows.map(({ unitId }) => unitId)),
+    ),
   serveUnit: (unitId: string, coverage: GroupCoverage, incarnation: Option.Option<string>, skipped: number) =>
     invoker
       .invoke(routines.serveGroupUnit, [

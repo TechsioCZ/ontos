@@ -169,3 +169,16 @@ export const groupCatchUpStep =
   (delivery: GroupRunnerDelivery) =>
   (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
     after(product, input.deadlineMs, catchUpGroupUnits(portsOf(delivery, input), { deadlineMs: input.deadlineMs }));
+
+/**
+ * RECOVER, once its fence committed: every live group unit of the seller rebuilds from empty, as its Product lanes do.
+ * The units keep serving until their rebuilds activate.
+ */
+export const groupRecoverStep = (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
+  product.recoveryFenceCommitted === true
+    ? after(
+        product,
+        input.deadlineMs,
+        leasedOf(input)(({ state }) => state.rebuildUnits()).pipe(Effect.as({ pending: false })),
+      )
+    : Effect.succeed(product);
