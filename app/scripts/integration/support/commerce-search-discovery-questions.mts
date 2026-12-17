@@ -191,11 +191,11 @@ export const discoveryQuestionCounts = Object.freeze({
 });
 
 const expected = (
-  catalog: Catalog,
+  { browseCategory, browseChild, catalog }: Input,
   { dualProductId, dualVariantId, gtinVariantId, limitProductIds, redVariantId }: QuestionFixture,
   { answer, category, group, route }: Question,
   correlationId: string,
-  includeTotal: boolean,
+  alternate: boolean,
 ) => {
   if (answer === 'invalid') {
     const entry = storefrontProblemCatalogue.REQUEST_INVALID;
@@ -266,8 +266,20 @@ const expected = (
       state: 'suggestions',
     };
   }
+  if (answer === 'browse') {
+    // Core breaks equal counts by opaque term digest. Accept only the two exact permutations.
+    const ids = alternate ? [browseCategory, browseChild] : [browseChild, browseCategory];
+    const values = ids.map((categoryId) => ({ count: 1, value: { categoryId, kind: 'category' } }));
+    return {
+      facets: { items: [{ key: { kind: 'category' }, kind: 'values', values }], state: 'ready' },
+      items,
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 1,
+    };
+  }
   const products =
-    includeTotal || category !== null || group === 'dualMatch' || group === 'relevance'
+    alternate || category !== null || group === 'dualMatch' || group === 'relevance'
       ? { items, total: items.length }
       : { items };
   const ready = { items: [], state: 'ready' };
@@ -284,7 +296,7 @@ const questionBody = ({ category, query }: Question, input: Input) => {
     return { locale, query };
   }
   const filters = { categoryIds: [input[category]] };
-  return query === null ? { filters, locale } : { filters, locale, query };
+  return query === null ? { facets: true, filters, locale } : { filters, locale, query };
 };
 const questionFixture = ({
   browseCategory,
@@ -368,8 +380,8 @@ export const runDiscoveryQuestions = Effect.fnUntraced(function* questions(
     }
     const payload = yield* response.json.pipe(Effect.mapError(() => invalid('invalid JSON')));
     if (
-      !isDeepStrictEqual(payload, expected(catalog, fixture, question, id, false)) &&
-      !isDeepStrictEqual(payload, expected(catalog, fixture, question, id, true))
+      !isDeepStrictEqual(payload, expected(input, fixture, question, id, false)) &&
+      !isDeepStrictEqual(payload, expected(input, fixture, question, id, true))
     ) {
       return yield* Effect.fail(invalid('body mismatch'));
     }

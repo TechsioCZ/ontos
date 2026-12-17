@@ -92,13 +92,32 @@ export const productReply = (route: string, items: Schema.JsonObject[], total?: 
     state: 'suggestions',
   };
 };
-const answer = (route: string, query: string | undefined): Schema.JsonObject => {
+export const browseFacets = (child: string, rootCount = 1, childCount = 1) => ({
+  items: [
+    {
+      key: { kind: 'category' },
+      kind: 'values',
+      values: [
+        { count: rootCount, value: { categoryId: browseCategory, kind: 'category' } },
+        { count: childCount, value: { categoryId: child, kind: 'category' } },
+      ],
+    },
+  ],
+  state: 'ready',
+});
+const answer = (route: string, query: string | undefined, child: string): Schema.JsonObject => {
   if (query === '   ') {
     return { state: 'empty_query' };
   }
   const items = [];
   if (query === undefined) {
-    items.push({ ...title, matches: [] });
+    return {
+      facets: browseFacets(child),
+      items: [{ ...title, matches: [] }],
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 1,
+    };
   }
   if (query === sku) {
     items.push(exactSku);
@@ -182,14 +201,14 @@ export const observeQuestions = Effect.fnUntraced(function* observeQuestions(
       remaining.splice(index, 1);
       const { category, query, route } = question;
       const expected = category === undefined ? { locale } : { filters: { categoryIds: [category] }, locale };
-      expect(payload).toStrictEqual(query === undefined ? expected : { ...expected, query });
+      expect(payload).toStrictEqual(query === undefined ? { ...expected, facets: true } : { ...expected, query });
       const id = randomUUID();
       const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': id });
       if (query === invalid) {
         headers.set('content-type', 'application/problem+json; charset=utf-8');
       }
       const body =
-        query === invalid ? yield* makeStorefrontProblem({ code: 'REQUEST_INVALID' }, id) : answer(route, query);
+        query === invalid ? yield* makeStorefrontProblem({ code: 'REQUEST_INVALID' }, id) : answer(route, query, child);
       const response = { body, headers, status: query === invalid ? 400 : 200 };
       const reply = change(route, query, response, correlation, category);
       return HttpClientResponse.fromWeb(

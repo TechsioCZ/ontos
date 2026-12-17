@@ -15,6 +15,7 @@ import { groupFixture } from './support/commerce-search-discovery-groups.spec.mt
 import {
   browseCategory,
   browseChild,
+  browseFacets,
   competitor,
   dualHit,
   dualText,
@@ -204,6 +205,20 @@ describe('D24 Guest discovery questions', () => {
       yield* Effect.flip(observeQuestions(revision, (_route, _query, reply) => reply, browseCategory));
     }),
   );
+  it.effect('rejects counting the hidden Product in either selected or prospective category', () =>
+    Effect.gen(function* categoryCounts() {
+      for (const selected of [browseCategory, browseChild]) {
+        for (const facets of [browseFacets(browseChild, 2), browseFacets(browseChild, 1, 2)]) {
+          const error = yield* Effect.flip(
+            observeQuestions(revision, (_route, query, reply, _correlation, category) =>
+              category === selected && query === undefined ? { ...reply, body: { ...reply.body, facets } } : reply,
+            ),
+          );
+          expect(error.message).toContain('product-searches: body mismatch');
+        }
+      }
+    }),
+  );
   it.effect('requires the child hit and an exactly empty filtered synthetic search', () =>
     Effect.gen(function* subtree() {
       const hit = { ...title, matches: [] };
@@ -215,7 +230,7 @@ describe('D24 Guest discovery questions', () => {
       ]) {
         yield* Effect.flip(
           observeQuestions(revision, (_route, _query, reply, _correlation, category) =>
-            category === browseChild ? { ...reply, body } : reply,
+            category === browseChild ? { ...reply, body: { ...body, facets: browseFacets(browseChild) } } : reply,
           ),
         );
       }
@@ -280,7 +295,7 @@ describe('D24 Guest discovery questions', () => {
       }
       yield* reject(routes[0], undefined, (reply) => ({
         ...reply,
-        body: { items: [hit], sort: 'RELEVANCE', state: 'results' },
+        body: { facets: browseFacets(browseChild), items: [hit], sort: 'RELEVANCE', state: 'results' },
       }));
     }),
   );
