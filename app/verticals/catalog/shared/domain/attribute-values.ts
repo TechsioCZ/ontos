@@ -119,7 +119,7 @@ export type AttributeValue = typeof AttributeValueSchema.Type;
 
 /**
  * An exact conversion from a stored symbol to the definition's canonical symbol. Catalog resolves
- * it from the Tenant's own Unit revisions and symbol bindings; a request never supplies one.
+ * it from Catalog's standard symbol rows or the Tenant's own Units; a request never supplies one.
  */
 export interface UnitConversion {
   readonly denominator: string;

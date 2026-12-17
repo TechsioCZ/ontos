@@ -3,12 +3,25 @@ import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
 import type { UnitConversion } from '../../shared/domain/attribute-values.ts';
-import type { CurrentUnitRevision, UnitRevisionFacts } from '../../shared/domain/unit-conversion.ts';
-import { currentUnitFromHistory, currentUnitIndex, unitConversionFactor } from '../../shared/domain/unit-conversion.ts';
+import type {
+  CurrentUnitRevision,
+  ExactRatio,
+  StandardSymbolConversion,
+  UnitRevisionFacts,
+} from '../../shared/domain/unit-conversion.ts';
 import {
+  consistentUnitIndex,
+  currentUnitFromHistory,
+  currentUnitIndex,
+  standardSymbolRatio,
+  unitConversionFactor,
+} from '../../shared/domain/unit-conversion.ts';
+import {
+  attributeDefinitions,
   configurationUnitRevisions,
   discoveryUnitBindingRevisions,
   discoveryUnitBindings,
+  standardSymbolConversions,
 } from '../database/schema.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -65,11 +78,63 @@ export const readCurrentUnitRevisions = Effect.fn('Catalog.readCurrentUnitRevisi
   );
 });
 
+/** Catalog's recorded standard symbol facts: a few reference rows that only a migration writes. */
+const readStandardSymbolConversions = Effect.fn('Catalog.readStandardSymbolConversions')(function* read(
+  transaction: ScopedTransaction,
+) {
+  const rows: readonly StandardSymbolConversion[] = yield* transaction.select().from(standardSymbolConversions);
+  return rows;
+});
+
+/** Every BOUND symbol binding of the Tenant, on any attribute, with the quantity that attribute measures. */
+const readBoundUnitSymbols = Effect.fn('Catalog.readBoundUnitSymbols')(function* read(
+  transaction: ScopedTransaction,
+  tenantId: string,
+) {
+  return yield* transaction
+    .select({
+      attributeDefinitionId: discoveryUnitBindings.attributeDefinitionId,
+      quantity: attributeDefinitions.measuredQuantity,
+      symbol: discoveryUnitBindings.unitSymbol,
+      unitId: discoveryUnitBindingRevisions.unitId,
+      unitRevision: discoveryUnitBindingRevisions.unitRevision,
+    })
+    .from(discoveryUnitBindings)
+    .innerJoin(
+      discoveryUnitBindingRevisions,
+      and(
+        eq(discoveryUnitBindingRevisions.tenantId, discoveryUnitBindings.tenantId),
+        eq(discoveryUnitBindingRevisions.bindingId, discoveryUnitBindings.bindingId),
+        eq(discoveryUnitBindingRevisions.revision, discoveryUnitBindings.currentRevision),
+      ),
+    )
+    .innerJoin(
+      attributeDefinitions,
+      and(
+        eq(attributeDefinitions.tenantId, discoveryUnitBindings.tenantId),
+        eq(attributeDefinitions.attributeDefinitionId, discoveryUnitBindings.attributeDefinitionId),
+      ),
+    )
+    .where(and(eq(discoveryUnitBindings.tenantId, tenantId), eq(discoveryUnitBindingRevisions.state, 'BOUND')));
+});
+
+const conversionOf = (
+  factor: ExactRatio,
+  from: string,
+  definition: { readonly canonicalUnit: string; readonly measuredQuantity: string },
+): UnitConversion => ({
+  denominator: factor.denominator.toString(),
+  from,
+  numerator: factor.numerator.toString(),
+  quantity: definition.measuredQuantity,
+  to: definition.canonicalUnit,
+});
+
 /**
- * Exact conversions from each stored symbol to the definition's canonical symbol. A symbol counts
- * only through the Unit revision its binding names, BOUND or RETIRED: whether Search publishes a
- * symbol does not decide whether Catalog converts it. A symbol without a binding, a Unit of another
- * dimension or a pair with no recorded conversion path converts nothing.
+ * Exact conversions from each stored symbol to the definition's canonical symbol. Catalog's recorded
+ * standard fact for the pair decides first, whatever the bindings are. Otherwise the attribute's
+ * BOUND bindings must name two Units of the Tenant's consistent Unit index whose recorded base
+ * chains meet, the canonical one measuring the quantity. Anything else converts nothing.
  */
 export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnitConversions')(function* read(
   transaction: ScopedTransaction,
@@ -82,51 +147,39 @@ export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnit
   if (canonicalUnit === null || measuredQuantity === null || foreign.length === 0) {
     return [];
   }
-  const bindings = yield* transaction
-    .select({
-      unitId: discoveryUnitBindingRevisions.unitId,
-      unitRevision: discoveryUnitBindingRevisions.unitRevision,
-      unitSymbol: discoveryUnitBindings.unitSymbol,
-    })
-    .from(discoveryUnitBindings)
-    .innerJoin(
-      discoveryUnitBindingRevisions,
-      and(
-        eq(discoveryUnitBindingRevisions.tenantId, discoveryUnitBindings.tenantId),
-        eq(discoveryUnitBindingRevisions.bindingId, discoveryUnitBindings.bindingId),
-        eq(discoveryUnitBindingRevisions.revision, discoveryUnitBindings.currentRevision),
-      ),
-    )
-    .where(
-      and(
-        eq(discoveryUnitBindings.tenantId, tenantId),
-        eq(discoveryUnitBindings.attributeDefinitionId, attributeDefinitionId),
-      ),
-    );
-  const bound = new Map(
-    bindings.map(({ unitId, unitRevision, unitSymbol }) => [unitSymbol, { revision: unitRevision, unitId }] as const),
-  );
-  const target = bound.get(canonicalUnit);
-  if (target === undefined) {
-    return [];
-  }
-  const units = yield* readCurrentUnitRevisions(transaction, tenantId, DateTime.toDateUtc(yield* DateTime.now));
-  if (units.get(target.unitId)?.dimension !== measuredQuantity) {
-    return [];
-  }
-  return foreign.flatMap((symbol): UnitConversion[] => {
-    const source = bound.get(symbol);
-    const factor = source === undefined ? null : unitConversionFactor(units, source, target);
-    return factor === null
-      ? []
-      : [
-          {
-            denominator: factor.denominator.toString(),
-            from: symbol,
-            numerator: factor.numerator.toString(),
-            quantity: measuredQuantity,
-            to: canonicalUnit,
-          },
-        ];
+  const measured = { canonicalUnit, measuredQuantity };
+  const standard = yield* readStandardSymbolConversions(transaction);
+  const standardFactors = foreign.flatMap((symbol) => {
+    const factor = standardSymbolRatio(standard, measuredQuantity, symbol, canonicalUnit);
+    return factor === null ? [] : [{ factor, symbol }];
   });
+  const covered = new Set(standardFactors.map(({ symbol }) => symbol));
+  const fromStandard = standardFactors.map(({ factor, symbol }) => conversionOf(factor, symbol, measured));
+  const uncovered = foreign.filter((symbol) => !covered.has(symbol));
+  if (uncovered.length === 0) {
+    return fromStandard;
+  }
+  const bound = yield* readBoundUnitSymbols(transaction, tenantId);
+  const own = new Map(
+    bound.flatMap(({ attributeDefinitionId: definitionId, symbol, unitId, unitRevision }) =>
+      definitionId === attributeDefinitionId ? [[symbol, { revision: unitRevision, unitId }] as const] : [],
+    ),
+  );
+  const target = own.get(canonicalUnit);
+  if (target === undefined || !uncovered.some((symbol) => own.has(symbol))) {
+    return fromStandard;
+  }
+  const current = yield* readCurrentUnitRevisions(transaction, tenantId, DateTime.toDateUtc(yield* DateTime.now));
+  const units = consistentUnitIndex(current, bound, standard);
+  if (units.get(target.unitId)?.dimension !== measuredQuantity) {
+    return fromStandard;
+  }
+  return [
+    ...fromStandard,
+    ...uncovered.flatMap((symbol): UnitConversion[] => {
+      const source = own.get(symbol);
+      const factor = source === undefined ? null : unitConversionFactor(units, source, target);
+      return factor === null ? [] : [conversionOf(factor, symbol, measured)];
+    }),
+  ];
 });

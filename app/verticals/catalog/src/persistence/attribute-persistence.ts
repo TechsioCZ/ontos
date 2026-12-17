@@ -895,8 +895,8 @@ export const attributePersistenceForScope = (
       .where(
         and(eq(attributeValueSets.tenantId, tenantId), eq(attributeValueSets.attributeDefinitionId, definitionId)),
       );
-    // Values recorded in the current canonical symbol move to the proposed one only along the
-    // merchant's own exact Unit conversions; nothing else is converted.
+    // Values recorded in the current canonical symbol move to the proposed one only by Catalog's
+    // standard symbol rows or the merchant's own exact Unit conversions; nothing else is converted.
     const { measurement } = proposedDefinition;
     const conversions =
       currentDefinition.measurement === undefined || measurement === undefined

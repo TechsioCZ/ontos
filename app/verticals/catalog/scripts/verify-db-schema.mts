@@ -306,11 +306,11 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   );
   // Existing guards, the Product creation classification fence, two commit-coupled inventory triggers and, for
   // each of the three discovery authority families: append-only and ordered decisions, immutable
-  // head identity and the two commit-time head-names-latest-decision guards, and the provisioning of the
-  // standard length Units for each length Attribute Definition.
-  const expectedTriggerCount = 101 + sourceTriggers.length;
+  // head identity and the two commit-time head-names-latest-decision guards.
+  const expectedTriggerCount = 100 + sourceTriggers.length;
+  const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
-    CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
+    CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,
     1,
     expectedPolicyCount,
     1,
@@ -357,31 +357,38 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
         }),
     ),
   );
-  // Length attributes get Catalog's standard Units from one invoker-rights trigger, only on the
-  // columns that decide a length; the provisioning routines run with a fixed search path and are not
-  // executable by PUBLIC.
-  const [standardLengthUnits] = yield* inspect<{ valid: boolean }>(
-    'Unable to inspect Catalog standard length Unit provisioning',
+  // Catalog's standard symbol facts: tenant-free reference rows without RLS, exactly the two length
+  // facts the migration records, readable by the runtime and writable by no one but a migration.
+  const [standardSymbolConversions] = yield* inspect<{ valid: boolean }>(
+    'Unable to inspect Catalog standard symbol conversions',
     `select
-      exists(select 1 from pg_trigger t where t.tgrelid='catalog.attribute_definitions'::regclass
-        and t.tgname='catalog_attribute_definition_standard_length_units' and t.tgenabled='O' and t.tgtype=21
-        and t.tgfoid='catalog.provision_standard_length_units_for_definition()'::regprocedure
-        and pg_get_triggerdef(t.oid) like '%UPDATE OF value_kind, measured_quantity, canonical_unit%')
-      and (select count(*)=4 from pg_proc p where p.oid in (
-          'catalog.provision_standard_length_units_for_definition()'::regprocedure,
-          'catalog.provision_standard_length_units(uuid,uuid,uuid)'::regprocedure,
-          'catalog.ensure_standard_length_unit(uuid,text,text,uuid,integer,text,text,uuid)'::regprocedure,
-          'catalog.configuration_unit_revision_in_force(uuid,uuid,timestamptz)'::regprocedure)
-        and not p.prosecdef and p.proconfig=array['search_path=pg_catalog, pg_temp']
-        and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-          where a.grantee=0 and a.privilege_type='EXECUTE'))
+      (select count(*) = 1 from pg_catalog.pg_class relation join pg_catalog.pg_namespace ns on ns.oid=relation.relnamespace
+        where ns.nspname='catalog' and relation.relname='standard_symbol_conversions' and relation.relkind='r'
+          and not relation.relrowsecurity and not relation.relforcerowsecurity)
+      and not exists(select 1 from pg_catalog.pg_policy p where p.polrelid='catalog.standard_symbol_conversions'::regclass)
+      and (select count(*) = 1 from pg_catalog.pg_constraint c where c.conrelid='catalog.standard_symbol_conversions'::regclass
+        and c.contype='p' and c.conname='catalog_standard_symbol_conversions_pk'
+        and pg_catalog.pg_get_constraintdef(c.oid)='PRIMARY KEY (measured_quantity, from_symbol, to_symbol)')
+      and (select count(*) = 2 from pg_catalog.pg_constraint c where c.conrelid='catalog.standard_symbol_conversions'::regclass
+        and c.contype='c' and c.convalidated
+        and c.conname in ('catalog_standard_symbol_conversions_text_ck','catalog_standard_symbol_conversions_ratio_ck'))
+      and (select count(*) = 2 and bool_and(
+          (s.measured_quantity, s.from_symbol, s.to_symbol, s.numerator, s.denominator)
+            in (('length','cm','mm','10','1'), ('length','mm','cm','1','10')))
+        from catalog.standard_symbol_conversions s)
+      and has_table_privilege('ontos_runtime','catalog.standard_symbol_conversions','SELECT')
+      and not has_table_privilege('ontos_runtime','catalog.standard_symbol_conversions','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      and not has_any_column_privilege('ontos_runtime','catalog.standard_symbol_conversions','INSERT,UPDATE,REFERENCES')
+      and not exists(select 1 from pg_catalog.pg_class t,
+        lateral pg_catalog.aclexplode(coalesce(t.relacl,pg_catalog.acldefault('r',t.relowner))) acl
+        where t.oid='catalog.standard_symbol_conversions'::regclass and acl.grantee=0)
       as valid`,
   );
-  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(standardLengthUnits).pipe(
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(standardSymbolConversions).pipe(
     Effect.mapError(
       () =>
         new CatalogSchemaVerificationError({
-          reason: 'Catalog standard length Unit provisioning trigger or routines differ from their migration',
+          reason: 'Catalog standard symbol conversions differ in shape, rows, row security or exact privileges',
         }),
     ),
   );

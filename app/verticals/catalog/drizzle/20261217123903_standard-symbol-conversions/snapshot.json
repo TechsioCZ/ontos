@@ -1,10 +1,10 @@
 {
-  "id": "460a3a95-d0a1-4184-9526-f69f1ef7253c",
+  "version": "8",
+  "dialect": "postgres",
+  "id": "8669db27-f23b-4f71-9e1a-eaf782fb1eb2",
   "prevIds": [
     "098412bd-93dc-4ec1-a2d6-a4e05a89c107"
   ],
-  "version": "8",
-  "dialect": "postgres",
   "ddl": [
     {
       "name": "catalog",
@@ -535,6 +535,12 @@
     {
       "isRlsEnabled": true,
       "name": "size_equivalence_assertions",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "standard_symbol_conversions",
       "entityType": "tables",
       "schema": "catalog"
     },
@@ -12873,6 +12879,71 @@
       "table": "size_equivalence_assertions"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "measured_quantity",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_symbol",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "to_symbol",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "numerator",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "denominator",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -18804,6 +18875,18 @@
     },
     {
       "columns": [
+        "measured_quantity",
+        "from_symbol",
+        "to_symbol"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_standard_symbol_conversions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "columns": [
         "tenant_id",
         "product_id",
         "variant_id",
@@ -22587,6 +22670,20 @@
       "entityType": "checks",
       "schema": "catalog",
       "table": "size_equivalence_assertions"
+    },
+    {
+      "value": "\"measured_quantity\" = btrim(\"measured_quantity\") and length(\"measured_quantity\") between 1 and 160\n        and \"from_symbol\" = btrim(\"from_symbol\") and length(\"from_symbol\") between 1 and 80\n        and \"to_symbol\" = btrim(\"to_symbol\") and length(\"to_symbol\") between 1 and 80\n        and \"from_symbol\" <> \"to_symbol\"",
+      "name": "catalog_standard_symbol_conversions_text_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "value": "\"numerator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"numerator\" !~ '^0([.]0+)?$'\n        and \"denominator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"denominator\" !~ '^0([.]0+)?$'",
+      "name": "catalog_standard_symbol_conversions_ratio_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
     },
     {
       "value": "\"revision\" > 0",

@@ -83,6 +83,7 @@ import {
   productInventoryEpochs,
   searchSourceEpochs,
   searchSourceImpacts,
+  standardSymbolConversions,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { UnrecordedStaffWritersLive } from './recording-staff-writers.ts';
@@ -317,7 +318,10 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       }).pipe(Layer.provideMerge(Reactivity.layer)),
     );
     const client = Context.get(context, PgClient.PgClient);
-    const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+    // Replay identity and Catalog's standard symbol facts hold no Tenant rows and carry no RLS.
+    const tenantTables = CATALOG_TABLES.filter(
+      (table) => table !== gatewayAssertionRedemptions && table !== standardSymbolConversions,
+    );
     const [before] = yield* client<{ forced: number; tables: number }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced
@@ -367,6 +371,8 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       (table) => admin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
       { concurrency: 1, discard: true },
     );
+    // Catalog's standard symbol facts change only by migration; the runtime reads them.
+    yield* admin.execute(sql`grant select on table ${standardSymbolConversions} to ${runtimeRole}`, 'objects');
     const [after] = yield* client<{
       can_create: boolean;
       can_use: boolean;
@@ -378,7 +384,7 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
       count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
         'search_source_epochs','search_source_impacts','discovery_field_grants',
-        'discovery_localized_labels','discovery_unit_bindings') and
+        'discovery_localized_labels','discovery_unit_bindings','standard_symbol_conversions') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') and
@@ -433,6 +439,15 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='catalog' and c.relname='gateway_assertion_redemptions' and c.relkind='r'`;
     yield* requireCondition(replay !== undefined && replay.valid, 'owned-catalog-replay-exact-privileges-and-no-rls');
+    const [reference] = yield* client<{ valid: boolean }>`select
+      (count(*) = 1 and bool_and(
+        not c.relrowsecurity and not c.relforcerowsecurity
+        and has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relname='standard_symbol_conversions' and c.relkind='r'`;
+    yield* requireCondition(reference !== undefined && reference.valid, 'owned-catalog-standard-symbols-read-only');
     yield* guardMediaOwnedDatabase(bootstrap.database);
   },
 );

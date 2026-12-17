@@ -283,6 +283,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'catalog.search_source_impacts',
   },
   {
+    privileges: ['select'],
+    reason: "Catalog's standard symbol conversions are reference facts only a migration records; runtime reads",
+    table: 'catalog.standard_symbol_conversions',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: commerceSearchImmutableConfigurationReason,
     table: 'commerce_search.configuration_activations',

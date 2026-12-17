@@ -111,6 +111,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'set_composition_revisions',
   'set_compositions',
   'size_equivalence_assertions',
+  'standard_symbol_conversions',
   'variant_localized_fact_revisions',
   'variant_localized_facts',
   'variant_unit_divisibility',
@@ -504,6 +505,40 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...tenantRlsPolicies('catalog_configuration_unit_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Catalog's own recorded reference facts about standard symbols: `1 from_symbol = numerator /
+ * denominator to_symbol` of one measured quantity. Global and tenant-free, so it has no RLS; only a
+ * migration writes it and the runtime only reads it. A symbol without a row is never an authority.
+ */
+export const standardSymbolConversions = catalogSchema.table(
+  'standard_symbol_conversions',
+  {
+    measuredQuantity: text('measured_quantity').notNull(),
+    fromSymbol: text('from_symbol').notNull(),
+    toSymbol: text('to_symbol').notNull(),
+    numerator: text('numerator').notNull(),
+    denominator: text('denominator').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.measuredQuantity, table.fromSymbol, table.toSymbol],
+      name: 'catalog_standard_symbol_conversions_pk',
+    }),
+    check(
+      'catalog_standard_symbol_conversions_text_ck',
+      sql`${table.measuredQuantity} = btrim(${table.measuredQuantity}) and length(${table.measuredQuantity}) between 1 and 160
+        and ${table.fromSymbol} = btrim(${table.fromSymbol}) and length(${table.fromSymbol}) between 1 and 80
+        and ${table.toSymbol} = btrim(${table.toSymbol}) and length(${table.toSymbol}) between 1 and 80
+        and ${table.fromSymbol} <> ${table.toSymbol}`,
+    ),
+    check(
+      'catalog_standard_symbol_conversions_ratio_ck',
+      sql`${table.numerator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.numerator} !~ '^0([.]0+)?$'
+        and ${table.denominator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.denominator} !~ '^0([.]0+)?$'`,
+    ),
   ],
 );
 
@@ -4518,6 +4553,7 @@ const catalogDatabaseSchema = {
   productUnits,
   configurationUnits,
   configurationUnitRevisions,
+  standardSymbolConversions,
   sizeEquivalenceAssertions,
   productUnitRuleRevisions,
   variantUnitDivisibility,
@@ -4613,6 +4649,7 @@ export const CATALOG_TABLES = [
   productUnits,
   configurationUnits,
   configurationUnitRevisions,
+  standardSymbolConversions,
   sizeEquivalenceAssertions,
   productUnitRuleRevisions,
   variantUnitDivisibility,

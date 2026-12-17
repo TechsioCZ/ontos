@@ -1,8 +1,9 @@
 /**
  * Catalog-owned exact conversion between a Tenant's measurement Units. A merchant records, on a
  * Unit revision, how many of one exact base Unit revision a single unit equals. Two Units convert
- * only when their base chains reach one common Current Unit revision of the same dimension; there is
- * no global table, no symbol lookup and no rounding.
+ * only when their base chains reach one common Current Unit revision of the same dimension, and
+ * only through Units whose meaning no binding or Catalog's standard symbol facts contradict. There
+ * is no rounding and no table in code: Catalog's standard symbol facts are recorded data.
  */
 
 /** `1 unit = numerator / denominator` of the exact base Unit revision. */
@@ -155,6 +156,38 @@ const chainOf = (units: ReadonlyMap<string, CurrentUnitRevision>, start: UnitRev
   return chain;
 };
 
+interface ChainMeeting {
+  /** Units each chain passes strictly before the meeting Unit. */
+  readonly before: readonly string[];
+  readonly factor: ExactRatio;
+  readonly meeting: string;
+}
+
+const meetingOf = (
+  units: ReadonlyMap<string, CurrentUnitRevision>,
+  from: UnitRevisionKey,
+  to: UnitRevisionKey,
+): ChainMeeting | null => {
+  const source = chainOf(units, from);
+  const target = chainOf(units, to);
+  if (source.size === 0 || target.size === 0 || units.get(from.unitId)?.dimension !== units.get(to.unitId)?.dimension) {
+    return null;
+  }
+  const targetIds = [...target.keys()];
+  const sourceIds = [...source.keys()];
+  const meeting = targetIds.find((unitId) => source.has(unitId));
+  const fromCommon = meeting === undefined ? undefined : source.get(meeting);
+  const toCommon = meeting === undefined ? undefined : target.get(meeting);
+  if (meeting === undefined || fromCommon === undefined || toCommon === undefined) {
+    return null;
+  }
+  return {
+    before: [...sourceIds.slice(0, sourceIds.indexOf(meeting)), ...targetIds.slice(0, targetIds.indexOf(meeting))],
+    factor: divide(fromCommon, toCommon),
+    meeting,
+  };
+};
+
 /** Index Current revisions; a Unit with more than one claimed Current revision converts nothing. */
 export const currentUnitIndex = (
   revisions: readonly CurrentUnitRevision[],
@@ -173,19 +206,96 @@ export const unitConversionFactor = (
   units: ReadonlyMap<string, CurrentUnitRevision>,
   from: UnitRevisionKey,
   to: UnitRevisionKey,
+): ExactRatio | null => meetingOf(units, from, to)?.factor ?? null;
+
+/** Catalog's recorded standard fact: `1 fromSymbol = numerator / denominator toSymbol` of one quantity. */
+export interface StandardSymbolConversion {
+  readonly denominator: string;
+  readonly fromSymbol: string;
+  readonly measuredQuantity: string;
+  readonly numerator: string;
+  readonly toSymbol: string;
+}
+
+/** The exact ratio Catalog's standard facts record from one symbol to another of a quantity, if any. */
+export const standardSymbolRatio = (
+  standard: readonly StandardSymbolConversion[],
+  quantity: string,
+  from: string,
+  to: string,
 ): ExactRatio | null => {
-  const source = chainOf(units, from);
-  const target = chainOf(units, to);
-  if (source.size === 0 || target.size === 0 || units.get(from.unitId)?.dimension !== units.get(to.unitId)?.dimension) {
-    return null;
-  }
-  for (const [unitId, toCommon] of target) {
-    const fromCommon = source.get(unitId);
-    if (fromCommon !== undefined) {
-      return divide(fromCommon, toCommon);
+  const row = standard.find(
+    ({ fromSymbol, measuredQuantity, toSymbol }) =>
+      measuredQuantity === quantity && fromSymbol === from && toSymbol === to,
+  );
+  return row === undefined ? null : parseUnitRatio(row.numerator, row.denominator);
+};
+
+/** A BOUND symbol binding of the Tenant: on an attribute measuring `quantity`, `symbol` names `unitId`. */
+export interface BoundUnitSymbol {
+  readonly quantity: string | null;
+  readonly symbol: string;
+  readonly unitId: string;
+}
+
+const sameRatio = (left: ExactRatio, right: ExactRatio): boolean =>
+  left.numerator === right.numerator && left.denominator === right.denominator;
+
+/**
+ * The Tenant's Units whose merchant conversions Catalog may use. A Unit the BOUND bindings tie to
+ * more than one symbol, or to one symbol under two quantities, means more than one thing and is
+ * dropped. Two Units bound to standard symbols of one quantity whose merchant chains meet at a
+ * factor other than Catalog's standard fact contradict it: both are dropped with every Unit strictly
+ * between them and the Unit their chains meet at, so the contradicting path is cut and nothing
+ * else is. A custom symbol is never judged against another binding. Dropping only removes paths.
+ */
+export const consistentUnitIndex = (
+  units: ReadonlyMap<string, CurrentUnitRevision>,
+  bound: readonly BoundUnitSymbol[],
+  standard: readonly StandardSymbolConversion[],
+): ReadonlyMap<string, CurrentUnitRevision> => {
+  const dropped = new Set<string>();
+  for (const [unitId, claims] of Map.groupBy(bound, (claim) => claim.unitId)) {
+    if (
+      new Set(claims.map(({ symbol }) => symbol)).size > 1 ||
+      new Set(claims.map(({ quantity }) => quantity)).size > 1
+    ) {
+      dropped.add(unitId);
     }
   }
-  return null;
+  const standardSymbols = new Set(
+    standard.flatMap(({ fromSymbol, measuredQuantity, toSymbol }) => [
+      `${measuredQuantity}\u0000${fromSymbol}`,
+      `${measuredQuantity}\u0000${toSymbol}`,
+    ]),
+  );
+  const judged = new Map<string, { readonly quantity: string; readonly symbol: string; readonly unitId: string }>();
+  for (const { quantity, symbol, unitId } of bound) {
+    if (quantity !== null && units.has(unitId) && standardSymbols.has(`${quantity}\u0000${symbol}`)) {
+      judged.set(`${unitId}\u0000${quantity}\u0000${symbol}`, { quantity, symbol, unitId });
+    }
+  }
+  const claims = [...judged.values()];
+  for (const [index, left] of claims.entries()) {
+    for (const right of claims.slice(index + 1)) {
+      const first = units.get(left.unitId);
+      const second = units.get(right.unitId);
+      const expected =
+        left.symbol === right.symbol
+          ? { denominator: 1n, numerator: 1n }
+          : standardSymbolRatio(standard, left.quantity, left.symbol, right.symbol);
+      const met =
+        first === undefined || second === undefined || left.unitId === right.unitId || left.quantity !== right.quantity
+          ? null
+          : meetingOf(units, first, second);
+      if (met !== null && expected !== null && !sameRatio(met.factor, expected)) {
+        for (const unitId of [left.unitId, right.unitId, ...met.before]) {
+          dropped.add(unitId);
+        }
+      }
+    }
+  }
+  return new Map([...units].filter(([unitId]) => !dropped.has(unitId)));
 };
 
 /** Every other Current Unit the owner can express this quantity in, with its exact factor. */
