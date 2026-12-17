@@ -101,6 +101,19 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    the same request as `slowestIndex` and `slowestPhases` when the edge supplied a UUIDv4. Match that ID to the
    private `Commerce storefront request` log to compare edge and client durations. Neither identifies owner cost.
 
+   - **Category, Content and paging** (`guest-records.mts`), after the timings and before the configuration
+     lifecycle, as demo-owner on the pinned release with the release-pinned Storefront Client bearer. Each runs once
+     under its own fresh run word: the Category proof (`category.mts`) creates a root Category, finds it on full
+     search and suggestions only once its label and guest grants are approved, keeps the run Product (its read-only
+     control) listed, and retires it again; the Content proof (`content.mts`) creates, publishes and selects one
+     article, finds it only while published and selected, then withdraws it and unsets the selection; the paging
+     proof (`listing.mts`) pages the shared run Product name (`Šroubovák nerezový`, one Product per run, so always
+     more than one page of one) on listing and full search: identical ordered hits and totals, consistent cursors,
+     stable ready facets, and HTTP 409 `SEARCH_RESTART_REQUIRED` for a Full Search cursor on the listing. A refusal
+     or failure is one FAIL check with its fields and never stops the run; without the owner session or the served
+     run Product all three are BLOCKED. Each proof is bounded to 4 minutes. The paging proof does not filter: the
+     run Category filter is proven exactly by `storefront.filter` above.
+
 7. **Configuration lifecycle** (`configuration.mts`), after the timings, as demo-owner on the Storefront Client's
    storefront (`cs`): read the active configuration and reproduce its revision fingerprint from the storefront layer
    alone (a pending draft or any other layer leaves everything untouched and the lifecycle BLOCKED); the live full

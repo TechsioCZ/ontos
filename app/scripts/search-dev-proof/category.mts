@@ -34,8 +34,8 @@ import { typedPrefix } from './staff.mts';
 import { productsOf, questionOf } from './storefront.mts';
 
 /** The unrelated product is a read-only control; never assign it to the new category. */
-const prove = Effect.fn('CategoryProof.run')(function* prove(
-  { action, pinned, read, runId, sha }: GuestProof,
+export const prove = Effect.fn('CategoryProof.run')(function* prove(
+  { action, pinned, progress, read, runId }: GuestProof,
   productId: string,
   query: string,
 ) {
@@ -106,7 +106,7 @@ const prove = Effect.fn('CategoryProof.run')(function* prove(
     ) {
       return yield* failed('create category', 'fresh Demo root category');
     }
-    yield* Console.log(`Created DEV category ${category.categoryRef.resourceId}.`);
+    yield* progress('Category proof created its DEV category', category.categoryRef.resourceId);
     return category;
   });
   const result = yield* Effect.acquireUseRelease(
@@ -174,9 +174,7 @@ const prove = Effect.fn('CategoryProof.run')(function* prove(
   );
   yield* verify('retired');
   yield* pinned;
-  return yield* Console.log(
-    `PASS DEV Category ${sha}: category ${result.categoryId} verified and retired; publication attempts: ${String(result.publicationAttempts)}.`,
-  );
+  return result;
 });
 
 export const categoryCommand = Command.make(
@@ -195,7 +193,15 @@ export const categoryCommand = Command.make(
     ) {
       return Effect.fail(refuse('Require a valid product UUID and a non-empty storefront query.'));
     }
-    return withGuestProof('catalog', flags, (proof) => prove(proof, flags.productId, query));
+    return withGuestProof('catalog', flags, (proof) =>
+      prove(proof, flags.productId, query).pipe(
+        Effect.flatMap(({ categoryId, publicationAttempts }) =>
+          Console.log(
+            `PASS DEV Category ${flags.sha}: category ${categoryId} verified and retired; publication attempts: ${String(publicationAttempts)}.`,
+          ),
+        ),
+      ),
+    );
   },
 );
 

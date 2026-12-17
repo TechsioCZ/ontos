@@ -8,6 +8,7 @@ import { FetchHttpClient } from 'effect/http';
 import { runToken } from '../search-local/seed-data.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
+import { runGuestRecords } from './guest-records.mts';
 import type { DevProofConfig } from './config.mts';
 import { httpStatusField } from './http.mts';
 import { devOrigin, devEdge, observeRelease, withShellPin, withPinnedRelease } from './readiness.mts';
@@ -109,7 +110,13 @@ const measuredProof = (
       samples: options.samples,
       storefront,
     });
-    // After the timings, so a configuration change never runs under a timed read.
+    // After the timings, so no Category, Content or configuration change runs under a timed read.
+    enter('storefront');
+    yield* runGuestRecords({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config: { ...config, pin },
+      storefront,
+    });
     enter('configuration');
     yield* runConfigurationProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),

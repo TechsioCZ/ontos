@@ -8,11 +8,13 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { commerceStorefrontApiApiContract as edge } from '../../verticals/commerce-storefront-api/shared/api.ts';
 import { stepFailed } from '../search-local/outcomes.mts';
+import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { ownerCallContext, signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { loadConfig } from './config.mts';
+import type { ProofAccount } from './config.mts';
 import { exchange } from './http.mts';
-import type { JsonBody } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
 import { devOrigin as origin, observeRelease, validSha } from './readiness.mts';
 import { check, ProofRecorder, ProofRecorderLive } from './report.mts';
 import { idempotencyKey } from './seed.mts';
@@ -24,12 +26,12 @@ const legalEntityId = '6c182746-49ca-4074-93f5-3bdfa4d6139b';
 const storefront = 'ontos-demo-search';
 const phase = 'storefront';
 
-class GuestProofRefused extends Schema.TaggedError<GuestProofRefused>()('GuestProofRefused', {
+export class GuestProofRefused extends Schema.TaggedError<GuestProofRefused>()('GuestProofRefused', {
   message: Schema.String,
 }) {}
 export const refuse = (message: string) => new GuestProofRefused({ message });
 export const failed = (step: string, expected: string) => stepFailed(phase, step, expected, 'not confirmed');
-const readBudget = Effect.timeoutOrElse({
+export const readBudget = Effect.timeoutOrElse({
   duration: '10 seconds',
   orElse: () => Effect.fail(failed('DEV read', 'response within 10 seconds')),
 });
@@ -82,7 +84,7 @@ type Target = Effect.Success<typeof loadTarget>;
 // Check the signed-in identity again before each write, including a failure-path retirement or withdrawal.
 const requireOwner = Effect.fn('GuestProof.requireOwner')(function* requireOwner(
   session: StaffSession,
-  { owner }: Target,
+  owner: ProofAccount,
 ) {
   const current = yield* session.client.authentication.currentSession({}).pipe(
     Effect.mapError(() => failed('owner session', 'authenticated Demo owner')),
@@ -121,8 +123,7 @@ const guestTransport = Effect.fn('GuestProof.transport')(function* guestTranspor
       current === build ? Effect.void : Effect.fail(failed('DEV release', 'unchanged build')),
     ),
   );
-  const post = (route: StorefrontRoute, body: JsonBody) =>
-    exchange(http, edgeRequest(config, route, token, body)).pipe(readBudget);
+  const post = (route: StorefrontRoute, body: JsonBody) => exchange(http, edgeRequest(config, route, token, body));
   return { compositionRevision, pinned, post };
 });
 
@@ -147,28 +148,24 @@ export const listingGuest = Effect.fn('GuestProof.listing')(function* listingGue
   return { pinned, read };
 });
 
-const prepare = Effect.fn('GuestProof.prepare')(function* prepare(
-  audience: string,
-  { apply, sha }: { readonly apply: boolean; readonly sha: string },
-) {
-  if (!apply || !validSha(sha)) {
-    return yield* refuse('Require --apply and --sha <DEV storefront edge SHA>.');
-  }
-  const target = yield* loadTarget;
-  const { owner } = target;
-  const build = yield* ready(sha);
-  const session = yield* signIn(phase, origin, { ...owner, legalEntityId });
-  yield* Effect.addFinalizer(() =>
-    session.client.authentication.signOut({}).pipe(Effect.timeout('10 seconds'), Effect.ignore),
-  );
-  yield* requireOwner(session, target);
-  const { compositionRevision, pinned, post } = yield* guestTransport(target, sha, build);
-  if (compositionRevision !== session.compositionRevision) {
-    return yield* refuse('Storefront client and owner composition mismatch.');
-  }
-  const runId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+/** What a Guest proof needs from its caller: the owner session, a pinned release check and the Guest transport. */
+export interface GuestProofParts {
+  readonly audience: 'catalog' | 'content';
+  readonly owner: ProofAccount;
+  readonly pinned: Effect.Effect<void, HarnessStepError, HttpClient.HttpClient>;
+  readonly post: (
+    route: StorefrontRoute,
+    body: JsonBody,
+  ) => Effect.Effect<Exchange, HarnessStepError, HttpClient.HttpClient>;
+  /** A confirmed step of the proof, e.g. the record it created: printed by a command, recorded by the main run. */
+  readonly progress: (step: string, detail: string) => Effect.Effect<void, never, ProofRecorder>;
+  readonly runId: string;
+  readonly session: StaffSession;
+}
+
+export const assembleGuestProof = ({ audience, owner, pinned, post, progress, runId, session }: GuestProofParts) => {
   const read = Effect.fn('GuestProof.read')(function* read(route: StorefrontRoute, query: string) {
-    const answer = yield* post(route, questionOf(route, query));
+    const answer = yield* post(route, questionOf(route, query)).pipe(readBudget);
     if (answer.status !== 200) {
       return yield* stepFailed(phase, route, 'HTTP 200', String(answer.status ?? 'transport failure'));
     }
@@ -182,9 +179,8 @@ const prepare = Effect.fn('GuestProof.prepare')(function* prepare(
       return yield* failed(step, 'unbroken release and authority');
     }
     blocked = true;
-    yield* Console.log(`Checking DEV release and owner access for ${step}.`);
     yield* pinned;
-    yield* requireOwner(session, target);
+    yield* requireOwner(session, owner);
     const issued = yield* ownerCallContext(session, phase, step, audience).pipe(readBudget);
     const { baseUrl } = issued;
     const marker = new URL(baseUrl).pathname.split('/').at(-2);
@@ -210,10 +206,41 @@ const prepare = Effect.fn('GuestProof.prepare')(function* prepare(
       session,
       step,
     }) as const;
-  return { action, pinned, read, runId, sha };
+  return { action, pinned, progress, read, runId };
+};
+
+const prepare = Effect.fn('GuestProof.prepare')(function* prepare(
+  audience: 'catalog' | 'content',
+  { apply, sha }: { readonly apply: boolean; readonly sha: string },
+) {
+  if (!apply || !validSha(sha)) {
+    return yield* refuse('Require --apply and --sha <DEV storefront edge SHA>.');
+  }
+  const target = yield* loadTarget;
+  const { owner } = target;
+  const build = yield* ready(sha);
+  const session = yield* signIn(phase, origin, { ...owner, legalEntityId });
+  yield* Effect.addFinalizer(() =>
+    session.client.authentication.signOut({}).pipe(Effect.timeout('10 seconds'), Effect.ignore),
+  );
+  yield* requireOwner(session, owner);
+  const { compositionRevision, pinned, post } = yield* guestTransport(target, sha, build);
+  if (compositionRevision !== session.compositionRevision) {
+    return yield* refuse('Storefront client and owner composition mismatch.');
+  }
+  const runId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  return assembleGuestProof({
+    audience,
+    owner,
+    pinned,
+    post,
+    progress: (step, detail) => Console.log(detail.length === 0 ? `${step}.` : `${step}: ${detail}.`),
+    runId,
+    session,
+  });
 });
 
-export type GuestProof = Effect.Success<ReturnType<typeof prepare>>;
+export type GuestProof = ReturnType<typeof assembleGuestProof>;
 export const proofFlags = {
   apply: Flag.Boolean('apply').pipe(
     Flag.withDefault(false),

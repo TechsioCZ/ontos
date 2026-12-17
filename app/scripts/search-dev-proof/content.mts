@@ -37,7 +37,7 @@ const sameArticle = Schema.toEquivalence(StorefrontSearchContentSchema);
 
 // Only a valid, ready answer with unexpected hits permits guarded cleanup. A failed read stops all writes.
 const verifyGuest = Effect.fn('ContentProof.verifyGuest')(function* verifyGuest(
-  read: GuestProof['read'],
+  { progress, read }: Pick<GuestProof, 'progress' | 'read'>,
   word: string,
   ...[stage, expected]:
     | [stage: 'baseline' | 'draft' | 'withdrawn']
@@ -64,13 +64,17 @@ const verifyGuest = Effect.fn('ContentProof.verifyGuest')(function* verifyGuest(
   if (!matches(content.items)) {
     return false;
   }
-  yield* Console.log(
-    `PASS ${stage}: anonymous Czech full search and prefix suggestions (${expected === undefined ? 'absent' : 'exact article'}).`,
+  yield* progress(
+    `Content ${stage}: anonymous Czech full search and prefix suggestions`,
+    expected === undefined ? 'absent' : 'exact article',
   );
   return true;
 });
 
-const saveArticle = Effect.fn('ContentProof.save')(function* saveArticle(action: GuestProof['action'], title: string) {
+const saveArticle = Effect.fn('ContentProof.save')(function* saveArticle(
+  { action, progress }: Pick<GuestProof, 'action' | 'progress'>,
+  title: string,
+) {
   const created = yield* governedAction({
     ...action('create-article'),
     candidate: { internalName: title, kind: 'ARTICLE' },
@@ -81,7 +85,7 @@ const saveArticle = Effect.fn('ContentProof.save')(function* saveArticle(action:
     return yield* refuse('Not a new article.');
   }
   const { contentId } = created;
-  yield* Console.log(`Created DEV article ${contentId}.`);
+  yield* progress('Content proof created its DEV article', contentId);
   const variant = yield* governedAction({
     ...action('create-variant'),
     candidate: { contentId, language, scope },
@@ -140,16 +144,17 @@ const publish = Effect.fn('ContentProof.publish')(function* publish(
   return { changePosition: published.changePosition, publicationVersion: published.publicationVersion };
 });
 
-const prove = Effect.fn('ContentProof.run')(function* prove({ action, pinned, read, runId, sha }: GuestProof) {
+export const prove = Effect.fn('ContentProof.run')(function* prove(proof: GuestProof) {
+  const { action, pinned, runId } = proof;
   const word = runToken(runId);
   const title = `Jak vybrat šroubovák ${word}`;
   const useKey = `d26-${runId}`;
   const selection = { language, target: scope, use: { useKey } };
-  if (!(yield* verifyGuest(read, word, 'baseline'))) {
+  if (!(yield* verifyGuest(proof, word, 'baseline'))) {
     return yield* refuse('The new article marker already has a guest hit.');
   }
-  const saved = yield* saveArticle(action, title);
-  if (!(yield* verifyGuest(read, word, 'draft'))) {
+  const saved = yield* saveArticle(proof, title);
+  if (!(yield* verifyGuest(proof, word, 'draft'))) {
     return yield* refuse('Unexpected guest hit before publication.');
   }
   const published = yield* publish(action, saved);
@@ -168,7 +173,7 @@ const prove = Effect.fn('ContentProof.run')(function* prove({ action, pinned, re
     return yield* refuse('The owner did not create a new page selection.');
   }
   // Both owner receipts are confirmed. Keep any visibility failure while withdrawing only our exact versions.
-  const visible = yield* verifyGuest(read, word, 'published', { contentId, language, name: title, useKey });
+  const visible = yield* verifyGuest(proof, word, 'published', { contentId, language, name: title, useKey });
   const withdrawn = yield* governedAction({
     ...action('withdraw-article'),
     candidate: { contentId, expectedPublicationVersion: published.publicationVersion, variantId },
@@ -185,7 +190,7 @@ const prove = Effect.fn('ContentProof.run')(function* prove({ action, pinned, re
     return yield* refuse('The owner did not withdraw the exact published revision.');
   }
   // Prove withdrawal itself hides the article, before removing only our own version of the selection.
-  const gone = yield* verifyGuest(read, word, 'withdrawn');
+  const gone = yield* verifyGuest(proof, word, 'withdrawn');
   const unset = yield* governedAction({
     ...action('unset-article'),
     candidate: { ...selection, choice: 'UNSET', expectedVersion: selected.version },
@@ -205,10 +210,18 @@ const prove = Effect.fn('ContentProof.run')(function* prove({ action, pinned, re
       `Unexpected ${visible ? 'withdrawn' : 'published'} guest result; revision withdrawn and selection unset.`,
     );
   }
-  return yield* Console.log(`PASS DEV Content ${sha}: revision ${revisionId} withdrawn; new page selection unset.`);
+  return { revisionId };
 });
 
-export const contentCommand = Command.make('content', proofFlags, (flags) => withGuestProof('content', flags, prove));
+export const contentCommand = Command.make('content', proofFlags, (flags) =>
+  withGuestProof('content', flags, (proof) =>
+    prove(proof).pipe(
+      Effect.flatMap(({ revisionId }) =>
+        Console.log(`PASS DEV Content ${flags.sha}: revision ${revisionId} withdrawn; new page selection unset.`),
+      ),
+    ),
+  ),
+);
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
