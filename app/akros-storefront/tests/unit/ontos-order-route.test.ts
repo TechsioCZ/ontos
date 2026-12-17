@@ -41,6 +41,8 @@ let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
+/** The storefront orders OntOS holds, by their secret submission id; null: OntOS cannot answer. */
+let placedOrders: Schema.JsonObject[] | null = [];
 interface MockStorefrontOrder {
   orderId: string;
   orderNumber: string;
@@ -60,6 +62,10 @@ const gatewayReadSchema = Schema.Struct({
     at: Schema.optionalKey(Schema.String),
     view: Schema.optionalKey(
       Schema.Struct({
+        includeCategories: Schema.optionalKey(Schema.Boolean),
+        limit: Schema.optionalKey(Schema.Int),
+        orderClientRequestId: Schema.optionalKey(Schema.String),
+        ordersLimit: Schema.optionalKey(Schema.Int),
         storefront: Schema.optionalKey(Schema.Boolean),
         storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
         storefrontCheckout: Schema.optionalKey(Schema.Boolean),
@@ -117,6 +123,8 @@ beforeEach(async () => {
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
   ownerRefusal = null;
+  placedOrders = [];
+  const placement = await import("@/app/api/ontos/orders/placement/route");
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
   const owners = storefrontApiDouble(
@@ -170,6 +178,14 @@ beforeEach(async () => {
           );
         }
         if (input.audience === "merchandise" && input.readName === "records") {
+          const submission = input.query.view?.orderClientRequestId;
+          if (submission !== undefined) {
+            if (placedOrders === null) {
+              return new Response(null, { status: 503 });
+            }
+            const orders = placedOrders.filter((order) => order.clientRequestId === submission);
+            return Response.json({ orders, products: [], revision: 7 }, { headers });
+          }
           if (input.query.view?.storefrontCustomerOrders !== undefined) {
             return Response.json(customerOrders, { headers });
           }
@@ -228,6 +244,18 @@ beforeEach(async () => {
   );
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/ontos/orders/placement") {
+      const context = nextRequest(request.url, {
+        body: await request.text(),
+        headers: request.headers,
+        method: "POST",
+      });
+      try {
+        return await context.run(() => placement.POST(context.request));
+      } finally {
+        await context.close();
+      }
+    }
     if (path === "/api/ontos/orders") {
       const init: RequestInit = { headers: request.headers, method: request.method };
       if (request.method === "POST") {
@@ -702,4 +730,71 @@ describe("order messages follow the market language", () => {
       expect(await response.json()).toEqual({ message });
     },
   );
+});
+
+describe("verifying a sent order by its submission id", () => {
+  const placed = {
+    channel: "STOREFRONT",
+    clientRequestId,
+    id: "order-0001",
+    market: { marketId: testMarket.marketId },
+    number: "OBJ-2026-0022",
+  };
+  const askPlacement = async (id = clientRequestId) =>
+    await routeRequest("/api/ontos/orders/placement", {
+      body: JSON.stringify({ clientRequestId: id }),
+      headers: {
+        "content-type": "application/json",
+        origin: network.origin,
+        "x-akros-market-locale": "cs",
+      },
+      method: "POST",
+    });
+
+  it("answers a stored request today's order route refuses: placed, with only what the confirmation needs", async () => {
+    // A request saved before a format change (no shown terms) is refused before the owner is asked...
+    shownTerms = null;
+    const refused = await submit();
+    expect(refused.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+    // ...but its submission id still gets a definite answer.
+    placedOrders = [{ ...placed, contact: { email: "tereza@example.cz" }, totalMinor: 13_425 }];
+    const response = await askPlacement();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      state: "placed",
+    });
+    await hasOwnerRead({
+      view: {
+        includeCategories: false,
+        limit: 0,
+        orderClientRequestId: clientRequestId,
+        ordersLimit: 1,
+        storefront: true,
+      },
+    });
+  });
+  it.each([
+    ["an unknown id", []],
+    [
+      "another market's order",
+      [{ ...placed, market: { marketId: "71000000-0000-4000-8000-000000000026" } }],
+    ],
+    ["a non-storefront order", [{ ...placed, channel: "SALES" }]],
+  ])("says not placed for %s", async (_case, orders: Schema.JsonObject[]) => {
+    placedOrders = orders;
+    const response = await askPlacement();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ state: "not-placed" });
+  });
+  it("never answers not placed when OntOS cannot answer, and refuses a malformed id", async () => {
+    placedOrders = null;
+    const outage = await askPlacement();
+    expect(outage.status).toBeGreaterThanOrEqual(500);
+    expect(await outage.json()).not.toHaveProperty("state");
+    const malformed = await askPlacement("order-0001");
+    expect(malformed.status).toBe(400);
+  });
 });

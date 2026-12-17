@@ -573,6 +573,8 @@ export const en: Dictionary = {
       methodsUnavailable: "Shipping and payment options cannot be verified in OntOS right now.",
       notOfferedInMarket:
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
+      notPlaced:
+        "The previous order was not placed in OntOS: nothing was ordered or charged. You can continue with your current cart and send the order again.",
       ownerPriceChanged:
         "The price of the goods or delivery has changed. Go back to the cart, check the current prices and send the order again.",
       ownerRejected:

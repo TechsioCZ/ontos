@@ -1,5 +1,6 @@
 import "../support/browser";
 import "next/dist/client/app-bootstrap";
+import { Schema } from "effect";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
@@ -61,6 +62,8 @@ let quoteMode: "confirmed" | "priceChanged" = "confirmed";
 let quotedShipping = 12_900;
 /** The next answers of `/api/ontos/orders`; afterwards an order is placed. */
 let orderReplies: (() => Response)[] = [];
+/** What OntOS answers when asked whether a submission was placed. */
+let placementReply: () => Response = () => Response.json({ state: "not-placed" });
 let shipping: ReturnType<typeof replies>;
 const navigated = await flightResponse("Navigated");
 
@@ -69,6 +72,7 @@ beforeEach(async () => {
   quoteMode = "confirmed";
   quotedShipping = 12_900;
   orderReplies = [];
+  placementReply = () => Response.json({ state: "not-placed" });
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem(
@@ -141,6 +145,9 @@ beforeEach(async () => {
           totalVatMinor: 21,
         },
       });
+    }
+    if (pathname === "/api/ontos/orders/placement") {
+      return placementReply();
     }
     if (pathname === "/api/ontos/orders") {
       return (
@@ -530,5 +537,81 @@ describe("recap terms", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: cs.cart.quote.acceptPrices })).not.toBeNull(),
     );
+  });
+});
+
+const pendingKey = "akros-ontos-pending:default";
+const confirmButton = () => screen.queryByRole("button", { name: cs.checkout.unconfirmed.confirm });
+const placementQuestions = () =>
+  network.requests.filter(
+    (request) => new URL(request.url).pathname === "/api/ontos/orders/placement",
+  );
+const savedSchema = Schema.fromJsonString(
+  Schema.Struct({ body: Schema.String, clientRequestId: Schema.String }),
+);
+
+/** The first send's answer is lost; its saved bytes then become a request saved before a format change. */
+const sendAndLoseTheAnswer = async () => {
+  shipping.call(0).reply.resolve(methodsPage([ppl]));
+  await openCheckout("summary");
+  await network.idle();
+  orderReplies = [
+    () => new Response(null, { status: 502 }),
+    () => Response.json({ message: "Neplatné dodací údaje." }, { status: 400 }),
+  ];
+  shipping.call(1).reply.resolve(methodsPage([ppl]));
+  await act(async () => submitButton().click());
+  await network.idle();
+  expect(confirmButton()).not.toBeNull();
+  const stored = sessionStorage.getItem(pendingKey) ?? "null";
+  const saved = Schema.decodeUnknownSync(savedSchema)(stored);
+  const { terms: _terms, ...oldFormat } = JSON.parse(saved.body);
+  sessionStorage.setItem(
+    pendingKey,
+    JSON.stringify({ ...JSON.parse(stored), body: JSON.stringify(oldFormat) }),
+  );
+  return saved.clientRequestId;
+};
+
+describe("verifying a saved order request today's route no longer accepts", () => {
+  it("ends on the confirmation of the order OntOS placed for that submission", async () => {
+    const clientRequestId = await sendAndLoseTheAnswer();
+    placementReply = () =>
+      Response.json({ orderId: "order-7", orderNumber: "OBJ-7", state: "placed" });
+    await act(async () => confirmButton()?.click());
+    await network.idle();
+    expect(JSON.parse(await (placementQuestions()[0]?.text() ?? "null"))).toEqual({
+      clientRequestId,
+    });
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-7"));
+    expect(sessionStorage.getItem(pendingKey)).toBe("null");
+    expect(orderPosts()).toHaveLength(2);
+  });
+
+  it("releases the submission when OntOS placed nothing, and the next order is a new request", async () => {
+    const clientRequestId = await sendAndLoseTheAnswer();
+    await act(async () => confirmButton()?.click());
+    await network.idle();
+    expect(confirmButton()).toBeNull();
+    expect(screen.getAllByText(cs.checkout.errors.notPlaced).length).toBeGreaterThan(0);
+    expect(sessionStorage.getItem(pendingKey)).toBe("null");
+    shipping.call(2).reply.resolve(methodsPage([ppl]));
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    await act(async () => submitButton().click());
+    await network.idle();
+    const placedBody = JSON.parse(await (orderPosts()[2]?.text() ?? "null"));
+    expect(placedBody.clientRequestId).not.toBe(clientRequestId);
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+  });
+
+  it("stays unconfirmed with its retry when OntOS cannot answer", async () => {
+    await sendAndLoseTheAnswer();
+    const saved = sessionStorage.getItem(pendingKey);
+    placementReply = () => new Response(null, { status: 503 });
+    await act(async () => confirmButton()?.click());
+    await network.idle();
+    expect(confirmButton()).not.toBeNull();
+    expect(screen.getAllByText(cs.checkout.errors.saveUnconfirmed).length).toBeGreaterThan(0);
+    expect(sessionStorage.getItem(pendingKey)).toBe(saved);
   });
 });

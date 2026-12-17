@@ -572,6 +572,8 @@ export const cs = {
       methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
+      notPlaced:
+        "Předchozí objednávka nebyla v OntOS vytvořena: nic nebylo objednáno ani zaplaceno. Můžete pokračovat s aktuálním košíkem a objednávku odeslat znovu.",
       ownerPriceChanged:
         "Cena zboží nebo dopravy se změnila. Vraťte se do košíku, ověřte aktuální ceny a odešlete objednávku znovu.",
       ownerRejected:
