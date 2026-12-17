@@ -18,7 +18,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
-import { answerChanges, answerList, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
+import { answerChanges, answerList, answerVariantRead } from '../../api/application/read-content.ts';
 
 /*
  * The public Content schemas are the contracts package's own (audit T3-11): a change in Content's owner schema can no

@@ -122,7 +122,7 @@ the headers would answer a request the edge accepts today as another problem. Th
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
 (optional) on all 54 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
-`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
+`Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
 on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
 `.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
@@ -969,8 +969,8 @@ Decided by the implementing agent under owner delegation, not approved by a Prod
 - Customer Context owns session issuance. The Storefront API only accepts existing references.
 - Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
   listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
-- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability; no
-  other route reads it, the Market list included. The
+- The storefront may send an existing reference in `Ontos-Guest-Session` when asking for Variant price,
+  availability or both on a localized product detail. No other route reads it. The purchasing
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
   revision. The price is still a display price.
@@ -986,7 +986,7 @@ is refused); customer-specific Assortment is not published in v1.
 
 ### Anonymous Product list and detail
 
-_Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
+_Implemented_ (`api/application/read-products.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
@@ -1318,7 +1318,7 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
 - **Cursor.** The list cursor is sealed like the Product cursor, bound to the request and its scope and carrying whether an earlier
   page left a Variant use out; `content-changes` pages by the feed position `after`.
 - **A page can be short and still continue.** The edge drops withheld entries after the owner filled the page and does
-  not refill it (`contents-ingress.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
+  not refill it (`api/application/read-content.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
   `limit` and still carry `nextCursor`, and a changes page can hold fewer than `limit` with `complete: false`. The
   Products rule of a complete page or a `503` does not apply to Content. The shape is legal for the owner too (its
   set read may end a page early at its answer-size budget and says only `nextCursor` tells whether more remain), so
