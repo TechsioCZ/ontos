@@ -1,0 +1,92 @@
+import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { Schema } from "effect";
+import { CartCutRequestSchema } from "@/features/cart/cart-state";
+import type { CartState } from "@/features/cart/cart-state";
+
+export interface QuoteLineIssue {
+  belowPackage?: { firstOrderableQuantity: number; stockOnHand: number; unit: string };
+  code: string;
+  message: string;
+  productId: string;
+  variantId?: string;
+}
+interface QuoteTotals {
+  netMinor: number;
+  paymentMinor?: number;
+  shippingMinor: number | null;
+  totalMinor: number;
+  totalVatMinor: number;
+}
+export interface Quote {
+  canCheckout: boolean;
+  cart: CartState;
+  issues: string[];
+  lineIssues?: QuoteLineIssue[];
+  priceChanged: boolean;
+  totals?: QuoteTotals | null;
+}
+
+const quoteLine = Schema.Struct({
+  cut: Schema.optionalKey(CartCutRequestSchema),
+  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
+  imageAlt: Schema.String,
+  imageSrc: Schema.String,
+  minimumQuantity: Schema.Number,
+  name: Schema.String,
+  priceExcludingVatMinor: Schema.optional(Schema.Number),
+  priceMinor: Schema.Number,
+  productId: Schema.String,
+  quantity: Schema.Number,
+  quantityStep: Schema.optional(Schema.Number),
+  sku: Schema.String,
+  slug: Schema.String,
+  stockCount: Schema.Number,
+  unit: Schema.String,
+  unitWeightKg: Schema.optional(Schema.Number),
+  variantId: Schema.optional(Schema.String),
+  variantLabel: Schema.optional(Schema.String),
+  vatRate: Schema.optional(Schema.Number),
+  yourPrice: Schema.optional(Schema.Literal(true)),
+});
+/** A `/api/ontos/cart` answer: the owner's verdict on the exact cart, delivery and payment. */
+export const isCartQuote = Schema.is(
+  Schema.Struct({
+    canCheckout: Schema.Boolean,
+    cart: Schema.Struct({
+      lines: Schema.mutable(Schema.Array(quoteLine)),
+      version: Schema.Literal(3),
+    }),
+    issues: Schema.mutable(Schema.Array(Schema.String)),
+    lineIssues: Schema.optional(
+      Schema.mutable(
+        Schema.Array(
+          Schema.Struct({
+            belowPackage: Schema.optional(
+              Schema.Struct({
+                firstOrderableQuantity: Schema.Number,
+                stockOnHand: Schema.Number,
+                unit: Schema.String,
+              }),
+            ),
+            code: Schema.String,
+            message: Schema.String,
+            productId: Schema.String,
+            variantId: Schema.optional(Schema.String),
+          }),
+        ),
+      ),
+    ),
+    priceChanged: Schema.Boolean,
+    totals: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({
+          netMinor: Schema.Number,
+          paymentMinor: Schema.optional(Schema.Number),
+          shippingMinor: Schema.NullOr(Schema.Number),
+          totalMinor: Schema.Number,
+          totalVatMinor: Schema.Number,
+        }),
+      ),
+    ),
+  }),
+);

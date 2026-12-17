@@ -14,7 +14,7 @@ import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { ReviewStep } from "@/features/checkout/review-step";
 import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
-import { CartQuoteProvider } from "@/ontos/cart-revalidation";
+import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 
 // Shipping and payment options are read on entry, when the shopper returns to the tab (focus), on retry and again
@@ -56,11 +56,16 @@ const replies = () => {
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
+/** What `/api/ontos/cart` answers: the owner confirms the cart at `quotedShipping`, or reports a new goods price. */
+let quoteMode: "confirmed" | "priceChanged" = "confirmed";
+let quotedShipping = 12_900;
 let shipping: ReturnType<typeof replies>;
 const navigated = await flightResponse("Navigated");
 
 beforeEach(async () => {
   shipping = replies();
+  quoteMode = "confirmed";
+  quotedShipping = 12_900;
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem(
@@ -106,8 +111,33 @@ beforeEach(async () => {
       return await shipping.serve();
     }
     if (pathname === "/api/ontos/cart") {
-      const { cart }: { cart: unknown } = await request.json();
-      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+      const { cart }: { cart: { lines: { priceMinor: number }[]; version: 3 } } =
+        await request.json();
+      if (quoteMode === "priceChanged") {
+        const repriced = {
+          ...cart,
+          lines: cart.lines.map((line) => ({ ...line, priceMinor: 150 })),
+        };
+        return Response.json({
+          canCheckout: false,
+          cart: repriced,
+          issues: [],
+          priceChanged: true,
+        });
+      }
+      const totalMinor = 121 + quotedShipping;
+      return Response.json({
+        canCheckout: true,
+        cart,
+        issues: [],
+        priceChanged: false,
+        totals: {
+          netMinor: totalMinor - 21,
+          shippingMinor: quotedShipping,
+          totalMinor,
+          totalVatMinor: 21,
+        },
+      });
     }
     if (pathname === "/api/ontos/orders") {
       return Response.json({
@@ -128,15 +158,17 @@ afterEach(async () => {
   await network.close();
 });
 
-const openCheckout = async (step: keyof typeof steps) => {
+/** `withQuotePanel` adds the owner's cart verification panel, as on the deployed checkout pages. */
+const openCheckout = async (step: keyof typeof steps, withQuotePanel = false) => {
   browserAt(`${network.origin}${steps[step].path}`);
   await act(async () => {
     renderStorefront(
       <NextRouter>
         <CartProvider>
           <CheckoutProvider>
-            {step === "delivery" ? (
+            {withQuotePanel || step === "delivery" ? (
               <CartQuoteProvider>
+                {withQuotePanel && <CartRevalidation />}
                 <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
               </CartQuoteProvider>
             ) : (
@@ -171,6 +203,17 @@ const refocus = () => act(async () => window.dispatchEvent(new Event("focus")));
 const { delivery: methodsCopy } = cs.checkout;
 const continueButton = () =>
   screen.getAllByRole<HTMLButtonElement>("button", { name: methodsCopy.next }).at(-1);
+/** The texts the disabled continue action is described by, each a polite live region. */
+const continueReasons = () =>
+  (continueButton()?.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .filter((id) => id !== "")
+    .map((id) => {
+      const element = document.querySelector(`#${id}`);
+      expect(element?.getAttribute("aria-live")).toBe("polite");
+      return element?.textContent ?? "";
+    })
+    .join(" | ");
 const carrier = () => screen.queryByRole("radio", { name: /PPL/u });
 /** Virtual time only; real HTTP keeps running between timer advances. */
 const passExpiry = () => {
@@ -254,7 +297,7 @@ describe("checkout shipping-method expiry", () => {
     expect(navigations()).toEqual([]);
 
     shipping.call(1).reply.resolve(methodsPage([ppl]));
-    await refocus();
+    await act(async () => screen.getByRole("button", { name: methodsCopy.retry }).click());
     await network.idle();
     expect(stepHeading("summary")).not.toBeNull();
     expect(route()).toBe(steps.summary.path);
@@ -269,6 +312,7 @@ describe("step 2 shipping and payment options", () => {
     await waitFor(() => expect(screen.getByText(methodsCopy.loading)).not.toBeNull());
     expect(screen.getByText(methodsCopy.paymentLoading)).not.toBeNull();
     expect(continueButton()?.disabled).toBe(true);
+    expect(continueReasons()).toContain(`${methodsCopy.loading} | ${methodsCopy.paymentLoading}`);
     shipping.call(0).reply.resolve(methodsPage([ppl]));
     await network.idle();
     await waitFor(() => expect(continueButton()?.disabled).toBe(false));
@@ -289,11 +333,11 @@ describe("step 2 shipping and payment options", () => {
     });
     // A failed refresh says so and offers a retry, without taking the options away.
     expect(carrier()).not.toBeNull();
-    expect(screen.getByRole("alert").textContent).toContain(cs.checkout.errors.methodsUnavailable);
+    expect(screen.getByText(cs.checkout.errors.methodsUnavailable)).not.toBeNull();
     shipping.call(2).reply.resolve(methodsPage([ppl]));
     await act(async () => screen.getByRole("button", { name: methodsCopy.retry }).click());
     await network.idle();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(cs.checkout.errors.methodsUnavailable)).toBeNull();
     expect(carrier()).not.toBeNull();
   });
 
@@ -302,20 +346,92 @@ describe("step 2 shipping and payment options", () => {
     await openCheckout("delivery");
     await network.idle();
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain(
-        cs.checkout.errors.methodsUnavailable,
-      ),
+      expect(screen.getByText(cs.checkout.errors.methodsUnavailable)).not.toBeNull(),
     );
     expect(screen.queryByText(methodsCopy.loading)).toBeNull();
     expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
     expect(continueButton()?.disabled).toBe(true);
+    expect(continueReasons()).toContain(cs.checkout.errors.methodsUnavailable);
 
     shipping.call(1).reply.resolve(methodsPage([]));
     await act(async () => screen.getByRole("button", { name: methodsCopy.retry }).click());
     await network.idle();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(cs.checkout.errors.methodsUnavailable)).toBeNull();
     expect(screen.getByText(methodsCopy.empty)).not.toBeNull();
     expect(screen.getByRole("radio", { name: /hotovosti/u })).not.toBeNull();
     expect(continueButton()?.disabled).toBe(true);
+    expect(continueReasons()).toContain(methodsCopy.empty);
+  });
+});
+
+const orderPosts = () =>
+  network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders");
+/** The recap's line naming the old and the new shipping price. */
+const shippingChange = () =>
+  screen.queryByText(
+    (content) =>
+      content.startsWith("Doprava:") && content.includes("129") && content.includes("149"),
+    { selector: "[data-sf-checkout-terms-change] p" },
+  );
+const submitDisabled = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: cs.checkout.review.submit }).disabled;
+
+describe("recap terms", () => {
+  const raised = { ...ppl, priceMinor: 14_900 };
+
+  it("shows a raised shipping price found right before sending and sends nothing until the shopper accepts it", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    // Staff raise PPL from 129 Kč to 149 Kč while the recap is open; the pre-send read finds it.
+    quotedShipping = 14_900;
+    shipping.call(1).reply.resolve(methodsPage([raised]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toEqual([]);
+    await waitFor(() => expect(shippingChange()).not.toBeNull());
+    expect(submitDisabled()).toBe(true);
+
+    await act(async () =>
+      screen.getByRole("button", { name: cs.checkout.review.acceptTerms }).click(),
+    );
+    expect(shippingChange()).toBeNull();
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    shipping.call(2).reply.resolve(methodsPage([raised]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(1);
+    expect(JSON.parse(await (orderPosts()[0]?.text() ?? "null")).terms).toEqual({
+      paymentMinor: 0,
+      shippingMinor: 14_900,
+    });
+    await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+  });
+
+  it("says the chosen shipping is no longer offered when the pre-send read drops it, and goes back to choose", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary");
+    await network.idle();
+    shipping.call(1).reply.resolve(methodsPage([dpd]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toEqual([]);
+    await waitFor(() => expect(route()).toBe("/cs/kosik/doprava-platba"));
+    expect(screen.getAllByText(cs.checkout.errors.methodsNoLongerOffered).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("offers the new goods prices found right before sending at once, instead of failing every resubmit", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+    expect(screen.queryByRole("button", { name: cs.cart.quote.acceptPrices })).toBeNull();
+    quoteMode = "priceChanged";
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toEqual([]);
+    expect(screen.getByRole("button", { name: cs.cart.quote.acceptPrices })).not.toBeNull();
   });
 });

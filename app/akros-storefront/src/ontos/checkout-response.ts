@@ -4,10 +4,12 @@ import { cs } from "@/i18n/cs";
 import { CheckoutPriceError } from "./checkout-price-error";
 import { CheckoutRejectionError } from "./checkout-rejection-error";
 import { CheckoutStockError } from "./checkout-stock-error";
+import { CheckoutTermsError } from "./checkout-terms-error";
 
 export { CheckoutPriceError } from "./checkout-price-error";
 export { CheckoutRejectionError } from "./checkout-rejection-error";
 export { CheckoutStockError } from "./checkout-stock-error";
+export { CheckoutTermsError } from "./checkout-terms-error";
 
 /** Checkout errors of the current market (`useDictionary().checkout.errors`); Czech by default. */
 type CheckoutErrors = Dictionary["checkout"]["errors"];
@@ -27,6 +29,7 @@ const rejectionCodes = new Set([
   "PRICE_CHANGED",
   "PRICE_UNAVAILABLE",
   "SHIPPING_PRICE_CHANGED",
+  "PAYMENT_PRICE_CHANGED",
   "MARKET_UNAVAILABLE",
   "NOT_OFFERED_IN_MARKET",
 ]);
@@ -103,12 +106,15 @@ const json = async <A>(
       )
     ) {
       const { issues } = rejection.value;
+      if (issues.some((issue) => String(issue.code) === "PRICE_CHANGED")) {
+        throw new CheckoutPriceError(errors.ownerPriceChanged);
+      }
       if (
         issues.some((issue) =>
-          ["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"].includes(String(issue.code)),
+          ["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"].includes(String(issue.code)),
         )
       ) {
-        throw new CheckoutPriceError(errors.ownerPriceChanged);
+        throw new CheckoutTermsError(errors.termsChanged);
       }
       if (issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE")) {
         throw new CheckoutRejectionError(errors.marketClosed);

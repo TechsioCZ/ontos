@@ -568,6 +568,8 @@ export const en: Dictionary = {
       enableStorage: "Allow storage for this website.",
       marketClosed:
         "This market is not accepting orders right now. Your cart has been kept; please try again later.",
+      methodsNoLongerOffered:
+        "OntOS no longer offers the chosen shipping or payment method. Please choose again.",
       methodsUnavailable: "Shipping and payment options cannot be verified in OntOS right now.",
       notOfferedInMarket:
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
@@ -587,6 +589,8 @@ export const en: Dictionary = {
         "The goods are no longer available in the requested quantity. Adjust your cart and send the order again.",
       storageUnavailable:
         "Your unfinished details cannot be saved in the browser. Allow storage for this website.",
+      termsChanged:
+        "The shipping or payment price has changed. Review the new terms and confirm them.",
     },
     fields: {
       city: "Town/city",
@@ -641,6 +645,7 @@ export const en: Dictionary = {
       "Prices and availability are not verified right now. The cart contents reappear once the verification succeeds.",
     recommendationsTitle: "You may also like",
     review: {
+      acceptTerms: "Accept the new terms",
       accountNote: "You can follow the order status in your account.",
       back: "Back to delivery details",
       billingTitle: "Billing details",
@@ -654,6 +659,10 @@ export const en: Dictionary = {
         "The order will be saved to OntOS. Card payment redirects you to a test payment gateway.",
       sending: "Sending to OntOS…",
       submit: "Place order",
+      termsPayment: (from: string, to: string) => `Payment: ${from} → ${to}`,
+      termsShipping: (from: string, to: string) => `Shipping: ${from} → ${to}`,
+      termsTitle:
+        "The shipping or payment price has changed. The order is sent only after you confirm the new terms.",
       totalWithVat: "Total price incl. VAT",
     },
     selector: {
@@ -1211,6 +1220,8 @@ export const en: Dictionary = {
       invalidPage: "Invalid page.",
       invalidPayment: "Invalid payment method.",
       signIn: "Sign in to your account.",
+      termsChanged:
+        "The shipping or payment price has changed. Review the new terms in the order summary and confirm them.",
     },
     orderStatus: {
       invalid: "Invalid order status request.",
