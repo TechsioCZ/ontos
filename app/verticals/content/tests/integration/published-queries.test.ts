@@ -208,6 +208,11 @@ const textArray = (values: readonly string[] | null) =>
         values.map((value) => sql`${value}::text`),
         sql`, `,
       )}]::text[]`;
+/** The tuples this transaction has read from use_selection and its indexes so far. */
+const useSelectionTuples = sql`select coalesce(sum(pg_stat_get_xact_tuples_returned(r.oid)), 0)::integer as value
+  from (select 'content.use_selection'::regclass::oid as oid
+    union all select i.indexrelid from pg_index i where i.indrelid = 'content.use_selection'::regclass) r`;
+
 const uuidArray = (values: readonly string[]) =>
   sql`array[${sql.join(
     values.map((value) => sql`${value}::uuid`),
@@ -690,6 +695,80 @@ describe('the statements of the published reads', () => {
 
         expect(value.entries.map(({ use }) => use.useKey)).toEqual(['first']);
         expect(value).toMatchObject({ nextCursor: { useKey: 'first' }, traversalFinished: false });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  /*
+   * The keyed reads Search runs every turn, on a Tenant whose uses outnumber the presented and changed ones by three
+   * thousand to one, analysed so the planner knows it. Each measure runs twice: with index plans forced, as the plan
+   * gates above, and with PostgreSQL's own settings, so the gate also fails when PostgreSQL would not choose the keyed
+   * plan by itself. Only use_selection is measured: it is the population that grows per Tenant here; the variant,
+   * revision and Content rows each read joins by primary key are one per hit.
+   */
+  it.live(
+    "keyed hits and change reads read the presented and changed uses only, also with the planner's own settings",
+    () =>
+      Effect.gen(function* realisticReads() {
+        const model = yield* newModel();
+        const changed = yield* model.publishing(text('Měněná stránka'));
+        yield* model.select({ choice: 'VARIANT', useKey: 'changed-page', variantId: changed.variantId });
+        const popular = yield* model.publishing(text('Oblíbená stránka'));
+        yield* model.select({ choice: 'VARIANT', useKey: 'popular-page', variantId: popular.variantId });
+        const population = 3000;
+        yield* model.database.ownerStatement(sql`insert into content.use_selection
+          (id, tenant_id, use_key, subject_key, language, target_kind, choice, variant_id)
+          select gen_random_uuid(), ${model.tenantId}::uuid, 'bulk-' || n, '', 'cs', 'TENANT', 'VARIANT',
+            ${popular.variantId}::uuid
+          from generate_series(1, ${population}::integer) as n`);
+        yield* model.database.ownerStatement(sql`analyze content.use_selection`);
+        const [committed] = yield* model.database.ownerStatement(
+          sql`select "position"::text as value from content.change_position where tenant_id = ${model.tenantId}::uuid`,
+        );
+        const before = Schema.decodeUnknownSync(Schema.String)(committed?.['value']);
+        yield* model.withdraw(changed, 1);
+
+        const statements = [
+          {
+            allowed: 4,
+            name: 'published_page_hits',
+            statement: sql`select content.published_page_hits('cs', array['changed-page']::text[],
+              ${uuidArray([changed.variantId])}, ${uuidArray([changed.revisionId])}, 0::bigint) as value`,
+          },
+          {
+            allowed: 4,
+            name: 'published_search_changes',
+            statement: sql`select content.published_search_changes(${model.tenantId}::uuid, ${before}::bigint, 1000)
+              as value`,
+          },
+        ];
+        for (const planner of ['forced index plans', "the planner's own settings"] as const) {
+          for (const { allowed, name, statement } of statements) {
+            const { tuples, value } = yield* model.database.inTenant(model.tenantId, (_scoped, raw) =>
+              Effect.gen(function* measured() {
+                if (planner === 'forced index plans') {
+                  yield* Effect.forEach(
+                    ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin'],
+                    (setting) => raw.execute(sql.raw(`set local ${setting} = off`), 'objects'),
+                    { concurrency: 1, discard: true },
+                  );
+                }
+                const read = raw.execute<{ value: number }>(useSelectionTuples, 'objects');
+                const [start] = yield* read;
+                const [row] = yield* raw.execute<{ value: unknown }>(statement, 'objects');
+                const [end] = yield* read;
+                return { tuples: (end?.value ?? Number.NaN) - (start?.value ?? Number.NaN), value: row?.value };
+              }),
+            );
+            expect(
+              tuples,
+              `${name} read ${String(tuples)} use_selection tuples with ${planner}; allowed ${String(allowed)} of ${String(population + 2)}`,
+            ).toBeLessThanOrEqual(allowed);
+            expect(value, name).toMatchObject(
+              name === 'published_page_hits' ? { useKeys: [] } : { uses: [{ language: 'cs', useKey: 'changed-page' }] },
+            );
+          }
+        }
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
