@@ -13,6 +13,8 @@ import type {
   UNMARKETED_LOCALE,
 } from "@/ontos/market";
 
+import { createCheckoutDraft, validateAddresses } from "@/features/checkout/checkout-state";
+
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import {
@@ -25,6 +27,36 @@ import {
 } from "../support/owner-relay";
 
 const AKROS = "71000000-0000-4000-8000-000000000024";
+/** The 27 EU member states (ISO 3166-1 alpha-2) the EU region stands for. */
+const EU_MEMBER_STATES = [
+  "AT",
+  "BE",
+  "BG",
+  "CY",
+  "CZ",
+  "DE",
+  "DK",
+  "EE",
+  "ES",
+  "FI",
+  "FR",
+  "GR",
+  "HR",
+  "HU",
+  "IE",
+  "IT",
+  "LT",
+  "LU",
+  "LV",
+  "MT",
+  "NL",
+  "PL",
+  "PT",
+  "RO",
+  "SE",
+  "SI",
+  "SK",
+];
 const AKROS_STOREFRONT = { appId: "akros-storefront", legalEntityId: AKROS };
 const KAVARNA = "71000000-0000-4000-8000-000000000023";
 const TENANT = "70000000-0000-4000-8000-000000000020";
@@ -237,6 +269,21 @@ afterEach(async () => {
 const catalogReads = () =>
   reads.filter(({ readName }) => readName === "current-market-catalog").length;
 
+/** An EU market order billed to `country`. */
+const orderTo = (country: string, postalCode: string) => ({
+  ...createCheckoutDraft(),
+  billing: {
+    city: country === "DE" ? "Berlin" : "Praha",
+    country,
+    firstName: "Eva",
+    lastName: "Novak",
+    phone: country === "DE" ? "+4930123456" : "+420601123456",
+    postalCode,
+    street: "Hauptstraße 1",
+  },
+  email: "eva@example.test",
+});
+
 describe("storefront market directory", () => {
   it("keeps only this storefront's B2C associations of the AKROS seller that are effective now", () => {
     const entries = market$.storefrontMarkets(catalog, NOW, AKROS_STOREFRONT);
@@ -248,13 +295,24 @@ describe("storefront market directory", () => {
       ["AKROS-PL", "pl", "SUSPENDED", "PL"],
       ["AKROS-SK", "sk", "ACTIVE", "SK"],
     ]);
-    // A market sells to its COUNTRY jurisdictions; the EU region defines no member countries.
+    // A market sells to its COUNTRY jurisdictions and to the member states of its EU region.
     expect(entries.map((entry) => [entry.marketCode, entry.countries])).toEqual([
       ["AKROS-CZ", ["CZ"]],
-      ["AKROS-EU", []],
+      ["AKROS-EU", EU_MEMBER_STATES],
       ["AKROS-PL", ["PL"]],
       ["AKROS-SK", ["SK"]],
     ]);
+  });
+
+  it("offers the EU market (/en) every member state and accepts a German and a Czech address", () => {
+    const eu = market$
+      .storefrontMarkets(catalog, NOW, AKROS_STOREFRONT)
+      .find((entry) => entry.locale === "en");
+    expect(eu?.countries).toEqual(EU_MEMBER_STATES);
+    const countries = eu?.countries ?? [];
+    expect(validateAddresses(orderTo("DE", "10115"), countries)).toEqual({});
+    expect(validateAddresses(orderTo("CZ", "110 00"), countries)).toEqual({});
+    expect(validateAddresses(orderTo("CH", "8001"), countries)).toHaveProperty("billing.country");
   });
 
   it("uses the language subtag of the primary locale as the path and prefers an active market", () => {

@@ -10,6 +10,7 @@ import "server-only";
 // locale is unknown. As soon as one market or association exists, only the owners' markets are served.
 // The path locale is only a selector: nothing a browser sends is used before the owners confirmed it.
 import { Option, Schema } from "effect";
+import { countriesOfRegion } from "@app/commerce-storefront-api-contracts/jurisdiction-regions";
 import { isOperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
 import { createOperation, OntosError, storefrontRead } from "./gateway";
@@ -44,8 +45,8 @@ const text = <Input>(value: Input): string =>
 /** One market this storefront is associated with (B2C, effective now), as the market catalog describes it. */
 export interface StorefrontMarketEntry {
   /**
-   * The countries the market sells to: its COUNTRY jurisdictions (ISO 3166-1 alpha-2). A REGION jurisdiction (`EU`)
-   * names no country by itself: the market catalog defines no members for it.
+   * The countries the market sells to (ISO 3166-1 alpha-2): its COUNTRY jurisdictions and the member countries of its
+   * REGION jurisdictions (`EU`, see `countriesOfRegion`).
    */
   countries: readonly string[];
   /** The market's primary locale for formatting (`cs`, `en-GB`, …). */
@@ -107,10 +108,14 @@ const effectiveAt = <Input>(period: Input, now: number): boolean => {
   return Number.isFinite(startsAt) && startsAt <= now && now < endsAt;
 };
 
+/** A COUNTRY jurisdiction is its own code; a REGION (`EU`) stands for the countries the platform defines for it. */
 const countriesOf = (market: OwnerRecord): string[] => [
   ...new Set(
     rows(market.jurisdictions).flatMap((entry) => {
       const code = text(entry.code).toUpperCase();
+      if (entry.kind === "REGION") {
+        return countriesOfRegion(code);
+      }
       return entry.kind === "COUNTRY" && /^[A-Z]{2}$/u.test(code) ? [code] : [];
     }),
   ),

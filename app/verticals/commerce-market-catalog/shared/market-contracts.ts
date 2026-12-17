@@ -72,6 +72,7 @@ export const EffectivePeriodSchema = Schema.Struct({
 );
 export type EffectivePeriod = typeof EffectivePeriodSchema.Type;
 
+/** A COUNTRY is an ISO 3166-1 alpha-2 code; a REGION's countries are defined in `@app/commerce-storefront-api-contracts/jurisdiction-regions`. */
 export const JurisdictionRefSchema = Schema.Struct({
   code: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(40), Schema.isTrimmed()),
   kind: Schema.Literals(['COUNTRY', 'REGION', 'JURISDICTION']),

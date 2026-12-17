@@ -56,6 +56,7 @@
     "./storefront-orders": "./src/storefront-orders.ts",
     "./storefront-live-changes": "./src/storefront-live-changes.ts",
     "./storefront-catalog-reads": "./src/storefront-catalog-reads.ts",
+    "./jurisdiction-regions": "./src/jurisdiction-regions.ts",
     "./demo-storefront-groups": "./src/demo-storefront-groups.ts"
   },
   "scripts": {
