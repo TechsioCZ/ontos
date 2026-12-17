@@ -37,6 +37,7 @@ import {
   demoCatalogRevisionOperation,
   SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD,
 } from '../../verticals/merchandise/shared/apis/demo-catalog-revision.ts';
+import { SYMMY_DEMO_ORDER_IMPORT_RESULT_WORKLOAD } from '../../verticals/merchandise/shared/actions/record-order-erp-import.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-stage-workloads.mts';
 
@@ -65,10 +66,21 @@ export const symmyDemoExchangeOperations = {
     },
     workloadKey: SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD,
   },
+  /** The company writer reports per exported order whether ABRA imported or refused it. */
+  orderErpImport: {
+    effectKey: 'demo-order-erp-import-v1',
+    operation: {
+      entrypointKey: 'demo.merchandise.record-order-erp-import',
+      moduleId: 'demo.merchandise',
+      schemaVersion: '1',
+    },
+    workloadKey: SYMMY_DEMO_ORDER_IMPORT_RESULT_WORKLOAD,
+  },
 } as const;
 /** The demo store copy reads the current base Price and on-hand of its company's Catalog variants under adminProducts. */
 export const SYMMY_DEMO_CATALOG_COPY_WORKLOAD = 'commerce.symmy-demo-catalog-copy';
-const reason = 'Standing-approved AKROS stage demo Symmy catalog import and order export enrollment';
+const reason =
+  'Standing-approved AKROS stage demo Symmy catalog import, order export and order import report enrollment';
 const attribution = 'ontos:stage:symmy-demo-exchange-authority:v1';
 const enrollment = defineDatabaseIdentityEnrollment([]);
 // Preservation envelope only: the native plan schema below remains the authority for every operation.
@@ -103,6 +115,7 @@ export const symmyDemoExchangeRouteOperations = (routeKey: RouteKey) =>
   routeKey === 'productsBatch'
     ? [
         symmyDemoExchangeOperations.productsBatch,
+        symmyDemoExchangeOperations.orderErpImport,
         {
           effectKey: 'demo-catalog-revision-v1',
           operation: {
@@ -442,6 +455,7 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
       const grants = [];
       for (const addition of [
         symmyDemoExchangeOperations.productsBatch,
+        symmyDemoExchangeOperations.orderErpImport,
         symmyDemoExchangeOperations.adminProducts,
         { workloadKey: SYMMY_DEMO_CATALOG_COPY_WORKLOAD },
       ]) {

@@ -89,7 +89,8 @@
           "number": "Number",
           "status": "Status",
           "tags": "Tags",
-          "total": "Total incl. VAT"
+          "total": "Total incl. VAT",
+          "erpImport": "ERP"
         },
         "confirm": {
           "back": "Back",
@@ -234,7 +235,8 @@
               "provider_unavailable": "The e-mail service was unreachable.",
               "undeliverable_recipient": "The customer's address is a test or undeliverable address; nothing is sent."
             }
-          }
+          },
+          "erpImport": "ERP import"
         },
         "filters": {
           "allStatuses": "All statuses",
@@ -293,6 +295,14 @@
         },
         "customers": {
           "unknown": "Unknown customer"
+        },
+        "erpImport": {
+          "imported": "In ERP: {{documentNumber}}",
+          "importedDetail": "Document {{documentNumber}} (reported {{reportedAt}})",
+          "rejected": "Refused by ERP",
+          "rejectedDetail": "The ERP has refused the order since {{rejectedSince}} (last {{reportedAt}}): {{reason}}",
+          "waiting": "Waiting for ERP",
+          "waitingDetail": "The ERP integration has not yet reported whether it took the order"
         }
       },
       "productDetail": {

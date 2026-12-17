@@ -1705,6 +1705,7 @@ export const indicators = Effect.fn('MerchandiseQueries.indicators')(function* i
       query(
         db
           .select({
+            erpReportedOrderCount: sql<number>`count(*) filter (where ${orders.document}->'erpImport' is not null)::int`,
             openOrderValueMinor:
               sql`coalesce(sum(${orders.totalMinor}) filter (where ${inArray(orders.status, [...OPEN_ORDER_STATUSES])}
                 and coalesce(${orders.document}->'market'->>'currency', 'CZK') = 'CZK'), 0)::bigint`.mapWith(Number),
@@ -1717,6 +1718,7 @@ export const indicators = Effect.fn('MerchandiseQueries.indicators')(function* i
     { concurrency: 1 },
   );
   return {
+    erpReportedOrderCount: sales?.erpReportedOrderCount ?? 0,
     indicators: {
       lowStockCount: catalog?.lowStockCount ?? 0,
       openOrderValueMinor: sales?.openOrderValueMinor ?? 0,

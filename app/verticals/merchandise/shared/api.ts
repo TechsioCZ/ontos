@@ -18,6 +18,7 @@ import { CleanupDemoActionApi } from './apis/cleanup-demo-action.ts';
 import { DemoOrderExportApi } from './apis/demo-order-export.ts';
 import { DemoCatalogRevisionApi } from './apis/demo-catalog-revision.ts';
 import { ImportSourceCatalogActionApi } from './apis/import-source-catalog-action.ts';
+import { RecordOrderErpImportActionApi } from './apis/record-order-erp-import-action.ts';
 import { ManageCatalogActionApi } from './apis/manage-catalog-action.ts';
 import { ManageMarketsActionApi } from './apis/manage-markets-action.ts';
 import { MediaApi } from './apis/media.ts';
@@ -62,6 +63,7 @@ export const merchandiseApi = HttpApi.make('MerchandiseApi')
   .addHttpApi(DemoOrderExportApi)
   .addHttpApi(DemoCatalogRevisionApi)
   .addHttpApi(ImportSourceCatalogActionApi)
+  .addHttpApi(RecordOrderErpImportActionApi)
   .addHttpApi(ManageCatalogActionApi)
   .addHttpApi(ManageMarketsActionApi)
   .addHttpApi(MediaApi)

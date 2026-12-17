@@ -1758,6 +1758,7 @@ it.effect(
         'demoCategories',
         'demoMedia',
         'demoOrder',
+        'demoOrderErpImport',
         'demoOrders',
       ];
       const current = yield* fixture({});
@@ -1786,12 +1787,14 @@ it.effect(
         productsBatch: 'admit',
         sellerVatDeclarationsFixtureBatch: 'admit',
         // Demo endpoints act under the route their scoped owner assertion names: catalog writes and the revision
-        // read under productsBatch (admit only), the order exports under adminProducts (admit or poll).
+        // read under productsBatch (admit only), the order exports under adminProducts (admit or poll), and the
+        // order import report, a write, under productsBatch.
         demoCatalogProducts: 'admit',
         demoCatalogRevision: 'admit',
         demoCategories: 'admit',
         demoMedia: 'admit',
         demoOrder: 'read',
+        demoOrderErpImport: 'admit',
         demoOrders: 'read',
       });
       expect(current.purposes).toHaveLength(routes.length);

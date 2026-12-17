@@ -22,6 +22,8 @@ interface OrderDetailDialogProps {
   readonly customers: CustomerDirectory;
   /** The open order with its line products and whether it took goods from stock (quantity edits then move stock). */
   readonly detail: OrderDetailState;
+  /** The company's ERP integrator reports order imports, so an unreported order waits. */
+  readonly erpReporting: boolean;
   readonly onClose: () => void;
   readonly onEdited: (message: string) => void;
   /** Reads the open order again, after its reload failed. */
@@ -83,6 +85,7 @@ export const OrderDetailDialog = ({
   currentPrincipalId,
   customers,
   detail,
+  erpReporting,
   onClose,
   onEdited,
   onRetry,
@@ -145,6 +148,7 @@ export const OrderDetailDialog = ({
         detail={detail}
         editActionsSlot={editActions}
         editing={editing}
+        erpReporting={erpReporting}
         onClose={onClose}
         onEdited={onEdited}
         onEditingChange={setEditing}

@@ -26,6 +26,7 @@ const demoModuleId = 'demo.merchandise';
 const catalogRevisionEntrypoint = 'demo.merchandise.api.demo-catalog-revision';
 const demoWorkloads = [
   symmyDemoExchangeOperations.productsBatch.workloadKey,
+  symmyDemoExchangeOperations.orderErpImport.workloadKey,
   symmyDemoExchangeOperations.adminProducts.workloadKey,
   SYMMY_DEMO_CATALOG_COPY_WORKLOAD,
 ];
@@ -179,6 +180,23 @@ it.effect(
       expect(symmyDemoExchangeOperations.productsBatch.workloadKey).toBe(demoCatalogRevisionOperation.workloadKey);
       expect((yield* symmyDemoExchangeConfiguration(patched.configuration, 'productsBatch')).changed).toBe(false);
     }),
+);
+
+const enrolledEntrypoints = (plan: typeof SymmyFixtureExecutionPlanSchema.Type) =>
+  plan.items.flatMap(({ effects }) => effects.map(({ operation }) => operation.entrypointKey));
+const entrypointsOf = (configuration: Readonly<Record<string, typeof Schema.Json.Type>>) =>
+  Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(configuration).pipe(Effect.map(enrolledEntrypoints));
+
+it.effect('enrolls the order import report on the company writer only, once, under its own workload', () =>
+  Effect.gen(function* orderImportReport() {
+    const reportKey = 'demo.merchandise.record-order-erp-import';
+    const writer = yield* symmyDemoExchangeConfiguration(originalConfiguration(), 'productsBatch');
+    expect((yield* entrypointsOf(writer.configuration)).filter((key) => key === reportKey)).toHaveLength(1);
+    expect((yield* symmyDemoExchangeConfiguration(writer.configuration, 'productsBatch')).changed).toBe(false);
+    const reader = yield* symmyDemoExchangeConfiguration(originalConfiguration(), 'adminProducts');
+    expect(yield* entrypointsOf(reader.configuration)).not.toContain(reportKey);
+    expect(symmyDemoExchangeOperations.orderErpImport.workloadKey).toBe('demo.merchandise.symmy-order-import-result');
+  }),
 );
 
 it.effect('refuses conflicting versions and effect keys rather than replacing existing authority', () =>

@@ -59,6 +59,10 @@ export {
   executeImportSourceCatalog,
   executeImportSourceCatalogWithAuthorization,
 } from './import-source-catalog-action-client.ts';
+export {
+  executeRecordOrderErpImport,
+  executeRecordOrderErpImportWithAuthorization,
+} from './record-order-erp-import-action-client.ts';
 // </generated-action-http-client-exports>
 
 // <generated-module-api-client-exports>

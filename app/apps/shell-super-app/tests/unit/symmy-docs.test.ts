@@ -9,6 +9,7 @@ import {
   SymmyDemoMediaUploadRequestSchema,
   SymmyDemoProductsBatchRequestSchema,
 } from '../../api/symmy/demo-catalog-contract.ts';
+import { SymmyDemoOrderErpImportRequestSchema } from '../../api/symmy/demo-orders-contract.ts';
 import { symmyDocumentedRoutes, symmyOpenApiDocument } from '../../api/symmy/docs.ts';
 import { SymmyGroupCustomersBatchRequestSchema } from '../../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
@@ -59,6 +60,9 @@ describe('Symmy API documentation', () => {
     expect(
       accepted(SymmyDemoMediaUploadRequestSchema, symmyDocumentedRoutes.demoMedia.requestExamples.image.value),
     ).toBe(true);
+    for (const example of Object.values(symmyDocumentedRoutes.demoOrderErpImport.requestExamples)) {
+      expect(accepted(SymmyDemoOrderErpImportRequestSchema, example.value)).toBe(true);
+    }
   });
 
   it('describes only the working routes, each behind the API key', () => {
@@ -79,6 +83,7 @@ describe('Symmy API documentation', () => {
         SYMMY_ROUTES.productsBatch.path,
         '/api/symmy/v1/orders',
         '/api/symmy/v1/orders/{id}',
+        '/api/symmy/v1/orders/{id}/erp-import',
         '/api/symmy/v1/categories/batch',
         '/api/symmy/v1/catalog/products/batch',
         '/api/symmy/v1/products/media',

@@ -10,6 +10,7 @@ import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise
 import type { TagsOf } from '../../../../tags/subject-tags.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { orderCustomerName } from './order-eshop.ts';
+import { OrderErpImportBadge } from './order-erp-import-badge.tsx';
 
 type Translate = UseModernI18nReturn['t'];
 
@@ -17,9 +18,14 @@ const key = (path: string) => `merchandise.pages.orders.${path}`;
 
 /**
  * Order table columns: seven, fixed widths. The source opportunity lives in the detail dialog. A role that may not
- * read tags (`tagsOf` is `null`) gets six, without Štítky.
+ * read tags (`tagsOf` is `null`) gets six, without Štítky. A company whose ERP integrator reports imports gets ERP.
  */
-export const ordersColumns = (t: Translate, customers: CustomerDirectory, tagsOf: TagsOf): ColumnDef<Order>[] => [
+export const ordersColumns = (
+  t: Translate,
+  customers: CustomerDirectory,
+  tagsOf: TagsOf,
+  erpReporting: boolean,
+): ColumnDef<Order>[] => [
   {
     accessorKey: 'number',
     cell: (info) => <span className="whitespace-nowrap font-medium">{info.getValue<string>()}</span>,
@@ -89,6 +95,21 @@ export const ordersColumns = (t: Translate, customers: CustomerDirectory, tagsOf
     header: t(key('columns.status')),
     meta: { type: 'string', width: 190 },
   },
+  ...(erpReporting
+    ? [
+        {
+          cell: (info) => (
+            <span className="whitespace-nowrap">
+              <OrderErpImportBadge erpReporting order={info.row.original} />
+            </span>
+          ),
+          enableSorting: false,
+          header: t(key('columns.erpImport')),
+          id: 'erpImport',
+          meta: { width: 170 },
+        } satisfies ColumnDef<Order>,
+      ]
+    : []),
   ...(tagsOf === null
     ? []
     : [

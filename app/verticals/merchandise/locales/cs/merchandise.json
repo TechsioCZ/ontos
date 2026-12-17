@@ -89,7 +89,8 @@
           "number": "Číslo",
           "status": "Stav",
           "tags": "Štítky",
-          "total": "Celkem s DPH"
+          "total": "Celkem s DPH",
+          "erpImport": "ERP"
         },
         "confirm": {
           "back": "Zpět",
@@ -234,7 +235,8 @@
               "provider_unavailable": "E-mailová služba nebyla dostupná.",
               "undeliverable_recipient": "Adresa zákazníka je testovací nebo nedoručitelná, e-mail se neposílá."
             }
-          }
+          },
+          "erpImport": "Import do ERP"
         },
         "filters": {
           "allStatuses": "Všechny stavy",
@@ -293,6 +295,14 @@
         },
         "customers": {
           "unknown": "Neznámý zákazník"
+        },
+        "erpImport": {
+          "imported": "V ERP: {{documentNumber}}",
+          "importedDetail": "Doklad {{documentNumber}} (nahlášeno {{reportedAt}})",
+          "rejected": "Odmítnuto ERP",
+          "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}} (naposledy {{reportedAt}}): {{reason}}",
+          "waiting": "Čeká na ERP",
+          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala"
         }
       },
       "productDetail": {

@@ -58,6 +58,8 @@ import {
   AKROS_CUT_PILOT,
   ProfileCuttingSchema,
   EntityIdSchema,
+  OrderErpImportedSchema,
+  OrderErpRejectedSchema,
   OrderIdSchema,
   OrderLineSchema,
   PartyIdSchema,
@@ -79,6 +81,7 @@ import type {
   Order,
   OrderHistoryEntry,
   OrderLine,
+  OrderErpImport,
   OrderPayment,
   OrderShipping,
   OrderStatus,
@@ -353,6 +356,7 @@ interface OrderReadPage {
   readonly total?: number;
 }
 
+const ORDER_MISSING = 'Objednávka neexistuje';
 const notFound = (reason: string) => new MerchandiseNotFound({ code: 'merchandise_not_found', reason });
 
 const historyEntry = (
@@ -2958,7 +2962,7 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
 ) {
   const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
   if (order === undefined) {
-    return yield* notFound('Objednávka neexistuje');
+    return yield* notFound(ORDER_MISSING);
   }
   if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
     return yield* conflict('Objednávka nemá online platbu');
@@ -3017,6 +3021,81 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
         ? storefrontOrder
         : { ...storefrontOrder, shippingPriceMinor: updated.shipping.priceMinor },
   };
+});
+
+type ErpImportResult = CommandOf<'RecordOrderErpImport'>['result'];
+type ImportedReport = typeof OrderErpImportedSchema.Type;
+type RejectedReport = typeof OrderErpRejectedSchema.Type;
+type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseLifecycleConflict>;
+
+const erpImportUnchanged: ErpImportChange = Effect.succeed(Option.none());
+const erpImportChanged = (report: OrderErpImport): ErpImportChange => Effect.succeed(Option.some(report));
+
+const firstErpImport = (result: ErpImportResult, now: DateTime.Utc): OrderErpImport =>
+  Match.value(result).pipe(
+    Match.tag('Imported', ({ documentNumber }) => OrderErpImportedSchema.make({ documentNumber, reportedAt: now })),
+    Match.tag('Rejected', ({ reason }) => OrderErpRejectedSchema.make({ reason, rejectedSince: now, reportedAt: now })),
+    Match.exhaustive,
+  );
+
+/** An imported order stays under its one ERP document: the same report again is a no-op, any other a conflict. */
+const afterImported = (imported: ImportedReport, result: ErpImportResult): ErpImportChange =>
+  Match.value(result).pipe(
+    Match.tag('Imported', ({ documentNumber }) => documentNumber === imported.documentNumber),
+    Match.tag('Rejected', () => false),
+    Match.exhaustive,
+  )
+    ? erpImportUnchanged
+    : Effect.fail(conflict(`Objednávka už je v ERP jako doklad ${imported.documentNumber}`));
+
+/** A refused order keeps when it was first refused while the refusals go on; the same reason again is a no-op. */
+const afterRejected = (rejected: RejectedReport, result: ErpImportResult, now: DateTime.Utc): ErpImportChange =>
+  Match.value(result).pipe(
+    Match.tag('Imported', (imported) => erpImportChanged(firstErpImport(imported, now))),
+    Match.tag('Rejected', ({ reason }) =>
+      reason === rejected.reason ? erpImportUnchanged : erpImportChanged({ ...rejected, reason, reportedAt: now }),
+    ),
+    Match.exhaustive,
+  );
+
+/** The integrator retries a refused order on every pull; only a report that changes what staff see is stored. */
+const nextOrderErpImport = (
+  current: Option.Option<OrderErpImport>,
+  result: ErpImportResult,
+  now: DateTime.Utc,
+): ErpImportChange =>
+  Option.match(current, {
+    onNone: () => erpImportChanged(firstErpImport(result, now)),
+    onSome: (reported) =>
+      Match.value(reported).pipe(
+        Match.tag('Imported', (imported) => afterImported(imported, result)),
+        Match.tag('Rejected', (rejected) => afterRejected(rejected, result, now)),
+        Match.exhaustive,
+      ),
+  });
+
+const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(function* recordErpImport(
+  state: MerchandiseState,
+  value: CommandOf<'RecordOrderErpImport'>,
+  input: MerchandiseCommandInput,
+) {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  if (order === undefined) {
+    return yield* notFound(ORDER_MISSING);
+  }
+  const change = yield* nextOrderErpImport(Option.fromUndefinedOr(order.erpImport), value.result, input.now);
+  const entityIds = [yield* entityIdOf(order.id)];
+  return Option.match(change, {
+    onNone: () => ({ entityIds, state }),
+    // The order's own updatedAt stays: an ERP report is not an edit, and a staff draft of the order stays current.
+    onSome: (erpImport) => ({
+      entityIds,
+      state: {
+        ...state,
+        orders: state.orders.map((entry): StoredOrder => (entry.id === order.id ? { ...order, erpImport } : entry)),
+      },
+    }),
+  });
 });
 
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
@@ -3664,6 +3743,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'AbandonStorefrontSubmission')) {
     return abandonStorefrontSubmission(state, command);
   }
+  if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
+    return recordOrderErpImport(state, command, input);
+  }
   // Outside the matcher because its pipe() is typed for at most 20 steps. Keeping the state reference when the value is
   // already in force makes the command a no-op without a new revision.
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
@@ -3699,7 +3781,7 @@ const commandChange = (
       ) {
         const order = state.orders.find((entry) => entry.id === value.id && entry.demoCleanup === undefined);
         if (order === undefined) {
-          return yield* notFound('Objednávka neexistuje');
+          return yield* notFound(ORDER_MISSING);
         }
         const entity = yield* entityIdOf(order.id);
         if (order.partyId === value.partyRef.resourceId) {
@@ -4040,6 +4122,7 @@ export const workingSetRequestOf = (
           ? stock
           : { ...stock, lastOrderNumber: true, orderClientRequestId: value.clientRequestId, orderIds: [resourceId] };
       },
+      RecordOrderErpImport: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
@@ -4436,6 +4519,8 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
+  // The integrator reports on an exported order, whatever the catalog revision it last read.
+  Predicate.isTagged(command, 'RecordOrderErpImport') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||
   // An idempotent source upsert compares against the locked rows themselves; a replay writes nothing.
   Predicate.isTagged(command, 'UpsertSourceProduct') ||
@@ -5165,6 +5250,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const totals = staff
         ? yield* indicators(transaction, store).pipe(Effect.mapError(unavailable))
         : {
+            erpReportedOrderCount: 0,
             indicators: {
               lowStockCount: page.products.filter((record) => record.lowStock).length,
               openOrderValueMinor: 0,
@@ -5180,6 +5266,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
         canWrite,
+        erpReportedOrderCount: totals.erpReportedOrderCount,
         indicators: totals.indicators,
         ...ledger,
         orders: [...orderList.orders],

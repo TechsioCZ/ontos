@@ -67,6 +67,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     },
     LinkOrderCustomer: 'hidden',
     PlaceStorefrontOrder: { title: { cs: 'Přijmout objednávku z e-shopu', en: 'Accept a storefront order' } },
+    RecordOrderErpImport: 'hidden',
     RecordStockMovement: { title: { cs: 'Zaznamenat skladový pohyb', en: 'Record a stock movement' } },
     RecordStorefrontPayment: 'hidden',
     RemoveDemoOrder: 'hidden',

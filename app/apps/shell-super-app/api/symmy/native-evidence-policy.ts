@@ -102,6 +102,8 @@ const demoEndpointRoutes = {
   demoCategories: 'productsBatch',
   demoMedia: 'productsBatch',
   demoOrder: 'adminProducts',
+  // A report writes the order's ERP state, so it acts under the enrolled company writer, not the product read.
+  demoOrderErpImport: 'productsBatch',
   demoOrders: 'adminProducts',
 } as const satisfies Record<string, keyof typeof SYMMY_ROUTES>;
 const routePurposes: ReadonlyMap<string, WorkloadPurpose> = new Map([

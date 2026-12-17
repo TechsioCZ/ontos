@@ -663,6 +663,27 @@ export const OrderBillingCompanySchema = Schema.Struct({
   name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1))),
 }).check(Schema.isMinProperties(1));
 
+/** The ERP document number the integrator created for the order, e.g. ABRA `OPP-37/2025`. */
+export const ErpDocumentNumberSchema = TextSchema(80);
+/** The integrator's own explanation why the ERP refused the order. */
+export const ErpImportRejectionReasonSchema = TextSchema(1000);
+
+/**
+ * What the ERP integrator last reported about importing the order. Absent: nothing reported yet, the order waits.
+ * `rejectedSince` is the first rejection of the current failure streak; repeated reports keep it.
+ */
+export const OrderErpImportedSchema = Schema.TaggedStruct('Imported', {
+  documentNumber: ErpDocumentNumberSchema,
+  reportedAt: Schema.DateTimeUtcFromString,
+});
+export const OrderErpRejectedSchema = Schema.TaggedStruct('Rejected', {
+  reason: ErpImportRejectionReasonSchema,
+  rejectedSince: Schema.DateTimeUtcFromString,
+  reportedAt: Schema.DateTimeUtcFromString,
+});
+export const OrderErpImportSchema = Schema.Union([OrderErpImportedSchema, OrderErpRejectedSchema]);
+export type OrderErpImport = typeof OrderErpImportSchema.Type;
+
 export const OrderHistoryKindSchema = Schema.Literals([
   'CREATED',
   'STATUS',
@@ -712,6 +733,8 @@ export const OrderSchema = Schema.Struct({
       reason: TextSchema(500),
     }),
   ),
+  /** Reported by the ERP integrator through `POST /api/symmy/v1/orders/{id}/erp-import`; absent while it waits. */
+  erpImport: Schema.optionalKey(OrderErpImportSchema),
   history: Schema.optionalKey(Schema.Array(OrderHistoryEntrySchema)),
   id: OrderIdSchema,
   lines: Schema.Array(OrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200)),

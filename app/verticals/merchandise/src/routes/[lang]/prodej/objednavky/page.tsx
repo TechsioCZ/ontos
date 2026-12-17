@@ -52,6 +52,7 @@ import { OrderCancelDialog } from './order-cancel-dialog.tsx';
 import { OrderCreateDialog } from './order-create-dialog.tsx';
 import { selectItem } from '../../../../ui/select-item.ts';
 import { OrderDetailDialog } from './order-detail-dialog.tsx';
+import { erpReportingOf } from './order-erp-import.ts';
 import { OrderDetailPage } from './order-detail-page.tsx';
 import { orderNavigationFailureKey } from './order-navigation.ts';
 import { proposalToast, statusChangeNotification } from './order-status-notice.ts';
@@ -592,6 +593,7 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
     toaster,
     totalOrders,
   } = model;
+  const erpReporting = erpReportingOf(ready?.records);
 
   return (
     <>
@@ -653,7 +655,7 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
         <DataTable
           className="@container"
           columnPinning={{ end: [], start: ['__select', 'number'] }}
-          columns={ordersColumns(t, directory, orderTags.tagsOf)}
+          columns={ordersColumns(t, directory, orderTags.tagsOf, erpReporting)}
           // A failed tag read never shows the unfiltered list as if it matched the tag.
           data={tagFilter.status === 'error' ? [] : [...orders]}
           enableColumnPinning
@@ -701,6 +703,7 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
           currentPrincipalId={ready?.records.actorPrincipalRef.principalId}
           customers={directory}
           detail={detail}
+          erpReporting={erpReporting}
           onClose={() => setDetailId(null)}
           onEdited={(message) => {
             toaster.create({ title: message, type: 'success' });
