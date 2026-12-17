@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Config, Console, DateTime, Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from 'effect';
+import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -9,6 +10,8 @@ import { runToken } from '../search-local/seed-data.mts';
 import { runBusinessProof } from './business.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
+import { runIndexDrills } from './index-drills.mts';
+import { readProjectionKey } from './projection.mts';
 import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
 import { loadCustomers } from './customers.mts';
@@ -40,17 +43,21 @@ import { runTimings } from './timing.mts';
 
 interface ProofOptions {
   readonly accounts: string;
+  readonly articleQueries: readonly string[];
   readonly companyTimeoutSeconds: number;
   readonly customers: string;
   readonly devConfig: string;
+  readonly drillTimeoutSeconds: number;
   readonly dryRun: boolean;
   readonly existingQueries: readonly string[];
   readonly freshnessTimeoutSeconds: number;
   readonly out: string;
+  readonly projectionKey: string;
   readonly samples: number;
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
+  readonly synonymQueries: readonly string[];
   readonly wideQuery: Option.Option<string>;
 }
 
@@ -69,6 +76,7 @@ const runProof = (
   options: ProofOptions,
   config: DevProofConfig,
   customers: Option.Option<StorefrontCustomers>,
+  projectionKey: Option.Option<Redacted.Redacted>,
   runId: ProofRunId,
   token: string,
   enter: (phase: ProofPhase) => void,
@@ -154,6 +162,21 @@ const runProof = (
       token,
       wideQuery: options.wideQuery,
     });
+    // Each drill changes the index state of the Demo storefront and ends only once it serves again, so the drills
+    // follow every check that compares live answers and finish before the outage stage brings about its own rebuild.
+    enter('storefront');
+    yield* runIndexDrills({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      articleQueries: options.articleQueries,
+      config,
+      projectionKey,
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+      runId,
+      storefront,
+      synonymQueries: options.synonymQueries,
+      timeout: Duration.seconds(options.drillTimeoutSeconds),
+      token,
+    });
     // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
     enter('storefront');
     yield* runOutageProof({
@@ -184,12 +207,13 @@ const prove = (options: ProofOptions) =>
     const customers = Option.isSome(config)
       ? yield* loadCustomers(options.customers)
       : Option.none<StorefrontCustomers>();
+    const projectionKey = Option.isSome(config) ? yield* readProjectionKey(options.projectionKey) : Option.none();
     if (Option.isSome(config) && !options.dryRun) {
       let phase: ProofPhase = 'sign-in';
       // Close the proof scope before recording a defect so cleanup evidence is included too.
       const result = yield* Effect.exit(
         Effect.scoped(
-          runProof(options, config.value, customers, runId, token, (next) => {
+          runProof(options, config.value, customers, projectionKey, runId, token, (next) => {
             phase = next;
           }),
         ),
@@ -251,6 +275,10 @@ const cli = Command.make(
       Flag.withDescription('DEV service accounts (default ~/.config/ontos-dev/accounts.json); read, never printed'),
       Flag.optional,
     ),
+    articleQueries: Flag.String('article-query').pipe(
+      Flag.withDescription('A word that finds a published Demo article in storefront full search; repeat for each'),
+      Flag.atLeast(0),
+    ),
     companyTimeoutSeconds: Flag.Int('company-timeout-seconds').pipe(
       Flag.withDescription("How long company A's Search index may take to serve the run's company Products"),
       Flag.withDefault(960),
@@ -265,6 +293,10 @@ const cli = Command.make(
       Flag.withDescription('DEV ids and origins (default ~/.config/ontos-zerops/dev-config.json)'),
       Flag.optional,
     ),
+    drillTimeoutSeconds: Flag.Int('drill-timeout-seconds').pipe(
+      Flag.withDescription('How long each index drill may take to serve the storefront again'),
+      Flag.withDefault(600),
+    ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDescription('Read and validate the inputs only; send nothing to DEV'),
       Flag.withDefault(false),
@@ -278,6 +310,12 @@ const cli = Command.make(
       Flag.withDefault(120),
     ),
     out: Flag.String('out').pipe(Flag.withDescription('Where the JSON report is written')),
+    projectionKey: Flag.String('projection-key').pipe(
+      Flag.withDescription(
+        'The DEV Search projection integration key (default ~/.config/ontos-dev/search-projection-key.json); never printed',
+      ),
+      Flag.optional,
+    ),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
     sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
       Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),
@@ -295,6 +333,10 @@ const cli = Command.make(
       ),
       Flag.optional,
     ),
+    synonymQueries: Flag.String('synonym-query').pipe(
+      Flag.withDescription('A word that only a Demo Lexicon synonym makes find Products; repeat for each'),
+      Flag.atLeast(0),
+    ),
     wideQuery: Flag.String('wide-query').pipe(
       Flag.withDescription('A word that finds more published Demo Products than the Product suggestion limit'),
       Flag.optional,
@@ -304,17 +346,21 @@ const cli = Command.make(
     Effect.gen(function* command() {
       return yield* prove({
         accounts: yield* orHome(flags.accounts, '.config/ontos-dev/accounts.json'),
+        articleQueries: flags.articleQueries,
         companyTimeoutSeconds: Math.max(1, flags.companyTimeoutSeconds),
         customers: yield* orHome(flags.customers, '.config/ontos-dev/storefront-customers.json'),
         devConfig: yield* orHome(flags.devConfig, '.config/ontos-zerops/dev-config.json'),
+        drillTimeoutSeconds: Math.max(1, flags.drillTimeoutSeconds),
         dryRun: flags.dryRun,
         existingQueries: flags.existingQueries,
         freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
         out: flags.out,
+        projectionKey: yield* orHome(flags.projectionKey, '.config/ontos-dev/search-projection-key.json'),
         samples: Math.max(1, flags.samples),
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
+        synonymQueries: flags.synonymQueries,
         wideQuery: flags.wideQuery,
       });
     }),

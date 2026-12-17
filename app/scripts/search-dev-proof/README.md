@@ -31,6 +31,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 | `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                       |
 | `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                             |
 | `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.              |
+| `--projection-key`            | `~/.config/ontos-dev/search-projection-key.json`    | `{apiKey}` (mode 600) of the integration Principal bound to `commerce.search.discovery-projection`.         |
+| `--article-query`             | none                                                | A word that finds a published Demo article in storefront full search; repeat for each.                      |
+| `--synonym-query`             | none                                                | A word that only a Demo Lexicon synonym makes find Products; repeat for each.                               |
+| `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                       |
 
 ## What one run proves
 
@@ -197,7 +201,31 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
     retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
 
-11. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+11. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+    and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
+    ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
+    for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
+    read as demo-owner in the selling company. A slice serves again only when the status shows it ACTIVE and READY,
+    serving the lane that a run begun after the request (a run id the status did not name before) ACTIVATED, with no
+    run open. First the run Category gets its own word (`omega<token>ob`) and the drills wait until full search finds
+    the run Product and the Category as a Category. Every drill asks its probe questions (run Product, run Category,
+    each `--article-query`, for G6 also each `--synonym-query` and the no-results word) before and after, and requires
+    every Product, Category and Content found before, the probe's own record, and no Product a complete answer did not
+    have; a probe that found nothing before is BLOCKED. Meanwhile the three Guest routes are asked for the published
+    Product every second: only the Product, a lane catching up or a declared retryable 503/504 is honest; a complete
+    answer without it, an undeclared 5xx, a lost or malformed answer, a refusal or a problem with results FAILs.
+    - **G1 fill from empty** (`cold-fill.mts`): REBUILD of the storefront tuple, a new generation filled from empty by
+      traversing Catalog from ROOT (RETIRE cannot empty a live eligible slice, so it is not used).
+    - **G5 activation during a rebuild** (`rebuild-activation.mts`): REBUILD, and once its run is seen open, the
+      configuration lifecycle of step 7 on the same storefront (its own idempotency keys; it restores the original
+      activation). The Category group of the answers must follow the activation and its rollback in order; a rebuild
+      that ended first leaves the overlap BLOCKED.
+    - **G6 recovery after a lost index / H4 lost index** (`recovery.mts`): RECOVER fences the Demo seller, closing every
+      serving lane; every slice of the seller must serve again, synonyms must answer as before (Search's own Lexicon,
+      nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
+      listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
+
+12. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
