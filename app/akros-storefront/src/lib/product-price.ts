@@ -12,22 +12,15 @@ export type CatalogPrice =
   | { kind: "exact"; label: string }
   | { kind: "unavailable"; label: string; reason: string };
 
-/**
- * Prices are shown only for a concrete catalog item: a product with several variants shows the
- * variant-price prompt instead of a group "from" price. A single variant, a selected variant or a product
- * without variants shows its exact OntOS price; a missing, zero or foreign-currency price is never formatted.
- */
+/** Show the owner's lowest variant price; unavailable prices are never formatted. */
 export const describeCatalogPrice = (
   product: CatalogPriceInput,
   dictionary: Dictionary,
   money: MoneyFormat,
 ): CatalogPrice => {
-  if (product.priceIsFrom) {
-    return { kind: "variant", label: dictionary.product.variantPrice };
-  }
-  const price = describeOfferPrice({ ...product, priceIsFrom: false }, money, dictionary);
+  const price = describeOfferPrice(product, money, dictionary);
   return price.available
-    ? { kind: "exact", label: price.label }
+    ? { kind: product.priceIsFrom ? "variant" : "exact", label: price.label }
     : { kind: "unavailable", label: dictionary.product.priceUnavailable, reason: price.reason };
 };
 

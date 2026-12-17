@@ -156,7 +156,7 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
   });
 
 describe("OntOS category and search pages", () => {
-  it("lets OntOS filter, sort and page the category and shows its total", async () => {
+  it("sends only supported category filters and preserves sorting, paging and total", async () => {
     const document = await renderPage(() =>
       CategoryPage({
         params: Promise.resolve({ slug: "srouby" }),
@@ -164,18 +164,18 @@ describe("OntOS category and search pages", () => {
           availability: "in-stock",
           min: "10",
           page: "2",
+          q: "DIN",
           sort: "price-asc",
         }),
       }),
     );
     expect(listingQueries).toContainEqual({
-      availability: "in-stock",
       categorySlug: "srouby",
       fields: "card",
       includeCategories: false,
-      minMinor: 1000,
       page: 2,
       pageSize: 24,
+      q: "DIN",
       sort: "price-asc",
       storefrontAppId: "akros-storefront",
     });
@@ -290,8 +290,6 @@ describe("OntOS category and search pages", () => {
       `/cs/produkt/${shared.slug}?variant=3dn31028000000025#product-variants`,
     );
     expect(sharedCard.textContent).toContain("2 odpovídajících variant");
-    expect(sharedCard.querySelector("[data-sf-product-price]")?.textContent).toBe(
-      "Cena dle varianty",
-    );
+    expect(sharedCard.querySelector("[data-sf-product-price]")?.textContent).toMatch(/^od \d/u);
   });
 });

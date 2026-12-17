@@ -8,13 +8,22 @@ import { describeCatalogPrice, getCatalogPriceLabel } from "@/lib/product-price"
 const eur = { currency: "EUR" as const, locale: "sk-SK" };
 
 describe("catalog price label", () => {
-  it("shows the variant-price prompt instead of a group lower bound", () => {
+  it("shows the owner-provided lower bound for a variant group", () => {
     expect(
       getCatalogPriceLabel({ currency: "CZK", priceIsFrom: true, priceMinor: 254 }, cs, testMoney),
-    ).toBe("Cena dle varianty");
+    ).toBe("od 2,54 Kč");
     expect(
       getCatalogPriceLabel({ currency: "EUR", priceIsFrom: true, priceMinor: 254 }, sk, eur),
-    ).toBe("Cena podľa variantu");
+    ).toBe("od 2,54 €");
+  });
+  it("does not invent a lower bound when the group price is unavailable", () => {
+    expect(
+      describeCatalogPrice({ currency: "CZK", priceIsFrom: true, priceMinor: 0 }, cs, testMoney)
+        .kind,
+    ).toBe("unavailable");
+    expect(
+      describeCatalogPrice({ currency: "CZK", priceIsFrom: true, priceMinor: 254 }, sk, eur).kind,
+    ).toBe("unavailable");
   });
   it("formats an exact price in the market currency", () => {
     expect(
