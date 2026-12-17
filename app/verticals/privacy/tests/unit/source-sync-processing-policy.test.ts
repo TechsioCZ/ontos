@@ -625,3 +625,196 @@ it('uses the enrolled logical group source and refuses the physical transport ro
   expect(sourceSyncProcessingPolicyMatches(policy, customerRead(policy.namespace), scope)).toBe(true);
   expect(sourceSyncProcessingPolicyMatches(policy, customerRead(erp.namespace), scope)).toBe(false);
 });
+
+/** A native Privacy receiver signed for the integration under one of its Symmy routes. */
+const routeScope = (
+  routeKey: 'customerGroupCustomersBatch' | 'customersBatch',
+  use: SourceProcessingEligibilityRequest,
+) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:integration.symmy.route-read:run:membership',
+        authMethod: 'system',
+        principalId: intakePrincipalId,
+        tenantId: scope.tenantId,
+      }),
+      correlationId: scope.correlationId,
+      legalEntityId: policy.legalEntityId,
+    },
+    'a'.repeat(64),
+    { assertion: Redacted.make('fixture'), audience: 'privacy' },
+    { appId: 'symmy-integration', buildMarker: 'test-build', principalId: '72000000-0000-4000-8000-000000000029' },
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+      legalEntityId: policy.legalEntityId,
+      nativeReadReceiver: {
+        bindingIncarnation: scope.principalId,
+        enrollmentLegalEntityId: policy.legalEntityId,
+        originalPrincipalId: scope.principalId,
+        originalWorkloadBindingIncarnation: scope.principalId,
+        originalWorkloadKey: 'integration.symmy-admit',
+        requestHash: computeCanonicalValueHash(use),
+        workloadKey: 'privacy.core.source-processing-check',
+      },
+      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
+      principalId: intakePrincipalId,
+      routeId: routeKey === 'customersBatch' ? policy.customerRouteId : policy.groupRouteId,
+      // The membership route is selected by its group's code; the customers route by none.
+      ...(routeKey === 'customerGroupCustomersBatch' ? { routeCode: 'MALOOBCHOD', routeKey } : { routeKey }),
+      routeRevision: '1',
+      sourceRouteId: routeKey === 'customersBatch' ? policy.customerRouteId : policy.groupRouteId,
+      sourceRouteRevision: '1',
+      tenantId: scope.tenantId,
+    }),
+    undefined,
+    undefined,
+    'native_tenant',
+  );
+
+it('answers under the group membership route only the reads and the write a membership needs', () => {
+  const enrolled: SourceSyncProcessingPolicy = {
+    ...policy,
+    callers: [...policy.callers, { authMethod: 'system', principalId: intakePrincipalId }],
+  };
+  const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+  const decide = (
+    routeKey: 'customerGroupCustomersBatch' | 'customersBatch',
+    use: SourceProcessingEligibilityRequest,
+  ) => sourceSyncProcessingPolicyMatches(enrolled, use, routeScope(routeKey, use));
+  const customerUse = (consumerModuleId: string, operation: string) =>
+    decode({ consumerModuleId, operation, source, target: null });
+  // The customer writes of the import stay with the customers route; a membership batch never makes them.
+  for (const [consumerModuleId, operation] of [
+    ['commerce.customer-context', 'PROFILE_CREATE'],
+    ['commerce.customer-context', 'customer-profile-source.write'],
+    ['commerce.customer-context', 'saved-address-source.add'],
+    ['party.registry', 'CREATE'],
+    ['party.registry', 'UPDATE'],
+    ['party.registry', 'ONBOARD_COUNTERPARTY_CUSTOMER'],
+    ['party.registry', 'ADD_CONTACT_POINT'],
+  ] as const) {
+    expect({
+      customers: decide('customersBatch', customerUse(consumerModuleId, operation)),
+      membership: decide('customerGroupCustomersBatch', customerUse(consumerModuleId, operation)),
+      operation,
+    }).toEqual({ customers: true, membership: false, operation });
+  }
+  // The member's current profile and its Party evidence are read under the membership route.
+  expect(
+    decide('customerGroupCustomersBatch', customerUse('commerce.customer-context', 'customer-profile-source.read')),
+  ).toBe(true);
+  expect(decide('customerGroupCustomersBatch', customerUse('party.registry', 'EVIDENCE_READ'))).toBe(true);
+  // A customer intake is never answered under the membership route.
+  expect(decide('customerGroupCustomersBatch', customerUse('integration.symmy', 'CUSTOMER_SOURCE_INTAKE'))).toBe(false);
+
+  const membershipSource = {
+    ...source,
+    namespace: `erp-membership-v1:${policy.namespace}`,
+    occurrenceId: 'membership-occurrence',
+    recordId: 'membership-record',
+    recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
+    routeRef: policy.groupRouteId,
+  };
+  for (const operation of ['customer-group-membership.write', 'customer-group-membership.recover']) {
+    expect(
+      decide(
+        'customerGroupCustomersBatch',
+        decode({
+          consumerModuleId: 'commerce.customer-context',
+          operation,
+          source: membershipSource,
+          target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: 'organisation-profile' },
+        }),
+      ),
+    ).toBe(true);
+  }
+  // An organisation's membership intake: answered on the membership route, never on another route or source.
+  const organizationIntake = {
+    consumerModuleId: 'integration.symmy',
+    operation: 'CUSTOMER_SOURCE_INTAKE',
+    organizationBusinessUse: 'GROUP_MEMBERSHIP',
+    source: membershipSource,
+    target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: 'organisation-profile' },
+  };
+  expect(decide('customerGroupCustomersBatch', decode(organizationIntake))).toBe(true);
+  expect(decide('customersBatch', decode(organizationIntake))).toBe(false);
+  expect(
+    decide(
+      'customerGroupCustomersBatch',
+      decode({
+        ...organizationIntake,
+        source: { ...membershipSource, namespace: 'erp-membership-v1:another-source' },
+      }),
+    ),
+  ).toBe(false);
+  expect(
+    decide(
+      'customerGroupCustomersBatch',
+      decode({
+        ...organizationIntake,
+        source: { ...membershipSource, routeRef: policy.customerRouteId },
+      }),
+    ),
+  ).toBe(false);
+  // A person's membership intake keeps its standing grant and the person's subject admission.
+  const { organizationBusinessUse: _business, ...personIntake } = organizationIntake;
+  expect(
+    decide(
+      'customerGroupCustomersBatch',
+      decode({
+        ...personIntake,
+        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+      }),
+    ),
+  ).toBe(false);
+  // Tenant, company, issuer and listed callers stay exactly as the policy has them.
+  const use = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(organizationIntake);
+  expect(sourceSyncProcessingPolicyMatches(policy, use, routeScope('customerGroupCustomersBatch', use))).toBe(false);
+  expect(
+    sourceSyncProcessingPolicyMatches(
+      enrolled,
+      { ...use, source: { ...membershipSource, issuer: 'other-issuer' } },
+      routeScope('customerGroupCustomersBatch', use),
+    ),
+  ).toBe(false);
+});
+
+it.effect('decides an organisation membership intake signed for the integration on the source-sync policy', () =>
+  Effect.gen(function* test() {
+    yield* TestClock.setTime(Date.parse(at));
+    const enrolled: SourceSyncProcessingPolicy = {
+      ...policy,
+      callers: [...policy.callers, { authMethod: 'system', principalId: intakePrincipalId }],
+    };
+    const membershipSource = {
+      ...source,
+      namespace: `erp-membership-v1:${policy.namespace}`,
+      recordId: 'membership-record',
+      recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
+      routeRef: policy.groupRouteId,
+    };
+    const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      consumerModuleId: 'integration.symmy',
+      operation: 'CUSTOMER_SOURCE_INTAKE',
+      organizationBusinessUse: 'GROUP_MEMBERSHIP',
+      source: membershipSource,
+      target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: 'organisation-profile' },
+    });
+    const decide = (use: SourceProcessingEligibilityRequest, granted = enrolled) =>
+      runSourceSyncRead(routeScope('customerGroupCustomersBatch', use), granted, use);
+    expect(yield* decide(organization)).toBe('ALLOWED');
+    // The original integration must be a listed caller, exactly as for every other use of the policy.
+    expect(yield* decide(organization, policy)).toBe('DENIED');
+    // A person's membership is not answered by the policy: no standing grant exists here, so it is refused.
+    const { organizationBusinessUse: _business, ...person } = organization;
+    expect(
+      yield* decide(
+        Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+          ...person,
+          target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+        }),
+      ),
+    ).toBe('DENIED');
+  }),
+);
