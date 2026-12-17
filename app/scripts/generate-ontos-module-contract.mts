@@ -233,9 +233,11 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const fileSystem = yield* FileSystem.FileSystem;
       const platformPath = yield* Path.Path;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      // The bundle keeps packages external, so Node must resolve them from the vertical's node_modules. Scratch lives
+      // inside that node_modules, which every source scanner skips, so checks running beside generation never see it.
       const temporaryDirectory = yield* fileSystem
         .makeTempDirectoryScoped({
-          directory: verticalDirectory,
+          directory: platformPath.join(verticalDirectory, 'node_modules'),
           prefix: '.ontos-contract-',
         })
         .pipe(Effect.mapError((cause) => failure('unable to create the module contract temporary directory', cause)));

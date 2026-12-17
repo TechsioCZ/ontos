@@ -441,8 +441,7 @@ const paymentVertical = 'verticals/payment-term-catalog';
 const paymentContracts = 'packages/payment-term-catalog-contracts';
 const paymentSlug = 'payment-term-catalog';
 
-const isFixtureSource = (name: string): boolean =>
-  !['node_modules', 'dist', '.modern-js'].includes(name) && !name.startsWith('.ontos-contract-');
+const isFixtureSource = (name: string): boolean => !['node_modules', 'dist', '.modern-js'].includes(name);
 
 const sourceTree = async (root: string, directory: string): Promise<readonly (readonly [string, string])[]> => {
   const entries = await readdir(path.join(root, directory), { withFileTypes: true });
@@ -488,7 +487,7 @@ const copyFixtureEntry = (source: string, destination: string) =>
   });
 
 it.live(
-  'copies module sources without contract generator scratch directories',
+  'copies module sources without the contract generator scratch in node_modules',
   Effect.fn(function* copyOnlyOwnedSources() {
     yield* withCreatedFixture(Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-retire-copy-'))))((root) =>
       Effect.gen(function* checkFixture() {
@@ -496,8 +495,8 @@ it.live(
         const copy = path.join(root, 'copy');
         const apiSource = 'export {};';
         yield* write(source, 'vertical/shared/api.ts', apiSource);
-        yield* write(source, 'vertical/.ontos-contract-probe/entry.mts', apiSource);
-        yield* write(source, 'vertical/.ontos-contract-probe/probe.json', '{}');
+        yield* write(source, 'vertical/node_modules/.ontos-contract-probe/entry.mts', apiSource);
+        yield* write(source, 'vertical/node_modules/.ontos-contract-probe/probe.json', '{}');
         yield* Effect.promise(() => copyFixtureEntry(path.join(source, 'vertical'), path.join(copy, 'vertical')));
         expect(yield* snapshotTree(copy)).toEqual({ 'vertical/shared/api.ts': apiSource });
         const sources = yield* Effect.promise(() => sourceTree(source, 'vertical'));

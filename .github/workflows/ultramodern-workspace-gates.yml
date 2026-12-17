@@ -701,23 +701,22 @@ jobs:
           - name: Module Contract Generation
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
             working-directory: app
-            # Generation removes transient bundles; finish it before the API scanner walks source.
-            run: |
-              mise exec -- pnpm check:module-contracts
-              NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check
+            run: mise exec -- pnpm check:module-contracts
+
+          - name: API Contracts
+            if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
+            working-directory: app
+            run: NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check
 
           - name: Action Unit Tests
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
             working-directory: app
             run: mise exec -- pnpm action:test:unit
 
-      # Module contract generation creates and deletes bundles inside verticals.
-      # Wait for it before the i18n scanner walks those source directories: it shares this row with the
-      # group above for exactly that reason, and the scanner costs seconds.
-      - name: I18n Boundaries
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
-        working-directory: app
-        run: mise exec -- pnpm i18n:boundaries
+          - name: I18n Boundaries
+            if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
+            working-directory: app
+            run: mise exec -- pnpm i18n:boundaries
   # The pre-commit hook is the format and lint gate, run from the git root in read-only mode.
   # It can only prove that already-committed files are formatted and linted, and the same lefthook hook
   # proves that at commit time, so it runs over the run's changed files instead of the whole tree. The one
