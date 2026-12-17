@@ -199,7 +199,7 @@ it.live('a cold table click renders the authorized row while the detail enriches
     expect(html).toContain(czech('merchandise.pages.orders.detail.title', { number: 'ORD-1' }));
     expect(html).toContain(czech('merchandise.pages.orders.detail.customer'));
     expect(html).toContain('Ada Guest');
-    expect(html).toContain(czech('merchandise.ui.deliveryAddress'));
+    expect(html).toContain(czech('merchandise.pages.orders.detail.delivery'));
     expect(html).toContain(czech('merchandise.pages.orders.detail.grossTotal'));
     expect(html).toContain(czech('merchandise.pages.orders.detail.loading'));
     // Detail enrichment is sequential: only its first product-summary read is intentionally held.

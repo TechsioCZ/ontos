@@ -1,0 +1,163 @@
+// @rstest-environment happy-dom
+// A storefront order's detail as a fulfilment clerk reads it: who is billed (person, company, IČO, DIČ, address,
+// e-mail, phone), who receives the goods where (recipient, phone, address), each line's quantity in its unit, and
+// the card payment's provider reference. Every value is one the order stores; none hides in the free-text note.
+// The detail renders with the module's real i18n and router.
+import { text, unmountAll } from '@app/admin-ui/testing/module-ui';
+import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
+import { browserNetwork, pinTestDocument, shellGatewayIssuer } from '@app/shared-contracts/testing/http-double';
+import { Effect, Option, Schema } from 'effect';
+import { constVoid } from 'effect/Function';
+import { afterEach, expect, it } from 'effect-rstest';
+import { OrderSchema } from '../../shared/apis/records.ts';
+import type { Order } from '../../shared/apis/records.ts';
+import { OrderDetailContent } from '../../src/routes/[lang]/prodej/objednavky/order-detail-content.tsx';
+import type { CustomerDirectory } from '../../src/routes/[lang]/prodej/objednavky/customers-directory.ts';
+import { moduleText, mountInRoute } from '../support/module-ui.ts';
+
+const czech = moduleText('cs');
+const network = browserNetwork(shellGatewayIssuer({ merchandise: '/merchandise-api' }).application);
+const placed = '2026-12-17T11:28:02.213Z';
+
+const billingAddress = { city: 'Praha', country: 'CZ', postalCode: '110 00', street: 'Fakturační 381' };
+
+/** The stored shape of a storefront order (as OBJ-2026-0047 on STABLE), billed in Praha and delivered to Brno. */
+const storefrontOrder = (delivery: { readonly city: string; readonly postalCode: string; readonly street: string }) =>
+  Schema.decodeUnknownSync(OrderSchema)({
+    billingAddress,
+    billingCompany: { dic: 'CZ91217393', ico: '91217393', name: 'Strojírna Test s.r.o.' },
+    channel: 'STOREFRONT',
+    contact: { email: 'nakup@strojirna.example', name: 'Jana Fakturová', phone: '601 038 011' },
+    createdAt: placed,
+    deliveryAddress: { ...delivery, country: 'CZ' },
+    deliveryRecipient: { firstName: 'Petr', lastName: 'Skladník', phone: '702 555 123' },
+    id: '5a6916bc-1d63-4f9a-b9cf-a04f336edbcf',
+    lines: [
+      {
+        productId: 'product-20698',
+        productName: 'ŠROUB DIN 933',
+        quantity: 1003,
+        sku: '10093300050040',
+        taxClassificationCode: CZ_VAT_STANDARD,
+        unit: 'ks',
+        unitPriceMinor: 64,
+        variantId: 'item-5045',
+        variantName: 'M 5 × 40',
+        vatRate: 21,
+      },
+    ],
+    market: {
+      currency: 'CZK',
+      exchangeRate: '1',
+      marketCode: 'AKROS-CZ',
+      marketId: 'e57c614d-3911-5a52-941e-29168b1db5e4',
+      roundingMinor: 1,
+    },
+    note: 'Strojírna Test s.r.o.; IČ: 91217393; DIČ: CZ91217393',
+    number: 'OBJ-2026-0047',
+    partyId: 'storefront-guest',
+    payment: {
+      label: 'Platba kartou (demo)',
+      method: 'ONLINE_GATEWAY',
+      priceMinor: 0,
+      provider: 'MOCK_HOSTED',
+      providerRef: 'mock-5ff27fde-c381-2755-d99a-e1a17e27f55c',
+      status: 'PAID',
+    },
+    pricesIncludeVat: true,
+    shipping: { label: 'PPL – doručení na adresu', method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+    status: 'NEW',
+    totalMinor: 77_092,
+    totalVatMinor: 13_380,
+    updatedAt: placed,
+  });
+
+const customers: CustomerDirectory = {
+  active: [],
+  entries: [],
+  nameOf: () => null,
+  reload: constVoid,
+  status: 'ready',
+};
+
+const mountDetail = (order: Order) =>
+  Effect.gen(function* mount() {
+    yield* pinTestDocument;
+    yield* mountInRoute(
+      <OrderDetailContent
+        busy={false}
+        canCleanupDemo={false}
+        canEditOrders={false}
+        canWrite={false}
+        currentPrincipalId={undefined}
+        customers={customers}
+        detail={{
+          movesStock: true,
+          order,
+          products: [],
+          revision: 1,
+          status: 'ready',
+          vat: { rates: [], regime: 'VAT_PAYER' },
+        }}
+        editing={false}
+        onClose={constVoid}
+        onEdited={constVoid}
+        onEditingChange={constVoid}
+        revision={1}
+      />,
+    );
+  });
+
+/** The labelled block (`section`) whose heading is `title`, as its text. */
+const block = (title: string) =>
+  Option.getOrThrow(
+    Option.fromNullishOr(
+      [...document.querySelectorAll('section')].find(
+        (section) => section.querySelector('h3')?.textContent?.trim() === title,
+      )?.textContent,
+    ),
+  );
+
+afterEach(unmountAll);
+
+it.live('shows who is billed and who receives the goods where, in two labelled blocks', () =>
+  Effect.gen(function* billedAndDelivered() {
+    yield* mountDetail(storefrontOrder({ city: 'Brno', postalCode: '602 00', street: 'Skladová 7' }));
+    const billing = block(czech('merchandise.pages.orders.detail.billing'));
+    expect(billing).toContain('Jana Fakturová');
+    expect(billing).toContain(`${czech('merchandise.pages.orders.detail.company')}Strojírna Test s.r.o.`);
+    expect(billing).toContain(`${czech('merchandise.pages.orders.detail.ico')}91217393`);
+    expect(billing).toContain(`${czech('merchandise.pages.orders.detail.dic')}CZ91217393`);
+    expect(billing).toContain('Fakturační 381, 110 00 Praha, CZ');
+    expect(billing).toContain('nakup@strojirna.example');
+    expect(billing).toContain('601 038 011');
+    const delivery = block(czech('merchandise.pages.orders.detail.delivery'));
+    expect(delivery).toContain(`${czech('merchandise.pages.orders.detail.recipient')}Petr Skladník`);
+    expect(delivery).toContain('702 555 123');
+    expect(delivery).toContain('Skladová 7, 602 00 Brno, CZ');
+    expect(delivery).not.toContain(czech('merchandise.pages.orders.detail.sameAsBilling'));
+    expect(delivery).not.toContain('Jana Fakturová');
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('says so when the goods go to the billing address', () =>
+  Effect.gen(function* sameAddress() {
+    yield* mountDetail(storefrontOrder(billingAddress));
+    expect(block(czech('merchandise.pages.orders.detail.delivery'))).toContain(
+      czech('merchandise.pages.orders.detail.sameAsBilling'),
+    );
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('shows each quantity in its unit and the card payment reference', () =>
+  Effect.gen(function* linesAndPayment() {
+    yield* mountDetail(storefrontOrder({ city: 'Brno', postalCode: '602 00', street: 'Skladová 7' }));
+    const quantity = [...document.querySelectorAll('td')].map((cell) => cell.textContent?.replaceAll(/\s/gu, ' '));
+    expect(quantity).toContain('1 003 ks');
+    expect(text()).toContain(
+      czech('merchandise.pages.orders.detail.paymentReference', {
+        reference: 'mock-5ff27fde-c381-2755-d99a-e1a17e27f55c',
+      }),
+    );
+  }).pipe(Effect.provide(network)),
+);
