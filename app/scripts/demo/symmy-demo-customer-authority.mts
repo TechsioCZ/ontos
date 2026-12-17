@@ -75,6 +75,7 @@ import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privac
 import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-stage-workloads.mts';
 import { DemoSeedError } from './seed-client.mts';
+import { ensureSymmyDemoPrivacyAuthority, SymmyDemoPrivacyAuthorityError } from './symmy-demo-privacy-authority.mts';
 import type { SeedClient, SeedWriteCheckpoint } from './seed-client.mts';
 import {
   AssignLegalBasisPayloadSchema,
@@ -1537,24 +1538,37 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         context.request.source?.routeRef === SYMMY_DEMO_CUSTOMERS_ROUTE,
     );
     // A person (and a contact or address of any customer) is admitted only as a Privacy subject under a standing
-    // source-processing authorization of the customers route (`admit-source-processing-subject`). It is a Privacy
-    // governance decision, never invented here; without it every such customer is refused as `symmy_job_route_denied`.
-    const intakeAuthorizations = yield* sql`select count(*)::int as count from privacy.source_processing_authorizations
-      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and lifecycle='ACTIVE'
-        and source_issuer=${issuer} and source_namespace=${namespace} and source_route_ref=${SYMMY_DEMO_CUSTOMERS_ROUTE}
-        and authorization_record->'grants' @> ${sql.json([
-          { consumerModuleId: 'integration.symmy', operation: 'CUSTOMER_SOURCE_INTAKE' },
-        ])}::jsonb
-        and authorization_record->'principals' @> ${sql.json([
-          { authMethod: 'api_key', principalId: existing.principalId },
-        ])}::jsonb`.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ count: Schema.Int })]))),
+    // source-processing authorization of the customers route. The owner decided this processing is authorized on
+    // every environment (2026-12-17), so the bootstrap records that authorization; a boot that cannot fails.
+    const [tenantOwner] = yield* sql`select principal_id as "principalId" from core.access_memberships
+      where tenant_id=${tenantId} and kind='owner' and status='active'
+      order by valid_from, principal_id limit 1`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ principalId: PrincipalIdSchema })))),
+    );
+    if (tenantOwner === undefined) {
+      return yield* fail('The AKROS tenant has no active owner to record the customer Privacy authorization');
+    }
+    const privacyAuthority = yield* ensureSymmyDemoPrivacyAuthority(
+      {
+        governancePrincipalId: tenantOwner.principalId,
+        integrationPrincipalId: existing.principalId,
+        issuer,
+        legalEntityId,
+        namespace,
+        routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+        tenantId,
+      },
+      mode,
+    ).pipe(
+      Effect.mapError((failure) =>
+        Schema.is(SymmyDemoPrivacyAuthorityError)(failure) ? fail(failure.reason) : failure,
+      ),
     );
     return {
       environment,
       exactPersonalDataContexts: personalContexts.length,
       identities,
-      personIntakeAuthorized: intakeAuthorizations[0].count === 1,
+      privacyAuthority,
       readyForSourceSync: true,
       receipts,
       retention: symmyDemoCustomerRetentionRefs(),
@@ -1596,17 +1610,10 @@ const command = Command.make(
       Effect.flatMap((result) =>
         Console.log({
           mode,
+          privacyAuthority: result.privacyAuthority,
           routes: result.receipts.map(({ outcome, routeId, routeKey }) => ({ outcome, routeId, routeKey })),
           sourceProcessingAuthority: result.sourceProcessingAuthority,
-        }).pipe(
-          Effect.andThen(
-            result.personIntakeAuthorized
-              ? Effect.void
-              : Console.error(
-                  '[symmy-demo-customer-authority] readiness: the customers route has no active Privacy source-processing authorization for the integration; PERSON customers and customers with contacts or addresses are refused (403) until a Privacy operator creates one',
-                ),
-          ),
-        ),
+        }),
       ),
       // A refusal of this bootstrap names its own reason; anything else (SQL, owner calls) stays unnamed.
       Effect.mapError((failure) =>

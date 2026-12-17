@@ -29,11 +29,14 @@ inventory.
 A person, and a contact or saved address of any customer, is personal data: the admission first admits its Privacy
 subject (`privacy.core.admit-source-processing-subject`), which requires an active Privacy source-processing
 authorization of the customers route (`symmy-akros` / `akros-erp` / route `5158ef08-…`) granting `integration.symmy`
-`CUSTOMER_SOURCE_INTAKE` to the integration principal (`api_key`). The source-sync policy the bootstrap records answers
-the per-use checks only; it is not that authorization, and the bootstrap never creates one (it is the controller's
-legal-basis decision, made through `privacy.core.create-source-processing-authorization`). Without it such a customer is
-refused whole with the same `403`, and the service log says `refusal: 'privacy_subject_admission'`. Every boot prints
-`[symmy-demo-customer-authority] readiness: …` while it is missing; the line is in the release's boot-stage report. An
+`CUSTOMER_SOURCE_INTAKE` to the integration principal (`api_key`). The owner decided on 2026-12-17 that this processing
+is authorized on every environment, so the customer authority bootstrap records it
+([`symmy-demo-privacy-authority.mts`](../../scripts/demo/symmy-demo-privacy-authority.mts)): the AKROS company as
+controller, the ERP customer synchronisation purpose, legal basis CONTRACT, evidence
+`ontos-owner-decision:2026-12-17:symmy-akros-customer-import`. It keeps an operator's ACTIVE authorization that already
+grants the intake and refuses one that does not; a boot that cannot record it fails the release
+(`app-boot-stages.sh verify`). Without it such a customer is refused whole with the same `403`, and the service log says
+`refusal: 'privacy_subject_admission'`. The source-sync policy answers only the per-use checks. An
 organization sent without contacts or addresses needs no Privacy subject.
 
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
