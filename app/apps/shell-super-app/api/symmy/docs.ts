@@ -128,7 +128,8 @@ Read the order's own snapshots when present: \`contact\` and \`billingAddress\` 
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
 AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
-Keep leading zeroes. Older orders may have only an editable \`note\`; no company data is inferred from it.
+Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
+checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
 \`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` for cash,
 \`BANK_TRANSFER_ADVANCE\` for bank transfer, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
 \`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or

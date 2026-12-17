@@ -14,6 +14,8 @@ import { localizeHref, stripLocale } from "./market-locale";
 /** Serializable market summary for the browser (no owner refs, no credentials). */
 export interface ClientMarket {
   configured: boolean;
+  /** Countries the market's orders may be billed and delivered to (market catalog COUNTRY jurisdictions). */
+  countries: readonly string[];
   currency: StoreCurrency;
   formatLocale: string;
   /** Markets a customer can open now (header switcher). */
@@ -70,6 +72,8 @@ export const MarketProvider = ({
 };
 
 export const useMarket = () => useContext(MarketContext)?.market;
+/** Countries the market's orders may be billed and delivered to. */
+export const useMarketCountries = () => useContext(MarketContext)?.market.countries ?? [];
 /** UI chrome strings of the market locale. */
 export const useDictionary = () => useContext(MarketContext)?.dictionary ?? cs;
 /** Currency and locale of the market's prices. */

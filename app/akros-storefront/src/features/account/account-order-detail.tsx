@@ -43,6 +43,15 @@ const AccountPaymentRow = ({
   );
 };
 
+/** The shopper's note from checkout; nothing when the order has none. */
+const OrderNote = ({ label, note = "" }: { label: string; note?: string }) =>
+  note === "" ? null : (
+    <div className="mt-(--dimension-16) wrap-anywhere">
+      <p className="font-bold">{label}</p>
+      <p className="whitespace-pre-line">{note}</p>
+    </div>
+  );
+
 export const AccountOrderDetail = ({
   cutReorders,
   order,
@@ -138,6 +147,7 @@ export const AccountOrderDetail = ({
               )}
             </p>
           )}
+          <OrderNote label={text.note} note={order.note} />
         </AccountPanel>
         <AccountPanel title={text.summary}>
           <dl className="grid gap-(--dimension-16)">

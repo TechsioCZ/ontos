@@ -75,6 +75,20 @@ const submitReview = async (
   }
 };
 
+/** The shopper's note as the order will carry it; nothing when there is none. */
+const ReviewNote = ({ note, title }: { note: string; title: string }) =>
+  note.trim() === "" ? null : (
+    <section aria-labelledby="note-review-title" className="col-span-full">
+      <h2
+        className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+        id="note-review-title"
+      >
+        {title}
+      </h2>
+      <p className="whitespace-pre-line">{note.trim()}</p>
+    </section>
+  );
+
 export const ReviewStep = () => {
   const money = useMoney();
   const cs = useDictionary();
@@ -214,6 +228,7 @@ export const ReviewStep = () => {
             <AddressText address={getDeliveryAddress(draft)} />
             <p>{draft.email}</p>
           </section>
+          <ReviewNote note={draft.note} title={checkout.address.noteTitle} />
         </div>
       </section>
       <div className="sf-checkout-actions">

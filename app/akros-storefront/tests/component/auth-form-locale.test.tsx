@@ -130,6 +130,7 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
         <MarketProvider
           market={{
             configured: true,
+            countries: [],
             currency: "EUR",
             formatLocale: locale,
             live: [],

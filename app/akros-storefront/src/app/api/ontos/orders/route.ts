@@ -79,6 +79,7 @@ const parseOrderBody = async (
   t: ReturnType<typeof requestDictionary>,
   lifetime: Operation,
   options: Awaited<ReturnType<typeof readCheckoutOptions>>,
+  countries: readonly string[],
 ) => {
   const body = await jsonBody(request, t, lifetime);
   const { cart, clientRequestId, draft, terms } = body;
@@ -87,7 +88,7 @@ const parseOrderBody = async (
     !isClientRequestId(clientRequestId) ||
     !isCheckoutDraft(draft) ||
     !isShownTerms(terms) ||
-    Object.keys(validateAddresses(draft)).length
+    Object.keys(validateAddresses(draft, countries)).length
   ) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
@@ -194,7 +195,7 @@ export const POST = async (request: Request) => {
     const options = await readCheckoutOptions(reads, marketReads);
     // Shipping configuration and admitted identity are resolved before accepting the browser payload.
     const { address, cart, clientRequestId, delivery, draft, payment, terms } =
-      await parseOrderBody(request, t, lifetime, options);
+      await parseOrderBody(request, t, lifetime, options, market.countries);
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
     const snapshot = account
@@ -255,14 +256,8 @@ export const POST = async (request: Request) => {
           expectedCutProfile: l.cutQuote?.profile,
         };
       }),
-      note: [
-        draft.company,
-        draft.companyId && `IČ: ${draft.companyId}`,
-        draft.vatId && `DIČ: ${draft.vatId}`,
-      ]
-        .filter(Boolean)
-        .join("; ")
-        .slice(0, 1000),
+      // The shopper's own note; company, IČ and DIČ travel structured in `billingCompany`.
+      note: draft.note.trim(),
       // The selected payment method follows note in the idempotency payload.
       paymentMethod: payment.id,
       // The payment fee the shopper was shown; the owner refuses another one (PAYMENT_PRICE_CHANGED) after its replay

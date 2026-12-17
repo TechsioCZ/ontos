@@ -2,6 +2,7 @@ import "server-only";
 import { Option, Schema } from "effect";
 import { StorefrontPortalAddressBookSchema } from "@app/commerce-storefront-api-contracts/portal-account";
 import { portalCookie, portalRequest, requestPortal } from "./account";
+import { getActiveMarket } from "./active-market";
 
 const text = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const postalAddress = Schema.Struct({
@@ -31,10 +32,14 @@ export interface CheckoutSavedAddress {
   street: string;
 }
 
+/** The saved addresses checkout can use: those in the active market's countries. */
 export const readCheckoutAddressBook = async (): Promise<
   readonly CheckoutSavedAddress[] | undefined
 > => {
-  const { cookie, origin } = await requestPortal();
+  const [{ countries }, { cookie, origin }] = await Promise.all([
+    getActiveMarket(),
+    requestPortal(),
+  ]);
   if (portalCookie(cookie) === "") {
     return undefined;
   }
@@ -48,7 +53,7 @@ export const readCheckoutAddressBook = async (): Promise<
     return undefined;
   }
   return result.value.addresses.flatMap(({ addressId, postalAddress: postal, purposes }) => {
-    if (postal === undefined || postal.countryCode !== "CZ") {
+    if (postal === undefined || !countries.includes(postal.countryCode)) {
       return [];
     }
     return [
@@ -64,12 +69,13 @@ export const readCheckoutAddressBook = async (): Promise<
   });
 };
 
+/** Saves a checkout address in one of the active market's `countries`. */
 export const addCheckoutAddress = async (
-  request: { body: unknown; cookie: string | null; origin: string },
+  request: { body: unknown; cookie: string | null; countries: readonly string[]; origin: string },
   options: Parameters<typeof portalRequest>[5],
 ): Promise<number> => {
   const input = decodeAdd(request.body);
-  if (Option.isNone(input) || input.value.postalAddress.countryCode !== "CZ") {
+  if (Option.isNone(input) || !request.countries.includes(input.value.postalAddress.countryCode)) {
     return 400;
   }
   const { operationId, postalAddress: postal, purpose: use } = input.value;

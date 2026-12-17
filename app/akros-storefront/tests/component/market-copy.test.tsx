@@ -25,13 +25,14 @@ const live: ClientMarket["live"] = [
 ];
 
 const marketSettings = {
-  cs: { formatLocale: "cs-CZ", marketCode: "AKROS-CZ" },
-  en: { formatLocale: "en-GB", marketCode: "AKROS-EU" },
-  sk: { formatLocale: "sk-SK", marketCode: "AKROS-SK" },
+  cs: { countries: ["CZ"], formatLocale: "cs-CZ", marketCode: "AKROS-CZ" },
+  en: { countries: [], formatLocale: "en-GB", marketCode: "AKROS-EU" },
+  sk: { countries: ["SK"], formatLocale: "sk-SK", marketCode: "AKROS-SK" },
 };
 
 const market = (locale: "cs" | "sk" | "en", currency: "CZK" | "EUR"): ClientMarket => ({
   configured: true,
+  countries: marketSettings[locale].countries,
   currency,
   formatLocale: marketSettings[locale].formatLocale,
   live,

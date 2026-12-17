@@ -1,19 +1,75 @@
 "use client";
 import StoreLink from "@/components/store-link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useDictionary, useStoreHref } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMarketCountries, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
-import { FormInput } from "@/components/form-controls";
+import { FormInput, FormTextarea } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
 import { AddressFields } from "./address-fields";
+import { formatCountry } from "./checkout-format";
 import { SavedCheckoutAddress } from "./saved-checkout-address";
 import type { CheckoutSavedAddress } from "@/ontos/address-book";
-import { validateAddresses } from "@/features/checkout/checkout-state";
+import { ORDER_NOTE_MAX_LENGTH, validateAddresses } from "@/features/checkout/checkout-state";
+import type { CheckoutAddress } from "@/features/checkout/checkout-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
+
+/** A market that sells to one country leaves nothing to choose: both addresses are in it. */
+const useOnlyMarketCountry = (countries: readonly string[]) => {
+  const { draft, updateDraft } = useCheckout();
+  const onlyCountry = countries.length === 1 ? countries[0] : undefined;
+  useEffect(() => {
+    if (
+      onlyCountry !== undefined &&
+      (draft.billing.country !== onlyCountry || draft.delivery.country !== onlyCountry)
+    ) {
+      updateDraft((current) => ({
+        ...current,
+        billing: { ...current.billing, country: onlyCountry },
+        delivery: { ...current.delivery, country: onlyCountry },
+      }));
+    }
+  }, [draft.billing.country, draft.delivery.country, onlyCountry, updateDraft]);
+};
+
+const BillingAddressCopy = ({ address }: { address: CheckoutAddress }) => {
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
+  return (
+    <div className="sf-checkout-address-copy">
+      <p>{address.street}</p>
+      <p>{address.city}</p>
+      <p>{address.postalCode}</p>
+      {address.country !== "" && <p>{formatCountry(address.country, locale)}</p>}
+    </div>
+  );
+};
+
+/** The shopper's optional note to the seller; it travels with the order as its note. */
+const OrderNoteField = ({ error }: { error?: string }) => {
+  const { draft, updateDraft } = useCheckout();
+  const copy = useDictionary().checkout.address;
+  return (
+    <div className="sf-checkout-address-section">
+      <h2 className="text-(length:--sf-checkout-choice-size) leading-(--sf-checkout-heading-leading) font-bold">
+        {copy.noteTitle}
+      </h2>
+      <FormTextarea
+        helpText={error}
+        id="checkout-note"
+        label={copy.note}
+        maxLength={ORDER_NOTE_MAX_LENGTH}
+        onChange={(event) => updateDraft((current) => ({ ...current, note: event.target.value }))}
+        rows={4}
+        size="sm"
+        validateStatus={error === undefined ? "default" : "error"}
+        value={draft.note}
+      />
+    </div>
+  );
+};
 
 export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedAddress[] }) => {
   const { accountEmail, draft, updateDraft } = useCheckout();
@@ -21,6 +77,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const storeHref = useStoreHref();
   const { checkout } = useDictionary();
   const copy = checkout.address;
+  const countries = useMarketCountries();
   const signedIn = (accountEmail ?? "") !== "";
   const addressBook = signedIn ? addresses : undefined;
   const formRef = useRef<HTMLFormElement>(null);
@@ -28,13 +85,18 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
     () =>
       !signedIn ||
       Object.keys(
-        validateAddresses({ ...draft, differentDeliveryAddress: false }, checkout.validation),
+        validateAddresses(
+          { ...draft, differentDeliveryAddress: false },
+          countries,
+          checkout.validation,
+        ),
       ).length > 0,
   );
   const [attempted, setAttempted] = useState(false);
   const quote = useCartQuote();
   const blocked = quote ? !quote.canContinue : false;
-  const errors = attempted ? validateAddresses(draft, checkout.validation) : {};
+  const errors = attempted ? validateAddresses(draft, countries, checkout.validation) : {};
+  useOnlyMarketCountry(countries);
   const focusError = () =>
     requestAnimationFrame(() =>
       formRef.current
@@ -44,6 +106,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const saveBilling = () => {
     const billingErrors = validateAddresses(
       { ...draft, differentDeliveryAddress: false },
+      countries,
       checkout.validation,
     );
     if (Object.keys(billingErrors).length) {
@@ -63,7 +126,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
           return;
         }
         setAttempted(true);
-        const invalid = validateAddresses(draft, checkout.validation);
+        const invalid = validateAddresses(draft, countries, checkout.validation);
         if (Object.keys(invalid).length) {
           if (Object.keys(invalid).some((key) => !key.startsWith("delivery."))) {
             setEditing(true);
@@ -166,11 +229,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
               />
             </SavedCheckoutAddress>
           ) : (
-            <div className="sf-checkout-address-copy">
-              <p>{draft.billing.street}</p>
-              <p>{draft.billing.city}</p>
-              <p>{draft.billing.postalCode}</p>
-            </div>
+            <BillingAddressCopy address={draft.billing} />
           )}
           <Button
             appearance="outline"
@@ -216,6 +275,12 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
             </SavedCheckoutAddress>
           )}
         </div>
+        <OrderNoteField error={errors.note} />
+        {countries.length === 0 && (
+          <StatusText role="alert" size="sm" status="error">
+            {copy.noCountries}
+          </StatusText>
+        )}
       </section>
       <div className="sf-checkout-actions">
         <LinkButton

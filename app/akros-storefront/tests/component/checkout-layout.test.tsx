@@ -366,7 +366,9 @@ describe("checkout cart composition", () => {
     await renderCart(true, <DeliveryPaymentStep />);
     await waitFor(() => expect(getSummary().textContent).toContain("30 Kč"));
     const originalSummary = getSummary();
-    // Continue stays disabled until a carrier from the list is chosen.
+    // Continue stays disabled until a carrier and a payment from the lists are chosen.
+    expect(addressActions().every((button) => button.disabled)).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: /Platba v hotovosti/u }));
     expect(addressActions().every((button) => button.disabled)).toBe(true);
     const release = holdQuote();
     const carrier = screen.getByRole<HTMLInputElement>("radio", { name: /PPL/u });

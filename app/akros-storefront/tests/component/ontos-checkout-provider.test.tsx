@@ -156,6 +156,7 @@ beforeEach(() => {
         },
         deliveryId: "PPL",
         email: "verified@example.test",
+        paymentMethodId: "CASH_ON_DELIVERY",
       },
       version: 1,
     }),

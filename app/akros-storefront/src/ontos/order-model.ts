@@ -43,6 +43,8 @@ export interface CustomerOrder {
   }[];
   /** Market the order was placed in (merchandise snapshot); orders without it are CZK. */
   market?: { currency: string; marketCode: string; marketId: string };
+  /** The shopper's note from checkout. */
+  note?: string;
   number: string;
   payment?: {
     label: string;

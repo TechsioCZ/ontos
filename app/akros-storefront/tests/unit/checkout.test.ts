@@ -4,6 +4,7 @@ import {
   createCheckoutDraft,
   getCheckoutTotals,
   getReachableStep,
+  ORDER_NOTE_MAX_LENGTH,
   parseCheckoutDraft,
   selectDelivery,
   validateAddresses,
@@ -48,14 +49,25 @@ const validDraft = () => ({
   },
   deliveryId: "PPL",
   email: "customer@example.test",
+  paymentMethodId: "CASH_ON_DELIVERY",
 });
+const czech = ["CZ"];
+const slovakAddress = {
+  city: "Bratislava",
+  country: "SK",
+  firstName: "Zákazník",
+  lastName: "Test",
+  phone: "+421905123456",
+  postalCode: "811 01",
+  street: "Hlavná 1",
+};
 describe("checkout state with owner-supplied methods", () => {
   it("starts empty rather than inventing customer data", () => {
     const draft = createCheckoutDraft();
     expect(draft.email).toBe("");
     expect(draft.billing.firstName).toBe("");
     expect(draft.billing.street).toBe("");
-    expect(validateAddresses(draft)).toHaveProperty("billing.street");
+    expect(validateAddresses(draft, czech)).toHaveProperty("billing.street");
     expect(getCheckoutTotals(cart, draft, methods)).toMatchObject({
       net: null,
       shipping: null,
@@ -72,15 +84,24 @@ describe("checkout state with owner-supplied methods", () => {
     ).toHaveProperty("deliveryId");
     expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
   });
+  it("leaves payment to the shopper like delivery: nothing is pre-selected", () => {
+    const draft = { ...createCheckoutDraft(), deliveryId: "PPL" };
+    expect(draft.paymentMethodId).toBe("");
+    expect(validateMethods(draft, methods, paymentMethods)).toEqual({
+      paymentMethodId: "Vyberte způsob platby z nabídky OntOS.",
+    });
+  });
   it("does not skip missing delivery, payment or addresses", () => {
     const draft = validDraft();
-    expect(getReachableStep(3, cart, draft, methods, paymentMethods)).toBe(3);
-    expect(getReachableStep(3, cart, draft, [], paymentMethods)).toBe(1);
-    expect(getReachableStep(3, cart, draft, methods, [])).toBe(1);
-    expect(getReachableStep(3, cart, { ...draft, email: "invalid" }, methods, paymentMethods)).toBe(
-      2,
-    );
-    expect(getReachableStep(3, { lines: [], version: 3 }, draft, methods, paymentMethods)).toBe(0);
+    expect(getReachableStep(3, cart, draft, methods, paymentMethods, czech)).toBe(3);
+    expect(getReachableStep(3, cart, draft, [], paymentMethods, czech)).toBe(1);
+    expect(getReachableStep(3, cart, draft, methods, [], czech)).toBe(1);
+    expect(
+      getReachableStep(3, cart, { ...draft, email: "invalid" }, methods, paymentMethods, czech),
+    ).toBe(2);
+    expect(
+      getReachableStep(3, { lines: [], version: 3 }, draft, methods, paymentMethods, czech),
+    ).toBe(0);
   });
   it("uses the owner shipping price but never fabricates tax", () => {
     expect(getCheckoutTotals(cart, validDraft(), methods)).toEqual({
@@ -110,10 +131,56 @@ describe("checkout state with owner-supplied methods", () => {
     });
   });
   it("validates another address only while enabled", () => {
-    expect(validateAddresses(validDraft())).toEqual({});
-    expect(validateAddresses({ ...validDraft(), differentDeliveryAddress: true })).toHaveProperty(
-      "delivery.street",
-    );
+    expect(validateAddresses(validDraft(), czech)).toEqual({});
+    expect(
+      validateAddresses({ ...validDraft(), differentDeliveryAddress: true }, czech),
+    ).toHaveProperty("delivery.street");
+  });
+  it("accepts addresses only in the market's countries, each with its own postal code format", () => {
+    const slovak = { ...validDraft(), billing: slovakAddress };
+    expect(validateAddresses(slovak, ["SK"])).toEqual({});
+    expect(validateAddresses(slovak, czech)).toEqual({
+      "billing.country": "Vyberte zemi, do které tento obchod prodává.",
+    });
+    expect(validateAddresses(validDraft(), ["SK"])).toHaveProperty("billing.country");
+    expect(
+      validateAddresses({ ...slovak, billing: { ...slovakAddress, postalCode: "8110" } }, ["SK"]),
+    ).toEqual({ "billing.postalCode": "Zadejte PSČ ve tvaru 123 45." });
+    // A different delivery address may be in another of the market's countries.
+    expect(
+      validateAddresses(
+        { ...validDraft(), delivery: slovakAddress, differentDeliveryAddress: true },
+        ["CZ", "SK"],
+      ),
+    ).toEqual({});
+    // A region without member countries (`EU`) offers none: no address is accepted.
+    expect(validateAddresses(validDraft(), [])).toHaveProperty("billing.country");
+  });
+  it("checks other countries' postal codes by the generic rule and phones in international form", () => {
+    const austrian = {
+      ...slovakAddress,
+      country: "AT",
+      phone: "+436641234567",
+      postalCode: "1010",
+    };
+    const draft = { ...validDraft(), billing: austrian };
+    expect(validateAddresses(draft, ["AT"])).toEqual({});
+    expect(
+      validateAddresses({ ...draft, billing: { ...austrian, postalCode: "1" } }, ["AT"]),
+    ).toEqual({ "billing.postalCode": "Zadejte platné PSČ." });
+    expect(
+      validateAddresses({ ...draft, billing: { ...austrian, phone: "664 123 45" } }, ["AT"]),
+    ).toEqual({ "billing.phone": "Zadejte platné telefonní číslo." });
+  });
+  it("limits the shopper's note to what the order stores", () => {
+    const note = "Zavolejte prosím před doručením.";
+    expect(validateAddresses({ ...validDraft(), note }, czech)).toEqual({});
+    expect(
+      validateAddresses({ ...validDraft(), note: "x".repeat(ORDER_NOTE_MAX_LENGTH) }, czech),
+    ).toEqual({});
+    expect(
+      validateAddresses({ ...validDraft(), note: "x".repeat(ORDER_NOTE_MAX_LENGTH + 1) }, czech),
+    ).toEqual({ note: `Poznámka může mít nejvýše ${ORDER_NOTE_MAX_LENGTH} znaků.` });
   });
   it("round trips incomplete drafts and rejects malformed storage", () => {
     const draft = createCheckoutDraft();

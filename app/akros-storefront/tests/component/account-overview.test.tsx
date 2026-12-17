@@ -44,6 +44,7 @@ const order: CustomerOrder = {
 };
 const market = (locale: "cs" | "sk"): ClientMarket => ({
   configured: true,
+  countries: [locale === "sk" ? "SK" : "CZ"],
   currency: locale === "sk" ? "EUR" : "CZK",
   formatLocale: locale === "sk" ? "sk-SK" : "cs-CZ",
   live: [],

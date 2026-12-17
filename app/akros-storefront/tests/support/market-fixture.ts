@@ -1,6 +1,7 @@
 /** The Czech AKROS market as `getActiveMarket()` resolves it (tests run outside a Next request). */
 export const testMarket = {
   configured: true,
+  countries: ["CZ"],
   currency: "CZK" as const,
   formatLocale: "cs",
   locale: "cs",
@@ -11,6 +12,7 @@ export const testMarket = {
 /** The storefront's only market before any market exists (no `marketId`, see market.ts). */
 export const unmarketedMarket = {
   configured: true,
+  countries: ["CZ"],
   currency: "CZK" as const,
   formatLocale: "cs-CZ",
   locale: "cs",

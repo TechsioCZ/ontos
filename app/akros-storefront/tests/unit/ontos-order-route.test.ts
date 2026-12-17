@@ -33,6 +33,8 @@ const secondSession = "commerce-portal.session_token=second";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let authenticated = true;
 let unmarketed = false;
+/** The path locale the browser sends: it selects the market. */
+let marketLocale = "cs";
 interface CustomerOrdersFixture {
   orders: { customerAccountId: string }[];
   totalOrders: number;
@@ -120,6 +122,7 @@ beforeEach(async () => {
   shownTerms = { paymentMinor: 0, shippingMinor: 12_900 };
   authenticated = true;
   unmarketed = false;
+  marketLocale = "cs";
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
   ownerRefusal = null;
@@ -149,12 +152,26 @@ beforeEach(async () => {
         if (input.audience === "commerce-market-catalog") {
           const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
           const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
+          // The configured AKROS markets: Czechia, Slovakia and the EU region (no member countries defined).
           const entries = [
-            { locale: "cs", marketId: testMarket.marketId },
-            { locale: "sk", marketId: "71000000-0000-4000-8000-000000000026" },
-            { locale: "en", marketId: "71000000-0000-4000-8000-000000000027" },
-          ].map(({ locale, marketId }) => ({
+            {
+              jurisdiction: { code: "CZ", kind: "COUNTRY" },
+              locale: "cs",
+              marketId: testMarket.marketId,
+            },
+            {
+              jurisdiction: { code: "SK", kind: "COUNTRY" },
+              locale: "sk",
+              marketId: "71000000-0000-4000-8000-000000000026",
+            },
+            {
+              jurisdiction: { code: "EU", kind: "REGION" },
+              locale: "en",
+              marketId: "71000000-0000-4000-8000-000000000027",
+            },
+          ].map(({ jurisdiction, locale, marketId }) => ({
             effectivePeriod,
+            jurisdictions: [jurisdiction],
             lifecycle: "ACTIVE",
             marketCode: `AKROS-${locale.toUpperCase()}`,
             marketRef: { resourceId: marketId },
@@ -310,12 +327,13 @@ const submit = async (
     company,
     deliveryId,
     email: "forged@example.test",
+    paymentMethodId: "CASH_ON_DELIVERY",
     ...overrides,
   };
   const headers = new Headers({
     "content-type": "application/json",
     origin: network.origin,
-    "x-akros-market-locale": "cs",
+    "x-akros-market-locale": marketLocale,
   });
   if (session !== undefined) {
     headers.set("cookie", session);
@@ -463,7 +481,7 @@ describe("real order boundary", () => {
         contact: { email: account.email },
         customerAccountId: account.id,
         expectedShippingPriceMinor: 12_900,
-        note: "Company",
+        note: "",
         partyId: account.partyId,
         shippingMethod: "PPL",
         // The market the server resolved for this request, never a browser-sent id.
@@ -631,20 +649,55 @@ describe("real order boundary", () => {
     expect(response.status).toBe(400);
     expect(await actions()).toHaveLength(0);
   });
-  it("keeps billing identifiers even when the readable note is truncated", async () => {
-    const company = "Ž".repeat(1200);
-    const response = await submit(company, "PPL", {
+  it("stores the shopper's note as the order note and company identifiers only as billing company", async () => {
+    const response = await submit("Firma s.r.o.", "PPL", {
       companyId: " 01234567 ",
+      note: "  Zavolejte prosím před doručením.\nVrata jsou ze dvora.  ",
       vatId: " CZ01234567 ",
     });
     expect(response.status).toBe(200);
     const payload = await actionPayload();
-    expect(payload.command.note).toBe(company.slice(0, 1000));
+    expect(payload.command.note).toBe("Zavolejte prosím před doručením.\nVrata jsou ze dvora.");
     expect(payload.command.billingCompany).toEqual({
       dic: "CZ01234567",
       ico: "01234567",
-      name: company,
+      name: "Firma s.r.o.",
     });
+  });
+  it("refuses a note longer than the order stores before placing anything", async () => {
+    const response = await submit("Company", "PPL", { note: "Ž".repeat(1001) });
+    expect(response.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
+  it("places a Slovak address on the Slovak market and refuses one outside the market's countries", async () => {
+    marketLocale = "sk";
+    const slovak = {
+      city: "Bratislava",
+      country: "SK",
+      firstName: "Zákazník",
+      lastName: "Test",
+      phone: "+421905123456",
+      postalCode: "811 01",
+      street: "Hlavná 1",
+    };
+    const czech = await submit("Company", "PPL");
+    expect(czech.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+    const response = await submit("Company", "PPL", { billing: slovak });
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: {
+        billingAddress: { city: "Bratislava", country: "SK", postalCode: "811 01" },
+        contact: { phone: "+421905123456" },
+        deliveryAddress: { city: "Bratislava", country: "SK", postalCode: "811 01" },
+      },
+    });
+  });
+  it("refuses every address on a market whose region names no countries", async () => {
+    marketLocale = "en";
+    const response = await submit("Company", "PPL");
+    expect(response.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
   });
   it("queries customer orders using only session subject, ignoring a forged query subject", async () => {
     customerOrders = { orders: [], totalOrders: 0 };

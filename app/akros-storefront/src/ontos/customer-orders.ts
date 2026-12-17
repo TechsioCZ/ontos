@@ -64,6 +64,7 @@ const customerOrder = Schema.Struct({
       marketId: Schema.String,
     }),
   ),
+  note: Schema.optional(Schema.String),
   number: orderText,
   payment: Schema.optional(
     Schema.Struct({

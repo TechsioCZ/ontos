@@ -84,6 +84,7 @@ export const toClientMarket = (
   resolution: Extract<MarketResolution, { kind: "live" }>,
 ): ClientMarket => ({
   configured: resolution.market.configured,
+  countries: resolution.market.countries,
   currency: resolution.market.currency,
   formatLocale: resolution.market.formatLocale,
   live: resolution.live,

@@ -11,3 +11,7 @@ export const formatCheckoutPrice = (priceMinor: number, money: MoneyFormat) =>
   })
     .format(priceMinor / 100)
     .replaceAll(/[\u00A0\u202F]/gu, " ");
+
+/** The country's name in the market language (`SK` → „Slovensko“ in `cs-CZ`). */
+export const formatCountry = (code: string, locale: string) =>
+  new Intl.DisplayNames(locale, { type: "region" }).of(code) ?? code;

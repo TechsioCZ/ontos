@@ -62,19 +62,25 @@ export interface CheckoutDraft {
   deliveryId: string;
   differentDeliveryAddress: boolean;
   email: string;
+  /** The shopper's own message to the seller; stored as the order's note. */
+  note: string;
   paymentMethodId: string;
   vatId: string;
 }
+
+/** The longest note the owner (`PlaceStorefrontOrder.note`) stores. */
+export const ORDER_NOTE_MAX_LENGTH = 1000;
 
 export type CheckoutErrors = Record<string, string>;
 export const createCheckoutDraft = (): CheckoutDraft => ({
   deliveryId: "",
   email: "",
-  // Cash is the only currently offered method; keep it explicitly selected in the draft.
-  paymentMethodId: "CASH_ON_DELIVERY",
+  // Payment is the shopper's explicit choice, exactly like delivery.
+  paymentMethodId: "",
   // Business details follow the delivery choice and contact in persisted drafts.
   company: "",
   companyId: "",
+  note: "",
   vatId: "",
   // Preserve the persisted billing, delivery, then address-selection order.
   billing: {
@@ -84,8 +90,8 @@ export const createCheckoutDraft = (): CheckoutDraft => ({
     // Locality follows the recipient and street in the stored address.
     city: "",
     postalCode: "",
-    // Country and phone complete the stored address.
-    country: "CZ",
+    // Country and phone complete the stored address; the country is one of the market's (see validateAddresses).
+    country: "",
     phone: "",
   },
   delivery: {
@@ -95,8 +101,8 @@ export const createCheckoutDraft = (): CheckoutDraft => ({
     // Locality follows the recipient and street in the stored address.
     city: "",
     postalCode: "",
-    // Country and phone complete the stored address.
-    country: "CZ",
+    // Country and phone complete the stored address; the country is one of the market's (see validateAddresses).
+    country: "",
     phone: "",
   },
   differentDeliveryAddress: false,
@@ -143,8 +149,21 @@ export const validateMethods = (
   return {};
 };
 
+/** Postal code formats of countries that have one; any other country follows `otherPostalCode`. */
+const postalCodeFormats = new Map([
+  ["CZ", { example: "123 45", pattern: /^\d{3} ?\d{2}$/u }],
+  ["PL", { example: "12-345", pattern: /^\d{2}-\d{3}$/u }],
+  ["SK", { example: "123 45", pattern: /^\d{3} ?\d{2}$/u }],
+]);
+/** 3 to 12 letters, digits, spaces or hyphens, starting and ending with a letter or digit (the order's bounds). */
+const otherPostalCode = /^[\p{L}\d][\p{L}\d -]{1,10}[\p{L}\d]$/u;
+/** The phone input stores a valid number in E.164 (`+421905123456`); its country is the shopper's choice. */
+const internationalPhone = /^\+[1-9]\d{6,14}$/u;
+
+/** Customer step: contact, addresses in one of the market's `countries`, business details and the note. */
 export const validateAddresses = (
   draft: CheckoutDraft,
+  countries: readonly string[],
   messages: CheckoutValidationMessages = cs.checkout.validation,
 ) => {
   const errors: CheckoutErrors = {};
@@ -157,13 +176,14 @@ export const validateAddresses = (
         errors[`${prefix}.${key}`] = messages.required;
       }
     }
-    if (!/^\d{3}\s?\d{2}$/u.test(address.postalCode.trim())) {
-      errors[`${prefix}.postalCode`] = messages.postalCode;
+    const postalCode = postalCodeFormats.get(address.country);
+    if (!(postalCode?.pattern ?? otherPostalCode).test(address.postalCode.trim())) {
+      errors[`${prefix}.postalCode`] = messages.postalCode(postalCode?.example ?? "");
     }
-    if (address.country !== "CZ") {
+    if (!countries.includes(address.country)) {
       errors[`${prefix}.country`] = messages.country;
     }
-    if (!/^(?:\+420)?\d{9}$/u.test(address.phone.replaceAll(/[\s()-]/gu, ""))) {
+    if (!internationalPhone.test(address.phone.replaceAll(/[\s()-]/gu, ""))) {
       errors[`${prefix}.phone`] = messages.phone;
     }
   };
@@ -174,6 +194,9 @@ export const validateAddresses = (
   if (draft.companyId && !/^\d{8}$/u.test(draft.companyId.trim())) {
     errors.companyId = messages.companyId;
   }
+  if (draft.note.trim().length > ORDER_NOTE_MAX_LENGTH) {
+    errors.note = messages.note(ORDER_NOTE_MAX_LENGTH);
+  }
   return errors;
 };
 
@@ -183,6 +206,7 @@ export const getReachableStep = (
   draft: CheckoutDraft,
   methods: readonly DeliveryMethod[],
   paymentMethods: readonly PaymentMethod[],
+  countries: readonly string[],
 ): number => {
   if (cart.lines.length === 0) {
     return 0;
@@ -190,7 +214,7 @@ export const getReachableStep = (
   if (target > 1 && Object.keys(validateMethods(draft, methods, paymentMethods)).length) {
     return 1;
   }
-  if (target > 2 && Object.keys(validateAddresses(draft)).length) {
+  if (target > 2 && Object.keys(validateAddresses(draft, countries)).length) {
     return 2;
   }
   return Math.max(0, Math.min(target, 3));
@@ -246,6 +270,7 @@ const draftKeys = [
   "company",
   "companyId",
   "vatId",
+  "note",
 ] as const;
 
 // Draft guards accept structural objects, including arrays with the required named fields.

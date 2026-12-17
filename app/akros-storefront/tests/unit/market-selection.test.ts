@@ -248,6 +248,13 @@ describe("storefront market directory", () => {
       ["AKROS-PL", "pl", "SUSPENDED", "PL"],
       ["AKROS-SK", "sk", "ACTIVE", "SK"],
     ]);
+    // A market sells to its COUNTRY jurisdictions; the EU region defines no member countries.
+    expect(entries.map((entry) => [entry.marketCode, entry.countries])).toEqual([
+      ["AKROS-CZ", ["CZ"]],
+      ["AKROS-EU", []],
+      ["AKROS-PL", ["PL"]],
+      ["AKROS-SK", ["SK"]],
+    ]);
   });
 
   it("uses the language subtag of the primary locale as the path and prefers an active market", () => {
@@ -297,6 +304,8 @@ describe("storefront market directory", () => {
     );
     expect(entries).toEqual([
       {
+        // Malformed jurisdictions name no country.
+        countries: [],
         formatLocale: "cs-CZ",
         label: "CS",
         lifecycle: "ACTIVE",
@@ -414,6 +423,7 @@ describe("market resolution", () => {
       ],
       market: {
         configured: true,
+        countries: ["SK"],
         currency: "EUR",
         formatLocale: "sk",
         locale: "sk",
@@ -513,6 +523,8 @@ describe("market resolution", () => {
     });
     try {
       expect(await request.run(() => getActiveMarket())).toMatchObject({
+        // The market sells to its COUNTRY jurisdictions.
+        countries: ["SK"],
         currency: "EUR",
         marketId: "m-sk",
       });
@@ -769,6 +781,7 @@ describe("before any market exists", () => {
     live: [{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "" }],
     market: {
       configured: true,
+      countries: ["CZ"],
       currency: "CZK",
       formatLocale: "cs-CZ",
       locale: "cs",
