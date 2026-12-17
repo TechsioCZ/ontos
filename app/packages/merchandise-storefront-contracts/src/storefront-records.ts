@@ -13,6 +13,7 @@ import {
   CustomerAccountIdSchema,
   MinorAmountSchema,
   OrderIdReferenceSchema,
+  OrderErpStateSchema,
   OrderIdSchema,
   OrderPaymentStatusSchema,
   OrderSchema,
@@ -159,8 +160,19 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   ),
 });
 
-/** The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see. */
-const StorefrontOrderSchema = Schema.Struct(Struct.omit(OrderSchema.fields, ['erpImport']));
+/** What the customer sees of the ERP's report: shipments and document numbers, never the ERP's ids or raw state. */
+const StorefrontOrderErpStateSchema = Schema.Struct(
+  Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'erpDocumentId', 'status']),
+);
+
+/**
+ * The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see, with the
+ * customer's part of `erpState`.
+ */
+const StorefrontOrderSchema = Schema.Struct({
+  ...Struct.omit(OrderSchema.fields, ['erpImport', 'erpState']),
+  erpState: Schema.optionalKey(StorefrontOrderErpStateSchema),
+});
 
 /** What a storefront view answers: the storefront fields of the records read, never a staff field. */
 export const StorefrontRecordsAnswerSchema = Schema.Struct({

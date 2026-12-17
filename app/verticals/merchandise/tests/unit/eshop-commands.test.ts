@@ -2,9 +2,10 @@ import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
-import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { erpImportedOrderEditReason, evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
@@ -27,8 +28,12 @@ const decodeCommand = Schema.decodeUnknownSync(MerchandiseCommandSchema);
 const isConflict = Schema.is(MerchandiseLifecycleConflict);
 type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 
+/** The DEV demo: its deployment offers the demo card gateway. */
 const apply = (state: MerchandiseState, command: CommandInput, resourceId: string, tax = TEST_TAX) =>
-  evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax });
+  evolveMerchandiseState(state, decodeCommand(command), { actor, demoCardGateway: true, now: t0, resourceId, tax });
+/** A deployment without the demo card gateway (STABLE): no card payment at all. */
+const applyWithoutGateway = (state: MerchandiseState, command: CommandInput, resourceId: string) =>
+  evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax: TEST_TAX });
 
 /** A non-payer sells without VAT: Tax's regime, not a 0 % product rate. */
 const NON_PAYER_TAX = {
@@ -1282,5 +1287,318 @@ it.effect('local acceptance: every storefront payment choice persists its state,
       expect(order.totalMinor).toBe(65_701);
       expect(placed.storefrontOrder?.totalMinor).toBe(order.totalMinor);
     }
+  }),
+);
+
+it.effect('a deployment without the demo card gateway neither offers nor accepts a card payment', () =>
+  Effect.gen(function* gatewayOff() {
+    const state = yield* seeded;
+    const refused = yield* applyWithoutGateway(
+      state,
+      guestOrder({ clientRequestId: 'card-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+      'card-off',
+    );
+    expect(refused.storefrontOrder).toMatchObject({ issues: [{ code: 'PAYMENT_UNAVAILABLE' }], outcome: 'REJECTED' });
+    expect(refused.state.orders).toHaveLength(0);
+    const transfer = yield* applyWithoutGateway(
+      state,
+      guestOrder({ clientRequestId: 'transfer-request-01', paymentMethod: 'BANK_TRANSFER_ADVANCE' }),
+      'transfer-on',
+    );
+    expect(transfer.storefrontOrder?.outcome).toBe('PLACED');
+    // A card order placed while the gateway was on is never paid by the mock once it is off.
+    const placed = yield* apply(
+      state,
+      guestOrder({ clientRequestId: 'card-request-0002', paymentMethod: 'ONLINE_GATEWAY' }),
+      'card-on',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const paid = yield* applyWithoutGateway(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+      },
+      'card-paid-off',
+    ).pipe(Effect.flip);
+    expect(isConflict(paid)).toBe(true);
+  }),
+);
+
+it.effect('a guest e-mail is stored lower case however the shopper typed it', () =>
+  Effect.gen(function* guestEmail() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({ contact: { email: '  Jan.Novak@Example.CZ ', name: 'Jan Novák' } }),
+      'mixed-case',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.contact?.email).toBe('jan.novak@example.cz');
+    const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, order);
+    expect((yield* decodeOrderDocument(row.document)).contact?.email).toBe('jan.novak@example.cz');
+  }),
+);
+
+it.effect('cash on delivery is labelled as dobírka, never as cash at a store', () =>
+  Effect.gen(function* codLabel() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({ clientRequestId: 'cod-request-0001', paymentMethod: 'CASH_ON_DELIVERY' }),
+      'cod-label',
+    );
+    expect(EffectArray.getUnsafe(placed.state.orders, 0).payment?.label).toBe('Dobírka (platba při převzetí)');
+  }),
+);
+
+const ERP_DOCUMENT = { id: '2A00000101', number: 'OPP-47/2025' } as const;
+const erpReadAt = DateTime.makeUnsafe('2026-10-19T11:00:00Z');
+const erpLaterReadAt = DateTime.makeUnsafe('2026-10-19T12:00:00Z');
+const erpReportedAt = DateTime.makeUnsafe('2026-10-19T13:00:00Z');
+type StateReportInput = Extract<ErpImportResultInput, { _tag: 'StateReported' }>;
+const stateReport = (observedAt: string, fields: Partial<StateReportInput> = {}): StateReportInput => ({
+  _tag: 'StateReported',
+  erpDocument: ERP_DOCUMENT,
+  observedAt,
+  ...fields,
+});
+
+/** A storefront order the ERP imported as OPP-47/2025. */
+const importedOrder = (paymentMethod: PlaceStorefrontOrderInput['paymentMethod'] = 'BANK_TRANSFER_ADVANCE') =>
+  Effect.gen(function* imported() {
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0001', paymentMethod }), 'erp');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const reported = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: order.id, result: document(ERP_DOCUMENT.number) },
+      'erp-import',
+    );
+    return { order, state: reported.state };
+  });
+
+const reportState = (from: MerchandiseState, orderId: string, result: ErpImportResultInput, now = erpReportedAt) =>
+  evolveMerchandiseState(from, decodeCommand({ _tag: 'RecordOrderErpImport', orderId, result }), {
+    actor,
+    now,
+    resourceId: 'erp-state',
+    tax: TEST_TAX,
+  });
+
+it.effect('the ERP state moves an imported order forward, skipping steps, and never back', () =>
+  Effect.gen(function* erpStatus() {
+    const { order, state } = yield* importedOrder();
+    const shipped = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', {
+        abraStatus: 'Expedováno',
+        shipments: [
+          {
+            carrier: 'PPL',
+            trackingNumber: '40512345678',
+            trackingUrl: 'https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678',
+          },
+        ],
+        status: 'SHIPPED',
+      }),
+    );
+    expect(shipped.erpState).toEqual({ outcome: 'applied', paymentStatus: 'UNPAID', status: 'SHIPPED' });
+    const shippedOrder = EffectArray.getUnsafe(shipped.state.orders, 0);
+    expect(shippedOrder.status).toBe('SHIPPED');
+    expect(shippedOrder.updatedAt).toEqual(erpReportedAt);
+    expect(shippedOrder.history?.at(-1)).toMatchObject({
+      actorLabel: 'ABRA',
+      after: 'Předáno dopravci',
+      before: 'Nová',
+      kind: 'STATUS',
+    });
+    expect(shippedOrder.erpState).toMatchObject({
+      abraStatus: 'Expedováno',
+      erpDocumentId: '2A00000101',
+      observedAt: erpReadAt,
+    });
+    expect(shippedOrder.erpState?.shipments).toHaveLength(1);
+    // The same report again, a report with nothing new and an older report change nothing.
+    const replay = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { status: 'SHIPPED' }),
+    );
+    expect(replay.erpState?.outcome).toBe('unchanged');
+    expect(replay.state).toBe(shipped.state);
+    const stale = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T10:30:00Z', { status: 'CONFIRMED' }),
+    );
+    expect(stale.erpState).toMatchObject({ outcome: 'stale', status: 'SHIPPED' });
+    expect(stale.state).toBe(shipped.state);
+    // A newer report behind the order's status is refused, so is a cancel of a shipped order.
+    for (const status of ['CONFIRMED', 'CANCELLED'] as const) {
+      const back = yield* reportState(shipped.state, order.id, stateReport('2026-10-19T12:00:00Z', { status })).pipe(
+        Effect.flip,
+      );
+      expect(isConflict(back)).toBe(true);
+    }
+    // Shipments and documents are replaced as a whole when sent, kept when left out.
+    const invoiced = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', {
+        documents: [{ issuedAt: '2026-10-19T11:30:00Z', kind: 'INVOICE', number: 'FV-12/2025', totalMinor: 65_701 }],
+        status: 'DELIVERED',
+      }),
+    );
+    const invoicedOrder = EffectArray.getUnsafe(invoiced.state.orders, 0);
+    expect(invoicedOrder.status).toBe('DELIVERED');
+    expect(invoicedOrder.erpState?.shipments).toEqual(shippedOrder.erpState?.shipments);
+    expect(invoicedOrder.erpState?.documents?.map((entry) => entry.number)).toEqual(['FV-12/2025']);
+    expect(invoicedOrder.erpState?.observedAt).toEqual(erpLaterReadAt);
+    // The customer sees shipments and document numbers, never the ERP's ids or raw state.
+    const answer = Schema.encodeSync(StorefrontRecordsAnswerSchema)({
+      orders: [invoicedOrder],
+      products: [],
+      revision: 1,
+    });
+    expect(answer.orders[0]?.erpState).toMatchObject({
+      documents: [{ number: 'FV-12/2025' }],
+      shipments: [{ carrier: 'PPL' }],
+    });
+    expect(answer.orders[0]?.erpState).not.toHaveProperty('erpDocumentId');
+    expect(answer.orders[0]?.erpState).not.toHaveProperty('abraStatus');
+    expect(answer.orders[0]).not.toHaveProperty('erpImport');
+    // A different content under the same read time is refused rather than guessed.
+    const sameInstant = yield* reportState(
+      invoiced.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { abraStatus: 'Uzavřeno' }),
+    ).pipe(Effect.flip);
+    expect(isConflict(sameInstant)).toBe(true);
+  }),
+);
+
+it.effect('the ERP state of an order not imported, or imported as another document, is refused', () =>
+  Effect.gen(function* erpStateIdentity() {
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0002' }), 'erp-waiting');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const waiting = yield* reportState(
+      placed.state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { status: 'CONFIRMED' }),
+    ).pipe(Effect.flip);
+    expect(isConflict(waiting)).toBe(true);
+    const { order: imported, state } = yield* importedOrder();
+    const other = yield* reportState(state, imported.id, {
+      ...stateReport('2026-10-19T11:00:00Z'),
+      erpDocument: { id: '2A00000101', number: 'OPP-48/2025' },
+    }).pipe(Effect.flip);
+    expect(isConflict(other)).toBe(true);
+  }),
+);
+
+it.effect('an ERP cancel returns the order stock', () =>
+  Effect.gen(function* erpCancel() {
+    const { order, state } = yield* importedOrder();
+    const product = EffectArray.getUnsafe(state.products, 0);
+    expect(recordOf(product, state.movements).variantRecords?.[0]?.stockOnHand).toBe(8);
+    const cancelled = yield* reportState(state, order.id, stateReport('2026-10-19T11:00:00Z', { status: 'CANCELLED' }));
+    expect(EffectArray.getUnsafe(cancelled.state.orders, 0).status).toBe('CANCELLED');
+    expect(recordOf(product, cancelled.state.movements).variantRecords?.[0]?.stockOnHand).toBe(10);
+    const paidAfterCancel = yield* reportState(
+      cancelled.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expect(isConflict(paidAfterCancel)).toBe(true);
+  }),
+);
+
+it.effect('the ERP paid amount pays a bank-transfer order only in full and never lowers it', () =>
+  Effect.gen(function* erpPayment() {
+    const { order, state } = yield* importedOrder();
+    const partial = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', {
+        payment: { currencyCode: 'CZK', documentNumber: 'ZF-3/2025', paidMinor: 30_000 },
+      }),
+    );
+    const partialOrder = EffectArray.getUnsafe(partial.state.orders, 0);
+    expect(partial.erpState).toEqual({ outcome: 'applied', paymentStatus: 'UNPAID', status: 'NEW' });
+    expect(partialOrder.payment).toMatchObject({
+      erp: { documentNumber: 'ZF-3/2025', paidMinor: 30_000, reportedAt: erpReportedAt },
+      method: 'BANK_TRANSFER_ADVANCE',
+      status: 'UNPAID',
+    });
+    expect(partialOrder.payment).not.toHaveProperty('provider');
+    expect(partialOrder.status).toBe('NEW');
+    const paid = yield* reportState(
+      partial.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', {
+        payment: {
+          currencyCode: 'CZK',
+          documentNumber: 'ZF-3/2025',
+          paidAt: '2026-10-19T11:45:00Z',
+          paidMinor: 65_701,
+        },
+      }),
+    );
+    const paidOrder = EffectArray.getUnsafe(paid.state.orders, 0);
+    expect(paid.erpState).toEqual({ outcome: 'applied', paymentStatus: 'PAID', status: 'NEW' });
+    expect(paidOrder.payment?.status).toBe('PAID');
+    expect(paidOrder.history?.at(-1)).toMatchObject({
+      actorLabel: 'ABRA',
+      after: 'Platba zaplacena',
+      before: 'Platba neuhrazena',
+      kind: 'PAYMENT',
+    });
+    const lower = yield* reportState(
+      paid.state,
+      order.id,
+      stateReport('2026-10-19T13:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 10_000 } }),
+    ).pipe(Effect.flip);
+    expect(isConflict(lower)).toBe(true);
+    const otherCurrency = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'EUR', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expect(isConflict(otherCurrency)).toBe(true);
+  }),
+);
+
+it.effect('the ERP never records a card payment: the gateway owns it', () =>
+  Effect.gen(function* erpCardPayment() {
+    const { order, state } = yield* importedOrder('ONLINE_GATEWAY');
+    const refused = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expect(isConflict(refused)).toBe(true);
+  }),
+);
+
+it.effect('an order the ERP imported is no longer edited in OntOS; a refused one is', () =>
+  Effect.gen(function* erpEditLock() {
+    const { order, state } = yield* importedOrder();
+    const locked = yield* apply(state, { _tag: 'EditOrder', id: order.id, note: 'Volat předem' }, 'edit-imported').pipe(
+      Effect.flip,
+    );
+    expect(locked).toMatchObject({ reason: erpImportedOrderEditReason(ERP_DOCUMENT.number) });
+    // Status changes stay separate commands.
+    const confirmed = yield* apply(state, { _tag: 'ChangeOrderStatus', id: order.id, status: 'CONFIRMED' }, 'confirm');
+    expect(EffectArray.getUnsafe(confirmed.state.orders, 0).status).toBe('CONFIRMED');
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0003' }), 'erp-refused');
+    const waiting = EffectArray.getUnsafe(placed.state.orders, 0);
+    const refused = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: waiting.id, result: refusal('Chybí IČO') },
+      'erp-refusal',
+    );
+    const edited = yield* apply(refused.state, { _tag: 'EditOrder', id: waiting.id, note: 'Opraveno' }, 'edit-refused');
+    expect(EffectArray.getUnsafe(edited.state.orders, 0).note).toBe('Opraveno');
   }),
 );

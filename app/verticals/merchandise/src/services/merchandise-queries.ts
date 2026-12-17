@@ -1,6 +1,6 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
-import { and, asc, desc, eq, inArray, like, mapColumnsInSQLToAlias, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -25,6 +25,7 @@ import {
   ProductIdReferenceSchema,
   CategoryNodeSchema,
   CatalogParameterSchema,
+  ERP_IMPORT_OVERDUE_AFTER,
   ProductVariantSchema,
   StorefrontVariantPreviewSchema,
   VariantIdSchema,
@@ -1557,11 +1558,32 @@ const orderSearchFilter = (view: RecordsView): SQL | undefined => {
   return partyIds.length === 0 ? ownText : or(ownText, inArray(orders.partyId, [...partyIds]));
 };
 
+/** Nothing reported by the ERP integrator and not cancelled: the order waits (same rule as the staff badge). */
+const waitingForErp = () => and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'));
+
+const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
+  view.orderErpImport === undefined
+    ? undefined
+    : Match.value(view.orderErpImport).pipe(
+        Match.when('WAITING', waitingForErp),
+        Match.when('OVERDUE', () =>
+          and(
+            waitingForErp(),
+            lt(orders.createdAt, DateTime.toDate(DateTime.subtractDuration(now, ERP_IMPORT_OVERDUE_AFTER))),
+          ),
+        ),
+        Match.when('REJECTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
+        Match.when('IMPORTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+        Match.exhaustive,
+      );
+
 export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* orderPage(
   db: MerchandiseDb,
   scope: StoreScope,
   view: RecordsView,
 ) {
+  // Orders waiting on the ERP list the longest-waiting first; every other list, the newest first.
+  const direction = view.orderErpImport === 'WAITING' || view.orderErpImport === 'OVERDUE' ? asc : desc;
   const where = and(
     whereScope(orders, scope),
     eq(orders.removed, false),
@@ -1571,6 +1593,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     view.orderOpportunityId === undefined ? undefined : eq(orders.opportunityId, view.orderOpportunityId),
     view.taggedOrderIds === undefined ? undefined : idsFilter(orders.id, view.taggedOrderIds),
     orderSearchFilter(view),
+    orderErpImportFilter(view, yield* DateTime.now),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
   // The count's single row survives an empty/out-of-range page. Both relations use the same statement snapshot,
@@ -1584,7 +1607,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id, ordinal: orders.ordinal })
     .from(orders)
     .where(where)
-    .orderBy(desc(orders.createdAt), desc(orders.ordinal))
+    .orderBy(direction(orders.createdAt), direction(orders.ordinal))
     .limit(limit)
     .offset(view.ordersOffset ?? 0)
     .as('order_page');
@@ -1593,7 +1616,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
       .from(counted)
       .leftJoin(selected, sql`true`)
-      .orderBy(desc(selected.createdAt), desc(selected.ordinal)),
+      .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
     'Orders could not be read',
   );
   const total = result[0]?.total ?? 0;

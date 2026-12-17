@@ -104,6 +104,8 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'SHIPPING_PRICE_CHANGED',
   /** The chosen payment method's fee differs from `expectedPaymentPriceMinor`. */
   'PAYMENT_PRICE_CHANGED',
+  /** The chosen payment method is not offered by this deployment (the demo card gateway is switched off). */
+  'PAYMENT_UNAVAILABLE',
   /** A payment outcome for an order that no longer waits for payment (cancelled): nothing is recorded. */
   'ORDER_NOT_PAYABLE',
   /** The order's gross total (net first) differs from `expectedTotalMinor`. */
