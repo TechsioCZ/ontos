@@ -423,7 +423,9 @@ Core probes codes with). Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
 state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
 none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
-ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`).
+ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`). A shop's tier order ranks but never
+changes a stated reason: Core states the most specific one that holds, exact title, whole word, word start, morphology,
+synonym, typo, whatever tier ranked the hit.
 
 ### Groups and live policy decisions on the fast path
 
