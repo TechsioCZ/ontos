@@ -109,6 +109,7 @@ import {
 } from './commerce-search-discovery-governance.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
 import { runDiscoveryLayering } from './commerce-search-discovery-layering.mts';
+import { runDiscoveryProspective } from './commerce-search-discovery-prospective.mts';
 import { runDiscoveryMerchandising } from './commerce-search-discovery-merchandising.mts';
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
@@ -488,12 +489,14 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
 
 /**
  * I7/I8 (#1770, #1771) merchandising and rollback on the first storefront, then a second storefront of the same
- * seller for I1/I8 (#1764, #1771) Tenant layering and G5 (#1701) activation during a rebuild. Runs last: it
- * changes the first storefront's merchandising history and adds a storefront to the first Tenant.
+ * seller for I1/I8 (#1764, #1771) Tenant layering and G5 (#1701) activation during a rebuild, and E3 (#1685)
+ * prospective Category counts in both. Runs last: it changes the first storefront's merchandising history, adds a
+ * storefront to the first Tenant and assigns Categories to its Products.
  */
 const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDiscoveryGovernance(
   host: Host,
   input: {
+    readonly firstOnlyCandidates: readonly string[];
     readonly guest: Parameters<typeof mintDiscoveryGuestClient>[0];
     readonly previous: DiscoveryActivation;
     readonly productIds: readonly [string, string | undefined];
@@ -541,7 +544,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   const firstGuest = yield* mintDiscoveryGuestClient(guest);
   const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
   const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
-  return yield* runDiscoveryLayering(
+  yield* runDiscoveryLayering(
     { first: firstGuest, second: secondGuest, synonymProductId: pinnedProductId },
     {
       activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }),
@@ -561,6 +564,22 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
             during,
           );
         }),
+    },
+  );
+  return yield* runDiscoveryProspective(
+    {
+      access: { compositionRevision, ownerBaseUrl, signBuyer, tenantId },
+      firstOnlyCandidates: input.firstOnlyCandidates,
+      selectedProductId: secondProductId,
+      sharedProductId: pinnedProductId,
+    },
+    {
+      first: mintDiscoveryGuestClient(guest),
+      reconcile: Effect.all([
+        publishSlice(host, 'RECONCILE', slice),
+        publishSlice(host, 'RECONCILE', { languageTag: slice.languageTag, marketId, storefrontAppId: secondAppId }),
+      ]),
+      second: mintDiscoveryGuestClient({ ...guest, storefront: extra }),
     },
   );
 });
@@ -1189,6 +1208,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     return yield* Effect.fail(new Error('Discovery fixture: missing the synonym retirement activation'));
   }
   yield* runDiscoveryGovernance(host, {
+    firstOnlyCandidates: limitProductIds,
     guest,
     previous: retirement,
     productIds: [renamedProductId, limitProductIds[4]],
