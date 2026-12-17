@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./currency-target": "./shared/currency-target.ts",
+    "./currency-save": "./shared/currency-save.ts",
     "./api": "./shared/api.ts",
     "./api/assortment-fixture-market-association": "./shared/apis/assortment-fixture-market-association.ts",
     "./api/current-market-catalog": "./shared/apis/current-market-catalog.ts",

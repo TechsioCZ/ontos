@@ -519,8 +519,6 @@ describe('Pricing currency support database contract', () => {
     expect(tenantCurrencySupportRuntimeMigration).not.toContain('v_revalidated_head_id');
     expect(tenantCurrencySupportRuntimeMigration).not.toContain('v_revalidated_count');
     expect(tenantCurrencySupportRuntimeMigration).not.toContain('pg_advisory_xact_lock_shared');
-    expect(tenantCurrencySupportRuntimeMigration).toContain(`v_desired <> '["CZK"]'::jsonb`);
-    expect(tenantCurrencySupportRuntimeMigration).toContain("'LAUNCH_CURRENCY_REJECTED'");
     expect(tenantCurrencySupportRuntimeMigration).toContain("'SCHEDULE_ACKNOWLEDGEMENT_REQUIRED'");
     expect(tenantCurrencySupportRuntimeMigration).toContain("'SCHEDULE_ACKNOWLEDGEMENT_STALE'");
     expect(tenantCurrencySupportRuntimeMigration).toContain("v_intent = 'SCHEDULE_REVISION'");
@@ -669,6 +667,16 @@ describe('Pricing Price database contract', () => {
     );
     expect(priceTerminalConflictReceiptRuntimeMigration).toContain(
       'INSERT INTO pricing.price_fee_action_result_receipts',
+    );
+  });
+
+  it('matches the generated database currency vocabulary to the owner runtime', () => {
+    const currencySupportMigration = readFileSync(
+      fileURLToPath(new URL('../../drizzle/20261217090000_governed-currency-support/migration.sql', import.meta.url)),
+      'utf-8',
+    );
+    expect(currencySupportMigration).toContain(
+      `recognized CONSTANT jsonb := '${JSON.stringify(Intl.supportedValuesOf('currency'))}'`,
     );
   });
 

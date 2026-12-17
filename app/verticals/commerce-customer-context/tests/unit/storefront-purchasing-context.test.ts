@@ -9,6 +9,13 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/customer-price-group-resolution.ts';
 import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
+import { CurrentPurchaseCurrencyPolicySetSchema } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import {
+  NoUsablePurchaseCurrency,
+  PurchaseCurrencySelectedSchema,
+  selectPurchaseCurrency,
+} from '../../shared/domain/purchase-currency-resolution.ts';
+import { composeCurrentPurchaseCurrencyPolicy } from '../../src/integrations/purchase-currency-policy.ts';
 import { restrictionsAdmitMarket } from '../../src/api/customer-purchasing-context.read.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
@@ -135,7 +142,7 @@ const issue = Effect.fn(function* issueContext(
       channelId: 'B2C',
       contextRef,
       contextRevision: issued.contextRevision,
-      marketId,
+      marketId: facts.marketId,
       sellingLegalEntityId: legalEntityId,
     },
     subject: issued.subject,
@@ -462,18 +469,78 @@ const onlyMarket = (resourceId: string): Schema.Json => ({
   ],
 });
 
+const currencyCompleteness = {
+  observedAt: '2026-12-01T00:00:00.000Z',
+  ownerRevision: 'PURCHASE_CURRENCY:1',
+  scope: { kind: 'EXACT_PREDICATE', predicateRef: 'commerce.customer-context.policy.purchase_currency.current' },
+} as const;
 const policyOf = (allowedCurrencies: readonly string[], defaultCurrency: string): CurrencyPolicyDecision => ({
   allowedCurrencies: [...allowedCurrencies],
-  completeness: {
-    observedAt: '2026-12-01T00:00:00.000Z',
-    ownerRevision: 'PURCHASE_CURRENCY:1',
-    scope: { kind: 'EXACT_PREDICATE', predicateRef: 'commerce.customer-context.policy.purchase_currency.current' },
-  },
+  completeness: currencyCompleteness,
   defaultCurrency,
   policyRevisionIds: ['policy-1'],
 });
 const policyFor = (subject: PurchaseCurrencySubject) =>
   subject.kind === 'GUEST' ? policyOf(['CZK', 'EUR'], 'CZK') : policyOf(['CZK', 'EUR'], 'EUR');
+
+it.effect('keeps each Market’s configured default through Guest issuance and refuses an unsupported default', () =>
+  Effect.gen(function* marketCurrencies() {
+    const markets = [
+      { currencyCode: 'CHF', id: marketId },
+      { currencyCode: 'GBP', id: '77777777-7777-4777-8777-777777777777' },
+    ];
+    const supportedCurrencies = markets.map(({ currencyCode }) => currencyCode);
+    const seller = { sellingLegalEntityId: legalEntityId };
+    const current = Schema.decodeUnknownSync(CurrentPurchaseCurrencyPolicySetSchema)({
+      candidates: markets.flatMap(({ currencyCode, id }, index) => {
+        const period = { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null };
+        return [
+          {
+            ...period,
+            policyRevisionId: `10000000-0000-4000-8000-00000000001${index}`,
+            scope: { ...seller, kind: 'SELLER' },
+            value: { currencyCode, kind: 'ALLOWED_CURRENCY_CONSTRAINT' },
+          },
+          {
+            ...period,
+            policyRevisionId: `10000000-0000-4000-8000-00000000002${index}`,
+            scope: { ...seller, channelId: 'B2C', commerceMarketId: id, kind: 'MARKET_CHANNEL_SELLER' },
+            value: { currencyCode, kind: 'DEFAULT_CURRENCY' },
+          },
+        ];
+      }),
+      completeness: currencyCompleteness,
+    });
+    for (const { currencyCode, id } of markets) {
+      const policy = yield* composeCurrentPurchaseCurrencyPolicy(
+        current,
+        { ...seller, channelId: 'B2C', marketId: id, storefrontId: storefrontAppId, tenantId },
+        current.completeness.observedAt,
+      );
+      const selected = yield* Schema.decodeUnknownEffect(PurchaseCurrencySelectedSchema)(
+        selectPurchaseCurrency({ policy, pricing: { supportedCurrencies } }),
+      );
+      expect(selected).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
+      const { contextRef, key, request } = yield* issue('GUEST', {
+        currencyCode: selected.currencyCode,
+        marketId: id,
+        supportedCurrencies: supportedCurrencies.join(','),
+      });
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      const source = Option.getOrThrow(yield* openPurchasingContextReference(key, binding, contextRef));
+      expect(source).toMatchObject({ currencyCode, marketId: id });
+      expect(reselectDisplayCurrency({ policy, source })).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
+      expect(
+        Schema.is(NoUsablePurchaseCurrency)(
+          selectPurchaseCurrency({
+            policy,
+            pricing: { supportedCurrencies: supportedCurrencies.filter((code) => code !== currencyCode) },
+          }),
+        ),
+      ).toBe(true);
+    }
+  }).pipe(Effect.provide(configured)),
+);
 
 describe('Purchase Currency of a signed-in customer’s display context (#1419 CTX-05)', () => {
   const counterparty = purchasingContextSubject(

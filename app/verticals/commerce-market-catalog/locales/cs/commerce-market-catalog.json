@@ -207,6 +207,8 @@
       },
       "assortment": {
         "title": "Sortiment a ceník",
+        "currencyConsent": "Uložit nebo znovu uložit {{code}}. Povolit chybějící měnu {{currency}} pro celého tenanta a nastavit měnová pravidla nákupu pro tuto firmu a trh. Změny sortimentu uložte samostatně.",
+        "currencyIncomplete": "Nastavení měny není ověřeno. Ceník už může být uložený. Zkontrolujte aktuální nastavení a zopakujte uložení se zaškrtnutou volbou měny.",
         "notConfigured": "Trh zatím nemá ceník ani sortiment, e-shop na něm proto nic nenabízí.",
         "configure": "Nastavit ceník",
         "configureTitle": "Nastavit ceník trhu {{code}}?",

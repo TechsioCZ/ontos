@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./api/administer-purchase-currency-policy-action": "./shared/apis/administer-purchase-currency-policy-action.ts",
     "./actions/add-saved-address": "./shared/actions/add-saved-address.ts",
     "./actions/admit-customer-group-membership-snapshot": "./shared/actions/admit-customer-group-membership-snapshot.ts",
     "./actions/assign-counterparty-price-group": "./shared/actions/assign-counterparty-price-group.ts",
@@ -83,6 +84,7 @@
     "./api/privacy-retention-obligations/client": "./src/api/privacy-retention-obligations-client.ts",
     "./api/purchasing-context-resolution": "./shared/apis/purchasing-context-resolution.ts",
     "./api/purchasing-context-resolution/client": "./src/api/purchasing-context-resolution-client.ts",
+    "./api/purchase-currency-policy-current": "./shared/apis/purchase-currency-policy-current.ts",
     "./api/purchase-proposal-basis": "./shared/apis/purchase-proposal-basis.ts",
     "./api/purchase-proposal-basis/client": "./src/api/purchase-proposal-basis-client.ts",
     "./api/remove-saved-address-action": "./shared/apis/remove-saved-address-action.ts",

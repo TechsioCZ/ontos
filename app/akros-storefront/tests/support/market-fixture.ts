@@ -16,3 +16,5 @@ export const unmarketedMarket = {
   locale: "cs",
   marketCode: "",
 };
+
+export const testMoney = { currency: testMarket.currency, locale: testMarket.formatLocale };

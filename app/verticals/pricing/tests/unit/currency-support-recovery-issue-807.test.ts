@@ -135,7 +135,7 @@ describe('Pricing Currency Support reconciliation and recovery', () => {
     expect(
       planCurrencySupportRecovery({
         ...request,
-        baseline: { ...request.baseline, supportedCurrencies: ['CZK', 'EUR'] },
+        baseline: { ...request.baseline, supportedCurrencies: ['ZZZ'] },
       }),
     ).toMatchObject({ outcome: 'RECOVERY_HELD', reason: 'UNAUTHORIZED_CURRENCY_ACTIVATION' });
   });

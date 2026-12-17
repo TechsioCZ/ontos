@@ -12,7 +12,6 @@ import {
 } from '../../src/actions/define-price.action.ts';
 import {
   SetSupportedCurrenciesPayloadSchema,
-  SupportedCurrenciesAdministrationRejected,
   applySupportedCurrencies,
   setSupportedCurrenciesAction,
 } from '../../src/actions/set-supported-currencies.action.ts';
@@ -47,7 +46,7 @@ const supportResult = {
   current: {
     effectivePeriod: { effectiveFrom: effectiveAt, effectiveTo: null },
     generation: 1,
-    supportedCurrencies: ['CZK'] as const,
+    supportedCurrencies: ['CZK', 'EUR'] as const,
     supportRevisionRef,
   },
   scheduleRevision: 1,
@@ -73,7 +72,7 @@ const establishSupport = (supportedCurrencies: readonly string[]) =>
     expectedState: { state: 'ABSENT' },
     intendedEffectivePeriod: supportResult.current.effectivePeriod,
     intent: 'ESTABLISH_CURRENT',
-    reason: 'Establish the exact Launch Currency Support set',
+    reason: 'Establish the governed Currency Support set',
     schemaVersion: '2',
     supportedCurrencies,
   });
@@ -228,7 +227,7 @@ describe('Pricing Currency Support authorization matrix (#799)', () => {
         });
         const failure = yield* harness.runtime
           .runAction({
-            payload: establishSupport(['CZK']),
+            payload: establishSupport(['CZK', 'EUR']),
             principal: { ...actionPrincipal, authContextRef: `better-auth-session:${authority.toLowerCase()}` },
             registration: setSupportedCurrenciesAction,
             transport: {
@@ -246,7 +245,7 @@ describe('Pricing Currency Support authorization matrix (#799)', () => {
     }),
   );
 
-  it.effect('allows the explicitly governed operator and still rejects non-CZK Launch activation', () =>
+  it.effect('allows the explicitly governed operator to establish multiple currencies', () =>
     Effect.gen(function* exactOperatorAuthority() {
       let acceptedWrites = 0;
       const allowed = yield* makeActionTestHarness({
@@ -262,7 +261,7 @@ describe('Pricing Currency Support authorization matrix (#799)', () => {
         ],
       });
       const accepted = yield* allowed.runtime.runAction({
-        payload: establishSupport(['CZK']),
+        payload: establishSupport(['CZK', 'EUR']),
         principal: actionPrincipal,
         registration: setSupportedCurrenciesAction,
         transport: { correlationId: 'currency-support-operator', idempotencyKey: 'currency-support-operator' },
@@ -270,32 +269,6 @@ describe('Pricing Currency Support authorization matrix (#799)', () => {
       expect(accepted).toEqual(supportResult);
       expect(acceptedWrites).toBe(1);
       expect(allowed.snapshot().committed).toHaveLength(1);
-
-      let rejectedWrites = 0;
-      const launchGate = yield* makeActionTestHarness({
-        access: 'allowed',
-        ownerRegistration: pricingRegistration,
-        services: [
-          bindActionTestServices(
-            setSupportedCurrenciesAction,
-            supportServices(() => {
-              rejectedWrites += 1;
-            }),
-          ),
-        ],
-      });
-      const rejected = yield* launchGate.runtime
-        .runAction({
-          payload: establishSupport(['EUR']),
-          principal: actionPrincipal,
-          registration: setSupportedCurrenciesAction,
-          transport: { correlationId: 'currency-support-eur', idempotencyKey: 'currency-support-eur' },
-        })
-        .pipe(Effect.flip);
-      expect(rejected).toBeInstanceOf(SupportedCurrenciesAdministrationRejected);
-      expect(rejected).toMatchObject({ code: 'supported_currencies_launch_set_invalid' });
-      expect(rejectedWrites).toBe(0);
-      expect(launchGate.snapshot().committed).toHaveLength(0);
     }),
   );
 

@@ -1,7 +1,11 @@
+import {
+  currencyOf,
+  MarketCurrencySchema,
+} from "@app/merchandise-storefront-contracts/market-offers";
 import { ProfileCuttingSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { flow, identity } from "effect/Function";
-import { CZK_MONEY, priceUnavailableCode } from "@/lib/format";
+import { priceUnavailableCode } from "@/lib/format";
 import type { MoneyFormat, StoreCurrency } from "@/lib/format";
 import { imagePlaceholder, isImagePlaceholder, productMediaPath } from "./media-path";
 import { purchaseConstraints } from "./purchase-constraints";
@@ -58,7 +62,7 @@ export interface CatalogMarket {
 }
 const marketSchema = Schema.Struct({
   configured: Schema.optional(Schema.Unknown),
-  currency: Schema.Literals(["CZK", "EUR", "PLN"]),
+  currency: MarketCurrencySchema,
   marketCode: Schema.optionalKey(parsedText),
   marketId: Schema.String,
 });
@@ -395,7 +399,7 @@ const searchMinorSchema = Schema.Finite.check(
 );
 const searchOfferSchema = Schema.Struct({
   availability: Schema.Literals(["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"]),
-  currency: Schema.Literals(["CZK", "EUR", "PLN"]),
+  currency: MarketCurrencySchema,
   displayPriceExcludingVatMinor: Schema.optional(searchMinorSchema),
   grossPriceMinor: searchMinorSchema,
   id: Schema.String.check(Schema.makeFilter((id) => id.trim() !== "")),
@@ -751,14 +755,13 @@ const productOriginalOf = (
 const productSearchMatchOf = (
   p: CatalogSource,
   market: CatalogMarket | undefined,
-  marketProvided: boolean,
   money: MoneyFormat,
   count: number,
 ): CatalogSearchMatch | undefined => {
   if (p.searchMatch === undefined) {
     return undefined;
   }
-  if ((marketProvided && market === undefined) || market?.configured === false) {
+  if (market?.configured === false) {
     return invalidSearchMatch();
   }
   return searchMatchOf(readSearchMatch(p.searchMatch), p, money, count);
@@ -845,7 +848,6 @@ const isPublishedProduct = (p: CatalogSource): boolean =>
 const productOf = (
   p: CatalogSource,
   market: CatalogMarket | undefined,
-  marketProvided: boolean,
   money: MoneyFormat,
 ): CatalogProduct | null => {
   if (!isPublishedProduct(p)) {
@@ -861,7 +863,7 @@ const productOf = (
     return null;
   }
   const summary = variantSummaryOf(recordOf(p.variantSummary));
-  const searchMatch = productSearchMatchOf(p, market, marketProvided, money, summary.count);
+  const searchMatch = productSearchMatchOf(p, market, money, summary.count);
   const isGroup = summary.count > 0;
   const groupPrice = summary.minGrossPriceMinor ?? undefined;
   const price = priceOf(
@@ -912,9 +914,15 @@ const productOf = (
 export const projectProducts = (input: CatalogInput): ProductPage => {
   const market = marketOf(input.market);
   const body = recordOf(input);
-  const money: MoneyFormat = { currency: market?.currency ?? "CZK", locale: CZK_MONEY.locale };
+  if (input.market !== undefined && market === undefined) {
+    if (rows(body.products).some((product) => product.searchMatch !== undefined)) {
+      return invalidSearchMatch();
+    }
+    throw new Error("Invalid catalog market snapshot");
+  }
+  const money: MoneyFormat = { currency: currencyOf(market), locale: "cs-CZ" };
   const products = rows(body.products).flatMap((record) => {
-    const product = productOf(record, market, body.market !== undefined, money);
+    const product = productOf(record, market, money);
     return product === null ? [] : [product];
   });
   const homepageFeaturedProductIds = Array.isArray(body.homepageFeaturedProductIds)

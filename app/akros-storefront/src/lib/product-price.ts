@@ -1,6 +1,5 @@
-import { cs } from "@/i18n/cs";
 import type { Dictionary } from "@/i18n";
-import { CZK_MONEY, describeOfferPrice } from "@/lib/format";
+import { describeOfferPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 import type { CatalogProductSummary } from "@/ontos/catalog-types";
 
@@ -20,8 +19,8 @@ export type CatalogPrice =
  */
 export const describeCatalogPrice = (
   product: CatalogPriceInput,
-  dictionary: Dictionary = cs,
-  money: MoneyFormat = CZK_MONEY,
+  dictionary: Dictionary,
+  money: MoneyFormat,
 ): CatalogPrice => {
   if (product.priceIsFrom) {
     return { kind: "variant", label: dictionary.product.variantPrice };
@@ -34,6 +33,6 @@ export const describeCatalogPrice = (
 
 export const getCatalogPriceLabel = (
   product: CatalogPriceInput,
-  dictionary: Dictionary = cs,
-  money: MoneyFormat = CZK_MONEY,
+  dictionary: Dictionary,
+  money: MoneyFormat,
 ): string => describeCatalogPrice(product, dictionary, money).label;

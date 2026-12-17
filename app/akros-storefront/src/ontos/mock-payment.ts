@@ -1,3 +1,4 @@
+import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
@@ -6,7 +7,7 @@ import { storefrontRead } from "./gateway";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 
 const tokenSchema = Schema.Struct({
-  currency: Schema.Literals(["CZK", "EUR", "PLN"]),
+  currency: MarketCurrencySchema,
   exp: Schema.Int,
   locale: Schema.String.check(Schema.isPattern(/^[a-z]{2,3}$/u)),
   orderId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{8,120}$/u)),
