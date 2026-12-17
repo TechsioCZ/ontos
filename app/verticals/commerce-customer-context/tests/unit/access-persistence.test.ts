@@ -359,30 +359,42 @@ it.effect('revokes a grant in one owner routine without a second permission stor
   }),
 );
 
-it.effect('refuses a revoke naming no grant of the Counterparty instead of calling the owner unavailable', () =>
+it.effect("refuses a revoke naming no grant of the Counterparty, unknown or another Counterparty's, the same way", () =>
   Effect.gen(function* revokeUnknownGrant() {
-    const calls: string[] = [];
-    const port = counterpartyAccessPortForTransaction(
-      dependenciesWith(
-        invokerWith((routineKey) => {
-          calls.push(routineKey);
-          // The revoke routine raises for an unknown grant, so it answers no row.
-          return routineKey === 'counterparty-access.list-grants' ? [grantRow('ACTIVE')] : [];
-        }),
-      ),
-    );
-    const grantRef = {
-      moduleId: 'commerce.customer-context',
-      resourceId: Schema.decodeSync(ResourceIdSchema)('71000000-0000-4000-8000-000000000001'),
-      resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
-      tenantId,
-    } as const;
+    const otherCounterpartyGrantId = '72000000-0000-4000-8000-000000000002';
+    const refusal = (namedGrantId: string) =>
+      Effect.gen(function* refuse() {
+        const calls: unknown[] = [];
+        const port = counterpartyAccessPortForTransaction(
+          dependenciesWith(
+            invokerWith((routineKey, values) => {
+              calls.push([routineKey, values[0]]);
+              // The grants of exactly the named Counterparty; another Counterparty's grant is never among them.
+              if (routineKey !== 'counterparty-access.list-grants') {
+                return [];
+              }
+              return values[0] === counterpartyId
+                ? [grantRow('ACTIVE')]
+                : [{ ...grantRow('ACTIVE'), counterparty_resource_id: values[0], grant_id: otherCounterpartyGrantId }];
+            }),
+          ),
+        );
+        const grantRef = {
+          moduleId: 'commerce.customer-context',
+          resourceId: Schema.decodeSync(ResourceIdSchema)(namedGrantId),
+          resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
+          tenantId,
+        } as const;
+        const failure: CounterpartyAccessDomainError = yield* Effect.flip(port.revoke({ ...grantInput, grantRef }));
+        expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
+        return { calls, code: failure.code, reason: failure.reason };
+      });
 
-    const failure: CounterpartyAccessDomainError = yield* Effect.flip(port.revoke({ ...grantInput, grantRef }));
-
-    expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
-    expect(failure.code).toBe('counterparty_scope_mismatch');
-    expect(calls).toEqual(['counterparty-access.list-grants']);
+    const unknown = yield* refusal('71000000-0000-4000-8000-000000000001');
+    const foreign = yield* refusal(otherCounterpartyGrantId);
+    expect(unknown.code).toBe('counterparty_scope_mismatch');
+    expect(foreign).toEqual(unknown);
+    expect(unknown.calls).toEqual([['counterparty-access.list-grants', counterpartyId]]);
   }),
 );
 
