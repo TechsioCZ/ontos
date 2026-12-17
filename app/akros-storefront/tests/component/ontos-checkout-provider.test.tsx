@@ -483,7 +483,8 @@ describe("OntOS submission recovery", () => {
     expect(placed.clientRequestId).not.toBe(pending.clientRequestId);
     expect(placed.cart.lines[0].quantity).toBe(2);
     await settleBrowser();
-    expect(quoteChecks).toBe(2);
+    // A refused shipping price also reads the cart again, so the recap shows the current terms to accept.
+    expect(quoteChecks).toBe(rejection === "SHIPPING_PRICE_CHANGED" ? 3 : 2);
     expect(requests).toHaveLength(rejection === "quote" ? 1 : 2);
   });
 

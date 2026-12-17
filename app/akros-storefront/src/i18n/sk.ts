@@ -569,6 +569,8 @@ export const sk: Dictionary = {
       enableStorage: "Povoľte úložisko pre túto stránku.",
       marketClosed:
         "Tento trh teraz objednávky neprijíma. Košík zostáva zachovaný, skúste to prosím neskôr.",
+      methodsNoLongerOffered:
+        "Zvolenú dopravu alebo platbu už OntOS neponúka. Vyberte ju prosím znova.",
       methodsUnavailable: "Možnosti dopravy a platby teraz nemožno overiť v OntOS.",
       notOfferedInMarket:
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
@@ -587,6 +589,8 @@ export const sk: Dictionary = {
         "Tovar už nie je dostupný v požadovanom množstve. Upravte košík a objednávku odošlite znova.",
       storageUnavailable:
         "Rozpracované údaje nemožno uložiť v prehliadači. Povoľte úložisko pre túto stránku.",
+      termsChanged:
+        "Cena dopravy alebo platby sa zmenila. Skontrolujte nové podmienky a potvrďte ich.",
     },
     fields: {
       city: "Mesto",
@@ -642,6 +646,7 @@ export const sk: Dictionary = {
       "Ceny a dostupnosť nie sú aktuálne overené. Po úspešnom overení sa obsah košíka znovu zobrazí.",
     recommendationsTitle: "Mohlo by sa vám páčiť",
     review: {
+      acceptTerms: "Prijať nové podmienky",
       accountNote: "Stav objednávky môžete sledovať vo svojom účte.",
       back: "Späť na dodacie údaje",
       billingTitle: "Fakturačné údaje",
@@ -655,6 +660,10 @@ export const sk: Dictionary = {
         "Objednávka bude uložená do OntOS. Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
       sending: "Odosielam do OntOS…",
       submit: "Odoslať objednávku",
+      termsPayment: (from: string, to: string) => `Platba: ${from} → ${to}`,
+      termsShipping: (from: string, to: string) => `Doprava: ${from} → ${to}`,
+      termsTitle:
+        "Cena dopravy alebo platby sa zmenila. Objednávku odošleme až po potvrdení nových podmienok.",
       totalWithVat: "Celková cena s DPH",
     },
     selector: {
@@ -1205,6 +1214,8 @@ export const sk: Dictionary = {
       invalidPage: "Neplatná stránka.",
       invalidPayment: "Neplatný spôsob platby.",
       signIn: "Prihláste sa do svojho účtu.",
+      termsChanged:
+        "Cena dopravy alebo platby sa zmenila. Skontrolujte nové podmienky v súhrne objednávky a potvrďte ich.",
     },
     orderStatus: {
       invalid: "Neplatná požiadavka na stav objednávky.",

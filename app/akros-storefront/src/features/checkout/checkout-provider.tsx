@@ -1,6 +1,6 @@
 "use client";
 
-import { Result, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import type { Dispatch, ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
 import type { CartState } from "@/features/cart/cart-state";
@@ -11,6 +11,7 @@ import type {
 } from "@/features/checkout/checkout-state";
 import {
   CheckoutRejectionError,
+  CheckoutTermsError,
   readCheckoutQuote,
   readOrderResponse,
 } from "@/ontos/checkout-response";
@@ -34,10 +35,13 @@ import {
   parseCheckoutDraft,
 } from "@/features/checkout/checkout-state";
 import { useDictionary } from "@/ontos/market-context";
+import type { ReceiveCartQuote } from "@/ontos/cart-revalidation";
+import { isCartQuote } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { guestOrderKey } from "./guest-order-confirmation";
 
 const isCheckoutRejectionError = Schema.is(Schema.instanceOf(CheckoutRejectionError));
+const isCheckoutTermsError = Schema.is(Schema.instanceOf(CheckoutTermsError));
 /** A cart check that refused the order: its owner-authored message is shown as is. */
 class CartCheckError extends Error {
   override name = "CartCheckError";
@@ -65,6 +69,7 @@ const methodsSchema = Schema.fromJsonString(
     ),
   }),
 );
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const accountSchema = Schema.fromJsonString(
   Schema.Struct({
     account: Schema.NullOr(Schema.Struct({ email: Schema.optionalKey(Schema.String) })),
@@ -98,10 +103,13 @@ type DraftUpdate = (draft: CheckoutDraft) => CheckoutDraft;
 type CheckoutStorage = Pick<Storage, "getItem" | "setItem">;
 
 interface CheckoutContextValue {
+  /** Accepts the changed shipping/payment prices (`termsChange.to`) as the terms the order is placed at. */
+  acceptTerms: () => void;
   accountEmail: string | null;
   accountReady: boolean;
   chooseGuestCheckout: () => void;
-  completeOrder: () => Promise<PlacedOrder | null>;
+  /** Sends the order at the accepted terms; a fresh cart quote it reads goes to `receiveQuote`. */
+  completeOrder: (receiveQuote?: ReceiveCartQuote) => Promise<PlacedOrder | null>;
   draft: CheckoutDraft;
   /** The customer chose to order without an account (no customer account or Party is sent). */
   guestCheckout: boolean;
@@ -122,6 +130,8 @@ interface CheckoutContextValue {
   retryMethods: () => void;
   storageError: string;
   submitted: boolean;
+  /** The chosen methods' prices changed since the shopper accepted them; no order is sent until they accept again. */
+  termsChange: { from: CheckoutTerms; to: CheckoutTerms } | null;
   updateDraft: (update: DraftUpdate) => void;
 }
 
@@ -196,14 +206,33 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
   }
 };
 
-/** The list holds the draft's delivery and payment. */
-const offersChoice = (
-  draft: CheckoutDraft,
-  options: ShippingOptions | null,
-): options is ShippingOptions =>
-  options !== null &&
-  getDelivery(draft, options.methods) !== undefined &&
-  getPayment(draft, options.paymentMethods) !== undefined;
+/** The chosen delivery and payment with the shipping price and payment fee OntOS offers for them. */
+export interface CheckoutTerms {
+  deliveryId: string;
+  paymentMethodId: string;
+  paymentMinor: number;
+  shippingMinor: number;
+}
+
+/** The draft's terms in a list, or null when the list does not offer its delivery or payment. */
+const termsOf = (draft: CheckoutDraft, options: ShippingOptions | null): CheckoutTerms | null => {
+  const delivery = options === null ? undefined : getDelivery(draft, options.methods);
+  const payment = options === null ? undefined : getPayment(draft, options.paymentMethods);
+  return delivery === undefined || payment === undefined
+    ? null
+    : {
+        deliveryId: delivery.id,
+        paymentMethodId: payment.id,
+        paymentMinor: payment.priceMinor,
+        shippingMinor: delivery.priceMinor,
+      };
+};
+const sameChoice = (left: CheckoutTerms, right: CheckoutTerms) =>
+  left.deliveryId === right.deliveryId && left.paymentMethodId === right.paymentMethodId;
+const sameTerms = (left: CheckoutTerms, right: CheckoutTerms) =>
+  sameChoice(left, right) &&
+  left.shippingMinor === right.shippingMinor &&
+  left.paymentMinor === right.paymentMinor;
 
 const requestAccountEmail = async (signal: AbortSignal): Promise<string | null> => {
   try {
@@ -341,12 +370,15 @@ const readPendingOrder = (storage: CheckoutStorage, key: string): PendingOrder |
 };
 
 interface SubmitOrderInput {
+  /** The terms the shopper accepted; the order carries them and OntOS refuses it at any other price. */
+  acceptedTerms: CheckoutTerms | null;
   accountEmail: string | null;
   cart: CartState;
   checkoutDispatch: Dispatch<CheckoutAction>;
   draft: CheckoutDraft;
   errors: CheckoutErrors;
   key: string;
+  receiveQuote: ReceiveCartQuote | undefined;
   refreshShippingOptions: () => Promise<ShippingOptions | null>;
   setHasUnconfirmedOrder: (sent: boolean) => void;
   storage: CheckoutStorage;
@@ -392,13 +424,37 @@ const orderSignature = ({
     ]),
   );
 
-const checkCartQuote = async (cart: CartState, deliveryId: string, errors: CheckoutErrors) => {
-  const checkResponse = await fetch("/api/ontos/cart", {
-    body: JSON.stringify({ cart, deliveryId }),
+/** A fresh cart quote; its answer also replaces the shown one, so the page offers what it found (new prices). */
+const requestCartQuote = async (
+  cart: CartState,
+  draft: CheckoutDraft,
+  receiveQuote: ReceiveCartQuote | undefined,
+) => {
+  const scope = { cart, deliveryId: draft.deliveryId, paymentMethodId: draft.paymentMethodId };
+  const response = await fetch("/api/ontos/cart", {
+    body: JSON.stringify(scope),
     headers: { "content-type": "application/json", ...marketRequestHeaders() },
     method: "POST",
   });
-  const check = await readCheckoutQuote(checkResponse, errors);
+  if (!response.ok || receiveQuote === undefined) {
+    return response;
+  }
+  // The body is read once: the page takes the quote and the order check reads the same bytes.
+  const text = await response.text();
+  const body: unknown = Option.getOrNull(decodeJson(text));
+  if (isCartQuote(body)) {
+    receiveQuote(scope, body);
+  }
+  return new Response(text, { headers: response.headers, status: response.status });
+};
+
+const checkCartQuote = async (
+  cart: CartState,
+  draft: CheckoutDraft,
+  errors: CheckoutErrors,
+  receiveQuote: ReceiveCartQuote | undefined,
+) => {
+  const check = await readCheckoutQuote(await requestCartQuote(cart, draft, receiveQuote), errors);
   if (!check.canCheckout) {
     throw new CartCheckError(
       check.priceChanged
@@ -408,13 +464,84 @@ const checkCartQuote = async (cart: CartState, deliveryId: string, errors: Check
   }
 };
 
+type PresendInput = Pick<
+  SubmitOrderInput,
+  "acceptedTerms" | "cart" | "draft" | "errors" | "receiveQuote" | "refreshShippingOptions"
+>;
+
+/** Reads the options and the cart again so the page shows the terms OntOS offers now. */
+const showCurrentTerms = async ({
+  cart,
+  draft,
+  receiveQuote,
+  refreshShippingOptions,
+}: Omit<PresendInput, "acceptedTerms" | "errors">) => {
+  await refreshShippingOptions();
+  await requestCartQuote(cart, draft, receiveQuote).catch(() => null);
+};
+
+/** OntOS refused the shown shipping/payment price: show the current terms for the shopper to accept. */
+const showRefusedTerms = async (
+  error: CheckoutRejectionError,
+  input: Omit<PresendInput, "acceptedTerms" | "errors">,
+) => {
+  if (isCheckoutTermsError(error)) {
+    await showCurrentTerms(input);
+  }
+};
+
+/**
+ * A new order is checked against the options OntOS returns now, never against the list on screen: "" when they
+ * still offer the accepted terms, the shopper's error otherwise, null when the step itself is no longer reachable.
+ */
+const presendError = async (input: PresendInput): Promise<string | null> => {
+  const { acceptedTerms, cart, draft, errors, refreshShippingOptions } = input;
+  const current = await refreshShippingOptions();
+  if (current === null) {
+    return errors.methodsUnavailable;
+  }
+  const fresh = termsOf(draft, current);
+  if (fresh === null) {
+    // The published list moves the shopper back to delivery and payment.
+    return errors.methodsNoLongerOffered;
+  }
+  if (acceptedTerms === null || !sameTerms(fresh, acceptedTerms)) {
+    await requestCartQuote(cart, draft, input.receiveQuote).catch(() => null);
+    return errors.termsChanged;
+  }
+  return getReachableStep(3, cart, draft, current.methods, current.paymentMethods) === 3
+    ? ""
+    : null;
+};
+
+const decodeBodyTerms = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ terms: Schema.optionalKey(Schema.Unknown) })),
+);
+/**
+ * The stored request to send again: a sent one is replayed byte for byte (its outcome is uncertain); an unsent one only
+ * while it carries the terms accepted now, otherwise a new request goes out at the new terms.
+ */
+const reusablePending = (
+  previous: PendingOrder | null,
+  signature: string,
+  terms: { paymentMinor: number; shippingMinor: number } | null,
+): PendingOrder | null => {
+  if (previous?.signature !== signature) {
+    return null;
+  }
+  const sentTerms = Option.getOrUndefined(decodeBodyTerms(previous.body))?.terms ?? null;
+  return previous.sent || JSON.stringify(sentTerms) === JSON.stringify(terms) ? previous : null;
+};
+
 const submitOrder = async ({
+  acceptedTerms,
   accountEmail,
   cart,
   checkoutDispatch,
   draft,
   errors,
   key,
+  receiveQuote,
   refreshShippingOptions,
   setHasUnconfirmedOrder,
   storage,
@@ -430,29 +557,35 @@ const submitOrder = async ({
       });
       return null;
     }
-    const clientRequestId =
-      previous?.signature === signature ? previous.clientRequestId : `sf-${crypto.randomUUID()}`;
-    const pending: PendingOrder =
-      previous?.signature === signature
-        ? previous
-        : {
-            body: JSON.stringify({ cart, clientRequestId, draft }),
-            clientRequestId,
-            sent: false,
-            signature,
-          };
+    // The shipping price and payment fee the shopper accepted travel with the order; OntOS refuses any other.
+    const terms = acceptedTerms && {
+      paymentMinor: acceptedTerms.paymentMinor,
+      shippingMinor: acceptedTerms.shippingMinor,
+    };
+    const clientRequestId = `sf-${crypto.randomUUID()}`;
+    const pending: PendingOrder = reusablePending(previous, signature, terms) ?? {
+      body: JSON.stringify({ cart, clientRequestId, draft, terms }),
+      clientRequestId,
+      sent: false,
+      signature,
+    };
     if (!pending.sent) {
-      // A new order is checked against the list OntOS returns now, never against the list on screen.
-      const current = await refreshShippingOptions();
-      if (!offersChoice(draft, current)) {
-        checkoutDispatch({ error: errors.methodsUnavailable, type: submitErrorAction });
-        return null;
-      }
-      if (getReachableStep(3, cart, draft, current.methods, current.paymentMethods) !== 3) {
+      const stop = await presendError({
+        acceptedTerms,
+        cart,
+        draft,
+        errors,
+        receiveQuote,
+        refreshShippingOptions,
+      });
+      if (stop !== "") {
+        if (stop !== null) {
+          checkoutDispatch({ error: stop, type: submitErrorAction });
+        }
         return null;
       }
       storage.setItem(key, JSON.stringify(pending));
-      await checkCartQuote(cart, draft.deliveryId, errors);
+      await checkCartQuote(cart, draft, errors, receiveQuote);
     }
     // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh.
     storage.setItem(key, JSON.stringify({ ...pending, sent: true }));
@@ -470,6 +603,7 @@ const submitOrder = async ({
         // An explicit rejection is not an uncertain commit; edits may start a new request.
         storage.setItem(key, JSON.stringify({ ...pending, sent: false }));
         setHasUnconfirmedOrder(false);
+        await showRefusedTerms(error, { cart, draft, receiveQuote, refreshShippingOptions });
       }
       throw error;
     }
@@ -571,7 +705,22 @@ const useCheckoutContextValue = ({
     }
   }, [draft, hydrated, draftStorageKey, errors.storageUnavailable]);
 
-  const completeOrder = async (): Promise<PlacedOrder | null> => {
+  // The terms the shopper accepted: a new choice is accepted as shown, a price change of the same choice waits for
+  // `acceptTerms`. Adjusted while rendering, so the change is visible in the same render that shows the new price.
+  const currentTerms = termsOf(draft, options);
+  const [acceptedTerms, setAcceptedTerms] = useState<CheckoutTerms | null>(null);
+  if (
+    currentTerms !== null &&
+    (acceptedTerms === null || !sameChoice(acceptedTerms, currentTerms))
+  ) {
+    setAcceptedTerms(currentTerms);
+  }
+  const termsChange =
+    currentTerms !== null && acceptedTerms !== null && !sameTerms(acceptedTerms, currentTerms)
+      ? { from: acceptedTerms, to: currentTerms }
+      : null;
+
+  const completeOrder = async (receiveQuote?: ReceiveCartQuote): Promise<PlacedOrder | null> => {
     if (completed.current && cart.lines.length === 0) {
       return completed.current;
     }
@@ -590,12 +739,14 @@ const useCheckoutContextValue = ({
     }
     submitting.current = true;
     const order = await submitOrder({
+      acceptedTerms,
       accountEmail,
       cart,
       checkoutDispatch,
       draft,
       errors,
       key: pendingKey,
+      receiveQuote,
       refreshShippingOptions,
       setHasUnconfirmedOrder,
       storage: resolvedStorage,
@@ -611,6 +762,10 @@ const useCheckoutContextValue = ({
   };
 
   return {
+    acceptTerms: () => {
+      checkoutDispatch({ error: "", type: submitErrorAction });
+      setAcceptedTerms(currentTerms);
+    },
     accountEmail,
     accountReady,
     chooseGuestCheckout: () => {
@@ -636,6 +791,7 @@ const useCheckoutContextValue = ({
     },
     storageError: submitError === "" || submitError === undefined ? storageError : submitError,
     submitted,
+    termsChange,
     updateDraft: (update) => checkoutDispatch({ type: "update", update }),
   };
 };

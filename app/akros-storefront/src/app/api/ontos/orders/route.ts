@@ -43,6 +43,13 @@ const billingCompanyOf = (draft: CheckoutDraft) => {
     : undefined;
 };
 
+/** The shipping price and payment fee the recap showed the shopper: the only terms an order may be placed at. */
+const isShownTerms = Schema.is(
+  Schema.Struct({
+    paymentMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    shippingMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+);
 const isClientRequestId = Schema.is(Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)));
 const isOrderVerdict = Schema.is(
   Schema.Struct({
@@ -74,11 +81,12 @@ const parseOrderBody = async (
   options: Awaited<ReturnType<typeof readCheckoutOptions>>,
 ) => {
   const body = await jsonBody(request, t, lifetime);
-  const { cart, clientRequestId, draft } = body;
+  const { cart, clientRequestId, draft, terms } = body;
   assertCart(cart, t, true);
   if (
     !isClientRequestId(clientRequestId) ||
     !isCheckoutDraft(draft) ||
+    !isShownTerms(terms) ||
     Object.keys(validateAddresses(draft)).length
   ) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
@@ -91,8 +99,45 @@ const parseOrderBody = async (
   if (payment === undefined) {
     throw new RequestError(400, t.server.orders.invalidPayment);
   }
-  return { address: getDeliveryAddress(draft), cart, clientRequestId, delivery, draft, payment };
+  return {
+    address: getDeliveryAddress(draft),
+    cart,
+    clientRequestId,
+    delivery,
+    draft,
+    payment,
+    terms,
+  };
 };
+
+/**
+ * Shipping or payment priced differently from what the shopper was shown: refused before the owner is asked, with the
+ * current prices, in the owner's issue shape. The owner checks the shown shipping price again when it places the order.
+ */
+const changedTermsOf = (
+  delivery: { priceMinor: number },
+  payment: { priceMinor: number },
+  terms: { paymentMinor: number; shippingMinor: number },
+) => [
+  ...(delivery.priceMinor === terms.shippingMinor
+    ? []
+    : [
+        {
+          code: "SHIPPING_PRICE_CHANGED",
+          currentUnitPriceMinor: delivery.priceMinor,
+          expectedUnitPriceMinor: terms.shippingMinor,
+        },
+      ]),
+  ...(payment.priceMinor === terms.paymentMinor
+    ? []
+    : [
+        {
+          code: "PAYMENT_PRICE_CHANGED",
+          currentUnitPriceMinor: payment.priceMinor,
+          expectedUnitPriceMinor: terms.paymentMinor,
+        },
+      ]),
+];
 
 const onlinePaymentRedirectUrl = (
   request: Request,
@@ -177,12 +222,15 @@ export const POST = async (request: Request) => {
     const reads = { operation: lifetime };
     const options = await readCheckoutOptions(reads, marketReads);
     // Shipping configuration and admitted identity are resolved before accepting the browser payload.
-    const { address, cart, clientRequestId, delivery, draft, payment } = await parseOrderBody(
-      request,
-      t,
-      lifetime,
-      options,
-    );
+    const { address, cart, clientRequestId, delivery, draft, payment, terms } =
+      await parseOrderBody(request, t, lifetime, options);
+    const changedTerms = changedTermsOf(delivery, payment, terms);
+    if (changedTerms.length > 0) {
+      return Response.json(
+        { issues: changedTerms, message: t.server.orders.termsChanged },
+        { headers: responseHeaders, status: 409 },
+      );
+    }
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
     const snapshot = account
@@ -222,8 +270,9 @@ export const POST = async (request: Request) => {
         phone: address.phone,
       },
       shippingMethod: delivery.id,
-      // Shipping method precedes the expected price in the idempotency payload.
-      expectedShippingPriceMinor: delivery.priceMinor,
+      // Shipping method precedes the expected price in the idempotency payload. The price is the one the shopper was
+      // shown, so the owner refuses the order (SHIPPING_PRICE_CHANGED) if it changed after this route's read.
+      expectedShippingPriceMinor: terms.shippingMinor,
       lines: cart.lines.map((l) => {
         const customerGroupPrice = priced === undefined ? undefined : groupPriceClaimOf(priced, l);
         return {
