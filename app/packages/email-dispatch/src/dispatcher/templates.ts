@@ -144,6 +144,9 @@ export const akrosOrderEmail = (
     };
   });
   const shippingPrice = money(order.shipping?.priceMinor ?? 0);
+  // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
+  // net + VAT = total; line grosses and the shipping tariff are information and can differ from it by a rounding unit.
+  const net = money(order.totalMinor - order.totalVatMinor);
   const total = money(order.totalMinor);
   const vat = money(order.totalVatMinor);
   const address = order.deliveryAddress;
@@ -154,7 +157,7 @@ export const akrosOrderEmail = (
     lead,
     `Aktuální stav: ${status}`,
     ['Shrnutí objednávky', ...lines.map((l) => `${l.name}\nMnožství: ${l.quantity}\n${l.price}`)].join('\n\n'),
-    `Doprava – ${shippingLabel}: ${shippingPrice}\nCelkem vč. DPH: ${total}\nz toho DPH: ${vat}`,
+    `Doprava – ${shippingLabel}: ${shippingPrice} vč. DPH\nCelkem bez DPH: ${net}\nDPH: ${vat}\nCelkem vč. DPH: ${total}`,
     ...(address === undefined ? [] : [`Doručovací adresa\n${address.street}\n${address.postalCode} ${address.city}`]),
     `S pozdravem\nTým e-shopu ${brand}`,
     `${demoNote}\nObchod ${brand}: ${storefrontUrl}`,
@@ -184,9 +187,10 @@ export const akrosOrderEmail = (
     `<th style="text-align:right;padding:6px 0;border-bottom:1px solid #e4e4e7">Množství</th>` +
     `<th style="text-align:right;padding:6px 0;border-bottom:1px solid #e4e4e7">Cena</th>` +
     `</tr></thead><tbody>${rows}</tbody></table>` +
-    `<p style="margin:12px 0 0">Doprava – ${escapeHtml(shippingLabel)}: ${escapeHtml(shippingPrice)}<br>` +
-    `Celkem vč. DPH: <strong>${escapeHtml(total)}</strong><br>` +
-    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ${brand}</p>`;
+    `<p style="margin:12px 0 0">Doprava – ${escapeHtml(shippingLabel)}: ${escapeHtml(shippingPrice)} vč. DPH<br>` +
+    `Celkem bez DPH: ${escapeHtml(net)}<br>` +
+    `DPH: ${escapeHtml(vat)}<br>` +
+    `Celkem vč. DPH: <strong>${escapeHtml(total)}</strong></p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ${brand}</p>`;
   const footer =
     `<p style="margin:0 0 8px">${escapeHtml(demoNote)}</p>` +
     `<p style="margin:0">Obchod ${brand}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;

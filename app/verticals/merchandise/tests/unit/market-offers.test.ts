@@ -545,8 +545,9 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
     expect(result?.outcome).toBe('PLACED');
     // shipping 79 Kč × 0.04 = 3.16 € → 3.20 €
     expect(result?.shippingPriceMinor).toBe(320);
-    // Net first in EUR: 2 × 10,36 € at 12 % (VAT 2,49) = 23,21 €, plus the shipping's fixed 3,20 € gross = 26,41 €.
-    expect(result?.totalMinor).toBe(2641);
+    // Net first in EUR: 2 × 10,36 € at 12 % (VAT 2,4864 → 2,49) = 23,21 €; the 3,20 € tariff contains 2,64 € net
+    // (3,20 / 1,21), whose 21 % VAT is 0,5544 → 0,55: 23,21 + 2,64 + 0,55 = 26,40 €.
+    expect(result?.totalMinor).toBe(2640);
     expect(result?.market).toEqual({ configured: true, currency: 'EUR', marketCode: 'AKROS-SK', marketId: MARKET_ID });
     const [order] = placed.state.orders;
     expect(order?.market).toEqual(orderMarket);
@@ -615,7 +616,7 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
     expect(shown.grossPriceMinor).toBe(grossUnitPriceMinor(shown.priceMinor, 12));
     for (const quantity of [1, 2, 7]) {
       const shipping = 320;
-      // The recap's total: the shown net, net first through the shared rule, plus the shipping's fixed gross.
+      // The recap's total: the shown net and the shipping net, net first through the shared rule.
       const recapTotal = orderAmountsOf({
         lines: [{ quantity, unitPriceMinor: shown.priceMinor, vatRate: 12 }],
         shipping: { priceMinor: shipping, vatRate: 21 },
@@ -636,9 +637,9 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
       expect(order?.lines[0]?.unitPriceMinor).toBe(shown.priceMinor);
       expect([order?.totalMinor, placed.storefrontOrder?.totalMinor]).toEqual([recapTotal, recapTotal]);
       if (quantity === 1) {
-        // One piece costs exactly the gross the product page showed.
+        // One piece costs exactly the gross the product page showed; the 3,20 € tariff is 2,64 € net + 0,55 € VAT.
         expect(placed.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(shown.grossPriceMinor);
-        expect(recapTotal - shipping).toBe(shown.grossPriceMinor);
+        expect(recapTotal).toBe(1160 + 264 + 55);
       }
     }
   }),
