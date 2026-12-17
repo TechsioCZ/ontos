@@ -30,6 +30,7 @@ import {
   categoryTree,
   indicators,
   orderPage,
+  ordersByClientRequest,
   productCategoryCounts,
   productMovements,
   staffProducts,
@@ -1225,6 +1226,21 @@ it.live('projects order status only for matching storefront id and clientRequest
   ),
 );
 
+it.live('answers "was this submission placed" by the secret clientRequestId alone, never another one', () =>
+  onCatalog(({ db, scope }) =>
+    Effect.gen(function* placedSubmission() {
+      // The storefront's verification of an unconfirmed order: the request id is the only key it may still hold.
+      const placed = yield* ordersByClientRequest(db, scope, 'secret-request-1');
+      expect(placed.map((order) => [order.id, order.number, order.clientRequestId])).toEqual([
+        ['o1', 'OBJ-2026-0001', 'secret-request-1'],
+      ]);
+      expect(yield* ordersByClientRequest(db, scope, 'never-sent-request')).toEqual([]);
+      // A removed order is not placed for the shopper, even with the right secret.
+      expect(yield* ordersByClientRequest(db, scope, 'secret-request-2')).toEqual([]);
+    }),
+  ),
+);
+
 it.live('ranks exact/name/SKU matches before descriptions and variant-only matches', () => {
   const state: MerchandiseState = {
     ...catalogState,
@@ -1351,6 +1367,8 @@ it.live('never reads another company’s rows', () =>
           expect(
             yield* storefrontOrderStatus(other.db, other.scope, { clientRequestId: 'secret-request-1', orderId: 'o1' }),
           ).toBeNull();
+          // Another company's storefront never learns of this company's submission.
+          expect(yield* ordersByClientRequest(other.db, other.scope, 'secret-request-1')).toEqual([]);
           // Same product and variant ids in both companies: each summary aggregates only its own variant rows.
           expect(yield* catalogVariantSummary(fixture)).toEqual({
             count: 1,

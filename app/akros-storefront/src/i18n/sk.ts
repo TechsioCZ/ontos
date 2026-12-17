@@ -574,6 +574,8 @@ export const sk: Dictionary = {
       methodsUnavailable: "Možnosti dopravy a platby teraz nemožno overiť v OntOS.",
       notOfferedInMarket:
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
+      notPlaced:
+        "Predchádzajúca objednávka nebola v OntOS vytvorená: nič nebolo objednané ani zaplatené. Môžete pokračovať s aktuálnym košíkom a objednávku odoslať znova.",
       ownerPriceChanged:
         "Cena tovaru alebo dopravy sa zmenila. Vráťte sa do košíka, overte aktuálne ceny a odošlite objednávku znova.",
       ownerRejected:

@@ -12,6 +12,7 @@ import type {
 import {
   CheckoutPriceError,
   CheckoutRejectionError,
+  CheckoutRequestRefusedError,
   CheckoutTermsError,
   readCheckoutQuote,
   readOrderResponse,
@@ -40,6 +41,7 @@ import type { ReceiveCartQuote } from "@/ontos/cart-revalidation";
 import { isCartQuote } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { guestOrderKey } from "./guest-order-confirmation";
+import { OrderNotPlacedError } from "./order-not-placed-error";
 
 const isCheckoutRejectionError = Schema.is(Schema.instanceOf(CheckoutRejectionError));
 const isCheckoutTermsError = Schema.is(Schema.instanceOf(CheckoutTermsError));
@@ -49,6 +51,8 @@ class CartCheckError extends Error {
   override name = "CartCheckError";
 }
 const isCartCheckError = Schema.is(Schema.instanceOf(CartCheckError));
+const isOrderNotPlacedError = Schema.is(Schema.instanceOf(OrderNotPlacedError));
+const isCheckoutRequestRefusedError = Schema.is(Schema.instanceOf(CheckoutRequestRefusedError));
 type CheckoutErrors = Dictionary["checkout"]["errors"];
 
 const submitErrorAction = "submit-error";
@@ -538,6 +542,72 @@ const reusablePending = (
   return previous.sent || JSON.stringify(sentTerms) === JSON.stringify(terms) ? previous : null;
 };
 
+const placementSchema = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      orderId: Schema.String,
+      orderNumber: Schema.String,
+      state: Schema.Literal("placed"),
+    }),
+    Schema.Struct({ state: Schema.Literal("not-placed") }),
+  ]),
+);
+
+/** Asks OntOS whether the order of this submission id was placed; throws when it cannot tell. */
+const requestPlacement = async (clientRequestId: string, errors: CheckoutErrors) => {
+  const response = await fetch("/api/ontos/orders/placement", {
+    body: JSON.stringify({ clientRequestId }),
+    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    method: "POST",
+  });
+  const decoded = response.ok
+    ? Schema.decodeUnknownResult(placementSchema)(await response.text())
+    : null;
+  if (decoded === null || Result.isFailure(decoded)) {
+    throw new Error(errors.saveUnconfirmed);
+  }
+  return decoded.success;
+};
+
+interface SentOrder {
+  orderId: string;
+  orderNumber: string;
+  paymentRedirectUrl?: string | undefined;
+}
+
+/**
+ * The outcome of a sent submission: the order (placed or replayed), an explicit rejection, or, when the storefront
+ * refused the stored request itself (400, e.g. a request saved before a format change), OntOS's own answer by the
+ * submission id: the placed order, or a definite "not placed" that releases the submission. Only an answer nobody
+ * can give (outage, timeout) leaves the submission unconfirmed.
+ */
+const readSentOrder = async (
+  response: Response,
+  pending: PendingOrder,
+  {
+    errors,
+    key,
+    setHasUnconfirmedOrder,
+    storage,
+  }: Pick<SubmitOrderInput, "errors" | "key" | "setHasUnconfirmedOrder" | "storage">,
+): Promise<SentOrder> => {
+  try {
+    return await readOrderResponse(response, errors);
+  } catch (error) {
+    if (!isCheckoutRequestRefusedError(error)) {
+      throw error;
+    }
+  }
+  const placement = await requestPlacement(pending.clientRequestId, errors);
+  if (placement.state === "placed") {
+    return { orderId: placement.orderId, orderNumber: placement.orderNumber };
+  }
+  // The next order is a new submission with a new id; this one can never be placed any more.
+  storage.setItem(key, "null");
+  setHasUnconfirmedOrder(false);
+  throw new OrderNotPlacedError(errors.notPlaced);
+};
+
 const submitOrder = async ({
   acceptedTerms,
   accountEmail,
@@ -600,9 +670,14 @@ const submitOrder = async ({
       headers: { "content-type": "application/json", ...marketRequestHeaders() },
       method: "POST",
     });
-    let result: Awaited<ReturnType<typeof readOrderResponse>>;
+    let result: SentOrder;
     try {
-      result = await readOrderResponse(response, errors);
+      result = await readSentOrder(response, pending, {
+        errors,
+        key,
+        setHasUnconfirmedOrder,
+        storage,
+      });
     } catch (error) {
       if (isCheckoutRejectionError(error)) {
         // An explicit rejection is not an uncertain commit; edits may start a new request.
@@ -634,7 +709,7 @@ const submitOrder = async ({
   } catch (error) {
     checkoutDispatch({
       error:
-        isCheckoutRejectionError(error) || isCartCheckError(error)
+        isCheckoutRejectionError(error) || isCartCheckError(error) || isOrderNotPlacedError(error)
           ? error.message
           : errors.saveUnconfirmed,
       type: submitErrorAction,

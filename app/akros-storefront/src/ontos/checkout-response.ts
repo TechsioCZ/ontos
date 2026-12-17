@@ -3,11 +3,13 @@ import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { CheckoutPriceError } from "./checkout-price-error";
 import { CheckoutRejectionError } from "./checkout-rejection-error";
+import { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
 import { CheckoutStockError } from "./checkout-stock-error";
 import { CheckoutTermsError } from "./checkout-terms-error";
 
 export { CheckoutPriceError } from "./checkout-price-error";
 export { CheckoutRejectionError } from "./checkout-rejection-error";
+export { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
 export { CheckoutStockError } from "./checkout-stock-error";
 export { CheckoutTermsError } from "./checkout-terms-error";
 
@@ -129,6 +131,9 @@ const json = async <A>(
       }
       throw new CheckoutRejectionError(errors.ownerRejected);
     }
+  }
+  if (response.status === 400) {
+    throw new CheckoutRequestRefusedError(errors.saveUnconfirmed);
   }
   if (!response.ok) {
     throw new Error(errors.saveUnconfirmed);
