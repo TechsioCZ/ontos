@@ -73,6 +73,18 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    answers and 4xx fail immediately. An attempt without an answer is also reported as its own FAIL, and the poll
    keeps searching to its bound. Timed reads start only after a poll saw the state they search for; otherwise they
    are BLOCKED. Readiness never replaces, skips or retries a timing sample.
+   - **Leak suite** (`leak.mts`), while Catalog has made the run Product ACTIVE and Assortment has not published it:
+     its word must bring no hit and a complete listing whose total is exactly its items; no facet value may count more
+     than the visible items; browsing the run Category (its only member) lists and counts nothing; full search shows
+     no Product and an empty ready Category and Content group; suggestions name it in no group and bring up no
+     Category or Content. A disabled group or unavailable facets are BLOCKED, never PASS. The same questions find the
+     Product once it is published, in the checks below.
+   - **Answer outcomes** (`outcomes.mts`), on each route: a blank question must answer `empty_query`, a language tag
+     the contract refuses must answer a 400 problem, and a word nothing carries (`nula<token>`) a complete HTTP 200
+     answer with no hit and an explicit zero total. A declared 503 meanwhile is waited out and counted; a no-results
+     question still unavailable at the bound FAILs as unavailable. A 5xx without a declared retryable problem, or a
+     lost answer, FAILs; a run that saw no 503 reports the unavailable side BLOCKED.
+     Both suites read with the same release-pinned bearer as the other storefront reads; without one they are BLOCKED.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this

@@ -61,6 +61,9 @@ import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, productFacts, reason } from './seed.mts';
 import type { SeededProduct } from './seed.mts';
+import { runLeakSuite } from './leak.mts';
+import { runOutcomeChecks } from './outcomes.mts';
+import type { GuestRead } from './outcomes.mts';
 import { typedPrefix } from './staff.mts';
 
 /*
@@ -954,6 +957,38 @@ export const awaitServing = <E, R>(
     return outcome.passes;
   });
 
+/**
+ * A Guest reader for the proof's question suites, on the same release-pinned bearer as every storefront read. A
+ * refused renewal answers the read with its refusal, so a suite never mistakes it for an answer. None without a token.
+ */
+const withGuestReader = <A, E, R>(
+  config: PinnedConfig,
+  client: StorefrontClient,
+  suites: (read: GuestRead) => Effect.Effect<A, E, R>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* guestReader() {
+      const next = yield* scopedBearer(issueBearer(config, client));
+      if (Result.isFailure(yield* Effect.result(next))) {
+        yield* record(
+          check(PHASE, 'Guest question suites (leak, outcomes)', 'BLOCKED', {
+            expected: 'a release-pinned Storefront Client token for the Guest reader',
+          }),
+        );
+        return Option.none<A>();
+      }
+      const read: GuestRead = (route, body) =>
+        Effect.gen(function* guestRead() {
+          const bearer = yield* Effect.result(next);
+          if (Result.isFailure(bearer)) {
+            return bearer.failure;
+          }
+          return yield* exchange(yield* HttpClient.HttpClient, edgeRequest(config, route, bearer.success, body));
+        });
+      return Option.some(yield* suites(read));
+    }),
+  );
+
 type CodeSearch = readonly [StorefrontRoute, string];
 const hiddenSearches = (prefixes: ReturnType<typeof codePrefixes>): readonly CodeSearch[] => [
   ['listing', prefixes.sku],
@@ -1127,6 +1162,19 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
           codes,
           input.freshnessTimeout,
         );
+    // While Catalog has made the Product ACTIVE and Assortment has not published it, the Guest may not see it anywhere.
+    if (Option.isSome(activated)) {
+      const { assignedCategoryId, marker, productId } = product;
+      yield* withGuestReader(config, client, (read) =>
+        runLeakSuite(
+          read,
+          assignedCategoryId === undefined
+            ? { marker, productId }
+            : { categoryId: assignedCategoryId, marker, productId },
+          input.freshnessTimeout,
+        ),
+      );
+    }
     const published = Option.isNone(activated)
       ? Option.none()
       : yield* ownerStep(
@@ -1171,6 +1219,8 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       prefix,
       suggested,
     );
+    // Once the Product is served: blank, invalid and no-results questions answer with their own outcome.
+    yield* withGuestReader(config, client, (read) => runOutcomeChecks(read, input.token, input.freshnessTimeout));
 
     if (Option.isSome(coded)) {
       yield* checkExactCodes(config, client, product, codes);
