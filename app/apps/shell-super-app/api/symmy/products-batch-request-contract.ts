@@ -104,13 +104,17 @@ const PriceSchema = Schema.Struct({
   unitBasis: Schema.optionalKey(Schema.Struct({ quantity: PricePositiveDecimalSchema, unitRef: ProductUnitRefSchema })),
 });
 
+/** Two rows with one identifier would be one source record, so a body naming an identifier twice is refused. */
+const distinctIdentifiers = (
+  rows: readonly { readonly identifier: { readonly type: string; readonly value: string } }[],
+) => new Set(rows.map(({ identifier }) => `${identifier.type}\u0000${identifier.value}`)).size === rows.length;
+
 const VariantSchema = Schema.Struct({
   attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
   /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
   gtin: Schema.optionalKey(GtinSchema),
-  identifier: Schema.optionalKey(
-    Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
-  ),
+  /** The stable business identity of the variant: a re-sent variant with the same identifier is the same Variant. */
+  identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
   lifecycle: Schema.optionalKey(Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED'])),
   localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
   prices: Schema.optionalKey(Schema.Array(PriceSchema)),
@@ -124,7 +128,8 @@ const SymmyProductSchema = Schema.Struct({
   description: Schema.optionalKey(ProductDescriptionSchema),
   /** Unsupported: Catalog has no Product GTIN target. Put an exact trade-item GTIN on its Variant instead. */
   gtin: Schema.optionalKey(GtinSchema),
-  identifier: Schema.optionalKey(Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) })),
+  /** The stable business identity of the product: a re-sent product with the same identifier is the same Product. */
+  identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) }),
   lifecycle: Schema.optionalKey(Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED'])),
   localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
   manufacturer: Schema.optionalKey(ManufacturerSchema),
@@ -135,7 +140,11 @@ const SymmyProductSchema = Schema.Struct({
   sizes: Schema.optionalKey(Schema.Array(SymmyOwnerRefSchema)),
   sku: Schema.optionalKey(text(300)),
   /** The first variant is the initial variant, created together with the product. */
-  variants: Schema.NonEmptyArray(VariantSchema),
+  variants: Schema.NonEmptyArray(VariantSchema).check(
+    Schema.makeFilter(
+      (variants) => distinctIdentifiers(variants) || 'The variants of a product need distinct identifiers',
+    ),
+  ),
 });
 
 /**
@@ -146,6 +155,9 @@ const SymmyProductSchema = Schema.Struct({
 export const SymmyProductsBatchRequestSchema = Schema.Struct({
   products: Schema.NonEmptyArray(SymmyProductSchema).check(
     Schema.isMaxLength(16),
+    Schema.makeFilter(
+      (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
+    ),
     Schema.makeFilter(
       (products) => Schema.is(SymmyProductPlanSizeSchema)(products) || 'A request needs more than one plan holds',
     ),

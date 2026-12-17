@@ -98,8 +98,11 @@ const factsOf = (...keys: readonly string[]): SymmyStockPositionFacts =>
     })),
   );
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
-const productVariant = (identifier?: { readonly type: 'sku' | 'ean'; readonly value: string }) =>
-  identifier === undefined ? { localized: [], prices: [] } : { identifier, localized: [], prices: [] };
+const productVariant = (identifier: { readonly type: 'sku' | 'ean'; readonly value: string }) => ({
+  identifier,
+  localized: [],
+  prices: [],
+});
 const build = (
   rows: ReturnType<typeof rowsOf>,
   facts: SymmyStockPositionFacts | null,
@@ -115,7 +118,7 @@ const build = (
   });
 
 describe('Symmy stock from the public Inventory resolution contract', () => {
-  it.effect('keeps Catalog work for mixed SKU, EAN-only and missing-key variants without inventing stock keys', () =>
+  it.effect('keeps Catalog work for mixed SKU and EAN-only variants without inventing stock keys', () =>
     Effect.gen(function* test() {
       const productTemplate = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
         inventoryBackendId: source.issuer.backendId,
@@ -145,7 +148,12 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
           receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
           route: { mappingVersion: 'v1', routeId: '66666666-6666-4666-8666-666666666666' },
           rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)([
-            { name: 'SKU', unsupported: [], variants: [productVariant({ type: 'sku', value: 'real-SKU' })] },
+            {
+              identifier: { type: 'erpId', value: 'SKU-product' },
+              name: 'SKU',
+              unsupported: [],
+              variants: [productVariant({ type: 'sku', value: 'real-SKU' })],
+            },
             {
               identifier: { type: 'ean', value: '1234567890123' },
               name: 'EAN only',
@@ -153,13 +161,14 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
               variants: [productVariant({ type: 'ean', value: '1234567890123' })],
             },
             {
+              identifier: { type: 'ean', value: '5901234123457' },
               name: 'Mixed variants',
               unsupported: [],
               variants: [
-                productVariant(),
+                productVariant({ type: 'ean', value: '4006381333931' }),
                 productVariant({ type: 'sku', value: 'second-SKU' }),
                 productVariant({ type: 'ean', value: '9876543210123' }),
-                productVariant(),
+                productVariant({ type: 'ean', value: '96385074' }),
               ],
             },
           ]),
@@ -340,7 +349,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
                 identifier: { type: 'sku', value: sku },
                 name: sku,
                 unsupported: [],
-                variants: [{ localized: [], prices: [] }],
+                variants: [productVariant({ type: 'sku', value: sku })],
               })),
             ),
             template: productTemplate,
