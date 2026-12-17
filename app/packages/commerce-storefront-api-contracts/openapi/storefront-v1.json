@@ -28031,6 +28031,46 @@
                           "imageSrc": {
                             "type": "string"
                           },
+                          "localized": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "sk": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "longDescription": {
                             "type": "string"
                           },
@@ -29226,6 +29266,46 @@
                               }
                             ]
                           },
+                          "localized": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "sk": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "sourceGroupId": {
                             "type": "string"
                           },
@@ -29414,6 +29494,36 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 300
+                                },
+                                "localized": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
                                 },
                                 "name": {
                                   "type": "string"
@@ -29690,6 +29800,36 @@
                                       "imageSrc": {
                                         "type": "string"
                                       },
+                                      "localized": {
+                                        "type": "object",
+                                        "properties": {
+                                          "en": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "sk": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
                                       "minimumQuantity": {
                                         "type": "number"
                                       },
@@ -29817,6 +29957,36 @@
                                       },
                                       "imageSrc": {
                                         "type": "string"
+                                      },
+                                      "localized": {
+                                        "type": "object",
+                                        "properties": {
+                                          "en": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "sk": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "additionalProperties": false
                                       },
                                       "minimumQuantity": {
                                         "type": "number"
@@ -30053,6 +30223,36 @@
                                   "minLength": 1,
                                   "maxLength": 300
                                 },
+                                "localized": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -30205,6 +30405,36 @@
                                       "type": "string",
                                       "minLength": 1,
                                       "maxLength": 300
+                                    },
+                                    "localized": {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
                                     },
                                     "name": {
                                       "type": "string"
@@ -31262,6 +31492,46 @@
                           "imageSrc": {
                             "type": "string"
                           },
+                          "localized": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "sk": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "longDescription": {
                             "type": "string"
                           },
@@ -32457,6 +32727,46 @@
                               }
                             ]
                           },
+                          "localized": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "sk": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "slug": {
+                                    "type": "string",
+                                    "maxLength": 120,
+                                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                  }
+                                },
+                                "required": [
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "sourceGroupId": {
                             "type": "string"
                           },
@@ -32645,6 +32955,36 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 300
+                                },
+                                "localized": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
                                 },
                                 "name": {
                                   "type": "string"
@@ -32921,6 +33261,36 @@
                                       "imageSrc": {
                                         "type": "string"
                                       },
+                                      "localized": {
+                                        "type": "object",
+                                        "properties": {
+                                          "en": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "sk": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
                                       "minimumQuantity": {
                                         "type": "number"
                                       },
@@ -33048,6 +33418,36 @@
                                       },
                                       "imageSrc": {
                                         "type": "string"
+                                      },
+                                      "localized": {
+                                        "type": "object",
+                                        "properties": {
+                                          "en": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "sk": {
+                                            "type": "object",
+                                            "properties": {
+                                              "name": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "name"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "additionalProperties": false
                                       },
                                       "minimumQuantity": {
                                         "type": "number"
@@ -33284,6 +33684,36 @@
                                   "minLength": 1,
                                   "maxLength": 300
                                 },
+                                "localized": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
                                 "name": {
                                   "type": "string"
                                 },
@@ -33436,6 +33866,36 @@
                                       "type": "string",
                                       "minLength": 1,
                                       "maxLength": 300
+                                    },
+                                    "localized": {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
                                     },
                                     "name": {
                                       "type": "string"
@@ -34699,6 +35159,10 @@
                             },
                             "minItems": 1,
                             "maxItems": 50
+                          },
+                          "locale": {
+                            "type": "string",
+                            "pattern": "^[a-z]{2,3}$"
                           },
                           "marketId": {
                             "type": "string",

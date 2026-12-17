@@ -37,8 +37,6 @@ import {
 import { HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
-import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
-import type { TranslatedLocale } from '@app/merchandise-storefront-contracts/localized-names';
 import { symmyUnavailableProblem } from './contract.ts';
 import { symmyDemoCatalogDigest, symmyDemoCatalogScopeIdentity } from './demo-catalog-identity.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -139,6 +137,10 @@ const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => 
 
 const czechName = (localizedNames: SourceProduct['localizedNames'] | undefined) =>
   localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name;
+
+/** The shop languages besides Czech, as the source-catalog import names them. */
+type TranslatedLocale = keyof NonNullable<UpsertCommand['localized']>;
+const TRANSLATED_LOCALES = ['en', 'sk'] as const satisfies readonly TranslatedLocale[];
 
 /** Catalog's name in one shop language (`en` also matches `en-GB`), trimmed to what the shop stores. */
 const nameIn = (localizedNames: SourceProduct['localizedNames'] | undefined, locale: string, maximum: number) => {

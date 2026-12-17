@@ -532,6 +532,7 @@ const categoryContentRow = (id: string, parentId: string | null, published = tru
   id,
   `Image ${id}`,
   `/images/${id}.jpg`,
+  null,
   `Long ${id}`,
   id,
   parentId,
