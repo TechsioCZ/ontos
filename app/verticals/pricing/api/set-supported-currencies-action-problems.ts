@@ -55,8 +55,8 @@ const supportedCurrenciesAdministrationRejectedProblemByCode = {
     code: 'supported_currencies_acknowledgement_mismatch',
     kind: 'ineligible',
   },
-  supported_currencies_set_invalid: { code: 'supported_currencies_set_invalid', kind: 'ineligible' },
   supported_currencies_scope_mismatch: { code: 'supported_currencies_scope_mismatch', kind: 'forbidden' },
+  supported_currencies_set_invalid: { code: 'supported_currencies_set_invalid', kind: 'ineligible' },
 } as const satisfies Record<
   Extract<DomainError, { readonly _tag: 'SupportedCurrenciesAdministrationRejected' }>['code'],
   DomainProblemIdentity

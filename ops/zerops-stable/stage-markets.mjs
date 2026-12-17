@@ -21,7 +21,7 @@ const credential = (entries, key) => {
   return matches[0].content;
 };
 
-export const market = (item) =>
+const market = (item) =>
   nonempty(item?.marketId) &&
   nonempty(item.marketCode) &&
   nonempty(item.sellingLegalEntityId) &&
@@ -42,7 +42,7 @@ const bounds = (period) => {
 };
 
 // Read the same governed directory and effective offers as AKROS, independently of /markets.
-export const verifyAkros = async (active, token, fetchImpl, identity) => {
+const verifyAkros = async (active, token, fetchImpl, identity) => {
   const read = async (path, body) => {
     const response = await fetchImpl(`${shell}/commerce-storefront-api-api/storefront/v1/${path}`, {
       body: JSON.stringify(body),

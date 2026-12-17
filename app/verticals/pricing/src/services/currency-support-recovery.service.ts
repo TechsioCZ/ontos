@@ -231,7 +231,7 @@ export type CurrencySupportRecoveryRollbackOutcome =
     };
 
 const sameCurrencies = (left: readonly string[], right: readonly string[]) =>
-  left.length === right.length && left.toSorted().join() === right.toSorted().join();
+  left.length === right.length && left.toSorted().join(',') === right.toSorted().join(',');
 
 /** Looks up the original intent before retrying; a new idempotency key is never manufactured. */
 export const executeCurrencySupportRecovery = Effect.fn('CurrencySupportRecovery.execute')(function* execute(

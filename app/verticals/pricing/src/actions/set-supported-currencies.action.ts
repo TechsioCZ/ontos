@@ -81,7 +81,7 @@ export interface PricingAdministrationTrustedContext {
 }
 
 const matchesCurrencies = (actual: readonly string[], expected: readonly string[]): boolean =>
-  actual.length === expected.length && actual.toSorted().join() === expected.toSorted().join();
+  actual.length === expected.length && actual.toSorted().join(',') === expected.toSorted().join(',');
 
 const expectedRootTenant = (payload: SetSupportedCurrenciesPayload): string | undefined =>
   payload.expectedState.state === 'PRESENT' ? payload.expectedState.supportRootRef.tenantId : undefined;
@@ -131,9 +131,9 @@ export const applySupportedCurrencies = Effect.fn('SetSupportedCurrenciesAction.
 
   const outcome = yield* setCurrent({
     ...payload,
-    supportedCurrencies: payload.supportedCurrencies.toSorted(),
     actingPrincipalId: trusted.actorPrincipalId,
     actionInvocationId: trusted.actionInvocationId,
+    supportedCurrencies: payload.supportedCurrencies.toSorted(),
     tenantId: trusted.tenantId,
     trustedOperationAt: trusted.trustedOperationAt,
   });

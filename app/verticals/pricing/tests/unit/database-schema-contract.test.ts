@@ -671,11 +671,13 @@ describe('Pricing Price database contract', () => {
   });
 
   it('matches the generated database currency vocabulary to the owner runtime', () => {
-    const migration = readFileSync(
+    const currencySupportMigration = readFileSync(
       fileURLToPath(new URL('../../drizzle/20261217090000_governed-currency-support/migration.sql', import.meta.url)),
       'utf-8',
     );
-    expect(migration).toContain(`recognized CONSTANT jsonb := '${JSON.stringify(Intl.supportedValuesOf('currency'))}'`);
+    expect(currencySupportMigration).toContain(
+      `recognized CONSTANT jsonb := '${JSON.stringify(Intl.supportedValuesOf('currency'))}'`,
+    );
   });
 
   it('keeps #797 governed writes behind a FORCE-RLS-safe routine owner', () => {
