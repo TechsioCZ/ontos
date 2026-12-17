@@ -601,9 +601,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const rows = yield* listDrainWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       // Two core-system subscriptions consume `principal-lifecycle-changed.v1`: the authorization reconcile and
       // the People search projection. Both are Core's own untouched work, so both carry over.
@@ -621,9 +623,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(0);
 
@@ -635,9 +639,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const blocked = yield* listDrainWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       const blockedRow = blocked.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY);
       if (blockedRow === undefined) {
@@ -649,9 +655,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(1);
 
@@ -665,9 +673,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const aged = yield* listUndrainableOutboxWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       expect(aged.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY)?.reason).toBe('no-eligible-consumer');
       return yield* Effect.void;
@@ -827,9 +837,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const rows = yield* listDrainWork(f.runtime, {
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       const redriven = rows.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey);
       if (redriven === undefined) {
@@ -848,9 +860,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const undrainable = yield* listUndrainableOutboxWork(f.runtime, {
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       expect(undrainable.map(({ workerKey }) => workerKey)).toContain(corePrincipalLifecycleSubscription.workerKey);
       expect(undrainable.map(({ reason }) => reason)).toContain('unclaimed-longer-than-budget');
@@ -1100,9 +1114,11 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         const undrainable = yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          workerKeyDenial: sets.workerKeyDenial,
         });
         return undrainable.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey)?.reason;
       });

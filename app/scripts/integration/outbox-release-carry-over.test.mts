@@ -201,7 +201,8 @@ const runHostCycle = Effect.fn('carryOverHostCycle')(function* runHostCycle(runt
 
 /**
  * The retiring release has tried the delivery once; the owner refused, and its next attempt is half an hour away.
- * Its message carries no completion debt, as the Symmy job message does not.
+ * Its message carries no completion debt; the Symmy job message does, and
+ * `outbox-release-carry-over-stable.test.mts` proves that shape against the authority STABLE really held.
  */
 const fixture = Effect.gen(function* carryOverFixture() {
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -343,9 +344,11 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
   const [row] = yield* listDrainWork(f.admin.executor, {
     budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
     carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+    completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
     coreSystemConsumers: sets.liveCoreSystemConsumers,
     idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
     liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+    workerKeyDenial: sets.workerKeyDenial,
   });
   const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));
   return {

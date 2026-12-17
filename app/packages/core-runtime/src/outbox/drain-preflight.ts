@@ -8,11 +8,11 @@
 import { and, asc, eq, isNotNull, isNull, notInArray, sql } from 'drizzle-orm';
 import { Duration, Effect, Schema } from 'effect';
 
-import { outboxDeliveries, outboxMessages } from '../db/schema.ts';
+import { outboxDeliveries, outboxDeliveryResolutions, outboxMessages } from '../db/schema.ts';
 import type { CoreDbExecutor } from '../db/types.ts';
-import { carriesOverToNextRelease } from './carry-over.ts';
+import { carriesOverToNextRelease, carryOverRowDenial } from './carry-over.ts';
 import type { ReleaseCarryOverKeys } from './carry-over.ts';
-import { stalledLongerThanBudget } from './undrainable-work.ts';
+import { carryOverDenialOf, stalledLongerThanBudget } from './undrainable-work.ts';
 import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
 import type { OutboxConsumerKey } from './consumer-eligibility.ts';
 
@@ -33,6 +33,8 @@ export interface DrainWorkRow {
   readonly beyondBudget: boolean;
   /** The shared carry-over predicate, evaluated by the database on this row. */
   readonly carriesOver: boolean;
+  /** When it does not carry over, the one condition that denied it (`carryOverDenialOf`). */
+  readonly carryOverDenial: string;
   readonly claimed: boolean;
   readonly consumerModuleKey: string;
   readonly eligible: boolean;
@@ -66,7 +68,7 @@ export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDra
   const deadline = sql`clock_timestamp() + make_interval(secs => ${budgetSeconds})`;
   const budgetAgo = sql`clock_timestamp() - make_interval(secs => ${budgetSeconds})`;
   const carriesOver = carriesOverToNextRelease(input);
-  return yield* executor
+  const rows = yield* executor
     .select({
       attemptsCount: outboxDeliveries.attemptsCount,
       availableAt: outboxDeliveries.availableAt,
@@ -77,6 +79,8 @@ export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDra
       eligible: sql<boolean>`(${backgroundEligibleConsumer(input.coreSystemConsumers)}) and (${activeMessageTenant})`,
       matched: sql<boolean>`${outboxMessages.matchedAt} is not null`,
       outboxMessageId: outboxDeliveries.outboxMessageId,
+      redriven: sql<boolean>`exists (select 1 from ${outboxDeliveryResolutions} where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`,
+      rowDenial: carryOverRowDenial(input),
       status: outboxDeliveries.status,
       tenantId: outboxMessages.tenantId,
       trackedRevision: outboxMessages.completionOriginalRevision,
@@ -89,6 +93,10 @@ export const listDrainWork = Effect.fn('Outbox.listDrainWork')(function* listDra
     .where(notInArray(outboxDeliveries.status, ['done', 'released']))
     .orderBy(asc(outboxDeliveries.createdAt), asc(outboxDeliveries.outboxDeliveryId))
     .limit(input.limit ?? DRAIN_PREFLIGHT_ROW_LIMIT);
+  return rows.map(({ redriven, rowDenial, ...row }): DrainWorkRow => ({
+    ...row,
+    carryOverDenial: carryOverDenialOf(input, { ...row, redriven, rowDenial }),
+  }));
 });
 
 /** Non-terminal Outbox work counted by worker key and status; no identifiers, so it is safe to print in full. */
@@ -139,7 +147,10 @@ export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
     return { outcome: 'block', why: 'dead; only an operator redrive or release moves it' };
   }
   if (row.beyondBudget) {
-    return { outcome: 'block', why: 'its next attempt falls after the drain budget' };
+    return {
+      outcome: 'block',
+      why: `its next attempt falls after the drain budget; not carried over: ${row.carryOverDenial}`,
+    };
   }
   if (!row.eligible && row.status === 'pending') {
     return {
@@ -169,7 +180,7 @@ export const describeWorkerKeyIdentity = (
   return sets.approvedWorkerKeys.includes(workerKey) ? 'differs-or-unversioned' : 'absent';
 };
 
-/** Deliveries whose message carries completion debt of the given revision; they stay with that revision. */
+/** Non-terminal deliveries whose message carries completion debt; it crosses only with deliveries that carry over. */
 export const countTrackedDebt = Effect.fn('Outbox.countTrackedDebt')(function* countTrackedDebt(
   executor: CoreDbExecutor,
 ) {

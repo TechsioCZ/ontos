@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
 
 import {
   applicationCompositionAuthority,
@@ -28,8 +28,13 @@ import { TrustedOperationTimeSchema, trustedStatementTimeColumn } from '../opera
 import { isCoreSystemOutboxSubscription, validateOutboxWorkerSubscriptions } from '../outbox/definition.ts';
 import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../outbox/core-system-subscriptions.ts';
-import { carriesOverToNextRelease, isVersionedOutboxTopic, PRE_TERMS_DELIVERY_PROOFS } from '../outbox/carry-over.ts';
-import type { ReleaseCarryOverKeys } from '../outbox/carry-over.ts';
+import {
+  carriedOverCompletionDebt,
+  carriesOverToNextRelease,
+  isVersionedOutboxTopic,
+  PRE_TERMS_DELIVERY_PROOFS,
+} from '../outbox/carry-over.ts';
+import type { CompletionSubscription, ReleaseCarryOverKeys } from '../outbox/carry-over.ts';
 import type { OutboxConsumerKey } from '../outbox/consumer-eligibility.ts';
 import type { ActiveApplicationCompositionSnapshot } from './active-application-composition.ts';
 import { buildApplicationCompositionCatalog } from './application-composition-catalog.ts';
@@ -465,9 +470,6 @@ export const releaseOutboxSubscriptions = Effect.fn('ApplicationCompositionAutho
   },
 );
 
-const sameDeliveryTerms = (left: OutboxDeliveryTerms, right: OutboxDeliveryTerms) =>
-  left.maxAttempts === right.maxAttempts && left.payloadSchemaSha256 === right.payloadSchemaSha256;
-
 /**
  * The delivery terms the retiring authority approved for a key: its stored terms, or, for an authority written
  * before releases published them, a proven entry of {@link PRE_TERMS_DELIVERY_PROOFS} for exactly this key and topic.
@@ -479,13 +481,96 @@ const retiringDeliveryTerms = ({ delivery, subscription }: ApprovedOutboxSubscri
     (proof) => proof.workerKey === subscription.workerKey && proof.topic === subscription.topic,
   );
 
+/** Every descriptor field a stored subscription carries, by its path, as compared between two releases. */
+const DESCRIPTOR_FIELDS: readonly (readonly [string, (subscription: StoredSubscription) => string])[] = [
+  ['consumerModuleKey', (subscription) => subscription.consumerModuleKey],
+  ['entrypoint.access', (subscription) => subscription.entrypoint.access],
+  ['entrypoint.authorization.kind', (subscription) => subscription.entrypoint.authorization.kind],
+  ['entrypoint.entrypointKey', (subscription) => subscription.entrypoint.entrypointKey],
+  ['entrypoint.moduleKey', (subscription) => subscription.entrypoint.moduleKey],
+  ['entrypoint.role', (subscription) => subscription.entrypoint.role],
+  ['entrypoint.scope', (subscription) => subscription.entrypoint.scope],
+  ['producerModuleKey', (subscription) => subscription.producerModuleKey],
+  ['topic', (subscription) => subscription.topic],
+];
+
+/** The descriptor fields two subscriptions of one worker key disagree on, each with both values. */
+const descriptorDifferences = (left: StoredSubscription, right: StoredSubscription): readonly string[] =>
+  DESCRIPTOR_FIELDS.flatMap(([path, read]) =>
+    read(left) === read(right) ? [] : [`${path} ${read(left)} vs ${read(right)}`],
+  );
+
 /**
- * Which worker keys carry their work over to the next release. Pure, so the rule is unit-tested on its own.
+ * Why a key the retiring authority approved cannot carry its tried work over, or `undefined` when it can: the first
+ * failing condition of {@link releaseCarryOverKeys}, in the order it asks them.
+ */
+const idleCarryOverDenial = (
+  retiring: ApprovedOutboxSubscription,
+  own: ApprovedOutboxSubscription | undefined,
+): string | undefined => {
+  if (own === undefined) {
+    return 'the next release has no subscription for this worker key';
+  }
+  if (!subscriptionAuthorityEquivalence(retiring.subscription, own.subscription)) {
+    return `descriptor differs: ${descriptorDifferences(retiring.subscription, own.subscription).join(', ')}`;
+  }
+  if (!isVersionedOutboxTopic(retiring.subscription.topic)) {
+    return `topic ${retiring.subscription.topic} carries no .v<N> version`;
+  }
+  if (own.delivery === null) {
+    return 'the next release publishes no delivery terms for this key';
+  }
+  const approvedTerms = retiringDeliveryTerms(retiring);
+  if (approvedTerms === undefined) {
+    return 'the retiring authority approved no delivery terms for this key and no pre-terms proof covers it';
+  }
+  if (approvedTerms.payloadSchemaSha256 !== own.delivery.payloadSchemaSha256) {
+    return `payload schema hash differs: ${approvedTerms.payloadSchemaSha256} vs ${own.delivery.payloadSchemaSha256}`;
+  }
+  if (approvedTerms.maxAttempts !== own.delivery.maxAttempts) {
+    return `attempt budget differs: ${String(approvedTerms.maxAttempts)} vs ${String(own.delivery.maxAttempts)}`;
+  }
+  return undefined;
+};
+
+/** Module keys and topics never contain a space, so it separates the three unambiguously. */
+const completionSubscriptionKey = ({ consumerModuleKey, producerModuleKey, topic }: CompletionSubscription) =>
+  `${producerModuleKey} ${topic} ${consumerModuleKey}`;
+
+/** The worker keys each (producer, topic, consumer) subscription runs, in one release. */
+const workerKeysBySubscription = (entries: readonly ApprovedOutboxSubscription[]) => {
+  const grouped = new Map<
+    string,
+    { readonly subscription: CompletionSubscription; readonly workerKeys: Set<string> }
+  >();
+  for (const { subscription } of entries) {
+    const key = completionSubscriptionKey(subscription);
+    const group = grouped.get(key) ?? {
+      subscription: {
+        consumerModuleKey: subscription.consumerModuleKey,
+        producerModuleKey: subscription.producerModuleKey,
+        topic: subscription.topic,
+      },
+      workerKeys: new Set<string>(),
+    };
+    group.workerKeys.add(subscription.workerKey);
+    grouped.set(key, group);
+  }
+  return grouped;
+};
+
+/**
+ * Which worker keys carry their work over to the next release, and why each other key does not. Pure, so the rule
+ * is unit-tested on its own.
  *
  * - `carriedOverWorkerKeys`: core-system keys whose descriptor is identical (their untouched work crosses).
  * - `idleCarriedOverWorkerKeys`: keys whose descriptor is identical, whose topic is versioned, and whose delivery
  *   terms the next release publishes and the retiring authority approved (or a pre-terms proof covers) identically;
  *   see {@link releaseCarryOverInvariant}. A changed payload schema or attempt budget keeps blocking.
+ * - `completionCarryingSubscriptions`: the subscriptions whose completion debt crosses with their deliveries: the
+ *   same worker keys in both releases, every one of them idle-carried-over.
+ * - `workerKeyDenial`: the one condition that keeps a key's tried work from crossing. With `retiringUndecodable`
+ *   (the retiring authority's `subscriptions_json` did not decode) every key names that, never an empty "no".
  *
  * A key whose descriptor or terms changed between releases keeps blocking and is drained by the release that
  * approved it.
@@ -493,6 +578,7 @@ const retiringDeliveryTerms = ({ delivery, subscription }: ApprovedOutboxSubscri
 export const releaseCarryOverKeys = (
   approved: readonly ApprovedOutboxSubscription[],
   successor: readonly ApprovedOutboxSubscription[],
+  retiringUndecodable?: string,
 ): Omit<ReleaseCarryOverKeys, 'liveCoreSystemConsumers'> => {
   const next = new Map(successor.map((entry) => [entry.subscription.workerKey, entry] as const));
   const identical = approved.flatMap((entry) => {
@@ -501,31 +587,53 @@ export const releaseCarryOverKeys = (
       ? [{ next: own, retiring: entry }]
       : [];
   });
+  const denials = new Map(
+    approved.map(
+      (entry) =>
+        [entry.subscription.workerKey, idleCarryOverDenial(entry, next.get(entry.subscription.workerKey))] as const,
+    ),
+  );
+  const idleCarriedOverWorkerKeys = identical.flatMap(({ retiring }) =>
+    denials.get(retiring.subscription.workerKey) === undefined ? [retiring.subscription.workerKey] : [],
+  );
+  const nextBySubscription = workerKeysBySubscription(successor);
+  const completionCarryingSubscriptions = [...workerKeysBySubscription(approved).entries()].flatMap(
+    ([key, { subscription, workerKeys }]) => {
+      const own = nextBySubscription.get(key)?.workerKeys;
+      return own !== undefined &&
+        own.size === workerKeys.size &&
+        [...workerKeys].every((workerKey) => own.has(workerKey) && idleCarriedOverWorkerKeys.includes(workerKey))
+        ? [subscription]
+        : [];
+    },
+  );
   return {
     carriedOverWorkerKeys: identical.flatMap(({ retiring }) =>
       isCoreSystemOutboxSubscription(retiring.subscription) ? [retiring.subscription.workerKey] : [],
     ),
-    idleCarriedOverWorkerKeys: identical.flatMap(({ next: own, retiring }) => {
-      const approvedTerms = retiringDeliveryTerms(retiring);
-      return isVersionedOutboxTopic(retiring.subscription.topic) &&
-        own.delivery !== null &&
-        approvedTerms !== undefined &&
-        sameDeliveryTerms(approvedTerms, own.delivery)
-        ? [retiring.subscription.workerKey]
-        : [];
-    }),
+    completionCarryingSubscriptions,
+    idleCarriedOverWorkerKeys,
+    workerKeyDenial: (workerKey) => {
+      if (retiringUndecodable !== undefined) {
+        return `retiring authority subscriptions do not decode: ${retiringUndecodable}`;
+      }
+      return denials.has(workerKey)
+        ? denials.get(workerKey)
+        : 'the retiring authority approved no subscription for this worker key';
+    },
   };
 };
 
 /**
  * The worker keys whose outstanding work may cross the release boundary instead of blocking the drain, against
  * the retiring authority as it stands and the `successor` subscriptions of the release that replaces it
- * ({@link releaseOutboxSubscriptions}). Identity is proven here, never assumed.
+ * ({@link releaseOutboxSubscriptions}). Identity is proven here, never assumed. A retiring authority whose
+ * subscriptions do not decode approves nothing, and every refusal names that as its reason.
  *
  * Everything else still blocks exactly as before: a claimed or processing delivery, an untouched due tenant-module
- * delivery (ordinary traffic the retiring release drains), a dead row, an unmatched message, tracked completion debt,
- * a delivery without a live consumer, and any delivery under a key whose descriptor or delivery terms changed. A
- * tried delivery under a qualifying key carries over whether or not it is due.
+ * delivery (ordinary traffic the retiring release drains), a dead row, an unmatched message, completion debt that
+ * cannot cross, a delivery without a live consumer, and any delivery under a key whose descriptor or delivery terms
+ * changed. A tried delivery under a qualifying key carries over whether or not it is due.
  */
 export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.releaseCarryOverSets')(
   function* releaseCarryOverSetsEffect(
@@ -536,31 +644,19 @@ export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.r
       .select({ subscriptionsJson: applicationCompositionAuthority.subscriptionsJson })
       .from(applicationCompositionAuthority)
       .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-    if (authority === undefined) {
-      const none: readonly string[] = [];
-      return {
-        approvedCoreSystemWorkerKeys: none,
-        approvedWorkerKeys: none,
-        carriedOverWorkerKeys: none,
-        // SAFETY: an empty literal has no element to widen; the annotation only names the element contract.
-        coreSystemConsumers: [] as readonly OutboxConsumerKey[],
-        idleCarriedOverWorkerKeys: none,
-        // SAFETY: as above, an empty literal.
-        liveCoreSystemConsumers: [] as readonly OutboxConsumerKey[],
-      };
-    }
-    const [retiring, next] = yield* Effect.all(
+    const [decoded, next] = yield* Effect.all(
       [
-        decodeStoredSubscriptions(authority.subscriptionsJson).pipe(
-          Effect.orElseSucceed((): readonly ApprovedOutboxSubscription[] => []),
-        ),
+        authority === undefined
+          ? Effect.succeed(Result.succeed<readonly ApprovedOutboxSubscription[]>([]))
+          : decodeStoredSubscriptions(authority.subscriptionsJson).pipe(Effect.result),
         decodeStoredSubscriptions(successor).pipe(
           Effect.mapError((cause) => unavailable('The next release Outbox subscriptions do not decode', cause)),
         ),
       ],
       { concurrency: 1 },
     );
-    const keys = releaseCarryOverKeys(retiring, next);
+    const retiring = Result.isSuccess(decoded) ? decoded.success : [];
+    const keys = releaseCarryOverKeys(retiring, next, Result.isFailure(decoded) ? decoded.failure.message : undefined);
     const approved = retiring.map(({ subscription }) => subscription);
     // Every core-system key the retiring authority approved, identical or not.
     const coreSystemConsumers: readonly OutboxConsumerKey[] = approved.flatMap((subscription) =>
@@ -609,6 +705,15 @@ const blockingDelivery = (keys: ReleaseCarryOverKeys) => {
 const blockingOutboxWork = (keys: ReleaseCarryOverKeys) =>
   sql`exists (select 1 from ${outboxDeliveries} where ${blockingDelivery(keys)})`;
 
+/** Durable work that blocks a drain: every row except completion debt that crosses with its deliveries. */
+const blockingDurableWork = (keys: ReleaseCarryOverKeys) => {
+  const carried = carriedOverCompletionDebt(keys);
+  return carried === undefined ? sql`true` : sql`not ${carried}`;
+};
+
+const pendingDurableWork = (keys: ReleaseCarryOverKeys) =>
+  sql`exists (select 1 from ${applicationCompositionDurableWork} where ${blockingDurableWork(keys)})`;
+
 /**
  * What a promote or seal of the retiring revision would block on right now, counted with the very predicates
  * `requireDrainedWork` asks: durable owner workflows, unmatched messages, and deliveries that do not carry over.
@@ -623,7 +728,7 @@ export const countDrainBlockers = Effect.fn('ApplicationCompositionAuthority.cou
       readonly unmatched: number;
     }>(
       sql`select
-        (select count(*)::int from ${applicationCompositionDurableWork}) as durable,
+        (select count(*)::int from ${applicationCompositionDurableWork} where ${blockingDurableWork(keys)}) as durable,
         (select count(*)::int from ${outboxMessages} where ${outboxMessages.matchedAt} is null) as unmatched,
         (select count(*)::int from ${outboxDeliveries} where ${blockingDelivery(keys)}) as deliveries`,
       'objects',
@@ -636,9 +741,9 @@ export const countDrainBlockers = Effect.fn('ApplicationCompositionAuthority.cou
 );
 
 const requireNoPendingDurableWork = Effect.fn('ApplicationCompositionAuthority.requireNoPendingDurableWork')(
-  function* requireNoPendingDurableWorkEffect(transaction: CoreTransaction) {
+  function* requireNoPendingDurableWorkEffect(transaction: CoreTransaction, keys: ReleaseCarryOverKeys) {
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${applicationCompositionDurableWork}) as blocked`,
+      sql`select ${pendingDurableWork(keys)} as blocked`,
       'objects',
     );
     if (work?.blocked !== false) {
@@ -768,10 +873,17 @@ export const abandonApplicationCompositionDrain = Effect.fn('ApplicationComposit
   },
 );
 
-/** Polls existing durable jobs after new durable admission has been closed. */
+/**
+ * Polls existing durable jobs after new durable admission has been closed. Completion debt that crosses to the
+ * `successor` release with its deliveries is not waited for; with no successor nothing crosses.
+ */
 export const isApplicationCompositionDurableWorkDrained = Effect.fn(
   'ApplicationCompositionAuthority.isDurableWorkDrained',
-)(function* isApplicationCompositionDurableWorkDrainedEffect(transaction: CoreTransaction, expectedRevision: string) {
+)(function* isApplicationCompositionDurableWorkDrainedEffect(
+  transaction: CoreTransaction,
+  expectedRevision: string,
+  successor: readonly StoredOutboxSubscription[] = [],
+) {
   yield* lockApplicationCompositionPublication(transaction);
   const [authority] = yield* transaction
     .select({
@@ -790,8 +902,9 @@ export const isApplicationCompositionDurableWorkDrained = Effect.fn(
       'Only the exact active Application Composition with closed durable admission can report durable drain progress',
     );
   }
+  const keys = yield* releaseCarryOverSets(transaction, successor);
   const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-    sql`select exists(select 1 from ${applicationCompositionDurableWork}) as blocked`,
+    sql`select ${pendingDurableWork(keys)} as blocked`,
     'objects',
   );
   if (work === undefined) {
@@ -800,11 +913,18 @@ export const isApplicationCompositionDurableWorkDrained = Effect.fn(
   return !work.blocked;
 });
 
-/** Stops new owner writes only after all previously admitted owner transactions have committed. */
+/**
+ * Stops new owner writes only after all previously admitted owner transactions have committed. Completion debt that
+ * crosses to the `successor` release with its deliveries does not hold it back; with no successor nothing crosses.
+ */
 export const drainApplicationCompositionAuthority = Effect.fn('ApplicationCompositionAuthority.drain')(
-  function* drainApplicationCompositionAuthorityEffect(transaction: CoreTransaction, expectedRevision: string) {
+  function* drainApplicationCompositionAuthorityEffect(
+    transaction: CoreTransaction,
+    expectedRevision: string,
+    successor: readonly StoredOutboxSubscription[] = [],
+  ) {
     yield* lockApplicationCompositionPublication(transaction);
-    yield* requireNoPendingDurableWork(transaction);
+    yield* requireNoPendingDurableWork(transaction, yield* releaseCarryOverSets(transaction, successor));
     const changed = yield* transaction
       .update(applicationCompositionAuthority)
       .set({ phase: 'draining', updatedAt: sql`clock_timestamp()` })
@@ -826,8 +946,8 @@ export const drainApplicationCompositionAuthority = Effect.fn('ApplicationCompos
 
 const requireDrainedWork = Effect.fn('ApplicationCompositionAuthority.requireDrainedWork')(
   function* requireDrainedWorkEffect(transaction: CoreTransaction, successor: readonly StoredOutboxSubscription[]) {
-    yield* requireNoPendingDurableWork(transaction);
     const keys = yield* releaseCarryOverSets(transaction, successor);
+    yield* requireNoPendingDurableWork(transaction, keys);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
       sql`select exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(keys)} as blocked`,
       'objects',
@@ -856,7 +976,7 @@ export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationComposi
     }
     const keys = yield* releaseCarryOverSets(transaction, successor);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(keys)} as blocked`,
+      sql`select ${pendingDurableWork(keys)} or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or ${blockingOutboxWork(keys)} as blocked`,
       'objects',
     );
     if (work === undefined) {
@@ -1046,6 +1166,13 @@ export const publishApplicationCompositionAuthority = Effect.fn('ApplicationComp
       .returning({ activatedAtMicros: revisionActivatedAtMicros, revision: applicationCompositionAuthority.revision });
     if (written === undefined) {
       return yield* unavailable('The Application Composition authority write returned no row');
+    }
+    if (current !== undefined && current.revision !== snapshot.composition.revision) {
+      // `requireDrainedWork` left only completion debt that crosses with its deliveries; it moves to this revision in
+      // this same transaction, so no release ever holds debt it cannot settle.
+      yield* transaction
+        .execute(sql`select core.carry_over_outbox_completion_debt(${current.revision})`, 'objects')
+        .pipe(Effect.mapError((cause) => unavailable('The carried-over completion debt could not be moved', cause)));
     }
     return written satisfies ApplicationCompositionHold;
   },

@@ -82,10 +82,12 @@ const preflight = (budgetMs: number, limit: number) =>
         listDrainWork(database.executor, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           limit,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          workerKeyDenial: sets.workerKeyDenial,
         }),
       ],
       { concurrency: 1 },
@@ -120,9 +122,11 @@ const preflight = (budgetMs: number, limit: number) =>
     const undrainable = yield* listUndrainableOutboxWork(database.executor, {
       budgetMs,
       carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+      completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
       coreSystemConsumers: sets.liveCoreSystemConsumers,
       idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
       liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+      workerKeyDenial: sets.workerKeyDenial,
     });
     const described = describeUndrainableOutboxWork(undrainable.filter((delivery) => delivery.reason !== 'dead'));
     // Each phase takes a different publication path; the verdict asks what that path itself checks.

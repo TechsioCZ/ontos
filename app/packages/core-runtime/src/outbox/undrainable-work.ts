@@ -26,9 +26,9 @@ import { and, asc, eq, gt, lt, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Duration, Effect, Schema } from 'effect';
 
-import { outboxAttempts, outboxDeliveries, outboxMessages } from '../db/schema.ts';
+import { outboxAttempts, outboxDeliveries, outboxDeliveryResolutions, outboxMessages } from '../db/schema.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
-import { carriesOverToNextRelease } from './carry-over.ts';
+import { carriesOverToNextRelease, carryOverRowDenial } from './carry-over.ts';
 import type { ReleaseCarryOverKeys } from './carry-over.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
 import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
@@ -53,6 +53,8 @@ export type UndrainableOutboxReason = typeof UndrainableOutboxReasonSchema.Type;
 export interface UndrainableOutboxDelivery {
   readonly attemptsCount: number;
   readonly availableAt: Date;
+  /** The one condition that kept it from crossing to the next release ({@link carryOverDenialOf}). */
+  readonly carryOverDenial: string;
   readonly consumerModuleKey: string;
   /** Its owner deferred it to `availableAt` (a wake it asked for), rather than a failure backing off. */
   readonly deferred: boolean;
@@ -125,6 +127,32 @@ export interface UndrainableOutboxWorkInput extends ReleaseCarryOverKeys {
 }
 
 /**
+ * The one condition that keeps a reported delivery from crossing to the next release: its worker key's
+ * (`workerKeyDenial`: the retiring authority does not decode, the descriptor or delivery terms differ, ...) unless the
+ * key carries this kind of work over, then its row's (claimed, unmatched, completion debt, no live consumer, ...).
+ */
+export const carryOverDenialOf = (
+  keys: ReleaseCarryOverKeys,
+  row: {
+    readonly attemptsCount: number;
+    readonly redriven: boolean;
+    readonly rowDenial: string | null;
+    readonly workerKey: string;
+  },
+): string => {
+  // Core's own untouched work crosses under the key alone; once tried, or redriven by an operator, it does not.
+  if (keys.carriedOverWorkerKeys.includes(row.workerKey) && row.attemptsCount === 0) {
+    return row.redriven
+      ? 'an operator redrove it on the retiring release, so that release runs it'
+      : (row.rowDenial ?? 'not carried over');
+  }
+  if (keys.carriedOverWorkerKeys.includes(row.workerKey)) {
+    return "Core's own work crosses only untouched, and this delivery was already tried";
+  }
+  return keys.workerKeyDenial(row.workerKey) ?? row.rowDenial ?? 'its next attempt waits beyond the drain budget';
+};
+
+/**
  * The deliveries a drain starting now would wait for in vain, oldest first. Work that is genuinely in flight —
  * claimed, or retrying inside the budget with a live consumer — is not reported: that work drains.
  */
@@ -143,7 +171,7 @@ export const listUndrainableOutboxWork = Effect.fn('Outbox.listUndrainableWork')
   );
   const ineligible = and(eq(outboxDeliveries.status, 'pending'), noLiveConsumer);
   const stalled = stalledLongerThanBudget(budgetAgo);
-  return yield* executor
+  const rows = yield* executor
     .select({
       attemptsCount: outboxDeliveries.attemptsCount,
       availableAt: outboxDeliveries.availableAt,
@@ -160,6 +188,8 @@ export const listUndrainableOutboxWork = Effect.fn('Outbox.listUndrainableWork')
           when ${outboxDeliveries.availableAt} > ${deadline} then 'scheduled-beyond-budget'
           when ${ineligible} then 'no-eligible-consumer'
           else 'unclaimed-longer-than-budget' end`,
+      redriven: sql<boolean>`exists (select 1 from ${outboxDeliveryResolutions} where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`,
+      rowDenial: carryOverRowDenial(input),
       status: outboxDeliveries.status,
       tenantId: outboxMessages.tenantId,
       workerKey: outboxDeliveries.workerKey,
@@ -176,6 +206,10 @@ export const listUndrainableOutboxWork = Effect.fn('Outbox.listUndrainableWork')
     )
     .orderBy(asc(outboxDeliveries.createdAt), asc(outboxDeliveries.outboxDeliveryId))
     .limit(input.limit ?? UNDRAINABLE_REPORT_LIMIT);
+  return rows.map(({ redriven, rowDenial, ...row }): UndrainableOutboxDelivery => ({
+    ...row,
+    carryOverDenial: carryOverDenialOf(input, { ...row, redriven, rowDenial }),
+  }));
 });
 
 /** The reason, with why a delivery is due too late when its own owner asked for that wake. */
@@ -186,7 +220,7 @@ const describeReason = (delivery: UndrainableOutboxDelivery) =>
 
 /** One reported delivery, for an operator. */
 const describeUndrainableDelivery = (delivery: UndrainableOutboxDelivery) =>
-  `${describeReason(delivery)}: --tenant-id ${delivery.tenantId} --message-id ${delivery.outboxMessageId} --worker-key ${delivery.workerKey} (consumer ${delivery.consumerModuleKey}, ${delivery.status}, attempts ${String(delivery.attemptsCount)}, available at ${DateTime.formatIso(DateTime.makeUnsafe(delivery.availableAt))})`;
+  `${describeReason(delivery)}: --tenant-id ${delivery.tenantId} --message-id ${delivery.outboxMessageId} --worker-key ${delivery.workerKey} (consumer ${delivery.consumerModuleKey}, ${delivery.status}, attempts ${String(delivery.attemptsCount)}, available at ${DateTime.formatIso(DateTime.makeUnsafe(delivery.availableAt))}; not carried over: ${delivery.carryOverDenial})`;
 
 /**
  * The supported operator action for each reason, named once per refusal. A row is only ever reported when it does
@@ -197,7 +231,7 @@ const UNDRAINABLE_REMEDIES = {
   'no-eligible-consumer':
     'make its consumer claimable again: activate the consumer module in that tenant or reactivate the tenant',
   'scheduled-beyond-budget':
-    'it waits for an attempt due after the drain budget and cannot cross to the next release: its worker descriptor, payload schema or attempt budget differs between the two releases (or the running release never published them and no pre-terms proof covers the worker), its topic carries no `.v<N>` version (such topics, e.g. `commerce.order.finalization-work`, `privacy.measure.dispatched`, `privacy.retention.evaluation.requested`, always block while they back off), or its message carries completion debt of the retiring revision; once its cause is repaired, make it due now on the running release with `node scripts/outbox-retry-pending-delivery.mts --tenant-id … --message-id … --worker-key … --operator … --reason …` and deploy again, or wait until it finishes or is dead and resolve it with `pnpm outbox:dead-delivery`',
+    'it waits for an attempt due after the drain budget and cannot cross to the next release for the reason named on its row; once that cause is repaired, make it due now on the running release with `node scripts/outbox-retry-pending-delivery.mts --tenant-id … --message-id … --worker-key … --operator … --reason …` and deploy again, or wait until it finishes or is dead and resolve it with `pnpm outbox:dead-delivery`',
   'unclaimed-longer-than-budget':
     'no host takes this worker key: restore the Outbox Worker host that serves it (see DEPLOYMENT.md, "Outbox work that cannot drain")',
 } as const satisfies Readonly<Record<UndrainableOutboxReason, string>>;
