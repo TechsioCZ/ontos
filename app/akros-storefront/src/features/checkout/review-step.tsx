@@ -30,8 +30,36 @@ const ReviewPaymentFee = ({ priceMinor, verified }: { priceMinor: number; verifi
   return <> · {formatPrice(priceMinor, money)}</>;
 };
 
+/** The new shipping price and payment fee, each next to the one the shopper accepted; the order waits for acceptance. */
+const TermsChange = () => {
+  const money = useMoney();
+  const { checkout } = useDictionary();
+  const copy = checkout.review;
+  const { acceptTerms, termsChange } = useCheckout();
+  if (termsChange === null) {
+    return null;
+  }
+  const { from, to } = termsChange;
+  const price = (minor: number) =>
+    minor === 0 ? checkout.delivery.free : formatPrice(minor, money);
+  return (
+    <div className="grid gap-3" data-sf-checkout-terms-change role="alert">
+      <p className="font-bold">{copy.termsTitle}</p>
+      {from.shippingMinor !== to.shippingMinor && (
+        <p>{copy.termsShipping(price(from.shippingMinor), price(to.shippingMinor))}</p>
+      )}
+      {from.paymentMinor !== to.paymentMinor && (
+        <p>{copy.termsPayment(price(from.paymentMinor), price(to.paymentMinor))}</p>
+      )}
+      <Button className="w-fit" onClick={acceptTerms} severity="primary" size="sm" type="button">
+        {copy.acceptTerms}
+      </Button>
+    </div>
+  );
+};
+
 const submitReview = async (
-  completeOrder: ReturnType<typeof useCheckout>["completeOrder"],
+  completeOrder: () => ReturnType<ReturnType<typeof useCheckout>["completeOrder"]>,
   onPlaced: (orderId: string, redirectUrl?: string) => void,
   onSettled: () => void,
 ) => {
@@ -53,8 +81,16 @@ export const ReviewStep = () => {
   const { checkout } = cs;
   const copy = checkout.review;
   const { cart } = useCart();
-  const { accountEmail, completeOrder, draft, methods, paymentMethods, storageError, submitted } =
-    useCheckout();
+  const {
+    accountEmail,
+    completeOrder,
+    draft,
+    methods,
+    paymentMethods,
+    storageError,
+    submitted,
+    termsChange,
+  } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const [sending, setSending] = useState(false);
@@ -75,8 +111,13 @@ export const ReviewStep = () => {
     }
     return totals.net === null ? copy.netPending : formatPrice(totals.net, money);
   };
-  const blockedReason = () => (quote?.canContinue === false ? quote.blockedReason : server.note);
-  const blocked = !verified || quote?.canContinue === false;
+  const blockedReason = () => {
+    if (termsChange !== null) {
+      return copy.termsTitle;
+    }
+    return quote?.canContinue === false ? quote.blockedReason : server.note;
+  };
+  const blocked = !verified || quote?.canContinue === false || termsChange !== null;
   const disabled = sending || submitted || !cart.lines.length || blocked;
   return (
     <form
@@ -90,7 +131,7 @@ export const ReviewStep = () => {
         sendingRef.current = true;
         setSending(true);
         void submitReview(
-          completeOrder,
+          async () => await completeOrder(quote?.receive),
           (orderId, redirectUrl) =>
             router.push(
               redirectUrl ??
@@ -111,6 +152,7 @@ export const ReviewStep = () => {
           {checkout.steps.summary}
         </h1>
         <CartItemsTable showHeader />
+        <TermsChange />
         <dl
           aria-busy={server.status === "checking"}
           className="sf-checkout-compact-copy divide-y divide-(--color-border-primary) border-b border-(--color-border-primary)"

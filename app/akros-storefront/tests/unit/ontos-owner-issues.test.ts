@@ -366,6 +366,7 @@ describe("cart quote and order speak the market language for owner rejections", 
           deliveryId: "PPL",
           email: "guest@example.test",
         },
+        terms: { paymentMinor: 0, shippingMinor: 12_900 },
       }),
       headers: {
         "content-type": "application/json",

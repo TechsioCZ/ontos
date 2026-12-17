@@ -100,9 +100,15 @@ const routeRequest = async (path: string, init?: RequestInit) => {
   return response;
 };
 
+/** The shipping price and payment fee the recap showed; the fixture's owner offers PPL at 129 Kč and free cash. */
+let shownTerms: { paymentMinor: number; shippingMinor: number } | null = {
+  paymentMinor: 0,
+  shippingMinor: 12_900,
+};
 beforeEach(async () => {
   // Reset real isolate-local market/catalog caches; no module is replaced.
   vi.resetModules();
+  shownTerms = { paymentMinor: 0, shippingMinor: 12_900 };
   authenticated = true;
   unmarketed = false;
   customerOrders = { orders: [], totalOrders: 0 };
@@ -289,6 +295,7 @@ const submit = async (
         session === undefined ? clientRequestId : "sf-98765432-1234-4234-8234-123456789abc",
       customerAccountId: "attacker",
       draft,
+      terms: shownTerms,
     }),
     headers,
     method: "POST",
@@ -548,6 +555,48 @@ describe("real order boundary", () => {
   it("rejects a guest order without a valid contact e-mail", async () => {
     authenticated = false;
     const response = await submit("Company", "PPL", { email: "" });
+    expect(response.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
+  it.each([
+    [
+      "shipping",
+      { paymentMinor: 0, shippingMinor: 9900 },
+      {
+        code: "SHIPPING_PRICE_CHANGED",
+        currentUnitPriceMinor: 12_900,
+        expectedUnitPriceMinor: 9900,
+      },
+    ],
+    [
+      "payment",
+      { paymentMinor: 3900, shippingMinor: 12_900 },
+      { code: "PAYMENT_PRICE_CHANGED", currentUnitPriceMinor: 0, expectedUnitPriceMinor: 3900 },
+    ],
+  ])(
+    "refuses an order whose shown %s price differs from the current one, without asking the owner",
+    async (_kind, terms, issue) => {
+      shownTerms = terms;
+      const response = await submit();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        issues: [issue],
+        message:
+          "Cena dopravy nebo platby se změnila. Zkontrolujte nové podmínky v souhrnu objednávky a potvrďte je.",
+      });
+      expect(await actions()).toHaveLength(0);
+    },
+  );
+  it("places at the shown shipping price, so the owner checks the price the shopper saw", async () => {
+    const response = await submit();
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: { expectedShippingPriceMinor: 12_900, paymentMethod: "CASH_ON_DELIVERY" },
+    });
+  });
+  it("refuses an order without the shown terms", async () => {
+    shownTerms = null;
+    const response = await submit();
     expect(response.status).toBe(400);
     expect(await actions()).toHaveLength(0);
   });

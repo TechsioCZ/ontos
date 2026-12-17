@@ -1,7 +1,6 @@
 "use client";
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
-import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -20,32 +19,28 @@ import {
 import { formatCheckoutPrice } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
-/** What a method list shows instead of its options: one honest state each, never loading for a failure. */
-const MethodsPlaceholder = ({
-  count,
-  empty,
-  loaded,
-  loading,
-  status,
-}: {
-  count: number;
-  empty: ReactNode;
-  loaded: boolean;
-  loading: ReactNode;
-  status: ReturnType<typeof useCheckout>["methodsStatus"];
-}) => {
+/** What a method list says instead of its options: loading, empty, or nothing (a failure has its own notice). */
+const placeholderOf = (
+  count: number,
+  loaded: boolean,
+  status: ReturnType<typeof useCheckout>["methodsStatus"],
+  copy: { empty: string; loading: string },
+) => {
   if (count > 0) {
-    return null;
+    return "";
   }
-  if (!loaded) {
-    return status === "loading" ? (
-      <output aria-busy="true" data-sf-checkout-methods-state="loading">
-        {loading}
-      </output>
-    ) : null;
+  if (loaded) {
+    return copy.empty;
   }
-  return <output data-sf-checkout-methods-state="empty">{empty}</output>;
+  return status === "loading" ? copy.loading : "";
 };
+
+/** A polite live region that stays mounted, so screen readers announce its text as it changes. */
+const LiveText = ({ id, text }: { id: string; text: string }) => (
+  <p aria-live="polite" data-sf-checkout-methods-state={text === "" ? undefined : id} id={id}>
+    {text}
+  </p>
+);
 
 export const DeliveryPaymentStep = () => {
   const money = useMoney();
@@ -76,6 +71,22 @@ export const DeliveryPaymentStep = () => {
     blockedReason = quote?.blockedReason ?? "";
   }
   const blocked = delivery === undefined || payment === undefined || quote?.canContinue !== true;
+  const failure = methodsStatus === "failed" ? methodsError : "";
+  const deliveryState = placeholderOf(methods.length, methodsLoaded, methodsStatus, copy);
+  const paymentState = placeholderOf(paymentMethods.length, methodsLoaded, methodsStatus, {
+    empty: copy.paymentEmpty,
+    loading: copy.paymentLoading,
+  });
+  // The disabled continue action names every visible reason it waits for.
+  const describedBy = [
+    [failure, "methods-failed"],
+    [deliveryState, "delivery-methods-state"],
+    [paymentState, "payment-methods-state"],
+    [blockedReason, "methods-blocked"],
+  ]
+    .filter(([text]) => text !== "")
+    .map(([, id]) => id)
+    .join(" ");
   return (
     <form
       noValidate
@@ -87,24 +98,26 @@ export const DeliveryPaymentStep = () => {
       }}
     >
       <div className="sf-checkout-panel sf-checkout-section-stack" data-sf-checkout-methods>
-        {methodsStatus === "failed" && (
-          <div className="grid gap-3" data-sf-checkout-methods-state="failed" role="alert">
-            <p>{methodsError}</p>
-            <Button
-              className="w-fit"
-              onClick={retryMethods}
-              severity="secondary"
-              size="sm"
-              type="button"
-            >
-              {copy.retry}
-            </Button>
-          </div>
-        )}
         <section aria-labelledby="delivery-title">
           <h1 className="sf-checkout-section-heading" id="delivery-title">
             {copy.title}
           </h1>
+          <div aria-live="polite" className="grid gap-3" id="methods-failed">
+            {failure !== "" && (
+              <>
+                <p>{failure}</p>
+                <Button
+                  className="mb-(--dimension-24) w-fit"
+                  onClick={retryMethods}
+                  severity="secondary"
+                  size="sm"
+                  type="button"
+                >
+                  {copy.retry}
+                </Button>
+              </>
+            )}
+          </div>
           <RadioGroup
             id="checkout-delivery"
             name="delivery"
@@ -147,13 +160,7 @@ export const DeliveryPaymentStep = () => {
               })}
             </RadioGroup.ItemGroup>
           </RadioGroup>
-          <MethodsPlaceholder
-            count={methods.length}
-            empty={copy.empty}
-            loaded={methodsLoaded}
-            loading={copy.loading}
-            status={methodsStatus}
-          />
+          <LiveText id="delivery-methods-state" text={deliveryState} />
           <StatusText className="sf-checkout-section-note" size="sm">
             {copy.carrierNote}
           </StatusText>
@@ -196,13 +203,7 @@ export const DeliveryPaymentStep = () => {
               ))}
             </RadioGroup.ItemGroup>
           </RadioGroup>
-          <MethodsPlaceholder
-            count={paymentMethods.length}
-            empty={copy.paymentEmpty}
-            loaded={methodsLoaded}
-            loading={copy.paymentLoading}
-            status={methodsStatus}
-          />
+          <LiveText id="payment-methods-state" text={paymentState} />
           <StatusText className="sf-checkout-section-note" size="sm">
             {copy.paymentNote}
           </StatusText>
@@ -222,7 +223,7 @@ export const DeliveryPaymentStep = () => {
         </LinkButton>
         <div className="sf-checkout-next">
           <Button
-            aria-describedby={blocked && blockedReason !== "" ? "methods-blocked" : undefined}
+            aria-describedby={blocked && describedBy !== "" ? describedBy : undefined}
             data-sf-checkout-action
             disabled={blocked}
             severity="primary"
@@ -232,11 +233,9 @@ export const DeliveryPaymentStep = () => {
           >
             {copy.next}
           </Button>
-          {blocked && blockedReason !== "" && (
-            <StatusText id="methods-blocked" size="sm">
-              {blockedReason}
-            </StatusText>
-          )}
+          <StatusText aria-live="polite" id="methods-blocked" size="sm">
+            {blocked ? blockedReason : ""}
+          </StatusText>
         </div>
       </div>
     </form>

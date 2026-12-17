@@ -1,8 +1,6 @@
 "use client";
-import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { useCart } from "@/features/cart/cart-provider";
 import {
@@ -10,7 +8,6 @@ import {
   useCheckoutPaymentMethodId,
 } from "@/features/checkout/checkout-provider";
 import {
-  CartCutRequestSchema,
   cartLineKey,
   getCartSubtotal,
   getLineTotal,
@@ -19,29 +16,8 @@ import {
 import type { CartState } from "@/features/cart/cart-state";
 import { useDictionary, useFormatPrice } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
-
-interface QuoteLineIssue {
-  belowPackage?: { firstOrderableQuantity: number; stockOnHand: number; unit: string };
-  code: string;
-  message: string;
-  productId: string;
-  variantId?: string;
-}
-interface QuoteTotals {
-  netMinor: number;
-  paymentMinor?: number;
-  shippingMinor: number | null;
-  totalMinor: number;
-  totalVatMinor: number;
-}
-export interface Quote {
-  canCheckout: boolean;
-  cart: CartState;
-  issues: string[];
-  lineIssues?: QuoteLineIssue[];
-  priceChanged: boolean;
-  totals?: QuoteTotals | null;
-}
+import { isCartQuote } from "./cart-quote";
+import type { Quote, QuoteLineIssue } from "./cart-quote";
 
 export interface CartQuoteState {
   /** Short reason shown next to a disabled continue action. */
@@ -54,73 +30,11 @@ export interface CartQuoteState {
   error: string;
   lineIssues: (productId: string, variantId?: string) => QuoteLineIssue[];
   quote: Quote | null;
+  /** Shows a quote the order check read itself (for example new prices to accept). */
+  receive: ReceiveCartQuote;
   retry: () => void;
   status: "checking" | "ready" | "error";
 }
-
-const quoteLine = Schema.Struct({
-  cut: Schema.optionalKey(CartCutRequestSchema),
-  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
-  imageAlt: Schema.String,
-  imageSrc: Schema.String,
-  minimumQuantity: Schema.Number,
-  name: Schema.String,
-  priceExcludingVatMinor: Schema.optional(Schema.Number),
-  priceMinor: Schema.Number,
-  productId: Schema.String,
-  quantity: Schema.Number,
-  quantityStep: Schema.optional(Schema.Number),
-  sku: Schema.String,
-  slug: Schema.String,
-  stockCount: Schema.Number,
-  unit: Schema.String,
-  unitWeightKg: Schema.optional(Schema.Number),
-  variantId: Schema.optional(Schema.String),
-  variantLabel: Schema.optional(Schema.String),
-  vatRate: Schema.optional(Schema.Number),
-  yourPrice: Schema.optional(Schema.Literal(true)),
-});
-const isQuote = Schema.is(
-  Schema.Struct({
-    canCheckout: Schema.Boolean,
-    cart: Schema.Struct({
-      lines: Schema.mutable(Schema.Array(quoteLine)),
-      version: Schema.Literal(3),
-    }),
-    issues: Schema.mutable(Schema.Array(Schema.String)),
-    lineIssues: Schema.optional(
-      Schema.mutable(
-        Schema.Array(
-          Schema.Struct({
-            belowPackage: Schema.optional(
-              Schema.Struct({
-                firstOrderableQuantity: Schema.Number,
-                stockOnHand: Schema.Number,
-                unit: Schema.String,
-              }),
-            ),
-            code: Schema.String,
-            message: Schema.String,
-            productId: Schema.String,
-            variantId: Schema.optional(Schema.String),
-          }),
-        ),
-      ),
-    ),
-    priceChanged: Schema.Boolean,
-    totals: Schema.optional(
-      Schema.NullOr(
-        Schema.Struct({
-          netMinor: Schema.Number,
-          paymentMinor: Schema.optional(Schema.Number),
-          shippingMinor: Schema.NullOr(Schema.Number),
-          totalMinor: Schema.Number,
-          totalVatMinor: Schema.Number,
-        }),
-      ),
-    ),
-  }),
-);
 
 /** A quote request that has not answered by then failed: the shopper sees why and can retry. */
 const requestTimeout = 8000;
@@ -179,6 +93,38 @@ const getBlockedReason = (
   return quote?.priceChanged === true ? blocked.priceChanged : blocked.issues;
 };
 
+/** The cart, delivery and payment a quote answered for. */
+interface QuotedScope {
+  cart: CartState;
+  deliveryId: string;
+  paymentMethodId: string;
+}
+
+/** Takes a fresh `/api/ontos/cart` answer for that scope; anything that is not a quote is ignored. */
+export type ReceiveCartQuote = (scope: QuotedScope, quote: Quote) => void;
+
+/** Shows a quote and takes its refreshed sales limits (or accepted cart) into the cart. */
+const applyQuote = (
+  { cart, deliveryId, paymentMethodId }: QuotedScope,
+  quote: Quote,
+  update: (snapshot: Partial<QuoteSnapshot>) => void,
+  dispatch: ReturnType<typeof useCart>["dispatch"],
+) => {
+  // A rejected quote refreshes limits, never quantities or unaccepted prices.
+  const nextCart = refreshSalesLimits(cart, quote);
+  update({
+    error: "",
+    verified: {
+      fingerprint: JSON.stringify({ cart: nextCart, deliveryId, paymentMethodId }),
+      quote,
+    },
+  });
+  if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
+    // The updated cart starts its own subscription.
+    dispatch({ cart: nextCart, type: "revalidate" });
+  }
+};
+
 interface QuoteScope {
   cart: CartState;
   deliveryId: ReturnType<typeof useCheckoutDeliveryId>;
@@ -232,20 +178,8 @@ const subscribeCartQuote = ({
       if (active === null) {
         return;
       }
-      if (response.ok && isQuote(body)) {
-        // A rejected quote refreshes limits, never quantities or unaccepted prices.
-        const nextCart = refreshSalesLimits(cart, body);
-        update({
-          error: "",
-          verified: {
-            fingerprint: JSON.stringify({ cart: nextCart, deliveryId, paymentMethodId }),
-            quote: body,
-          },
-        });
-        if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
-          // The updated cart starts its own subscription.
-          dispatch({ cart: nextCart, type: "revalidate" });
-        }
+      if (response.ok && isCartQuote(body)) {
+        applyQuote({ cart, deliveryId, paymentMethodId }, body, update, dispatch);
       } else {
         update({ error: quoteFailure });
       }
@@ -289,10 +223,17 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
       listener();
     }
   };
+  let dispatch: QuoteScope["dispatch"] | null = null;
   const attach = (scope: QuoteScope) => {
+    ({ dispatch } = scope);
     // A new cart (or retry) starts over: an earlier failure is not this request's answer.
     update({ error: "" });
     return subscribeCartQuote({ ...scope, update });
+  };
+  const receive: ReceiveCartQuote = (scope, quote) => {
+    if (dispatch !== null) {
+      applyQuote(scope, quote, update, dispatch);
+    }
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -304,6 +245,7 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
     attach,
     getServerSnapshot: () => initialSnapshot,
     getSnapshot: () => snapshot,
+    receive,
     subscribe,
   };
 };
@@ -355,6 +297,7 @@ const useCartQuoteValue = (): CartQuoteState => {
           (issue.variantId ?? undefined) === (variantId ?? undefined),
       ),
     quote,
+    receive: store.receive,
     // A retry starts a new subscription but retains any still-fresh verification.
     retry: () => {
       setStore(createQuoteStore(store.getSnapshot()));

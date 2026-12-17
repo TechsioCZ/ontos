@@ -4,10 +4,12 @@ import {
   CheckoutStockError,
   CheckoutRejectionError,
   CheckoutPriceError,
+  CheckoutTermsError,
   checkoutSaveError,
   readCheckoutQuote,
   readOrderResponse,
 } from "@/ontos/checkout-response";
+import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
 
@@ -87,15 +89,25 @@ describe("connected checkout response boundary", () => {
       );
     },
   );
-  it.each(["PRICE_CHANGED", "SHIPPING_PRICE_CHANGED"])(
-    "requires fresh price acceptance for %s without exposing upstream text",
+  it("requires fresh price acceptance for PRICE_CHANGED without exposing upstream text", async () => {
+    const error = await readOrderError(
+      Response.json(
+        { issues: [{ code: "PRICE_CHANGED", message: "Raw upstream text" }] },
+        { status: 409 },
+      ),
+    );
+    expect(error).toBeInstanceOf(CheckoutPriceError);
+    expect(error.message).toContain("Cena zboží nebo dopravy se změnila");
+    expect(error.message).not.toContain("Raw upstream text");
+  });
+  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"])(
+    "asks to confirm new shipping/payment terms for %s without exposing upstream text",
     async (code) => {
       const error = await readOrderError(
         Response.json({ issues: [{ code, message: "Raw upstream text" }] }, { status: 409 }),
       );
-      expect(error).toBeInstanceOf(CheckoutPriceError);
-      expect(error.message).toContain("Cena zboží nebo dopravy se změnila");
-      expect(error.message).not.toContain("Raw upstream text");
+      expect(error).toBeInstanceOf(CheckoutTermsError);
+      expect(error.message).toBe(cs.checkout.errors.termsChanged);
     },
   );
   it.each([

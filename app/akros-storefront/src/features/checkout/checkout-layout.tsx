@@ -81,16 +81,23 @@ const CheckoutStepContent = ({
   step: number;
 }) => {
   const cs = useDictionary();
-  const { hasUnconfirmedOrder, methodsError, ready } = useCheckout();
+  const { hasUnconfirmedOrder, methodsError, ready, retryMethods } = useCheckout();
   if (hasUnconfirmedOrder && step === 3) {
     return null;
   }
-  if (!ready || reachable !== step) {
+  if (reachable === null && methodsError !== "") {
+    // A deep link past delivery waits for the first list; when it failed, the shopper can ask again.
     return (
-      <output className="block py-12 text-center">
-        {(reachable === null && methodsError) || cs.cart.loading}
-      </output>
+      <div className="grid justify-items-center gap-3 py-12 text-center" role="alert">
+        <p>{methodsError}</p>
+        <Button onClick={retryMethods} severity="secondary" size="sm" type="button">
+          {cs.checkout.delivery.retry}
+        </Button>
+      </div>
     );
+  }
+  if (!ready || reachable !== step) {
+    return <output className="block py-12 text-center">{cs.cart.loading}</output>;
   }
   return (
     <Steps.Content className="order-1 min-w-0" index={step}>

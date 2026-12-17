@@ -567,6 +567,8 @@ export const cs = {
       enableStorage: "Povolte úložiště pro tento web.",
       marketClosed:
         "Tento trh teď objednávky nepřijímá. Košík zůstává zachovaný, zkuste to prosím později.",
+      methodsNoLongerOffered:
+        "Zvolenou dopravu nebo platbu už OntOS nenabízí. Vyberte ji prosím znovu.",
       methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
@@ -585,6 +587,8 @@ export const cs = {
         "Zboží již není dostupné v požadovaném množství. Upravte košík a objednávku odešlete znovu.",
       storageUnavailable:
         "Rozpracované údaje nelze uložit v prohlížeči. Povolte úložiště pro tento web.",
+      termsChanged:
+        "Cena dopravy nebo platby se změnila. Zkontrolujte nové podmínky a potvrďte je.",
     },
     fields: {
       city: "Město",
@@ -640,6 +644,7 @@ export const cs = {
       "Ceny a dostupnost nejsou aktuálně ověřené. Po úspěšném ověření se obsah košíku znovu zobrazí.",
     recommendationsTitle: "Mohlo by se Vám líbit",
     review: {
+      acceptTerms: "Přijmout nové podmínky",
       accountNote: "Stav objednávky můžete sledovat ve svém účtu.",
       back: "Zpět k dodacím údajům",
       billingTitle: "Fakturační údaje",
@@ -653,6 +658,10 @@ export const cs = {
         "Objednávka bude uložena do OntOS. U platby kartou budete přesměrováni do testovací platební brány.",
       sending: "Odesílám do OntOS…",
       submit: "Odeslat objednávku",
+      termsPayment: (from: string, to: string) => `Platba: ${from} → ${to}`,
+      termsShipping: (from: string, to: string) => `Doprava: ${from} → ${to}`,
+      termsTitle:
+        "Cena dopravy nebo platby se změnila. Objednávku odešleme až po potvrzení nových podmínek.",
       totalWithVat: "Celková cena s DPH",
     },
     selector: {
@@ -1204,6 +1213,8 @@ export const cs = {
       invalidPage: "Neplatná stránka.",
       invalidPayment: "Neplatný způsob platby.",
       signIn: "Přihlaste se ke svému účtu.",
+      termsChanged:
+        "Cena dopravy nebo platby se změnila. Zkontrolujte nové podmínky v souhrnu objednávky a potvrďte je.",
     },
     orderStatus: {
       invalid: "Neplatný dotaz na stav objednávky.",
