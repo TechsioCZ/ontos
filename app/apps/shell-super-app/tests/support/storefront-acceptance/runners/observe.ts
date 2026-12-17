@@ -1,3 +1,4 @@
+import { relayedContentIds } from './page-answer.ts';
 import { Effect } from 'effect';
 
 import type { StartedDeployment } from '../deployments.ts';
@@ -92,5 +93,6 @@ export const threeWays = Effect.fn('Acceptance.threeWays')(function* threeWays(
 export const recordOwnerCall = (context: RunContext, row: string, call: RelayedCall, note: string) =>
   context.recorder.recordRaw(row, call.request, call.response, {
     caller: 'a storefront deployment, server to server',
+    declaredBodyIds: relayedContentIds(context, call),
     note,
   });

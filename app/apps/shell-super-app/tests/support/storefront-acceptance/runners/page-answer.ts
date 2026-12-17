@@ -1,3 +1,5 @@
+import type { RunContext } from './context.ts';
+import { madeBy } from '../callers.ts';
 import { ProductSubjectSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/domain/subject.ts';
 import { MediaAssetRefSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/domain/references.ts';
 import { ContentRefSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/resources/content.ts';
@@ -103,4 +105,9 @@ export const declaredContentIds = (tenant: string | undefined, path: string, bod
     ownReferences(page.content, tenant) +
     (page.texts ?? []).reduce((total, entry) => total + ownReferences(entry.content, tenant), 0);
   return count > 0 && body.split(tenant).length === count + 1 ? [tenant] : [];
+};
+
+export const relayedContentIds = (context: RunContext, call: RelayedCall) => {
+  const caller = context.acceptance.clients.find((client) => madeBy(client.principalId, call));
+  return declaredContentIds(caller?.tenantId, call.request.path, call.response.body);
 };
