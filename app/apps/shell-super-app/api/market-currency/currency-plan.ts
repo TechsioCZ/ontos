@@ -1,5 +1,6 @@
 import { Effect, Schema } from 'effect';
 import type { PurchaseCurrencyPolicyCurrentResponseSchema } from '@app/commerce-customer-context/api/purchase-currency-policy-current';
+
 type CurrentPurchaseCurrencyPolicySet = typeof PurchaseCurrencyPolicyCurrentResponseSchema.Type;
 type CurrentPurchaseCurrencyPolicyCandidate = CurrentPurchaseCurrencyPolicySet['candidates'][number];
 

@@ -1,19 +1,20 @@
-import { Effect } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { verifyCurrencySave } from './currency-save.ts';
 import type { CurrencySaveEvidence, CurrencySaveIntent } from './currency-save.ts';
-type WriteFailure = 'forbidden' | 'conflict' | 'unavailable';
+
+const WriteFailure = Schema.Literals(['forbidden', 'conflict', 'unavailable']);
+type WriteFailure = typeof WriteFailure.Type;
+type MarketRevision = number | 'proposed' | undefined;
+type MarketReadback = ReturnType<typeof verifyCurrencySave>;
 
 export interface CurrencySaveBinding<Authority> {
+  readonly configure: (authority: Authority, intent: CurrencySaveIntent) => Effect.Effect<MarketRevision, WriteFailure>;
   readonly preflight: (intent: CurrencySaveIntent) => Effect.Effect<Authority, WriteFailure>;
-  readonly configure: (
-    authority: Authority,
-    intent: CurrencySaveIntent,
-  ) => Effect.Effect<number | 'proposed' | undefined, WriteFailure>;
   readonly read: (
     authority: Authority,
     intent: CurrencySaveIntent,
     revision: number,
-  ) => Effect.Effect<CurrencySaveEvidence | undefined, WriteFailure>;
+  ) => Effect.Effect<MarketReadback, WriteFailure>;
   readonly reconcileAndVerify: (
     authority: Authority,
     evidence: CurrencySaveEvidence,
@@ -21,14 +22,13 @@ export interface CurrencySaveBinding<Authority> {
 }
 
 /** Never reissue a committed settings edit at its old revision on a policy retry. */
-export const saveWithCurrencyPolicy = <Authority>(
-  intent: CurrencySaveIntent,
-  binding: CurrencySaveBinding<Authority>,
-) =>
-  Effect.gen(function* saveWithCurrency() {
+export const saveWithCurrencyPolicy = Effect.fn('CurrencySaveFlow.saveWithCurrencyPolicy')(
+  function* saveWithCurrencyPolicy<Authority>(intent: CurrencySaveIntent, binding: CurrencySaveBinding<Authority>) {
     const authority = yield* binding.preflight(intent);
     const revision = yield* binding.configure(authority, intent);
-    if (revision === 'proposed') return { status: 'proposed' } as const;
+    if (revision === 'proposed') {
+      return { status: 'proposed' } as const;
+    }
     if (
       revision === undefined ||
       !Number.isSafeInteger(revision) ||
@@ -41,20 +41,24 @@ export const saveWithCurrencyPolicy = <Authority>(
       Effect.flatMap((evidence) =>
         evidence === undefined ? Effect.fail('conflict' as const) : binding.reconcileAndVerify(authority, evidence),
       ),
-      Effect.match({ onFailure: () => false, onSuccess: (outcome) => outcome === 'verified' }),
+      Effect.result,
     );
-    return verified ? ({ revision, status: 'verified' } as const) : ({ revision, status: 'incomplete' } as const);
-  });
+    return Result.isSuccess(verified) && verified.success === 'verified'
+      ? ({ revision, status: 'verified' } as const)
+      : ({ revision, status: 'incomplete' } as const);
+  },
+);
 
 /** A policy-only retry needs a new owner read, not another settings command. */
 export const configureIfChanged = <E>(
   intent: CurrencySaveIntent,
   catalog: CurrencySaveEvidence['catalog'],
   rows: readonly CurrencySaveEvidence['settings'][],
-  write: Effect.Effect<number | 'proposed' | undefined, E>,
+  write: Effect.Effect<MarketRevision, E>,
 ) => {
   const [row] = rows;
-  if (rows.length !== 1 || row === undefined || row.revision !== intent.command.expectedRevision)
+  if (rows.length !== 1 || row === undefined || row.revision !== intent.command.expectedRevision) {
     return Effect.fail('conflict' as const);
-  return verifyCurrencySave(intent, row.revision, catalog, rows) !== undefined ? Effect.succeed(row.revision) : write;
+  }
+  return verifyCurrencySave(intent, row.revision, catalog, rows) === undefined ? write : Effect.succeed(row.revision);
 };

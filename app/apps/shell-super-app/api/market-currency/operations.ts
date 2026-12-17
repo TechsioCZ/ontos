@@ -11,12 +11,11 @@ import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-prop
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { RecordsRequestSchema } from '@app/merchandise/apis/records';
 import { executeRecordsWithAuthorization } from '@app/merchandise/apis/records/client';
-import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { PurchaseCurrencyPolicyCurrentApi } from '@app/commerce-customer-context/api/purchase-currency-policy-current';
 import {
-  AdministerPurchaseCurrencyPolicyActionApi,
-  PurchaseCurrencyPolicyAdministrationPayloadSchema,
-} from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
+  executeAdministerPurchaseCurrencyPolicyWithAuthorization,
+  executePurchaseCurrencyPolicyCurrentWithAuthorization,
+} from '@app/commerce-customer-context/api/purchase-currency-policy/client';
+import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
 import { observeCurrencyPolicy } from './currency-plan.ts';
 import { executeCurrentSupportedCurrenciesWithAuthorization } from '@app/pricing-contracts/current-supported-currencies/client';
 import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/current-supported-currencies';
@@ -116,7 +115,6 @@ const support = Effect.fn('Operations.support')(function* support(session: Sessi
   );
   return yield* pricingObservation(raw, effectiveAt).pipe(Effect.mapError(ownerConflict));
 });
-const sellerApiPrefix = '/commerce-customer-context-api';
 const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
   session: Session,
   { command: { currency, marketId } }: CurrencySaveIntent,
@@ -126,16 +124,12 @@ const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSel
   ];
   const grant = yield* session.gateway('commerce-customer-context');
   const at = DateTime.formatIso(yield* DateTime.now);
-  const client = yield* makeGovernedEffectBffClient(
-    {
-      api: PurchaseCurrencyPolicyCurrentApi,
-      credential: grant.credential,
-      defaultApiPrefix: sellerApiPrefix,
-      requestCorrelation: yield* uuid,
-    },
+  const current = yield* executePurchaseCurrencyPolicyCurrentWithAuthorization(
+    { at },
+    Redacted.value(grant.credential),
+    yield* uuid,
     grant.options,
   );
-  const current = yield* client.purchaseCurrencyPolicyCurrent.execute({ payload: { at } });
   return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(ownerConflict));
 });
 
@@ -221,6 +215,9 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
       yield* check;
       yield* checkSupport(session, verifiedSupport);
       const [write] = policy.writes;
+      if (write === undefined) {
+        return yield* conflict();
+      }
       const expectedGeneration = policy.generation;
       const idempotencyKey = yield* digest([tenantId, currencyActions.seller, expectedGeneration, write]);
       const revisionId = yield* uuid;
@@ -239,19 +236,12 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
         },
       });
       const grant = yield* session.gateway('commerce-customer-context');
-      const client = yield* makeGovernedEffectBffClient(
-        {
-          api: AdministerPurchaseCurrencyPolicyActionApi,
-          credential: grant.credential,
-          defaultApiPrefix: sellerApiPrefix,
-          idempotencyKey,
-          requestCorrelation: yield* uuid,
-        },
-        grant.options,
+      const receipt = yield* executeAdministerPurchaseCurrencyPolicyWithAuthorization(
+        payload,
+        Redacted.value(grant.credential),
+        yield* uuid,
+        { ...grant.options, idempotencyKey },
       );
-      const receipt = yield* client.administerPurchaseCurrencyPolicyAction.execute({
-        payload: yield* Schema.encodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)(payload),
-      });
       if (
         !receipt.changed ||
         receipt.generation !== expectedGeneration + 1 ||

@@ -14,6 +14,7 @@ import {
   pricingPlan,
   verifyPricing,
 } from '../../apps/shell-super-app/api/market-currency/pricing-plan.ts';
+
 const akros = akrosCopyDestination.tenantId;
 export interface AkrosPricingInput {
   /** Active market IDs verified against the owner catalog and storefront associations by boot. */
@@ -66,8 +67,10 @@ export const ensureAkrosPricingSupport = (options: AkrosPricingInput) =>
     const before = yield* observe;
     const { actionKey } = setSupportedCurrenciesAction.descriptor;
     const plan = yield* pricingPlan(before, required, actionKey);
-    if (!plan) return before;
-    const { payload, key, supportedCurrencies } = plan;
+    if (!plan) {
+      return before;
+    }
+    const { key, payload, supportedCurrencies } = plan;
     if (mode === 'verify') {
       return yield* fail('Missing Pricing currency support');
     }
@@ -91,7 +94,7 @@ export const ensureAkrosPricingSupport = (options: AkrosPricingInput) =>
           transport: { correlationId: randomUUID(), idempotencyKey: key },
         }),
       );
-      const raw: unknown = Result.isSuccess(outcome) ? outcome.success : undefined;
+      const raw = Result.isSuccess(outcome) ? outcome.success : undefined;
       if (Predicate.isTagged(raw, 'ActionProposalAccepted')) {
         return yield* fail('Pricing proposal pending; operator review required');
       }
