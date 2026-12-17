@@ -368,6 +368,20 @@ describe('company slice planner', () => {
     });
   });
 
+  it('retires the last company slice when the complete enrolment lists no company at all', () => {
+    // A Privacy DELETE of the only enrolled company leaves an empty list: a complete owner answer, never an outage.
+    const other = { ...companySlice(companyC, 'slice-sk'), key: companyKey(slovak, companyC) };
+    const slices = [czechSlice, companySlice(companyA, 'slice-a'), other];
+    expect(planCompanies({ enrolled: enrolled(), slices })).toStrictEqual({
+      decisions: [{ key: companyKey(czech, companyA), kind: 'RETIRE', sliceId: 'slice-a' }],
+      kind: 'DECIDED',
+    });
+    expect(planCompanies({ enrolled: { outcome: 'UNAVAILABLE' }, slices })).toStrictEqual({
+      kind: 'UNRESOLVED',
+      reason: 'ENROLMENT_UNAVAILABLE',
+    });
+  });
+
   it('retires every company slice of a tuple that is no B2B slice, and only those of that tuple', () => {
     const other = { ...companySlice(companyC, 'slice-sk'), key: companyKey(slovak, companyC) };
     const slices = [czechSlice, companySlice(companyA, 'slice-a'), other];
