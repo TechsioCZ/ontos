@@ -106,7 +106,11 @@ export const CustomerOrderContent = ({
                 )}
                 <div>
                   <p className="text-xs text-fg-secondary">{d.accountPage.unitPrice}</p>
-                  <ProductCard.Price>{money(line.unitPriceMinor)}</ProductCard.Price>
+                  <ProductCard.Price>
+                    {order.pricesIncludeVat === true
+                      ? money(line.unitPriceMinor)
+                      : d.priceExcludingVat.replace("{amount}", () => money(line.unitPriceMinor))}
+                  </ProductCard.Price>
                 </div>
               </ProductCard>
             );
@@ -118,15 +122,11 @@ export const CustomerOrderContent = ({
           <h2 className="text-lg leading-n1-copy font-semibold">{d.accountPage.paymentSummary}</h2>
           <TotalsSummary
             rows={[
-              ...(order.pricesIncludeVat === true
-                ? [
-                    {
-                      id: "net",
-                      label: d.accountPage.net,
-                      value: money(order.totalMinor - order.totalVatMinor),
-                    },
-                  ]
-                : []),
+              {
+                id: "net",
+                label: d.accountPage.net,
+                value: money(order.totalMinor - order.totalVatMinor),
+              },
               { id: "vat", label: d.accountPage.vat, value: money(order.totalVatMinor) },
               {
                 id: "shipping",

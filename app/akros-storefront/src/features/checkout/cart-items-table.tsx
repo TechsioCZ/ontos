@@ -232,7 +232,8 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
     if (line.cut !== undefined && line.cutQuote === undefined) {
       return cs.cart.priceCheckNote;
     }
-    return verified ? formatCheckoutPrice(getLineTotal(line), money) : "—";
+    const total = getLineTotal(line);
+    return verified && total !== null ? formatCheckoutPrice(total, money) : "—";
   };
   const tableStyle: CSSProperties & { "--sf-cart-max-quantity-characters": number } = {
     "--sf-cart-max-quantity-characters": Math.max(

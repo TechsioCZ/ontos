@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { goodsGrossMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
 
 /** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
 export const CartCutRequestSchema = Schema.Struct({
@@ -284,12 +285,33 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
 
 export const getCartItemCount = (cart: CartState): number => cart.lines.length;
 
-export const getLineTotal = (line: CartLine): number =>
-  (line.cutQuote?.materialGrossMinor ?? Math.round(line.priceMinor * line.quantity)) +
-  (line.cutQuote?.cuttingGrossMinor ?? 0);
+/**
+ * A cart line as the order rule reads it (net first, `@app/shared-contracts/order-line-amounts`): its net unit price
+ * and VAT rate. A line not verified since it was stored without them has no amount yet.
+ */
+const pricedLine = (line: CartLine) =>
+  line.priceExcludingVatMinor === undefined || line.vatRate === undefined
+    ? null
+    : {
+        cut: line.cutQuote,
+        quantity: line.quantity,
+        unitPriceMinor: line.priceExcludingVatMinor,
+        vatRate: line.vatRate,
+      };
 
-export const getCartSubtotal = (cart: CartState): number =>
-  cart.lines.reduce((total, line) => total + getLineTotal(line), 0);
+/** A line's gross as shown: its net (quantity × net unit price) plus that net's VAT. Never gross unit × quantity. */
+export const getLineTotal = (line: CartLine): number | null => {
+  const priced = pricedLine(line);
+  return priced === null ? null : lineGrossMinor(priced, false);
+};
+
+/** The goods' gross: the lines' nets plus VAT once per rate, as the owner computes the order. */
+export const getCartSubtotal = (cart: CartState): number | null => {
+  const lines = cart.lines.map(pricedLine);
+  return lines.some((line) => line === null)
+    ? null
+    : goodsGrossMinor({ lines: lines.filter((line) => line !== null) });
+};
 
 export const formatQuantity = (quantity: number): string =>
   quantity.toLocaleString("cs-CZ", { maximumFractionDigits: 6 });

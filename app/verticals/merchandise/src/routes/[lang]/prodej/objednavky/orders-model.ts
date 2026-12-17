@@ -1,6 +1,7 @@
 import type { Order } from '../../../../../shared/apis/records.ts';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { orderLineVatMinor } from '../../../../../shared/domain/order-totals.ts';
+import { lineNetMinor, orderAmounts } from '../../../../../shared/domain/order-totals.ts';
+import type { NetAmount } from '../../../../../shared/domain/order-totals.ts';
 import type { OrdersSnapshot } from './orders-records.ts';
 
 export const orderStatuses = [
@@ -53,8 +54,6 @@ const statusDoneKeys = {
 
 export const statusDoneKey = (status: OrderStatus) => statusDoneKeys[status];
 
-const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
-
 /**
  * Route-oriented values for a pending or loaded page. The header counts cover the whole company: totals and the
  * open value come from the indicators, cancelled and shipped from server counts (dashes until they land).
@@ -83,19 +82,14 @@ export interface LineAmounts {
   readonly vat: number;
 }
 
-/**
- * Minor-unit amounts for one line, with the server's own per-line VAT rounding (`orderLineVatMinor`), so the preview
- * and the stored order agree. `vatRate` is the percentage Tax gives the line's classification; the server remains the
- * authority on totals.
- */
-export const lineAmounts = (unitPriceMinor: number, quantity: number, vatRate: number): LineAmounts => {
-  const net = unitPriceMinor * quantity;
-  const vat = orderLineVatMinor({ quantity, unitPriceMinor, vatRate });
-  return { gross: net + vat, net, vat };
-};
-
-export const sumAmounts = (amounts: readonly LineAmounts[]): LineAmounts => ({
-  gross: sum(amounts.map((amount) => amount.gross)),
-  net: sum(amounts.map((amount) => amount.net)),
-  vat: sum(amounts.map((amount) => amount.vat)),
+/** One previewed line's net at its rate, net first as the server computes it (`order-line-amounts.ts`). */
+export const lineAmounts = (unitPriceMinor: number, quantity: number, vatRate: number): NetAmount => ({
+  netMinor: lineNetMinor(quantity, unitPriceMinor),
+  vatRate,
 });
+
+/** The previewed order's net, VAT (once per rate) and gross; the server remains the authority on totals. */
+export const sumAmounts = (amounts: readonly NetAmount[]): LineAmounts => {
+  const order = orderAmounts(amounts);
+  return { gross: order.totalMinor, net: order.netMinor, vat: order.vatMinor };
+};

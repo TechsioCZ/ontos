@@ -1,5 +1,6 @@
 import "server-only";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
+import { grossUnitPriceMinor } from "@app/merchandise-storefront-contracts/merchandise-model";
 // The signed-in customer's own Price Group prices of the products imported or linked through the ERP connector Symmy
 // (a product or variant carrying `catalogVariantId`). Merchandise holds only the no-group price every shopper sees;
 // the customer's group price is in Pricing, which names a customer only for Commerce's portal. So the price is read
@@ -104,9 +105,8 @@ const minorOf = (amount: string): number | undefined => {
   return Number.isSafeInteger(minor) && minor > 0 ? minor : undefined;
 };
 
-/** Gross per unit, rounded half-up per unit: merchandise's `grossUnitPriceMinor`, the price its checkout charges. */
-const grossOf = (netMinor: number, vatRate: number) =>
-  netMinor + Math.floor((netMinor * vatRate + 50) / 100);
+/** The gross unit price shown next to the net one (net first: the order is charged the net). */
+const grossOf = grossUnitPriceMinor;
 
 // Every customer of this storefront belongs to its one Tenant: learned from the first admitted account.
 

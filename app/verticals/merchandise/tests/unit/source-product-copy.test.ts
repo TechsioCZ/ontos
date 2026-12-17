@@ -445,7 +445,7 @@ it.effect('a sweep or product refresh cannot replenish an ordered native SKU fro
         clientRequestId: 'native-sku-order',
         contact: { email: 'orders@example.test', name: 'Example contact' },
         deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Example 1' },
-        lines: [{ expectedUnitPriceMinor: 12_100, productId: 'native', quantity: 10 }],
+        lines: [{ expectedUnitPriceMinor: 10_000, productId: 'native', quantity: 10 }],
         shippingMethod: 'PPL',
       },
       'order',

@@ -68,7 +68,7 @@ const pickupOrder = decodeCommand({
   clientRequestId: 'client-request-0001',
   contact: { email: 'tereza@example.cz', name: 'Tereza Ukázková' },
   deliveryAddress: { city: 'Jihlava', postalCode: '586 01', street: 'Ukázková 12' },
-  lines: [{ expectedUnitPriceMinor: 1210, productId: 'p1', quantity: 1 }],
+  lines: [{ expectedUnitPriceMinor: 1000, productId: 'p1', quantity: 1 }],
   partyId: 'test-customer-party',
   shippingMethod: 'OSOBNI_ODBER',
 } satisfies CommandInput);

@@ -5,6 +5,7 @@ import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contrac
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import {
@@ -83,7 +84,7 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   clientRequestId: 'client-request-0001',
   contact: { email: 'tereza@example.cz', name: 'Tereza Ukázková' },
   deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Ukázková 12' },
-  lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
+  lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
   partyId: 'test-customer-party',
   shippingMethod: 'ZASILKOVNA',
   ...overrides,
@@ -110,7 +111,7 @@ it.effect('PlaceStorefrontOrder saves once and replays the same order for the sa
     const first = yield* apply(state, guestOrder(), 'inv-1');
     expect(first.storefrontOrder?.outcome).toBe('PLACED');
     expect(first.storefrontOrder?.orderNumber).toBe('OBJ-2026-0001');
-    expect(first.storefrontOrder?.totalMinor).toBe(2 * 28_900 + 7900);
+    expect(first.storefrontOrder?.totalMinor).toBe(65_701);
     const order = EffectArray.getUnsafe(first.state.orders, 0);
     expect(order?.demo).toBeUndefined();
     expect(order?.status).toBe('NEW');
@@ -215,7 +216,7 @@ it('allows a DIČ without an IČO but rejects empty company data and malformed I
 it.effect('a dry run with a placed submission id checks current stock instead of returning the receipt', () =>
   Effect.gen(function* recheckStock() {
     const command = guestOrder({
-      lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 10, variantId: 'u1-v1' }],
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 10, variantId: 'u1-v1' }],
     });
     const placed = yield* apply(yield* seeded, command, 'original');
     const quote = yield* apply(placed.state, { ...command, dryRun: true }, 'quote');
@@ -358,7 +359,149 @@ it.effect('PlaceStorefrontOrder rejects a stale price with the current one and s
     expect(result.state).toBe(state);
     expect(result.storefrontOrder?.outcome).toBe('REJECTED');
     expect(result.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
-    expect(result.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(28_900);
+    expect(result.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(25_804);
+  }),
+);
+
+/** Two products at 1,00 Kč and 2,00 Kč net, 21 %, in stock: the customer's acceptance order (T05). */
+const acceptanceState = Effect.gen(function* acceptanceProducts() {
+  let state = empty;
+  for (const [id, sku, priceMinor] of [
+    ['pa', 'UAT-A', 100],
+    ['pb', 'UAT-B', 200],
+  ] as const) {
+    const created = yield* apply(
+      state,
+      {
+        _tag: 'CreateProduct',
+        active: true,
+        category: 'Spojovací materiál',
+        lowStockThreshold: 0,
+        name: sku,
+        priceMinor,
+        sku,
+        taxClassificationCode: 'cz.vat.standard',
+        unit: 'ks',
+      },
+      id,
+    );
+    ({ state } = yield* apply(
+      created.state,
+      { _tag: 'RecordStockMovement', delta: 5000, productId: id, reason: 'RECEIPT' },
+      `${id}-receipt`,
+    ));
+  }
+  return state;
+});
+const acceptanceLines = [
+  { expectedUnitPriceMinor: 100, productId: 'pa', quantity: 2003 },
+  { expectedUnitPriceMinor: 200, productId: 'pb', quantity: 105 },
+];
+
+it.effect('places the acceptance order net first: 2 213,00 net, 464,73 VAT on goods, PPL net 106,61 at 21 %', () =>
+  Effect.gen(function* acceptanceOrder() {
+    const state = yield* acceptanceState;
+    const placed = yield* apply(
+      state,
+      guestOrder({ lines: acceptanceLines, shippingMethod: 'PPL' }),
+      'acceptance-order',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.pricesIncludeVat).toBe(false);
+    expect(order.lines.map((line) => line.unitPriceMinor)).toEqual([100, 200]);
+    // Goods 221 300 net + PPL 10 661 net = 231 961; VAT 21 % once = 48 712; gross 280 673 (goods alone 2 677,73).
+    expect(order.totalMinor).toBe(280_673);
+    expect(order.totalVatMinor).toBe(48_712);
+    expect(placed.storefrontOrder?.lines.map((line) => line.lineTotalMinor)).toEqual([242_363, 25_410]);
+    // The back office reads the same numbers: the stored totals, the goods' gross and each line's gross.
+    expect([order.totalMinor, order.totalVatMinor]).toEqual([
+      placed.storefrontOrder?.totalMinor,
+      placed.storefrontOrder?.totalVatMinor,
+    ]);
+    expect(goodsGrossMinor(order)).toBe(267_773);
+    expect(order.lines.map((line) => lineGrossMinor(line, order.pricesIncludeVat))).toEqual([242_363, 25_410]);
+    // The dry run the storefront recap shows is the same order.
+    const recap = yield* apply(
+      state,
+      guestOrder({ dryRun: true, lines: acceptanceLines, shippingMethod: 'PPL' }),
+      'acceptance-recap',
+    );
+    expect([recap.storefrontOrder?.totalMinor, recap.storefrontOrder?.totalVatMinor]).toEqual([280_673, 48_712]);
+  }),
+);
+
+it.effect('an order stored gross first keeps its stored totals; its amounts cannot be edited, its note can', () =>
+  Effect.gen(function* legacyGrossOrder() {
+    const state = yield* seeded;
+    const placed = yield* apply(state, guestOrder(), 'legacy-order');
+    const stored = EffectArray.getUnsafe(placed.state.orders, 0);
+    // As OBJ-2026-0041 was stored: gross unit prices and totals summed from gross lines.
+    const legacy = {
+      ...stored,
+      lines: stored.lines.map((line) => ({ ...line, unitPriceMinor: 28_900 })),
+      pricesIncludeVat: true,
+      totalMinor: 65_700,
+      totalVatMinor: 7563,
+    };
+    const legacyState: MerchandiseState = { ...placed.state, orders: [legacy] };
+    const refused = yield* Effect.flip(
+      apply(
+        legacyState,
+        { _tag: 'EditOrder', id: legacy.id, lines: [{ productId: 'p1', quantity: 3, variantId: 'u1-v1' }] },
+        'legacy-lines',
+      ),
+    );
+    expect(isConflict(refused)).toBe(true);
+    const noted = yield* apply(legacyState, { _tag: 'EditOrder', id: legacy.id, note: 'Volat předem' }, 'legacy-note');
+    const kept = EffectArray.getUnsafe(noted.state.orders, 0);
+    expect([kept.note, kept.totalMinor, kept.totalVatMinor, kept.pricesIncludeVat]).toEqual([
+      'Volat předem',
+      65_700,
+      7563,
+      true,
+    ]);
+    expect(goodsGrossMinor(kept)).toBe(57_800);
+  }),
+);
+
+it.effect('refuses an order priced the old way: a gross unit price, or a total summed from gross unit prices', () =>
+  Effect.gen(function* oldWay() {
+    const state = yield* acceptanceState;
+    const grossUnits = yield* apply(
+      state,
+      guestOrder({
+        lines: [
+          { expectedUnitPriceMinor: 121, productId: 'pa', quantity: 2003 },
+          { expectedUnitPriceMinor: 242, productId: 'pb', quantity: 105 },
+        ],
+        shippingMethod: 'PPL',
+      }),
+      'gross-units',
+    );
+    expect(grossUnits.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['PRICE_CHANGED', 'PRICE_CHANGED']);
+    expect(grossUnits.state).toBe(state);
+    // 1 003 × 1,14 Kč: gross first summed 1 003 × 1,38 = 1 384,14 Kč; net first it is 1 383,54 Kč.
+    const cheap = yield* apply(state, { _tag: 'ChangePrice', id: 'pa', priceMinor: 114 }, 'cheap-price');
+    const cheapLines = [{ expectedUnitPriceMinor: 114, productId: 'pa', quantity: 1003 }];
+    const oldTotal = yield* apply(
+      cheap.state,
+      guestOrder({ expectedTotalMinor: 138_414 + 7900, lines: cheapLines }),
+      'old-total',
+    );
+    expect(oldTotal.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(oldTotal.storefrontOrder?.issues[0]).toMatchObject({
+      code: 'TOTAL_CHANGED',
+      currentUnitPriceMinor: 146_254,
+      expectedUnitPriceMinor: 146_314,
+    });
+    expect(oldTotal.state).toBe(cheap.state);
+    const placed = yield* apply(
+      cheap.state,
+      guestOrder({ expectedTotalMinor: 146_254, lines: cheapLines }),
+      'net-first-total',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
   }),
 );
 
@@ -407,13 +550,13 @@ it.effect('PlaceStorefrontOrder rejects sold-out variants and missing variant ch
     const state = yield* seeded;
     const soldOut = yield* apply(
       state,
-      guestOrder({ lines: [{ expectedUnitPriceMinor: 98_900, productId: 'p1', quantity: 1, variantId: 'u1-v2' }] }),
+      guestOrder({ lines: [{ expectedUnitPriceMinor: 88_304, productId: 'p1', quantity: 1, variantId: 'u1-v2' }] }),
       'inv-1',
     );
     expect(soldOut.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['OUT_OF_STOCK']);
     const noVariant = yield* apply(
       state,
-      guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 1 }] }),
+      guestOrder({ lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 1 }] }),
       'inv-2',
     );
     expect(noVariant.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['VARIANT_REQUIRED']);
@@ -425,7 +568,7 @@ it.effect('EditOrder credits only its existing debited variant when checking rep
     const state = yield* seeded;
     const placed = yield* apply(
       state,
-      guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
+      guestOrder({ lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
       'inv-place',
     );
     const order = EffectArray.getUnsafe(placed.state.orders, 0);
@@ -500,7 +643,7 @@ it.effect('EditOrder uses the adopted minimum multiple while restoring the origi
     };
     const placed = yield* apply(
       state,
-      guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
+      guestOrder({ lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
       'inv-minimum-place',
     );
     const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
@@ -556,7 +699,8 @@ it.effect('EditOrder recomputes totals and records before/after history; DELIVER
       'inv-2',
     );
     const order = EffectArray.getUnsafe(edited.state.orders, 0);
-    expect(order.totalMinor).toBe(3 * 27_000 + 9900);
+    // Net first: 3 × 270,00 at 12 % (VAT 97,20) and PPL 99,00 gross = 81,82 net at 21 % (VAT 17,18).
+    expect(order.totalMinor).toBe(100_620);
     expect(order.history?.map((entry) => entry.kind)).toEqual(['CREATED', 'LINES', 'SHIPPING']);
     expect(order.history?.[1]?.reason).toBe('Telefonická změna');
     const skip = yield* Effect.flip(
@@ -705,7 +849,7 @@ it.effect('refuses a removed variant even after the final variant disappears', (
     expect(refused.storefrontOrder?.issues[0]?.code).toBe('VARIANT_REQUIRED');
     expect(refused.state).toBe(withoutVariants);
     const baseOrder = guestOrder({
-      lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 2 }],
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2 }],
     });
     const accepted = yield* apply(withoutVariants, baseOrder, 'base-product-order');
     expect(accepted.storefrontOrder?.outcome).toBe('PLACED');
@@ -733,16 +877,16 @@ it.effect('uses the stored base gross below the first discount break for product
       const accepted = yield* apply(
         tiered,
         guestOrder({
-          lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 2, ...identity }],
+          lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2, ...identity }],
         }),
         'base-price-order',
       );
       expect(accepted.storefrontOrder?.outcome).toBe('PLACED');
-      expect(accepted.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(28_900);
+      expect(accepted.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(25_804);
       const refused = yield* apply(
         tiered,
         guestOrder({
-          lines: [{ expectedUnitPriceMinor: 22_400, productId: 'p1', quantity: 2, ...identity }],
+          lines: [{ expectedUnitPriceMinor: 20_000, productId: 'p1', quantity: 2, ...identity }],
         }),
         'discount-too-early',
       );
@@ -751,12 +895,12 @@ it.effect('uses the stored base gross below the first discount break for product
       const discounted = yield* apply(
         tiered,
         guestOrder({
-          lines: [{ expectedUnitPriceMinor: 22_400, productId: 'p1', quantity: 10, ...identity }],
+          lines: [{ expectedUnitPriceMinor: 20_000, productId: 'p1', quantity: 10, ...identity }],
         }),
         'discount-at-break',
       );
       expect(discounted.storefrontOrder?.outcome).toBe('PLACED');
-      expect(discounted.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(22_400);
+      expect(discounted.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(20_000);
     }
   }),
 );
@@ -819,7 +963,7 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       fractional,
       guestOrder({
         clientRequestId: 'fraction-first',
-        lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 0.1, variantId: 'u1-v1' }],
+        lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 0.1, variantId: 'u1-v1' }],
       }),
       'fraction-1',
     );
@@ -831,7 +975,7 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       first.state,
       guestOrder({
         clientRequestId: 'fraction-second',
-        lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 0.2, variantId: 'u1-v1' }],
+        lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 0.2, variantId: 'u1-v1' }],
       }),
       'fraction-2',
     );
@@ -844,7 +988,7 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
       second.state,
       guestOrder({
         clientRequestId: 'fraction-excess',
-        lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 0.1, variantId: 'u1-v1' }],
+        lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 0.1, variantId: 'u1-v1' }],
       }),
       'fraction-3',
     );
@@ -865,7 +1009,7 @@ it.effect('consumes exact remaining fractional stock and cancels without a float
 it('refuses order quantities with more precision than the ledger can retain', () => {
   expect(Schema.is(MerchandiseCommandSchema)(decodeCommand(guestOrder()))).toBe(true);
   const encoded = guestOrder({
-    lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 0.1234567, variantId: 'u1-v1' }],
+    lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 0.1234567, variantId: 'u1-v1' }],
   });
   expect(Schema.is(Schema.toEncoded(MerchandiseCommandSchema))(encoded)).toBe(false);
 });
@@ -1069,7 +1213,7 @@ it.effect('local acceptance: every storefront payment choice persists its state,
       const order = EffectArray.getUnsafe(placed.state.orders, 0);
       expect(order.payment).toMatchObject({ method, priceMinor: 0, status });
       expect(order.lines[0]?.unit).toBe('ks');
-      expect(order.totalMinor).toBe(2 * 28_900 + 7900);
+      expect(order.totalMinor).toBe(65_701);
       expect(placed.storefrontOrder?.totalMinor).toBe(order.totalMinor);
     }
   }),

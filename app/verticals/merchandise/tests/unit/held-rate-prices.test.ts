@@ -94,17 +94,17 @@ it.effect('a price entered for a held product stores its gross at the held rate,
       'bulk',
     );
     expect(productOf(bulk.state)).toMatchObject({ currentPriceMinor: 55_000, grossPriceMinor: 60_500 });
-    // The order line sells at that gross and records the held 10 %; the storefront shows 10 %.
-    const sold = yield* apply(bulk.state, order(60_500), 'order-held');
+    // Net first: the order line is charged the net and records the held 10 %; the storefront shows 10 %.
+    const sold = yield* apply(bulk.state, order(55_000), 'order-held');
     expect(sold.storefrontOrder?.outcome).toBe('PLACED');
-    expect(sold.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 60_500, vatRate: 10 });
+    expect(sold.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 55_000, vatRate: 10 });
     const product = productOf(bulk.state);
     const record = toProductRecord(product, stockLevelsOf(bulk.state.movements, product.id), TEST_RATES, {});
     expect(record.grossPriceMinor).toBe(60_500);
     expect(withStorefrontVat(record, TEST_RATES, HELD_TAX.held).vatRate).toBe(10);
-    // Tax prices the company: BOOK-IT is held no more. Its stored gross stays, and an order splits it at 12 %.
-    const priced = yield* apply(bulk.state, order(60_500), 'order-priced', TEST_TAX);
-    expect(priced.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 60_500, vatRate: 12 });
+    // Tax prices the company: BOOK-IT is held no more. Its net stays, and an order adds 12 % to it.
+    const priced = yield* apply(bulk.state, order(55_000), 'order-priced', TEST_TAX);
+    expect(priced.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 55_000, vatRate: 12 });
     expect(withStorefrontVat(record, TEST_RATES, {}).vatRate).toBe(12);
   }),
 );
@@ -144,11 +144,11 @@ it.effect('a variant entered or repriced for a held product stores its gross at 
       { _tag: 'RecordStockMovement', delta: 3, productId: 'book-it', reason: 'RECEIPT', variantId },
       'variant-receipt',
     );
-    const sold = yield* apply(stocked.state, order(44_000, variantId), 'variant-order');
-    expect(sold.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 44_000, vatRate: 10 });
-    // Once Tax prices the company the variant keeps its gross; the order splits it at 12 %.
-    const priced = yield* apply(stocked.state, order(44_000, variantId), 'variant-priced', TEST_TAX);
-    expect(priced.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 44_000, vatRate: 12 });
+    const sold = yield* apply(stocked.state, order(40_000, variantId), 'variant-order');
+    expect(sold.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 40_000, vatRate: 10 });
+    // Once Tax prices the company the variant keeps its net; the order adds 12 % to it.
+    const priced = yield* apply(stocked.state, order(40_000, variantId), 'variant-priced', TEST_TAX);
+    expect(priced.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 40_000, vatRate: 12 });
   }),
 );
 
@@ -174,12 +174,9 @@ it.effect('a held price stored without its gross is shown, labelled and charged 
       grossUnitPriceMinor(30_000, 10),
     ]);
     expect(withVariant.grossPriceMinor).toBe(grossUnitPriceMinor(30_000, 10));
-    // The order line charges the same 10 %: the gross the storefront showed, split at the rate it was labelled with.
-    const sold = yield* apply({ ...state, products: [withoutGross] }, order(grossUnitPriceMinor(49_000, 10)), 'sold');
-    expect(sold.state.orders[0]?.lines[0]).toMatchObject({
-      unitPriceMinor: grossUnitPriceMinor(49_000, 10),
-      vatRate: 10,
-    });
+    // The order line charges the same 10 %: the net, at the rate the storefront labelled it with.
+    const sold = yield* apply({ ...state, products: [withoutGross] }, order(49_000), 'sold');
+    expect(sold.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 49_000, vatRate: 10 });
   }),
 );
 

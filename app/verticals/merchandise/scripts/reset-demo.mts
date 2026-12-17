@@ -111,7 +111,7 @@ const buildOrder = Effect.fn('Merchandise.buildOrder')(function* buildOrder(plan
     ),
   );
   const typedLines = yield* Schema.decodeUnknownEffect(Schema.Array(OrderLineSchema))(lines);
-  const totals = orderTotals(typedLines);
+  const totals = orderTotals({ lines: typedLines });
   const movements: EncodedMerchandiseState['movements'] =
     planned.status === 'CANCELLED'
       ? []
@@ -129,6 +129,7 @@ const buildOrder = Effect.fn('Merchandise.buildOrder')(function* buildOrder(plan
     lines,
     number,
     partyId: demoId('customer', planned.customerKey),
+    pricesIncludeVat: false,
     status: planned.status,
     totalMinor: totals.totalMinor,
     totalVatMinor: totals.totalVatMinor,

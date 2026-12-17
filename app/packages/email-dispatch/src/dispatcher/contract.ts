@@ -197,6 +197,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
         Schema.Struct({
           cutLengthMm: Schema.Int,
           cuttingGrossMinor: Schema.Int,
+          cuttingVatMinor: Schema.Int,
           materialNetMinor: Schema.optionalKey(Schema.Int),
           pieceCount: Schema.Int,
         }),

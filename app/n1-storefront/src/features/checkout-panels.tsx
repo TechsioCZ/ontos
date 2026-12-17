@@ -105,7 +105,10 @@ export const CheckoutItems = ({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {rows.map((line) => {
-        const unitPrice = formatMarketAmount(line.unitPriceMinor, locale, currency);
+        // Net first: the unit price the owner charges is net.
+        const unitPrice = d.priceExcludingVat.replace("{amount}", () =>
+          formatMarketAmount(line.unitPriceMinor, locale, currency),
+        );
         const priceLabel =
           line.quantity > 1 ? d.checkout.unitPrice.replace("{price}", unitPrice) : unitPrice;
         const entry = entries.find((item) => cartLineKey(item) === cartLineKey(line));

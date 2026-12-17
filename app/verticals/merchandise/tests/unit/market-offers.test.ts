@@ -16,6 +16,7 @@ import {
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketPricing, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import {
+  grossUnitPriceMinor,
   orderCurrency,
   SearchMatchSchema,
   SearchVariantOfferSchema,
@@ -343,7 +344,7 @@ const guestOrder = (overrides: Partial<Extract<CommandInput, { _tag: 'PlaceStore
     clientRequestId: 'client-request-market-1',
     contact: { email: 'tereza@example.cz', name: 'Tereza Ukázková' },
     deliveryAddress: { city: 'Bratislava', postalCode: '811 01', street: 'Ukážková 12' },
-    lines: [{ expectedUnitPriceMinor: 1160, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
+    lines: [{ expectedUnitPriceMinor: 1030, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
     marketId: MARKET_ID,
     partyId: 'test-customer-party',
     shippingMethod: 'ZASILKOVNA',
@@ -364,10 +365,16 @@ it.effect('converts every storefront price of a product into the market currency
   Effect.gen(function* marketRecord() {
     const state = yield* seeded;
     const product = requireFixture(state.products[0]);
-    const record = toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {});
+    // A storefront record carries the rate its prices include.
+    const record = {
+      ...toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {}),
+      vatRate: 12,
+    };
     const converted = productInMarketCurrency(record, orderMarket);
-    expect(converted.grossPriceMinor).toBe(1160);
-    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1160, 3960]);
+    // Net first: 258,04 Kč net × 0.04 = 10,3216 € → 10,30 € on the 10-cent rounding, plus 12 % VAT = 11,54 €.
+    expect(converted.grossPriceMinor).toBe(1154);
+    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1154, 3954]);
+    expect(converted.variantRecords?.map((variant) => variant.priceMinor)).toEqual([1030, 3530]);
     expect(productGrossCzk(record)).toEqual(Option.some(28_900));
     const { grossPriceMinor: _gross, ...variantsOnly } = record;
     // 250 g is the lowest active variant price
@@ -407,7 +414,7 @@ const searchLeaf: SellableVariantRecord = {
 };
 
 it('projects only compact current singleton presentation, preserving unknown stock and raw quantity constraints', () => {
-  const offer = searchVariantOffer(searchLeaf, Option.none());
+  const offer = searchVariantOffer(searchLeaf, Option.none(), 21);
   expect(offer).toEqual({
     availability: 'UNKNOWN',
     currency: 'CZK',
@@ -431,35 +438,35 @@ it('projects only compact current singleton presentation, preserving unknown sto
 });
 
 it('carries the explicit quantity rule into compact search offers', () => {
-  const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none());
+  const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none(), 21);
   expect(offer).toMatchObject({ minimumQuantity: 3, orderQuantityMode: 'MINIMUM_MULTIPLE', packageQuantity: 2 });
   expect(Schema.is(SearchVariantOfferSchema)(offer)).toBe(true);
 });
 
-it('converts singleton prices exactly once and selects the display net after rounding and minimum-key dedup', () => {
+it('converts singleton nets exactly once, net first, and selects the display net after rounding and dedup', () => {
   const pricing: MarketPricing = { currency: 'EUR', exchangeRate: '0.5', roundingMinor: 10 };
-  const offer = searchVariantOffer(searchLeaf, Option.some(pricing));
+  const offer = searchVariantOffer(searchLeaf, Option.some(pricing), 21);
   expect(offer).toMatchObject({
     currency: 'EUR',
-    displayPriceExcludingVatMinor: 40,
-    grossPriceMinor: 60,
+    displayPriceExcludingVatMinor: 30,
+    grossPriceMinor: 36,
     priceMinor: 50,
   });
-  // Before conversion the synthetic minimum-3 tier supplies net 100 at gross 121. Afterwards
-  // 122 and 124 also round to 60: minimum-1 (net 70 -> 40) wins, not preselected net 100 -> 50.
-  expect(searchVariantOffer(searchLeaf, Option.none()).displayPriceExcludingVatMinor).toBe(100);
-  expect(offer.grossPriceMinor).toBe(convertGrossMinor(searchLeaf.grossPriceMinor, pricing));
+  // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 CZK -> 25 -> 30 EUR cents on the
+  // market's 10-cent rounding; the gross shown is that net plus 21 % (36), never a converted CZK gross (121 -> 60).
+  expect(searchVariantOffer(searchLeaf, Option.none(), 21).displayPriceExcludingVatMinor).toBe(100);
+  expect(offer.grossPriceMinor).toBe(grossUnitPriceMinor(convertGrossMinor(50, pricing), 21));
   expect(offer.priceMinor).toBe(convertGrossMinor(searchLeaf.priceMinor, pricing));
 });
 
 it('keeps zero-priced leaves identifiable without inventing a sellable price or display net', () => {
-  const offer = searchVariantOffer({ ...searchLeaf, grossPriceMinor: 0, priceMinor: 0 }, Option.some(eur));
+  const offer = searchVariantOffer({ ...searchLeaf, grossPriceMinor: 0, priceMinor: 0 }, Option.some(eur), 21);
   expect(offer).toMatchObject({ currency: 'EUR', grossPriceMinor: 0, id: 'search-leaf', priceMinor: 0 });
   expect(offer.displayPriceExcludingVatMinor).toBeUndefined();
 });
 
 it('validates compact single/multiple/known-empty branches and never uses count one for multiple matches', () => {
-  const variant = searchVariantOffer(searchLeaf, Option.none());
+  const variant = searchVariantOffer(searchLeaf, Option.none(), 21);
   const valid = Schema.is(SearchMatchSchema);
   expect(valid({ kind: 'single', variant })).toBe(true);
   expect(valid({ count: 2, kind: 'multiple' })).toBe(true);
@@ -478,12 +485,14 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
     expect(result?.outcome).toBe('PLACED');
     // shipping 79 Kč × 0.04 = 3.16 € → 3.20 €
     expect(result?.shippingPriceMinor).toBe(320);
-    expect(result?.totalMinor).toBe(2 * 1160 + 320);
+    // Net first in EUR: 2 × 10,30 € at 12 % (VAT 2,47) and shipping 3,20 € gross = 2,64 € net at 21 % (VAT 0,55).
+    expect(result?.totalMinor).toBe(2626);
     expect(result?.market).toEqual({ configured: true, currency: 'EUR', marketCode: 'AKROS-SK', marketId: MARKET_ID });
     const [order] = placed.state.orders;
     expect(order?.market).toEqual(orderMarket);
-    expect(order?.lines[0]?.unitPriceMinor).toBe(1160);
-    expect(order === undefined ? '' : describeLines(order)).toContain('11,60 €');
+    expect(order?.lines[0]?.unitPriceMinor).toBe(1030);
+    expect(order?.pricesIncludeVat).toBe(false);
+    expect(order === undefined ? '' : describeLines(order)).toContain('10,30 € bez DPH');
     const replay = yield* apply(placed.state, guestOrder(), 'inv-market-2', offeredContext);
     expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
     expect(replay.storefrontOrder?.market?.currency).toBe('EUR');
@@ -559,8 +568,8 @@ it.effect('PlaceStorefrontOrder reports CZK expectations as a changed market pri
       offeredContext,
     );
     expect(rejected.storefrontOrder?.outcome).toBe('REJECTED');
-    expect(rejected.storefrontOrder?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 1160 });
-    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('11,60 €');
+    expect(rejected.storefrontOrder?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 1030 });
+    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('10,30 €');
     expect(rejected.state.orders).toHaveLength(0);
   }),
 );
@@ -595,12 +604,13 @@ it.effect('PlaceStorefrontOrder without a market stays in CZK', () =>
   Effect.gen(function* czkOrder() {
     const state = yield* seeded;
     const { marketId: _market, ...withoutMarket } = guestOrder({
-      lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 1, variantId: 'u1-v1' }],
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 1, variantId: 'u1-v1' }],
     });
     const placed = yield* apply(state, withoutMarket, 'inv-czk-1');
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
     expect(placed.storefrontOrder?.market).toBeUndefined();
     expect(placed.state.orders[0]?.market).toBeUndefined();
-    expect(placed.storefrontOrder?.totalMinor).toBe(28_900 + 7900);
+    // 258,04 net at 12 % (VAT 30,96) and Zásilkovna 79 Kč gross (65,29 net + 13,71 VAT): 368,00 Kč.
+    expect(placed.storefrontOrder?.totalMinor).toBe(36_800);
   }),
 );

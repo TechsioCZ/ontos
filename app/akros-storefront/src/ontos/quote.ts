@@ -46,6 +46,8 @@ const isCartLine = Schema.is(
   Schema.Struct({
     cut: Schema.optionalKey(Schema.Unknown),
     cutQuote: Schema.optionalKey(Schema.Unknown),
+    /** The net unit price shown (net first): the price an order is checked against. */
+    priceExcludingVatMinor: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     productId: Schema.String,
     quantity: Schema.Finite.check(
@@ -111,7 +113,9 @@ export const assertCart: <Value>(
       !isCartLine(line) ||
       "cutLengthMm" in line ||
       "pieceCount" in line ||
-      "catalogSelection" in line
+      "catalogSelection" in line ||
+      // An order states the net unit price the shopper was shown (net first); a verified line always carries it.
+      (submitting && line.priceExcludingVatMinor === undefined)
     ) {
       throw new RequestError(400, t.server.cart.invalidLine);
     }
@@ -235,11 +239,15 @@ const paymentMethodDecoder = Schema.decodeUnknownOption(
 );
 
 const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
+  // Only verified lines are quoted, and a verified line carries the net unit price the owner checks (net first).
+  if (line.priceExcludingVatMinor === undefined) {
+    throw new QuoteVerdictError();
+  }
   // The customer's group price as this server read it from Pricing, never a price from the browser.
   const customerGroupPrice = groupPriceClaimOf(snapshot, line);
   const result: OwnerQuoteLine = {
     cut: line.cut,
-    expectedUnitPriceMinor: line.priceMinor,
+    expectedUnitPriceMinor: line.priceExcludingVatMinor,
     productId: line.productId,
     quantity: line.quantity,
   };
@@ -467,7 +475,9 @@ const quoteLine = (
       ...quantityIssues(item, line, label, messages),
     ],
     line: verifiedCartLine(line, product, variant, price, tier),
-    priceChanged: line.priceMinor !== price,
+    // Net first: the net unit price is what the order is checked against; the gross shown follows it.
+    priceChanged:
+      line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price,
   };
 };
 

@@ -2,7 +2,7 @@
 // one draft sends.
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import { fullOrderTotals } from '../../../../../shared/domain/order-totals.ts';
+import { orderTotals } from '../../../../../shared/domain/order-totals.ts';
 import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { moneyInputText } from '../../../../form-number.ts';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
@@ -141,33 +141,28 @@ const contactOf = (draft: Draft) => [draft.name, draft.email, draft.phone].map((
 const sameTexts = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((text, index) => text === right[index]);
 
+/**
+ * The totals the edited order would have, net first as the server computes them. An order stored by the gross-first
+ * rule keeps its stored totals (the server refuses changing its amounts).
+ */
 export const previewOrderTotals = (
-  order: Pick<Order, 'payment' | 'pricesIncludeVat'>,
+  order: Pick<Order, 'payment' | 'pricesIncludeVat' | 'totalMinor' | 'totalVatMinor'>,
   parsedLines: readonly { readonly line: DraftLine; readonly price: number | null; readonly quantity: number | null }[],
   shippingMethod: ShippingMethod | null,
   shippingPrice: number | null,
 ) => {
+  if (order.pricesIncludeVat === true) {
+    return { totalMinor: order.totalMinor, totalVatMinor: order.totalVatMinor };
+  }
   const totalsInput = {
     lines: parsedLines.flatMap(({ line, price, quantity }) =>
-      price === null || quantity === null
-        ? []
-        : [
-            {
-              productId: line.productId,
-              productName: '',
-              quantity,
-              sku: '',
-              unitPriceMinor: price,
-              vatRate: line.vatRate,
-            },
-          ],
+      price === null || quantity === null ? [] : [{ quantity, unitPriceMinor: price, vatRate: line.vatRate }],
     ),
     payment: order.payment,
-    pricesIncludeVat: order.pricesIncludeVat,
   };
-  return fullOrderTotals(
+  return orderTotals(
     shippingMethod !== null && shippingPrice !== null
-      ? { ...totalsInput, shipping: { label: '', method: shippingMethod, priceMinor: shippingPrice, vatRate: 21 } }
+      ? { ...totalsInput, shipping: { priceMinor: shippingPrice, vatRate: 21 } }
       : totalsInput,
   );
 };

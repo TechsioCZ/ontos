@@ -26,6 +26,8 @@ const order = (id: string, createdAt: string, status: CustomerOrder["status"]): 
     },
   ],
   number: `2026-${id}`,
+  // Stored gross first (before 2026-12-17): its unit price includes VAT and its totals are shown as stored.
+  pricesIncludeVat: true,
   status,
   totalMinor: 24_200,
   totalVatMinor: 4200,

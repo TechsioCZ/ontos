@@ -130,7 +130,7 @@ it.effect('requires a current count of allocated bars and keeps the normal order
       ],
     } satisfies typeof state;
     const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
-    const quantity = { expectedUnitPriceMinor: 4704, productId: product.id, quantity: 6, variantId };
+    const quantity = { expectedUnitPriceMinor: 3888, productId: product.id, quantity: 6, variantId };
     const exact = {
       ...quantity,
       cut: { cutLengthMm: 2000, pieceCount: 3 },
@@ -305,7 +305,7 @@ it.effect('prices and stores an exact pilot cut while debiting the whole bar onc
     } satisfies typeof state;
     const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
-    const line = { cut, expectedUnitPriceMinor: 12_100, productId: product.id, quantity: 2, variantId: variant.id };
+    const line = { cut, expectedUnitPriceMinor: 10_000, productId: product.id, quantity: 2, variantId: variant.id };
     const command = {
       _tag: 'PlaceStorefrontOrder',
       clientRequestId: 'akros-cut-unit-order',
@@ -412,12 +412,12 @@ it.effect('accepts minimum multiples while retaining physical packaging and reje
       })),
     };
     for (const quantity of [10, 40, 200]) {
-      const result = yield* place(quantity, quantity >= 100 ? 7 : 10, configured);
+      const result = yield* place(quantity, quantity >= 100 ? 6 : 8, configured);
       expect(result.storefrontOrder?.outcome).toBe('PLACED');
       expect(result.state.orders[0]?.lines[0]?.quantity).toBe(quantity);
       expect(result.state.products[0]?.variants?.[0]?.packageQuantity).toBe(200);
     }
-    const invalid = yield* place(15, 10, configured);
+    const invalid = yield* place(15, 8, configured);
     expect(invalid.storefrontOrder?.issues[0]?.code).toBe('PACKAGE_QUANTITY');
     expect(invalid.state.orders).toHaveLength(0);
   }),
@@ -432,23 +432,24 @@ it('retains exact source gross price, tiers and minimum in the read projection',
 });
 it.effect('enforces minimum and package quantities without persisting rejected orders', () =>
   Effect.gen(function* merchandiseScenario1() {
-    const minimum = yield* place(5, 10);
+    const minimum = yield* place(5, 8);
     expect(minimum.storefrontOrder?.issues[0]?.code).toBe('MINIMUM_QUANTITY');
     expect(minimum.state.orders).toHaveLength(0);
-    const packaging = yield* place(11, 10);
+    const packaging = yield* place(11, 8);
     expect(packaging.storefrontOrder?.issues[0]?.code).toBe('PACKAGE_QUANTITY');
     expect(packaging.state.orders).toHaveLength(0);
   }),
 );
 it.effect('returns the exact current gross tier and snapshots the tier on placement', () =>
   Effect.gen(function* merchandiseScenario2() {
-    const changed = yield* place(100, 10);
+    const changed = yield* place(100, 8);
     expect(changed.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
-    expect(changed.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(7);
-    const placed = yield* place(100, 7);
+    expect(changed.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(6);
+    const placed = yield* place(100, 6);
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    expect(placed.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(7);
-    expect(placed.state.orders[0]?.totalMinor).toBe(700);
+    expect(placed.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(6);
+    // Net first: 100 × 0,06 = 6,00 net + 21 % = 7,26 (the 0,07 gross unit × 100 gave 7,00).
+    expect(placed.state.orders[0]?.totalMinor).toBe(726);
     expect(placed.state.movements).toHaveLength(state.movements.length + 1);
     expect(placed.state.movements.at(-1)?.delta).toBe(-100);
   }),
@@ -492,7 +493,7 @@ it.effect('UpdateProduct applies supplied variant tiers including an empty repla
           { actor, now: DateTime.makeUnsafe(at), resourceId: 'replace-tiers', tax: TEST_TAX },
         );
         expect(changed.state.products[0]?.variants?.[0]?.priceTiers).toEqual(priceTiers);
-        const expectedPrice = priceTiers.at(-1)?.priceMinor ?? (priceMinor === 8 ? 10 : 19);
+        const expectedPrice = priceTiers.at(-1)?.priceExcludingVatMinor ?? priceMinor;
         const placed = yield* place(100, expectedPrice, changed.state);
         expect(placed.storefrontOrder?.outcome).toBe('PLACED');
         expect(placed.state.orders[0]?.lines[0]?.unitPriceMinor).toBe(expectedPrice);
@@ -523,7 +524,7 @@ it.effect('UpdateProduct retains and reprices variant tiers only when no replace
         expect(tiers?.map((tier) => tier.minimumQuantity)).toEqual([1, 100]);
         expect(tiers?.[1]?.priceMinor).toBe(13);
       }
-      const placed = yield* place(100, priceMinor === 8 ? 7 : 13, changed.state);
+      const placed = yield* place(100, priceMinor === 8 ? 6 : 12, changed.state);
       expect(placed.storefrontOrder?.outcome).toBe('PLACED');
     }
   }),
@@ -557,7 +558,7 @@ it.effect('first seeded variant edit snapshots its existing price through both s
 
 it.effect('AKROS pickup retains company identity when editing shipping and persisting history', () =>
   Effect.gen(function* merchandiseScenario6() {
-    const placed = yield* place(10, 10);
+    const placed = yield* place(10, 8);
     for (const akros of [true, false]) {
       const scoped = {
         ...placed.state,

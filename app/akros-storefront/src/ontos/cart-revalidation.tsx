@@ -319,6 +319,7 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
   const cs = useDictionary();
   const { cart, dispatch } = useCart();
   const formatPrice = useFormatPrice();
+  const formatTotal = (minor: number | null) => (minor === null ? "—" : formatPrice(minor));
   return (
     <div role="alert">
       <p className="font-bold">{cs.cart.quote.priceChangedTitle}</p>
@@ -343,16 +344,16 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
               </p>
               <p>
                 {cs.cart.quote.priceChangeLine(formatQuantity(next.quantity), next.unit)}{" "}
-                {formatPrice(getLineTotal(previous))} →{" "}
-                <strong>{formatPrice(getLineTotal(next))}</strong>
+                {formatTotal(getLineTotal(previous))} →{" "}
+                <strong>{formatTotal(getLineTotal(next))}</strong>
               </p>
             </li>
           );
         })}
       </ul>
       <p className="mb-4 font-bold">
-        {cs.cart.quote.goodsTotal}: {formatPrice(getCartSubtotal(cart))} →{" "}
-        {formatPrice(getCartSubtotal(quote.cart))}
+        {cs.cart.quote.goodsTotal}: {formatTotal(getCartSubtotal(cart))} →{" "}
+        {formatTotal(getCartSubtotal(quote.cart))}
       </p>
       <Button
         onClick={() => dispatch({ cart: quote.cart, type: "revalidate" })}

@@ -13,6 +13,8 @@ const cartLine = {
   imageSrc: "/akros/products/product-02.jpg",
   minimumQuantity: 0.5,
   name: "Nerezový řetěz",
+  // Untaxed (0 %), so the gross shown equals the net and the amounts stay round.
+  priceExcludingVatMinor: 1290,
   priceMinor: 1290,
   productId: "product-chain",
   quantity: 2,
@@ -22,6 +24,7 @@ const cartLine = {
   unit: "m",
   variantId: "variant-a4",
   variantLabel: "A4 · 4 mm",
+  vatRate: 0,
 };
 
 beforeEach(() => {

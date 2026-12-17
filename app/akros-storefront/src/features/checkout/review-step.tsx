@@ -19,6 +19,7 @@ import {
   getPayment,
 } from "@/features/checkout/checkout-state";
 import { formatPrice } from "@/lib/format";
+import type { MoneyFormat } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { useServerTotals } from "./server-totals";
 import { placedOrderHref } from "./placed-order";
@@ -102,6 +103,10 @@ const ReviewNote = ({ note, title }: { note: string; title: string }) =>
       <p className="whitespace-pre-line">{note.trim()}</p>
     </section>
   );
+
+/** An amount the owner verified, or a dash while it is not (or not computable). */
+const verifiedAmount = (verified: boolean, minor: number | null, money: MoneyFormat) =>
+  verified && minor !== null ? formatPrice(minor, money) : "—";
 
 export const ReviewStep = () => {
   const money = useMoney();
@@ -220,7 +225,7 @@ export const ReviewStep = () => {
               aria-live="polite"
               className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-body-size) font-extrabold"
             >
-              {verified ? formatPrice(totals.total, money) : "—"}
+              {verifiedAmount(verified, totals.total, money)}
             </dd>
           </div>
         </dl>

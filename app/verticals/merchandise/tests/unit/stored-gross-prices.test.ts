@@ -131,32 +131,33 @@ it.effect('a rate change in Tax moves no stored price', () =>
   }),
 );
 
-it.effect('a storefront order sells at the stored gross and records the rate and rule in force now', () =>
+it.effect('a storefront order is charged the net and records the rate and rule in force now', () =>
   Effect.gen(function* placeAtStoredGross() {
     const state = yield* bookIt;
-    const placed = yield* apply(state, storefrontOrder(53_900), 'order-now');
+    const placed = yield* apply(state, storefrontOrder(49_000), 'order-now');
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    expect(placed.storefrontOrder?.totalMinor).toBe(2 * 53_900 + 7900);
+    // Net first: 2 × 490 Kč net + 12 % = 1 097,60 Kč, plus Zásilkovna 79 Kč (65,29 net + 13,71 VAT).
+    expect(placed.storefrontOrder?.totalMinor).toBe(117_660);
     expect(placed.state.orders[0]?.lines).toEqual([
       expect.objectContaining({
         quantity: 2,
         taxClassificationCode: 'cz.vat.reduced',
         taxRuleRevisionId: 'revision-reduced',
-        unitPriceMinor: 53_900,
+        unitPriceMinor: 49_000,
         vatRate: 12,
       }),
     ]);
-    // After Tax raises the reduced rate the customer still pays 539 Kč; only the VAT inside it is 14 %.
-    const raised = yield* apply(state, storefrontOrder(53_900), 'order-raised', RAISED_TAX);
-    expect(raised.storefrontOrder?.totalMinor).toBe(2 * 53_900 + 7900);
-    expect(raised.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 53_900, vatRate: 14 });
+    // After Tax raises the reduced rate the net stays 490 Kč and the order adds 14 %.
+    const raised = yield* apply(state, storefrontOrder(49_000), 'order-raised', RAISED_TAX);
+    expect(raised.storefrontOrder?.totalMinor).toBe(119_620);
+    expect(raised.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 49_000, vatRate: 14 });
   }),
 );
 
 it.effect('order history keeps its rate and amounts; lines from before classifications decode as they are', () =>
   Effect.gen(function* history() {
     const orders = Schema.Array(OrderSchema);
-    const placed = yield* apply(yield* bookIt, storefrontOrder(53_900), 'order-history');
+    const placed = yield* apply(yield* bookIt, storefrontOrder(49_000), 'order-history');
     // OBJ-2026-0006 on stage: a 10 % line without a classification or a rule revision.
     const legacyOrders = Schema.decodeUnknownSync(orders)(
       Schema.encodeSync(orders)(placed.state.orders).map((order) => ({
@@ -173,7 +174,7 @@ it.effect('order history keeps its rate and amounts; lines from before classific
     );
     expect(legacyOrders).toHaveLength(1);
     const legacyLines = legacyOrders[0]?.lines;
-    expect(legacyLines?.[0]).toEqual(expect.objectContaining({ quantity: 2, unitPriceMinor: 53_900, vatRate: 10 }));
+    expect(legacyLines?.[0]).toEqual(expect.objectContaining({ quantity: 2, unitPriceMinor: 49_000, vatRate: 10 }));
     expect(legacyLines?.[0]?.taxClassificationCode).toBeUndefined();
     const confirmed = yield* apply(
       { ...placed.state, orders: legacyOrders },

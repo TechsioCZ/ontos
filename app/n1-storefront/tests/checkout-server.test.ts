@@ -479,7 +479,7 @@ describe("owner-backed guest checkout", () => {
     );
   }
   it("preserves shipping-inclusive VAT and refuses shipping above the grand total", () => {
-    // Native fullOrderTotals includes shipping VAT: goods2420/420VAT + shipping12900/2239VAT.
+    // Native orderTotals (net first) includes shipping VAT: goods2420/420VAT + shipping12900/2239VAT.
     const shippingHeavy = {
       issues: [],
       lines: [

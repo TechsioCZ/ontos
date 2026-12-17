@@ -1063,6 +1063,7 @@ await test('order export needs real nonempty persisted orders, lines and consist
         quantity: 1,
         sku: 'ERP-1',
         totalMinor: 121,
+        totalNetMinor: 100,
         totalVatMinor: 21,
         unitPriceMinor: 100,
         vatRate: 21,
@@ -1084,7 +1085,6 @@ await test('order export needs real nonempty persisted orders, lines and consist
     [order, order],
     [{ ...order, lines: [] }],
     [{ ...order, totalNetMinor: 99 }],
-    [{ ...order, totalMinor: 999, totalNetMinor: 978 }],
     [{ ...order, lines: [{ ...order.lines[0], totalMinor: 1, totalVatMinor: 0 }] }],
     [{ ...order, lines: [{ ...order.lines[0], quantity: 0 }] }],
     [{ ...order, lines: [{ ...order.lines[0], productId: '' }] }],
@@ -1093,42 +1093,50 @@ await test('order export needs real nonempty persisted orders, lines and consist
   }
 });
 
-await test('order reconciliation handles fractional quantities, net or gross unit prices, and gross shipping', () => {
-  for (const [pricesIncludeVat, lineGross, lineVat] of [
-    [false, 184, 32],
-    [true, 152, 26],
-  ] as const) {
-    const line = {
-      productId: 'p',
-      quantity: 1.5,
-      sku: 'SKU',
-      totalMinor: lineGross,
-      totalVatMinor: lineVat,
-      unitPriceMinor: 101,
-      vatRate: 21,
-    };
-    const order = {
-      currencyCode: 'CZK',
-      id: 'o',
-      lines: [line],
-      number: 'OBJ',
-      pricesIncludeVat,
-      shipping: { label: 'PPL', method: 'PPL', priceMinor: 121, vatRate: 21 },
-      totalMinor: lineGross + 121,
-      totalNetMinor: lineGross - lineVat + 100,
-      totalVatMinor: lineVat + 21,
-    };
-    assert.doesNotThrow(() => Result.getOrThrow(assertOrderSnapshots([order])));
-    for (const wrong of [
-      { ...order, pricesIncludeVat: !pricesIncludeVat },
-      { ...order, lines: [{ ...line, totalVatMinor: lineVat - 1 }] },
-      { ...order, shipping: { ...order.shipping, vatRate: 0 } },
-      Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'shipping')),
-      { ...order, totalMinor: lineGross, totalNetMinor: lineGross - lineVat, totalVatMinor: lineVat },
-    ]) {
-      assert.throws(() => Result.getOrThrow(assertOrderSnapshots([wrong])), /FAIL order-export:/u);
-    }
+await test('a net-first order export is reproduced from its net unit prices, VAT rates and gross shipping', () => {
+  // 1,5 × 1,01 = 1,515 → 1,52 net; PPL 1,21 gross = 1,00 net; VAT 21 % once on 2,52 = 0,53.
+  const line = {
+    productId: 'p',
+    quantity: 1.5,
+    sku: 'SKU',
+    totalMinor: 184,
+    totalNetMinor: 152,
+    totalVatMinor: 32,
+    unitPriceMinor: 101,
+    vatRate: 21,
+  };
+  const order = {
+    currencyCode: 'CZK',
+    id: 'o',
+    lines: [line],
+    number: 'OBJ',
+    pricesIncludeVat: false,
+    shipping: { label: 'PPL', method: 'PPL', priceMinor: 121, vatRate: 21 },
+    totalMinor: 305,
+    totalNetMinor: 252,
+    totalVatMinor: 53,
+    vatRates: [{ netMinor: 252, vatMinor: 53, vatRate: 21 }],
+  };
+  assert.doesNotThrow(() => Result.getOrThrow(assertOrderSnapshots([order])));
+  for (const wrong of [
+    { ...order, lines: [{ ...line, totalMinor: 183, totalNetMinor: 151 }] },
+    { ...order, shipping: { ...order.shipping, vatRate: 0 } },
+    Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'shipping')),
+    { ...order, totalMinor: 184, totalNetMinor: 152, totalVatMinor: 32 },
+    { ...order, vatRates: [{ netMinor: 252, vatMinor: 52, vatRate: 21 }] },
+  ]) {
+    assert.throws(() => Result.getOrThrow(assertOrderSnapshots([wrong])), /FAIL order-export:/u);
   }
+  // An order stored gross first carries its stored totals only: consistent, never recomputed.
+  const legacy = {
+    ...Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'vatRates')),
+    lines: [{ ...line, totalMinor: 152, totalNetMinor: 126, totalVatMinor: 26 }],
+    pricesIncludeVat: true,
+    totalMinor: 273,
+    totalNetMinor: 226,
+    totalVatMinor: 47,
+  };
+  assert.doesNotThrow(() => Result.getOrThrow(assertOrderSnapshots([legacy])));
 });
 
 await test('schema and configuration failures retain redacted causes without exposing invalid input', () => {

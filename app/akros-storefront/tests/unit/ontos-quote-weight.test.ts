@@ -50,6 +50,7 @@ const line = (
     imageSrc: "",
     minimumQuantity: 1,
     name: productId,
+    priceExcludingVatMinor: 100,
     priceMinor: 121,
     productId,
     quantity: 2,
@@ -57,6 +58,7 @@ const line = (
     slug: productId,
     stockCount: 1000,
     unit: "ks",
+    vatRate: 21,
     ...extra,
   };
   if (variantId !== undefined) {

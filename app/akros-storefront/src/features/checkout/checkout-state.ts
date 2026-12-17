@@ -221,12 +221,13 @@ export const getReachableStep = (
 };
 
 export interface CheckoutTotals {
-  /** Net and VAT come only from the OntOS server quote; the browser never computes tax. */
+  /** Net and VAT come only from the OntOS server quote. */
   net: number | null;
   payment: number;
   shipping: number | null;
-  subtotal: number;
-  total: number;
+  /** The goods' gross, net first; null while a line has no verified net price. */
+  subtotal: number | null;
+  total: number | null;
   vat: number | null;
 }
 
@@ -245,7 +246,7 @@ export const getCheckoutTotals = (
     shipping,
     // Payment and total precede the server-only tax amounts.
     payment,
-    total: subtotal + (shipping ?? 0) + payment,
+    total: subtotal === null ? null : subtotal + (shipping ?? 0) + payment,
     // Tax amounts remain unavailable until quoted by OntOS.
     net: null,
     vat: null,

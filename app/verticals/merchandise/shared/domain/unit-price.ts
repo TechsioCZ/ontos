@@ -1,6 +1,5 @@
-// The gross price one sellable unit (a product without variants, or a variant) sells at for a quantity. The owner
-// record shows it, the storefront projects it and every checkout and staff line charges it, so a shopper is never
-// shown one price and charged another.
+// The prices one sellable unit (a product without variants, or a variant) sells at for a quantity. Every checkout and
+// staff line is charged its net (`netForQuantity`, net first); the gross is what its record shows next to it.
 import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { OrderQuantityUnit } from '@app/merchandise-storefront-contracts/order-quantity';
@@ -19,6 +18,13 @@ export const priceTierForQuantity = (tiers: PriceTiers, quantity: number) =>
   tiers
     ?.filter((tier) => tier.minimumQuantity <= quantity)
     .toSorted((a, b) => b.minimumQuantity - a.minimumQuantity)[0];
+
+/**
+ * The net unit price `quantity` of the unit is charged at (net first, `order-line-amounts.ts`): the net of the highest
+ * quantity break it reaches, else the unit's own net price.
+ */
+export const netForQuantity = (tiers: PriceTiers, baseNetMinor: number, quantity: number): number =>
+  priceTierForQuantity(tiers, quantity)?.priceExcludingVatMinor ?? baseNetMinor;
 
 export const tierPriceForQuantity = (tiers: PriceTiers, quantity: number): number | undefined =>
   priceTierForQuantity(tiers, quantity)?.priceMinor;
@@ -63,13 +69,3 @@ export const grossForQuantity = (
  */
 export const shownGrossOf = (priced: BasePriced, net: number, rate: number | undefined): number | undefined =>
   grossForQuantity(priced, net, rate, firstOrderableQuantity(priced));
-
-/**
- * {@link grossForQuantity} from a unit's record (whose gross is {@link shownGrossOf}): the break `quantity` reaches,
- * else the gross the record shows. For every quantity from the unit's minimum it is the same price, rate and refusal
- * (undefined) the server takes, because below the first break the shown gross is the base gross.
- */
-export const recordGrossForQuantity = (
-  record: { readonly grossPriceMinor?: number | undefined; readonly priceTiers?: PriceTiers },
-  quantity: number,
-): number | undefined => tierPriceForQuantity(record.priceTiers, quantity) ?? record.grossPriceMinor;

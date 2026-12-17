@@ -24,6 +24,7 @@ const product: ProductCardModel = {
   image: null,
   minimumQuantity: 3,
   name: "Owner cable",
+  priceExcludingVatMinor: 1066,
   priceFrom: false,
   priceMinor: 1290,
   sku: "CABLE",
@@ -224,7 +225,7 @@ describe("simple card purchase uses real native values", () => {
       Effect.gen(function* exactOwnerMinimum() {
         const entry = simpleCardEntry(product, cartState());
         expect(entry).toMatchObject({
-          expectedUnitPriceMinor: 1290,
+          expectedUnitPriceMinor: 1066,
           minimumQuantity: 3,
           productId: "product",
           quantity: 3,

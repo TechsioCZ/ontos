@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import { OrderLineSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { Order } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { fullOrderTotals } from '../../shared/domain/order-totals.ts';
+import { goodsGrossMinor, orderTotals } from '../../shared/domain/order-totals.ts';
 
 it('calculates identical totals from encoded seed lines and decoded owner lines', () => {
   const line: typeof OrderLineSchema.Encoded = {
@@ -11,7 +11,7 @@ it('calculates identical totals from encoded seed lines and decoded owner lines'
     productName: 'Seed product',
     quantity: 2,
     sku: 'SEED',
-    unitPriceMinor: 12_100,
+    unitPriceMinor: 10_000,
     vatRate: 21,
   };
   const shipping = {
@@ -22,14 +22,8 @@ it('calculates identical totals from encoded seed lines and decoded owner lines'
   } satisfies NonNullable<Order['shipping']>;
   const expected = { totalMinor: 25_410, totalVatMinor: 4410 };
 
-  expect(fullOrderTotals({ lines: [line], pricesIncludeVat: true, shipping })).toEqual(expected);
-  expect(
-    fullOrderTotals({
-      lines: [Schema.decodeUnknownSync(OrderLineSchema)(line)],
-      pricesIncludeVat: true,
-      shipping,
-    }),
-  ).toEqual(expected);
+  expect(orderTotals({ lines: [line], shipping })).toEqual(expected);
+  expect(orderTotals({ lines: [Schema.decodeUnknownSync(OrderLineSchema)(line)], shipping })).toEqual(expected);
 });
 
 it('adds the payment fee to the gross total without changing output VAT', () => {
@@ -42,8 +36,9 @@ it('adds the payment fee to the gross total without changing output VAT', () => 
   const shipping = { label: 'PPL', method: 'PPL', priceMinor: 1210, vatRate: 21 } as const;
   const netLine = { productId: 'p', productName: 'P', quantity: 2, sku: 'S', unitPriceMinor: 1000, vatRate: 21 };
   const grossLine = { ...netLine, unitPriceMinor: 1210 };
-  const expected = { totalMinor: 3880, totalVatMinor: 630 };
 
-  expect(fullOrderTotals({ lines: [grossLine], payment, pricesIncludeVat: true, shipping })).toEqual(expected);
-  expect(fullOrderTotals({ lines: [netLine], payment, pricesIncludeVat: false, shipping })).toEqual(expected);
+  expect(orderTotals({ lines: [netLine], payment, shipping })).toEqual({ totalMinor: 3880, totalVatMinor: 630 });
+  // A line stored gross first keeps its stored gross; it is never computed net first again.
+  expect(goodsGrossMinor({ lines: [grossLine], pricesIncludeVat: true })).toBe(2420);
+  expect(goodsGrossMinor({ lines: [netLine] })).toBe(2420);
 });

@@ -25,6 +25,7 @@ import {
 import type { ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import { OrderMarketSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { Order, ProductRecord } from '../../shared/apis/records.ts';
 import { OrderEditForm } from '../../src/routes/[lang]/prodej/objednavky/order-edit-form.tsx';
@@ -60,7 +61,7 @@ const order: Order = Schema.decodeSync(OrderSchema)({
   note: '',
   number: 'ORD-1',
   partyId: 'party-1',
-  pricesIncludeVat: true,
+  pricesIncludeVat: false,
   status: 'NEW',
   totalMinor: 200,
   totalVatMinor: 35,
@@ -76,14 +77,14 @@ const vat: CompanyVat = {
   regime: 'VAT_PAYER',
 };
 
-/** Coffee beans stored at the given price including VAT. */
-const beansAt = (grossPriceMinor: number): ProductRecord =>
+/** Coffee beans at the given net price (net first: the price an added line is offered and charged at). */
+const beansAt = (netPriceMinor: number): ProductRecord =>
   Schema.decodeSync(ProductRecordSchema)({
     active: true,
     category: 'Káva',
     createdAt: opened,
-    currentPriceMinor: 800,
-    grossPriceMinor,
+    currentPriceMinor: netPriceMinor,
+    grossPriceMinor: grossUnitPriceMinor(netPriceMinor, 12),
     id: 'product-2',
     lowStock: false,
     lowStockThreshold: 0,

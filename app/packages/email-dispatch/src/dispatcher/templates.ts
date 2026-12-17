@@ -1,4 +1,4 @@
-import { lineGrossMinor as savedMaterialGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import { lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
@@ -36,19 +36,9 @@ export const formatOrderMoney =
       currencySymbols[order.market?.currency ?? 'CZK']
     }`;
 
-export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number => {
-  const { cut } = line;
-  if (cut === undefined) {
-    return Math.round(
-      line.quantity * line.unitPriceMinor * (order.pricesIncludeVat === true ? 1 : 1 + line.vatRate / 100),
-    );
-  }
-  const materialGrossMinor =
-    cut.materialNetMinor === undefined
-      ? savedMaterialGrossMinor(line, order.pricesIncludeVat)
-      : savedMaterialGrossMinor({ quantity: 1, unitPriceMinor: cut.materialNetMinor, vatRate: line.vatRate });
-  return materialGrossMinor + cut.cuttingGrossMinor;
-};
+/** A line's gross as the order shows it (net first; an order stored gross first shows its stored line gross). */
+export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
+  orderLineGrossMinor(line, order.pricesIncludeVat);
 
 const layout = (brand: string, color: string, title: string, bodyHtml: string, footerHtml: string): string =>
   `<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +

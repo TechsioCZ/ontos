@@ -8,7 +8,7 @@ import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts'
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import type { Product, ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
-import { baseGrossOf, grossForQuantity, shownGrossOf } from '../../shared/domain/unit-price.ts';
+import { baseGrossOf, grossForQuantity, netForQuantity, shownGrossOf } from '../../shared/domain/unit-price.ts';
 import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import type { CommandTax } from '../../src/services/persistence.service.ts';
@@ -185,13 +185,15 @@ it.effect('the record shows exactly what checkout charges for the smallest order
         const state = yield* unitState(pricing, variant);
         const shown = shownOf(state, variant);
         const smallest = firstOrderableQuantity({ minimumQuantity: pricing.minimum, packageQuantity: pricing.package });
-        const placed = yield* checkout(state, variant, smallest, shown ?? 1);
+        // Net first: the shopper is shown the gross and charged the net of the same quantity break.
+        const net = netForQuantity(pricing.tiers, 1000, smallest);
+        const placed = yield* checkout(state, variant, smallest, net);
         const label = `${pricing.name} (${variant ? 'variant' : 'product'})`;
         expect([label, placed]).toEqual([
           label,
           shown === null
             ? { charged: null, issue: 'PRICE_UNAVAILABLE', outcome: 'REJECTED' }
-            : { charged: shown, issue: null, outcome: 'PLACED' },
+            : { charged: net, issue: null, outcome: 'PLACED' },
         ]);
       }
     }
@@ -200,22 +202,23 @@ it.effect('the record shows exactly what checkout charges for the smallest order
 
 it.effect('below, at and just under a break each quantity is charged as the price function says', () =>
   Effect.gen(function* breaks() {
+    // The net each quantity is charged (net first): 1 000 base, 900 from the discount break.
     const cases: readonly (readonly [Pricing | undefined, number, number | null])[] = [
-      [PRICINGS[0], 0.5, 1210],
-      [PRICINGS[0], 1, 1210],
-      [PRICINGS[1], 0.5, 1210],
-      [PRICINGS[1], 9.99, 1210],
-      [PRICINGS[1], 10, 1089],
-      [PRICINGS[2], 1, 1210],
-      [PRICINGS[2], 9.99, 1210],
-      [PRICINGS[2], 10, 1089],
+      [PRICINGS[0], 0.5, 1000],
+      [PRICINGS[0], 1, 1000],
+      [PRICINGS[1], 0.5, 1000],
+      [PRICINGS[1], 9.99, 1000],
+      [PRICINGS[1], 10, 900],
+      [PRICINGS[2], 1, 1000],
+      [PRICINGS[2], 9.99, 1000],
+      [PRICINGS[2], 10, 900],
       // No base gross and a real discount: nothing below the break, the discount from it.
       [PRICINGS[3], 9.99, null],
-      [PRICINGS[3], 10, 1089],
+      [PRICINGS[3], 10, 900],
       [PRICINGS[4], 0.5, null],
       [PRICINGS[5], 0.5, null],
-      [PRICINGS[6], 0.5, 1210],
-      [PRICINGS[6], 10, 1089],
+      [PRICINGS[6], 0.5, 1000],
+      [PRICINGS[6], 10, 900],
     ];
     for (const [pricing, quantity, price] of cases) {
       if (pricing === undefined) {
@@ -261,9 +264,9 @@ it("a base tier is accepted only at the unit's own net and the rate it sells at,
 it.effect('a held reduced unit takes its tier as base only when the tier is at the held rate', () =>
   Effect.gen(function* heldBase() {
     const held: CommandTax = { ...TEST_TAX, held: { unit: 10 } };
-    for (const [gross, price] of [
-      [1100, 1100],
-      [1210, null],
+    for (const [gross, price, net] of [
+      [1100, 1100, 1000],
+      [1210, null, null],
     ] as const) {
       const pricing: Pricing = { minimum: 0.5, name: 'held', tiers: [{ ...BASE, priceMinor: gross }] };
       const state = yield* unitState(pricing, false);
@@ -272,8 +275,8 @@ it.effect('a held reduced unit takes its tier as base only when the tier is at t
         products: state.products.map((product): Product => ({ ...product, taxClassificationCode: 'cz.vat.reduced' })),
       };
       expect(shownOf(reduced, false, held)).toBe(price);
-      const placed = yield* checkout(reduced, false, 0.5, price ?? 1, held);
-      expect(placed.charged ?? placed.issue).toBe(price ?? 'PRICE_UNAVAILABLE');
+      const placed = yield* checkout(reduced, false, 0.5, net ?? 1, held);
+      expect(placed.charged ?? placed.issue).toBe(net ?? 'PRICE_UNAVAILABLE');
     }
   }),
 );
@@ -285,8 +288,8 @@ it.effect('a price change keeps a base-tier unit sellable at 0,5 at the new base
       const change = { _tag: 'ChangePrice', id: 'unit', priceMinor: 2000 } as const;
       const repriced = yield* apply(state, variant ? { ...change, variantId: 'variants-v1' } : change, 'reprice');
       expect(shownOf(repriced.state, variant)).toBe(2420);
-      const placed = yield* checkout(repriced.state, variant, 0.5, 2420);
-      expect(placed).toEqual({ charged: 2420, issue: null, outcome: 'PLACED' });
+      const placed = yield* checkout(repriced.state, variant, 0.5, 2000);
+      expect(placed).toEqual({ charged: 2000, issue: null, outcome: 'PLACED' });
     }
   }),
 );

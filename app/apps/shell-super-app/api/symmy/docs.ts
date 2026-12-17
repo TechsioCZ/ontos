@@ -142,6 +142,12 @@ checkout puts no company data in it. Older orders may have company details only 
 Older orders may omit it or its status; cash and bank transfer are not recorded as paid at order placement.
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
+Amounts are net first. On \`pricesIncludeVat: false\` orders \`unitPriceMinor\` is the net unit price, a line's
+\`totalNetMinor\` is quantity × net unit price rounded once, and VAT is computed once per rate on the summed nets of
+lines and shipping (\`vatRates\`); \`totalMinor\` is net plus VAT. Shipping \`priceMinor\` is gross; its net is
+\`priceMinor / (1 + vatRate)\` rounded. The payment fee carries no VAT. Orders stored before 2026-12-17 keep their
+stored totals and have no \`vatRates\`; \`pricesIncludeVat: true\` orders carry gross unit prices.
+
 ## 7. Request limits
 
 Batch limits, source authority, company boundaries, idempotency and rate limits still apply.

@@ -349,25 +349,24 @@ it.layer(network, { excludeTestServices: true })('VAT of the order lines', (suit
   );
 });
 
-it.layer(network, { excludeTestServices: true })('a line added to a storefront order (prices include VAT)', (suite) => {
-  suite.effect('takes the stored price including VAT and sends it as the offered price unless staff change it', () =>
+it.layer(network, { excludeTestServices: true })('a line added to a storefront order (net first)', (suite) => {
+  suite.effect('offers the net price, never the stored gross, and sends it as the offered price', () =>
     Effect.gen(function* storedGross() {
-      shownOrder = { ...orderOf({ updatedAt: opened }), pricesIncludeVat: true };
-      // Stored gross 10 Kč, not 8 Kč net plus 12 % (8,96 Kč).
+      shownOrder = { ...orderOf({ updatedAt: opened }), pricesIncludeVat: false };
+      // The stored gross 10 Kč is what the shop shows; the line is charged its 8 Kč net plus 12 % (8,96 Kč).
       offered.current = { ...beans, grossPriceMinor: 1000 };
       yield* mount;
       yield* pickProduct;
       yield* click(button('Přidat'));
       yield* networkIdle;
-      expect(text()).not.toContain('8,96 Kč');
-      expect(text()).toContain('10 Kč');
+      expect(text()).toContain('8,96 Kč');
       yield* click(button('Uložit'));
       yield* waitUntil(() => commands.length === 1);
       yield* networkIdle;
       expect(commands).toHaveLength(1);
       // The offered price travels with the line: the server stores that price or refuses when it changed meanwhile.
       expect(sentLines().find((line) => line.productId === beans.id)).toEqual({
-        offeredUnitPriceMinor: 1000,
+        offeredUnitPriceMinor: 800,
         productId: beans.id,
         quantity: 1,
       });

@@ -156,10 +156,8 @@ const MiniCartLine = ({
           <p className="truncate text-xs">{entry.variantName}</p>
           {priceConfirmed ? (
             <PriceBlock
-              amountLabel={formatMoney(
-                entry.expectedUnitPriceMinor,
-                cart?.scope?.currency ?? "CZK",
-                locale,
+              amountLabel={d.priceExcludingVat.replace("{amount}", () =>
+                formatMoney(entry.expectedUnitPriceMinor, cart?.scope?.currency ?? "CZK", locale),
               )}
               className="n1-mini-cart-price"
               state="known"

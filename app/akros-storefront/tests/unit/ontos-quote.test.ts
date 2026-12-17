@@ -51,6 +51,13 @@ const product = (
   ],
   variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 1000, units: ["ks"] },
 });
+/** The net unit price shown next to each gross one of the fixture's tiers (net first: the order is checked on it). */
+const netOf = new Map([
+  [0, 0],
+  [109, 90],
+  [115, 95],
+  [121, 100],
+]);
 const cart = (quantity: number, priceMinor: number) => ({
   lines: [
     {
@@ -58,6 +65,7 @@ const cart = (quantity: number, priceMinor: number) => ({
       imageSrc: "",
       minimumQuantity: 1,
       name: "Vruty",
+      priceExcludingVatMinor: netOf.get(priceMinor),
       priceMinor,
       productId: "p",
       quantity,
@@ -67,6 +75,7 @@ const cart = (quantity: number, priceMinor: number) => ({
       unit: "ks",
       variantId: "v",
       variantLabel: "3,5 × 16",
+      vatRate: 21,
     },
   ],
   version: 3 as const,

@@ -28,6 +28,7 @@ const {
       {
         availability: "IN_STOCK",
         currency: "CZK",
+        currentPriceMinor: 8264,
         grossPriceMinor: 10_000,
         id: "p1",
         minimumQuantity: 1,
@@ -374,6 +375,7 @@ describe("product purchase feedback", () => {
                   id: "size-m",
                   minimumQuantity: 1,
                   name: "M",
+                  priceMinor: 8264,
                   sku: "H-M",
                   stockOnHand: 2,
                   unit: "ks",

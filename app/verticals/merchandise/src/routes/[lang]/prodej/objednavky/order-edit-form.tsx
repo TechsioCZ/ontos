@@ -50,7 +50,7 @@ import {
   isOrderQuantityValid,
   orderQuantityRules,
 } from '@app/merchandise-storefront-contracts/order-quantity';
-import { recordGrossForQuantity } from '../../../../../shared/domain/unit-price.ts';
+import { netForQuantity } from '../../../../../shared/domain/unit-price.ts';
 import { lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { shippingOptions } from './order-eshop.ts';
@@ -80,14 +80,12 @@ const inOrderCurrency = (order: Pick<Order, 'market'>, czkMinor: number): number
   order.market === undefined ? czkMinor : convertGrossMinor(czkMinor, order.market);
 
 interface SellableUnit {
-  /** The record's price including VAT below its first quantity break (what the storefront shows), when it has one. */
-  readonly grossMinor?: number;
   readonly name: string;
   readonly netMinor: number;
   readonly productId: ProductId;
   readonly sku: string;
   readonly taxClassificationCode: DraftLine['taxClassificationCode'];
-  /** Its quantity breaks: a gross-priced order charges the break a line's quantity reaches. */
+  /** Its quantity breaks: a line is charged the net of the break its quantity reaches. */
   readonly tiers?: ProductRecord['priceTiers'];
   readonly variantId?: VariantId;
   readonly variantName?: string;
@@ -108,13 +106,8 @@ const withOffer = (line: DraftLine, offer: number): DraftLine => {
   return { ...line, offeredPriceText: text, priceText: typed ? line.priceText : text };
 };
 
-/** A line's price field: no price typed, or (an added line) no price including VAT for its quantity. */
-const lineFieldError = (price: number | null, priceMissing: boolean, missingText: string) => {
-  if (priceMissing) {
-    return { helpText: missingText, invalid: true };
-  }
-  return price === null ? { helpText: 'Zadejte cenu', invalid: true } : {};
-};
+/** A line's price field without a price typed. */
+const lineFieldError = (price: number | null) => (price === null ? { helpText: 'Zadejte cenu', invalid: true } : {});
 
 /** The quantity a picked unit is added at: the smallest quantity it can be ordered in. */
 const firstQuantityOf = (picked: ProductRecord, offeredUnit: SellableUnit) =>
@@ -216,7 +209,7 @@ const sellableUnit = (
       tiers: product.priceTiers,
       vatRate,
     };
-    return product.grossPriceMinor === undefined ? unit : { ...unit, grossMinor: product.grossPriceMinor };
+    return unit;
   }
   const variant = variants.find((entry) => entry.id === variantId);
   if (variant === undefined) {
@@ -233,7 +226,7 @@ const sellableUnit = (
     variantName: variant.name,
     vatRate,
   };
-  return variant.grossPriceMinor === undefined ? unit : { ...unit, grossMinor: variant.grossPriceMinor };
+  return unit;
 };
 
 /** One line of the order as the form holds it: the quantity and price as typed, and the line's product as it is. */
@@ -541,20 +534,11 @@ const useOrderEditForm = ({
     return orderQuantityRules(stockUnit ?? { stockOnHand: 1_000_000 }, movesStock ? (original?.quantity ?? 0) : 0);
   };
   /**
-   * The price an added line of `quantity` is offered at: what the server prices it at in this order. A gross-priced
-   * order takes the shared price function through the record (`recordGrossForQuantity`, the record's held-aware rate);
-   * undefined where the server and the storefront refuse the quantity for want of a price.
+   * The net an added line of `quantity` is offered at: what the server prices it at in this order (net first, the
+   * break the quantity reaches, converted into the order's market currency).
    */
-  const offerOf = (offeredUnit: SellableUnit, quantity: number): number | undefined => {
-    if (!gross) {
-      return inOrderCurrency(order, offeredUnit.netMinor);
-    }
-    const czk = recordGrossForQuantity(
-      { grossPriceMinor: offeredUnit.grossMinor, priceTiers: offeredUnit.tiers },
-      quantity,
-    );
-    return czk === undefined ? undefined : inOrderCurrency(order, czk);
-  };
+  const offerOf = (offeredUnit: SellableUnit, quantity: number): number =>
+    inOrderCurrency(order, netForQuantity(offeredUnit.tiers, offeredUnit.netMinor, quantity));
   /** An added line's offer as its product prices it now; undefined when the product cannot go on the order now. */
   const currentOfferOf = (product: ProductRecord, line: DraftLine) => {
     const current = sellableUnit(
@@ -563,17 +547,6 @@ const useOrderEditForm = ({
       lineClassification(product, vat, DateTime.nowUnsafe())?.current?.ratePercent,
     );
     return current === undefined ? undefined : offerOf(current, parseQuantity(line.quantityText) ?? 1);
-  };
-  // A unit with no price including VAT at the quantity it would be added at cannot go on a gross-priced order.
-  const pickedPriceMissing =
-    unit !== undefined && pickedProduct !== null && offerOf(unit, firstQuantityOf(pickedProduct, unit)) === undefined;
-  /** An added line of a gross-priced order whose quantity has no price including VAT (the server would refuse it). */
-  const priceMissingFor = (line: DraftLine) => {
-    const product =
-      gross && line.offeredPriceText !== undefined
-        ? addedProducts.find((entry) => entry.id === line.productId)
-        : undefined;
-    return product !== undefined && currentOfferOf(product, line) === undefined;
   };
   /**
    * Everything one draft needs: its parsed lines, what is invalid, and whether it may be sent at all. `confirmed` is
@@ -587,12 +560,10 @@ const useOrderEditForm = ({
       );
       const rules = rulesFor(line);
       const valid = quantity !== null && (quantity === original?.quantity || isOrderQuantityValid(quantity, rules));
-      const priceMissing = valid && priceMissingFor(line);
-      return { line, price: parseAmount(line.priceText), priceMissing, quantity: valid ? quantity : null, rules };
+      return { line, price: parseAmount(line.priceText), quantity: valid ? quantity : null, rules };
     });
     const linesInvalid =
-      value.lines.length === 0 ||
-      parsedLines.some((entry) => entry.price === null || entry.quantity === null || entry.priceMissing);
+      value.lines.length === 0 || parsedLines.some((entry) => entry.price === null || entry.quantity === null);
     const shippingPrice = parseAmount(value.shippingPriceText);
     const shippingInvalid = value.shippingMethod !== null && shippingPrice === null;
     // An address or contact left as the server last confirmed it is not sent, so only an edited one has to be
@@ -699,18 +670,13 @@ const useOrderEditForm = ({
       const more = { ...existing, quantityText: String(quantity + rulesFor(existing).step) };
       const offer = offerOf(unit, quantity + rulesFor(existing).step);
       // A line added in this edit takes the product's price as it is now; the order's own lines keep theirs.
-      updateLine(existing.key, () =>
-        existing.offeredPriceText === undefined || offer === undefined ? more : withOffer(more, offer),
-      );
+      updateLine(existing.key, () => (existing.offeredPriceText === undefined ? more : withOffer(more, offer)));
       clearPick();
       return;
     }
-    // A gross-priced order (storefront) takes the price including VAT for this quantity, exactly as the server does.
+    // The net this quantity sells at, exactly as the server prices it.
     const quantity = firstQuantityOf(pickedProduct, unit);
     const offer = offerOf(unit, quantity);
-    if (offer === undefined) {
-      return;
-    }
     const offered = moneyInputText(offer / 100);
     const added = {
       key: `new-${sequence.current}`,
@@ -762,7 +728,6 @@ const useOrderEditForm = ({
     order,
     parsedLines,
     pick,
-    pickedPriceMissing,
     pickedRateMissing,
     pickedVariantId,
     pickedVariants,
@@ -855,7 +820,7 @@ const renderOrderContact = ({ contactInvalid, t }: ReturnType<typeof useOrderEdi
 /** One line of the order: its quantity and price fields are the form's `lines` item at `index`. */
 const EditLineRow = ({
   canRemove,
-  entry: { line, price, priceMissing, quantity, rules },
+  entry: { line, price, quantity, rules },
   index,
   onRemove,
   order,
@@ -914,7 +879,7 @@ const EditLineRow = ({
               min={0}
               name={`price-${line.key}`}
               size="sm"
-              {...lineFieldError(price, priceMissing, t('merchandise.pages.orders.create.noPriceForQuantity'))}
+              {...lineFieldError(price)}
             />
           </div>
         </Table.Cell>
@@ -958,7 +923,6 @@ const OrderEditFields = (props: OrderEditFormProps) => {
     order,
     parsedLines,
     pick,
-    pickedPriceMissing,
     pickedRateMissing,
     pickedVariantId,
     pickedVariants,
@@ -1044,7 +1008,7 @@ const OrderEditFields = (props: OrderEditFormProps) => {
             />
             <Button
               appearance="outline"
-              disabled={unit === undefined || pickedPriceMissing}
+              disabled={unit === undefined}
               icon="icon-[mdi--plus]"
               onClick={addLine}
               severity="secondary"
@@ -1070,11 +1034,6 @@ const OrderEditFields = (props: OrderEditFormProps) => {
           {pickedRateMissing !== undefined && (
             <StatusText showIcon status="error">
               {pickedRateMissing}
-            </StatusText>
-          )}
-          {pickedPriceMissing && (
-            <StatusText showIcon status="error">
-              {t('merchandise.pages.orders.create.noPriceAtMinimum')}
             </StatusText>
           )}
           {ratesConfirmation !== undefined && (

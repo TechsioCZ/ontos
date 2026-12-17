@@ -14,6 +14,10 @@ import {
 const SimpleCardProductSchema = Schema.Struct({
   ...ProductCardModelSchema.fields,
   minimumQuantity: Schema.Finite.check(Schema.isBetween({ maximum: 1_000_000, minimum: 0.001 })),
+  /** The net unit price: the price the owner checks an order against (net first). */
+  priceExcludingVatMinor: Schema.Int.check(
+    Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 1 }),
+  ),
   priceMinor: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 1 })),
   stock: Schema.Literals(["available", "limited"]),
   unit: Schema.String.check(Schema.isMaxLength(100), Schema.isPattern(/\S/u)),
@@ -65,7 +69,7 @@ export const simpleCardEntry = (
     return null;
   }
   return {
-    expectedUnitPriceMinor: product.priceMinor,
+    expectedUnitPriceMinor: product.priceExcludingVatMinor,
     image: product.image,
     minimumQuantity: product.minimumQuantity,
     name: product.name,

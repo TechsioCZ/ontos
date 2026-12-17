@@ -38,7 +38,7 @@ const command = {
   contact,
   deliveryAddress: { city: 'Praha', country: 'CZ', postalCode: '11000', street: 'Dodací 2' },
   deliveryRecipient: recipient,
-  lines: [{ expectedUnitPriceMinor: 121, productId: 'product-1', quantity: 1 }],
+  lines: [{ expectedUnitPriceMinor: 100, productId: 'product-1', quantity: 1 }],
   partyId: 'customer-party',
   shippingMethod: 'OSOBNI_ODBER',
 };

@@ -124,7 +124,7 @@ const seeded = Effect.gen(function* seed() {
       clientRequestId: 'client-request-0001',
       contact: { email: 'tereza@example.cz', name: 'Tereza Ukázková' },
       deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Ukázková 12' },
-      lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
       partyId: 'test-customer-party',
       shippingMethod: 'ZASILKOVNA',
     },
@@ -148,25 +148,26 @@ it.effect('an added variant and an added tiered product keep the price the edito
       state,
       [
         existingLine,
-        { offeredUnitPriceMinor: 98_900, productId: 'p1', quantity: 1, variantId: 'u1-v2' },
-        { offeredUnitPriceMinor: 15_000, productId: 'p2', quantity: 1 },
+        { offeredUnitPriceMinor: 88_304, productId: 'p1', quantity: 1, variantId: 'u1-v2' },
+        { offeredUnitPriceMinor: 12_397, productId: 'p2', quantity: 1 },
       ],
       'edit-1',
     );
+    // Net first: every line is stored at its net unit price.
     expect(linesOf(edited.state)).toEqual([
-      ['ETH-250', 28_900, 12],
-      ['ETH-1KG', 98_900, 12],
-      ['MUG', 15_000, 21],
+      ['ETH-250', 25_804, 12],
+      ['ETH-1KG', 88_304, 12],
+      ['MUG', 12_397, 21],
     ]);
   }),
 );
 
-it.effect('an added gross-priced line takes the quantity break it reaches, as the storefront would charge it', () =>
+it.effect('an added line takes the net of the quantity break it reaches, as the storefront would charge it', () =>
   Effect.gen(function* addedAtBreak() {
     const state = yield* seeded;
     for (const [quantity, price] of [
-      [9, 15_000],
-      [10, 13_000],
+      [9, 12_397],
+      [10, 10_744],
     ] as const) {
       const edited = yield* editOf(
         state,
@@ -178,13 +179,13 @@ it.effect('an added gross-priced line takes the quantity break it reaches, as th
     // The first tier's price offered for ten mugs is no longer what they cost.
     expect(
       yield* conflictReason(
-        editOf(state, [existingLine, { offeredUnitPriceMinor: 15_000, productId: 'p2', quantity: 10 }], 'edit-stale'),
+        editOf(state, [existingLine, { offeredUnitPriceMinor: 12_397, productId: 'p2', quantity: 10 }], 'edit-stale'),
       ),
     ).toContain('Cena produktu MUG se mezitím změnila');
   }),
 );
 
-it.effect('an added gross-priced line is refused exactly where the storefront has no price for its quantity', () =>
+it.effect('an added line is refused exactly where the storefront has no price for its quantity', () =>
   Effect.gen(function* unpricedBelowBreak() {
     const state = yield* seeded;
     // The mug sold only from ten (no price of its own, no tier from one): the storefront refuses nine, so does staff.
@@ -203,16 +204,16 @@ it.effect('an added gross-priced line is refused exactly where the storefront ha
     };
     const refused = yield* editOf(
       breakOnly,
-      [existingLine, { offeredUnitPriceMinor: 12_100, productId: 'p2', quantity: 9 }],
+      [existingLine, { offeredUnitPriceMinor: 10_000, productId: 'p2', quantity: 9 }],
       'edit-unpriced',
     ).pipe(Effect.flip);
     expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
     const atBreak = yield* editOf(
       breakOnly,
-      [existingLine, { offeredUnitPriceMinor: 13_000, productId: 'p2', quantity: 10 }],
+      [existingLine, { offeredUnitPriceMinor: 10_744, productId: 'p2', quantity: 10 }],
       'edit-at-break',
     );
-    expect(linesOf(atBreak.state)?.[1]).toEqual(['MUG', 13_000, 21]);
+    expect(linesOf(atBreak.state)?.[1]).toEqual(['MUG', 10_744, 21]);
   }),
 );
 
@@ -229,7 +230,7 @@ it.effect('a price that changed between picking and saving refuses the edit inst
       yield* conflictReason(
         editOf(
           repriced.state,
-          [existingLine, { offeredUnitPriceMinor: 98_900, productId: 'p1', quantity: 1, variantId: 'u1-v2' }],
+          [existingLine, { offeredUnitPriceMinor: 88_304, productId: 'p1', quantity: 1, variantId: 'u1-v2' }],
           'edit-2',
         ),
       ),
@@ -245,7 +246,7 @@ it.effect('a price that changed between picking and saving refuses the edit inst
       repriced.state,
       [
         existingLine,
-        { offeredUnitPriceMinor: 98_900, productId: 'p1', quantity: 1, unitPriceMinor: 95_000, variantId: 'u1-v2' },
+        { offeredUnitPriceMinor: 88_304, productId: 'p1', quantity: 1, unitPriceMinor: 95_000, variantId: 'u1-v2' },
       ],
       'edit-4',
     );
@@ -260,7 +261,7 @@ it.effect('a market order prices an added line in its own currency, as the edito
       ...state,
       orders: state.orders.map((order) => ({ ...order, market: orderMarket })),
     };
-    const offered = convertGrossMinor(15_000, orderMarket);
+    const offered = convertGrossMinor(12_397, orderMarket);
     const edited = yield* editOf(
       inEuro,
       [existingLine, { offeredUnitPriceMinor: offered, productId: 'p2', quantity: 1 }],
@@ -270,7 +271,7 @@ it.effect('a market order prices an added line in its own currency, as the edito
     // The CZK amount is not the price in this order's currency: refused.
     expect(
       yield* conflictReason(
-        editOf(inEuro, [existingLine, { offeredUnitPriceMinor: 15_000, productId: 'p2', quantity: 1 }], 'edit-6'),
+        editOf(inEuro, [existingLine, { offeredUnitPriceMinor: 12_397, productId: 'p2', quantity: 1 }], 'edit-6'),
       ),
     ).toContain('se mezitím změnila');
   }),
@@ -284,7 +285,7 @@ it.effect('a price typed over and restored to the offered one is sent and stored
     const picked = {
       key: 'new-1',
       name: 'Hrnek',
-      offeredPriceText: '150,00',
+      offeredPriceText: '123,97',
       priceText: '140,00',
       productId: Schema.decodeSync(ProductIdSchema)('p2'),
       quantityText: '1',
@@ -292,16 +293,16 @@ it.effect('a price typed over and restored to the offered one is sent and stored
       taxClassificationCode: 'cz.vat.standard',
       vatRate: 21,
     } as const;
-    const restoredDraft = { ...base, lines: [...base.lines, { ...picked, priceText: '150' }] };
+    const restoredDraft = { ...base, lines: [...base.lines, { ...picked, priceText: '123,97' }] };
     const command = Option.getOrThrow(Option.fromNullOr(editCommandOf(order, order.updatedAt, restoredDraft, base)));
-    expect(command.lines?.[1]).toEqual({ offeredUnitPriceMinor: 15_000, productId: 'p2', quantity: 1 });
+    expect(command.lines?.[1]).toEqual({ offeredUnitPriceMinor: 12_397, productId: 'p2', quantity: 1 });
     const edited = yield* evolveMerchandiseState(state, command, {
       actor,
       now: t0,
       resourceId: 'edit-7',
       tax: TEST_TAX,
     });
-    expect(linesOf(edited.state)?.[1]).toEqual(['MUG', 15_000, 21]);
+    expect(linesOf(edited.state)?.[1]).toEqual(['MUG', 12_397, 21]);
   }),
 );
 
@@ -312,12 +313,12 @@ it.effect('a line removed and added again in one edit is priced as a new line, a
     const lowered = yield* editOf(seededState, [{ ...existingLine, unitPriceMinor: 27_000 }], 'edit-lowered');
     const order = Option.getOrThrow(Option.fromUndefinedOr(lowered.state.orders[0]));
     const base = draftOf(order);
-    // The line is removed and the same variant picked again: the editor shows today's 289 Kč.
+    // The line is removed and the same variant picked again: the editor shows today's 258,04 Kč net.
     const picked = {
       key: 'new-1',
       name: 'Etiopie',
-      offeredPriceText: '289,00',
-      priceText: '289,00',
+      offeredPriceText: '258,04',
+      priceText: '258,04',
       productId: Schema.decodeSync(ProductIdSchema)('p1'),
       quantityText: '2',
       sku: 'ETH-250',
@@ -335,7 +336,7 @@ it.effect('a line removed and added again in one edit is priced as a new line, a
       resourceId: 'edit-readded',
       tax: TEST_TAX,
     });
-    expect(linesOf(edited.state)).toEqual([['ETH-250', 28_900, 12]]);
+    expect(linesOf(edited.state)).toEqual([['ETH-250', 25_804, 12]]);
   }),
 );
 
@@ -353,10 +354,10 @@ it.effect('a line added back with the same quantity and price still takes the VA
         })),
       })),
     };
-    // Removed and picked again at the same 289 Kč and quantity: priced as a new line, at today's 12 %.
-    const edited = yield* editOf(older, [{ ...existingLine, offeredUnitPriceMinor: 28_900 }], 'edit-same-words');
+    // Removed and picked again at the same 258,04 Kč and quantity: priced as a new line, at today's 12 %.
+    const edited = yield* editOf(older, [{ ...existingLine, offeredUnitPriceMinor: 25_804 }], 'edit-same-words');
     const [line] = edited.state.orders[0]?.lines ?? [];
-    expect([line?.unitPriceMinor, line?.vatRate, line?.taxClassificationCode]).toEqual([28_900, 12, 'cz.vat.reduced']);
+    expect([line?.unitPriceMinor, line?.vatRate, line?.taxClassificationCode]).toEqual([25_804, 12, 'cz.vat.reduced']);
     expect(edited.state.orders[0]?.history?.at(-1)?.after).toContain('DPH 12 %');
   }),
 );
@@ -373,7 +374,7 @@ it.effect('replaces a same-named variant at the same price and reconciles its ow
     };
     const edited = yield* editOf(
       sameNames,
-      [{ productId: 'p1', quantity: 2, unitPriceMinor: 28_900, variantId: 'u1-v2' }],
+      [{ productId: 'p1', quantity: 2, unitPriceMinor: 25_804, variantId: 'u1-v2' }],
       'replace-same-description',
     );
     expect(edited.state.orders[0]?.lines[0]?.variantId).toBe('u1-v2');
@@ -402,7 +403,7 @@ it.effect('retains a refreshed Tax rule even when the displayed VAT rate stays t
     };
     const edited = yield* editOf(
       withoutRevision,
-      [{ ...existingLine, offeredUnitPriceMinor: 28_900 }],
+      [{ ...existingLine, offeredUnitPriceMinor: 25_804 }],
       'refresh-rule-only',
     );
     expect(edited.state.orders[0]?.lines[0]?.taxRuleRevisionId).toBeDefined();

@@ -128,6 +128,7 @@ const cartLine = {
   imageSrc: "",
   minimumQuantity: 1,
   name: "Vruty",
+  priceExcludingVatMinor: 100,
   priceMinor: 121,
   productId: "p",
   quantity: 10,
@@ -137,6 +138,7 @@ const cartLine = {
   unit: "ks",
   variantId: "v",
   variantLabel: "3,5 × 16",
+  vatRate: 21,
 };
 const rejected = {
   storefrontOrder: {

@@ -239,7 +239,6 @@ const readCheckoutReceipt = (
       order.channel !== "STOREFRONT" ||
       order.market?.marketId !== request.scope.marketId ||
       order.market.currency !== request.scope.currency ||
-      order.pricesIncludeVat !== true ||
       order.shipping === undefined
     ) {
       return yield* new CheckoutFailure({ state: "unavailable" });

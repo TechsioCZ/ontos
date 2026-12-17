@@ -12,6 +12,8 @@ const line = {
   imageSrc: "/screw.jpg",
   minimumQuantity: 10,
   name: "Vrut",
+  // Untaxed (0 %), so the gross shown equals the net and the amounts stay round.
+  priceExcludingVatMinor: 100,
   priceMinor: 100,
   productId: "screw",
   quantity: 30,
@@ -19,6 +21,7 @@ const line = {
   slug: "screw",
   stockCount: 100,
   unit: "ks",
+  vatRate: 0,
 };
 const writeCart = (
   lines: readonly (typeof line & {

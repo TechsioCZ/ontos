@@ -54,6 +54,7 @@ const page = {
           quantity: 1,
           sku: 'SKU-7',
           totalMinor: 12_100,
+          totalNetMinor: 10_000,
           totalVatMinor: 2100,
           unitPriceMinor: 10_000,
           vatRate: 21,
