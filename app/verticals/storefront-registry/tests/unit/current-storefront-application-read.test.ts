@@ -260,8 +260,7 @@ describe('Current Storefront Application governed owner read', () => {
       const application: CurrentStorefrontApplicationPersistence = {
         load: () => Effect.die('Invalid build must not load application facts'),
       };
-      const build =
-        'Projection applicability requires the seller-scoped Customer Context build workload and a discovery build channel';
+      const build = 'Projection applicability requires the unpinned seller-scoped Customer Context build workload';
       const pin =
         'Only the exact Assortment fixture or a staff Binding proof may pin the Storefront application identity';
       const tenant = 'The requested Storefront Tenant is outside the trusted operational context';
