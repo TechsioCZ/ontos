@@ -37,7 +37,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
+import { Cause, DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { Statement } from 'effect/sql';
@@ -1095,6 +1095,54 @@ it.live(
   heavy,
 );
 
+/** What PostgreSQL said when it refused a statement, as the driver keeps it in the SqlError's cause chain. */
+const PostgresRefusalSchema = Schema.Struct({
+  code: Schema.String.check(Schema.isPattern(/^[0-9A-Z]{5}$/u)),
+  column: Schema.optional(Schema.String),
+  constraint: Schema.optional(Schema.String),
+  dataType: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
+  message: Schema.String,
+  position: Schema.optional(Schema.String),
+  routine: Schema.optional(Schema.String),
+  table: Schema.optional(Schema.String),
+  where: Schema.optional(Schema.String),
+});
+const CauseLinkSchema = Schema.Struct({
+  cause: Schema.optionalKey(Schema.Unknown),
+  reason: Schema.optionalKey(Schema.Unknown),
+});
+
+/**
+ * `effect`, failing with the step and PostgreSQL's own code and words when PostgreSQL refuses one of its statements;
+ * the SqlError alone prints only "PgConnection: Query failed". Other failures pass through unchanged.
+ */
+const step =
+  (name: string) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    effect.pipe(
+      Effect.mapError((failure) => {
+        let cursor: unknown = failure;
+        for (let depth = 0; depth < 6; depth += 1) {
+          const refusal = Schema.decodeUnknownOption(PostgresRefusalSchema)(cursor);
+          if (Option.isSome(refusal)) {
+            const { code, message, ...context } = refusal.value;
+            const said = Object.entries(context).flatMap(([field, value]) =>
+              value === undefined ? [] : [`${field}: ${value}`],
+            );
+            return new Cause.UnknownError(failure, [`${name}: PostgreSQL ${code} ${message}`, ...said].join('\n  '));
+          }
+          const link = Schema.decodeUnknownOption(CauseLinkSchema)(cursor);
+          if (Option.isNone(link)) {
+            break;
+          }
+          cursor = link.value.cause ?? link.value.reason;
+        }
+        return failure;
+      }),
+    );
+
 /** The planner settings a measured read runs with. */
 const PlannerSchema = Schema.Literals(['forced index plans', "the planner's own settings"]);
 type Planner = typeof PlannerSchema.Type;
@@ -1138,9 +1186,10 @@ const populate = Effect.fn('CatalogSearchSourcePostgres.populate')(function* pop
   tenant: string,
   count: number,
 ) {
-  yield* admin.withTransaction(
-    admin.unsafe(
-      `with category as (
+  yield* admin
+    .withTransaction(
+      admin.unsafe(
+        `with category as (
         insert into catalog.product_categories
           (tenant_id, category_id, parent_category_id, name, created_by_action_invocation_id, created_by_principal_id)
         select $1, gen_random_uuid(), null, 'Kategorie ' || n, gen_random_uuid(), gen_random_uuid()
@@ -1158,13 +1207,14 @@ const populate = Effect.fn('CatalogSearchSourcePostgres.populate')(function* pop
       ), granted as (
         insert into catalog.discovery_field_grants
           (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", attribute_definition_id, language, current_revision)
-        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', public_use.field, $3, category.category_id, null,
-          public_use."use", null, public_use.language, 1
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', public_use.field, $3, category.category_id, null::uuid,
+          public_use."use", null::uuid, public_use.language, 1
         from category cross join (values ('CATEGORY_IDENTITY', 'DISPLAY', null::text), ('CATEGORY_LABEL', 'DISPLAY', $4::text),
           ('CATEGORY_LABEL', 'MATCH', $4::text)) as public_use(field, "use", language)
         union all
-        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', 'PRODUCT_TITLE', $5, gen_random_uuid(), null, 'DISPLAY', null,
-          null, 1
+        -- A union resolves an all-untyped column as text, which no uuid column accepts: the null ids carry their type.
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', 'PRODUCT_TITLE', $5, gen_random_uuid(), null::uuid, 'DISPLAY',
+          null::uuid, null::text, 1
         from generate_series(1, $2::integer)
         returning grant_id
       )
@@ -1173,10 +1223,11 @@ const populate = Effect.fn('CatalogSearchSourcePostgres.populate')(function* pop
       select $1, granted.grant_id, 1, 'GRANTED', $6::timestamptz, 'Search source proof', array[]::text[],
         gen_random_uuid(), gen_random_uuid()
       from granted`,
-      [tenant, count, categoryType, locale, productType, pastInstant],
-    ),
-  );
-  yield* admin.unsafe(`analyze ${populationTables.join(', ')}`);
+        [tenant, count, categoryType, locale, productType, pastInstant],
+      ),
+    )
+    .pipe(step(`seed ${String(count)} public Categories and granted Product titles`));
+  yield* admin.unsafe(`analyze ${populationTables.join(', ')}`).pipe(step('analyse the seeded population'));
 });
 
 /*
@@ -1189,10 +1240,12 @@ it.live(
   "hit checks and edge scans read only the presented Categories and the asked window, also with the planner's own settings",
   () =>
     Effect.gen(function* realisticReads() {
-      const { admin, principalId, runtime } = yield* setup();
+      const { admin, principalId, runtime } = yield* setup().pipe(step('migrate the isolated database'));
       const tenant = yield* uuid;
       const scope = scopeFor(tenant, principalId);
-      const presented = yield* seedPublicCategory(admin, tenant, 'Židle', 'none');
+      const presented = yield* seedPublicCategory(admin, tenant, 'Židle', 'none').pipe(
+        step('seed the presented Category'),
+      );
       const population = 3000;
       yield* populate(admin, tenant, population);
       const epoch = yield* readsOf(
@@ -1200,14 +1253,19 @@ it.live(
         scope,
         [],
         sql`select epoch::text as value from catalog.search_source_basis()`,
-      ).pipe(Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)));
+      ).pipe(
+        step('read the source epoch'),
+        Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)),
+      );
       const changes = sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint,
         statement_timestamp() - interval '1 minute', 1000) as value`;
       const gate = Effect.fnUntraced(function* gate(
         planner: Planner,
         read: { readonly allowed: number; readonly name: string; readonly statement: ReturnType<typeof sql> },
       ) {
-        const measured = yield* readsWith(planner, runtime, scope, populationTables, read.statement);
+        const measured = yield* readsWith(planner, runtime, scope, populationTables, read.statement).pipe(
+          step(`measure ${read.name} with ${planner}`),
+        );
         expect(
           measured.tuples,
           `${read.name} read ${String(measured.tuples)} tuples of the Category population with ${planner}; allowed ${String(read.allowed)}`,
@@ -1235,9 +1293,9 @@ it.live(
 
       // One Category grant takes effect inside the window: the edge scan reads it, still not the population.
       const edged = yield* uuid;
-      yield* addCategory(admin, tenant, edged, null);
+      yield* addCategory(admin, tenant, edged, null).pipe(step('add the Category decided inside the window'));
       const recent = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 10 }));
-      yield* addGrant(admin, tenant, categoryGrant(edged), recent);
+      yield* addGrant(admin, tenant, categoryGrant(edged), recent).pipe(step('grant that Category inside the window'));
       for (const planner of planners) {
         const answer = yield* gate(planner, {
           allowed: 10,
