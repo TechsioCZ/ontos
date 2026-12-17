@@ -8,14 +8,6 @@ export { isTestRecipient } from './recipients.ts';
 
 export const DEMO_TENANT_ID = '70000000-0000-4000-8000-000000000020';
 export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
-export const AKROS_CUSTOMER_TENANT_ID = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';
-export const AKROS_CUSTOMER_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
-
-/** The companies whose storefront orders get e-mails: selling legal entity → its tenant. */
-export const STOREFRONT_ORDER_EMAIL_TENANTS: ReadonlyMap<string, string> = new Map([
-  [AKROS_LEGAL_ENTITY_ID, DEMO_TENANT_ID],
-  [AKROS_CUSTOMER_LEGAL_ENTITY_ID, AKROS_CUSTOMER_TENANT_ID],
-]);
 
 export const EmailDeliverySourceSchema = Schema.Literals([
   'akros-order',
@@ -96,6 +88,23 @@ export const PlannedEmailSchema = Schema.Struct({
 });
 export type PlannedEmail = typeof PlannedEmailSchema.Encoded;
 
+/**
+ * Why a delivery was not sent, as a category staff can act on (never the provider's message):
+ * provider_rejected: the e-mail service refused the message, e.g. a sender domain it does not allow;
+ * invalid_message: the message could not be built, e.g. an invalid sender or recipient address;
+ * provider_unavailable: the e-mail service could not be reached (still retried, or given up after the retry window);
+ * outcome_unknown: the submission broke off, so it may or may not have been sent; never retried;
+ * undeliverable_recipient: the address is on a test or undeliverable domain, so nothing was sent.
+ */
+export const EmailDeliveryReasonSchema = Schema.Literals([
+  'provider_rejected',
+  'invalid_message',
+  'provider_unavailable',
+  'outcome_unknown',
+  'undeliverable_recipient',
+]);
+export type EmailDeliveryReason = typeof EmailDeliveryReasonSchema.Type;
+
 /** Public acceptance receipt. No recipient, content or provider identifier can be serialized. */
 export const EmailDeliveryViewSchema = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromString,
@@ -103,6 +112,8 @@ export const EmailDeliveryViewSchema = Schema.Struct({
   eventAt: Schema.DateTimeUtcFromString,
   /** Older rows encode an absent label as null. */
   eventLabel: Schema.OptionFromNullOr(Schema.String),
+  /** Null while sending, once sent, and for outcomes without a category (e.g. a reminder without an invoice). */
+  reason: Schema.OptionFromNullOr(EmailDeliveryReasonSchema),
   /** SMTP acceptance instant; null unless the message is SENT. */
   sentAt: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
   source: EmailDeliverySourceSchema,
@@ -115,6 +126,11 @@ export type EmailDeliveryView = typeof EmailDeliveryViewSchema.Encoded;
 
 export const EmailDeliveriesResponseSchema = Schema.Struct({
   deliveries: Schema.Array(EmailDeliveryViewSchema),
+  /**
+   * For `akros-order` reads: when the company's storefront order e-mails started. None: this company's orders get no
+   * e-mails (the dispatcher does not serve it, or no e-mail provider is configured). Always none for other sources.
+   */
+  orderEmailsSince: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
 });
 export type EmailDeliveriesResponse = typeof EmailDeliveriesResponseSchema.Encoded;
 

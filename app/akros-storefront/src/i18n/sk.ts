@@ -549,6 +549,7 @@ export const sk: Dictionary = {
       },
       loading: "Overujem odoslanie potvrdzujúceho e-mailu…",
       noReceipt: "Stav odoslania potvrdzujúceho e-mailu zatiaľ nie je známy.",
+      notSent: "Tento e-shop potvrdzujúce e-maily k objednávkam neposiela.",
       pickupReady: "Pripravené na vyzdvihnutie",
       recipient: (email: string) => `Kontaktný e-mail: ${email}`,
       statuses: {

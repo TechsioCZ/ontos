@@ -10,6 +10,11 @@ const isError = Schema.is(Schema.instanceOf(Error));
 const receiptRows = Schema.decodeUnknownOption(
   Schema.Struct({ deliveries: Schema.Array(Schema.Unknown) }),
 );
+/** The Shell names when this company's order e-mails started; null: its orders get no e-mails at all. */
+const orderEmailsSince = Schema.decodeUnknownOption(
+  Schema.Struct({ orderEmailsSince: Schema.NullOr(Schema.String) }),
+);
+
 const receiptFields = Schema.Struct({
   event: Schema.Literals(["ORDER_CREATED", "CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED"]),
   eventLabel: Schema.optional(Schema.Unknown),
@@ -56,19 +61,33 @@ export const GET = async (request: Request) => {
         signal: AbortSignal.timeout(3000),
       },
     );
+    // The Shell refused the request itself (4xx) or answered outside its contract: a defect, not an outage that a
+    // retry could heal, so it is a 502, never the 503 of a passing outage.
+    const defect = (reason: string) => {
+      storefrontRuntime.runSync(Effect.logError("[AKROS] order e-mail status", reason));
+      return Response.json({ message: t.unavailable }, { status: 502 });
+    };
+    if (upstream.status >= 400 && upstream.status < 500) {
+      return defect(`dispatcher HTTP ${upstream.status}`);
+    }
     if (!upstream.ok) {
       throw new Error(`dispatcher HTTP ${upstream.status}`);
     }
     const body: unknown = await upstream.json();
-    if (body === null) {
-      throw new Error("dispatcher response missing");
+    const since = orderEmailsSince(body);
+    if (Option.isNone(since)) {
+      return defect("dispatcher response without orderEmailsSince");
     }
     const deliveries = Option.match(receiptRows(body), {
       onNone: () => [],
       onSome: (envelope) =>
         envelope.deliveries.flatMap((row) => Option.toArray(decodeReceipt(row))),
     });
-    return Response.json({ deliveries }, { headers: { "cache-control": "no-store" } });
+    // enabled: false is definite: this shop's orders get no e-mails, so there is nothing to wait for.
+    return Response.json(
+      { deliveries, enabled: since.value.orderEmailsSince !== null },
+      { headers: { "cache-control": "no-store" } },
+    );
   } catch (error) {
     storefrontRuntime.runSync(
       Effect.logError("[AKROS] order e-mail status", isError(error) ? error.message : "failed"),

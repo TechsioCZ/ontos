@@ -12,7 +12,12 @@ import type { EmailDeliveryView } from './order-email-labels.ts';
 type OrderEmailState =
   | { readonly kind: 'loading' }
   | { readonly cause: Effect.Error<ReturnType<typeof listEmailDeliveries>>; readonly kind: 'unavailable' }
-  | { readonly deliveries: readonly EmailDeliveryView[]; readonly kind: 'ready' };
+  | {
+      readonly deliveries: readonly EmailDeliveryView[];
+      readonly kind: 'ready';
+      /** When this company's order e-mails started; null: its orders get no e-mails. */
+      readonly orderEmailsSince: string | null;
+    };
 
 const useOrderEmailDeliveries = (orderId: string): OrderEmailState => {
   const [state, setState] = useState<OrderEmailState>({ kind: 'loading' });
@@ -20,15 +25,17 @@ const useOrderEmailDeliveries = (orderId: string): OrderEmailState => {
     const load = listEmailDeliveries({ source: 'akros-order', subjectId: orderId }).pipe(
       Effect.match({
         onFailure: (cause): OrderEmailState => ({ cause, kind: 'unavailable' }),
-        onSuccess: ({ deliveries }): OrderEmailState => ({
+        onSuccess: ({ deliveries, orderEmailsSince }): OrderEmailState => ({
           deliveries: deliveries.map((delivery) => ({
             ...delivery,
             createdAt: DateTime.formatIso(delivery.createdAt),
             eventAt: DateTime.formatIso(delivery.eventAt),
             eventLabel: Option.getOrNull(delivery.eventLabel),
+            reason: Option.getOrNull(delivery.reason),
             sentAt: delivery.sentAt.pipe(Option.map(DateTime.formatIso), Option.getOrNull),
           })),
           kind: 'ready',
+          orderEmailsSince: orderEmailsSince.pipe(Option.map(DateTime.formatIso), Option.getOrNull),
         }),
       }),
       Effect.map(setState),
@@ -45,20 +52,39 @@ const useOrderEmailDeliveries = (orderId: string): OrderEmailState => {
   return state;
 };
 
-export const OrderEmailDeliveries = ({ orderId }: { readonly orderId: string }) => {
+/** Why the order has no e-mail: none sent yet, its company sends none, or it predates its company's order e-mails. */
+const noDeliveryKey = (orderEmailsSince: string | null, orderCreatedAt: string) => {
+  if (orderEmailsSince === null) {
+    return 'merchandise.pages.orders.detail.emails.notSent';
+  }
+  return DateTime.toEpochMillis(DateTime.makeUnsafe(orderCreatedAt)) <
+    DateTime.toEpochMillis(DateTime.makeUnsafe(orderEmailsSince))
+    ? 'merchandise.pages.orders.detail.emails.beforeStart'
+    : 'merchandise.pages.orders.detail.emails.noneYet';
+};
+
+export const OrderEmailDeliveries = ({
+  orderCreatedAt,
+  orderId,
+}: {
+  readonly orderCreatedAt: string;
+  readonly orderId: string;
+}) => {
   const { t } = useModernI18n();
   const state = useOrderEmailDeliveries(orderId);
   return (
     <SectionCard title={t('merchandise.ui.customerEmails')}>
-      {state.kind === 'loading' && <p className="text-fg-secondary text-sm">Zjišťuji odeslané e-maily…</p>}
+      {state.kind === 'loading' && (
+        <p className="text-fg-secondary text-sm">{t('merchandise.pages.orders.detail.emails.loading')}</p>
+      )}
       {state.kind === 'unavailable' && (
-        <p className="text-fg-secondary text-sm">Stav e-mailů není dostupný – e-mailová služba neběží.</p>
+        <p className="text-fg-secondary text-sm">{t('merchandise.pages.orders.detail.emails.unavailable')}</p>
       )}
       {state.kind === 'ready' && state.deliveries.length === 0 && (
         <p className="text-fg-secondary text-sm">
-          K této objednávce zatím nebyl odeslán žádný e-mail. Potvrzení přijetí a změny stavu (Potvrzená, Předáno
-          dopravci nebo Připraveno k vyzvednutí, Dokončená, Stornovaná) se zákazníkovi odesílají automaticky; u
-          objednávek vytvořených před spuštěním e-mailové služby se e-maily neodesílají.
+          {t(noDeliveryKey(state.orderEmailsSince, orderCreatedAt), {
+            since: state.orderEmailsSince === null ? '' : formatDateTime(state.orderEmailsSince),
+          })}
         </p>
       )}
       {state.kind === 'ready' && state.deliveries.length > 0 && (
@@ -69,6 +95,11 @@ export const OrderEmailDeliveries = ({ orderId }: { readonly orderId: string }) 
               <Badge severity={emailStatusVariant[delivery.status]} size="sm">
                 {deliveryLabel(delivery, (iso) => formatDateTime(iso))}
               </Badge>
+              {delivery.reason !== null && (
+                <span className="text-fg-secondary">
+                  {t(`merchandise.pages.orders.detail.emails.reason.${delivery.reason}`)}
+                </span>
+              )}
             </li>
           ))}
         </ul>

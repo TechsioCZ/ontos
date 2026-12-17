@@ -548,6 +548,7 @@ export const en: Dictionary = {
       },
       loading: "Checking that the confirmation e-mail has been sent…",
       noReceipt: "We don’t yet know whether the confirmation e-mail was sent.",
+      notSent: "This shop does not send order confirmation e-mails.",
       pickupReady: "Ready for collection",
       recipient: (email: string) => `Contact e-mail: ${email}`,
       statuses: {

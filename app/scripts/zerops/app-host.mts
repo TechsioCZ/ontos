@@ -453,7 +453,8 @@ export const derivedEnvironment = ({
   ].join(',');
   return {
     ...ownerRuntimeEnvironment(ports),
-    // Order e-mails of the AKROS customer company link to (and are enabled by) its own storefront.
+    // Order e-mails of the AKROS storefront's company (ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID) link to that storefront;
+    // with the company set they start at the first dispatch after this release, never for its earlier orders.
     AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: storefrontOrigin,
     // Order e-mails of the demo company link to its pseudonymous e-shop (ŠroubShop).
     AKROS_STOREFRONT_PUBLIC_URL: shopStorefrontOrigin,

@@ -153,7 +153,7 @@ export type DeliveryReadScope =
       readonly principalId: string;
       readonly tenantId: string;
     }
-  | { readonly kind: 'buyer'; readonly legalEntityId: string; readonly recipient: string; readonly tenantId: string };
+  | { readonly kind: 'buyer'; readonly legalEntityId: string; readonly recipient: string };
 
 /** Public receipts only: never selects the e-mail address or the message body. */
 export interface DeliveryReceiptQuery {
@@ -166,12 +166,22 @@ export interface DeliveryReceiptQuery {
 export const listDeliveries = Effect.fn('EmailLedger.listDeliveries')(function* readDeliveryReceipts(
   query: DeliveryReceiptQuery,
 ) {
-  if (query.subjectIds.length === 0 && query.subjectNumbers.length === 0) {
-    return [];
-  }
   const sql = yield* PgClient.PgClient;
+  // The storefront company's tenant, and when its order e-mails started. A buyer names only the selling company; a
+  // company that does not exist, or whose orders get no e-mails, is a definite answer, not an error.
+  const [storefront] =
+    query.source === 'akros-order' || query.scope.kind === 'buyer'
+      ? yield* sql<{ readonly enabledSince: string | null; readonly tenantId: string }>`
+          select tenant_id::text as "tenantId", enabled_since as "enabledSince"
+          from demo_email.storefront_orders(${query.scope.legalEntityId}::uuid)`
+      : [];
+  const orderEmailsSince = query.source === 'akros-order' ? (storefront?.enabledSince ?? null) : null;
+  const tenantId = query.scope.kind === 'company' ? query.scope.tenantId : storefront?.tenantId;
+  if ((query.subjectIds.length === 0 && query.subjectNumbers.length === 0) || tenantId === undefined) {
+    return { deliveries: [], orderEmailsSince };
+  }
   // A buyer reads the receipts of the selling storefront company only, matched by the address the order was placed with.
-  const scope = { legalEntityId: query.scope.legalEntityId, tenantId: query.scope.tenantId };
+  const scope = { legalEntityId: query.scope.legalEntityId, tenantId };
   const recipient = query.scope.kind === 'buyer' ? query.scope.recipient.trim().toLowerCase() : null;
   // Unused lists become '' so each query keeps one static shape. An empty id or number never identifies a subject (''
   // is the stored "number unknown"), so both are excluded below: an id-only query must not match every row whose
@@ -182,6 +192,15 @@ export const listDeliveries = Effect.fn('EmailLedger.listDeliveries')(function* 
     scope,
     sql<EmailDeliveryView>`
       select source, event, event_label as "eventLabel", status, subject_id as "subjectId", subject_number as "subjectNumber",
+        -- The stored error tag as a category staff can act on (EmailDeliveryReasonSchema); null when there is none.
+        case
+          when status not in ('RETRY', 'FAILED', 'UNKNOWN', 'SKIPPED') then null
+          when error_tag = 'EmailDeliveryRejected' then 'provider_rejected'
+          when error_tag = 'EmailDeliveryInvalidMessage' then 'invalid_message'
+          when error_tag in ('EmailDeliveryUnavailable', 'retry_window_expired') then 'provider_unavailable'
+          when error_tag in ('EmailDeliveryAcceptanceIndeterminate', 'interrupted') then 'outcome_unknown'
+          when error_tag = 'undeliverable_recipient' then 'undeliverable_recipient'
+        end as reason,
         to_char(event_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "eventAt",
         to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "createdAt",
         case when sent_at is null then null else to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "sentAt"
@@ -196,9 +215,10 @@ export const listDeliveries = Effect.fn('EmailLedger.listDeliveries')(function* 
   for (const row of rows) {
     merged.set(`${row.subjectId}:${row.event}`, row);
   }
-  return [...merged.values()].toSorted(
+  const deliveries = [...merged.values()].toSorted(
     (left, right) =>
       DateTime.toEpochMillis(DateTime.makeUnsafe(left.eventAt)) -
       DateTime.toEpochMillis(DateTime.makeUnsafe(right.eventAt)),
   );
+  return { deliveries, orderEmailsSince };
 });

@@ -1,13 +1,6 @@
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 // @rstest-environment node
 import { ContextAccess, LegalEntityContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import {
-  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-  AKROS_CUSTOMER_TENANT_ID,
-  AKROS_LEGAL_ENTITY_ID,
-  DEMO_TENANT_ID,
-  SIAMPARK_LEGAL_ENTITY_ID,
-} from '@app/email-dispatch/contract';
 import type { EmailDeliveryView } from '@app/email-dispatch/contract';
 import {
   EmailReceiptsAuthenticationProblemSchema,
@@ -32,8 +25,10 @@ import type { AuthenticationServiceContract, ShellContextResult } from '../../ap
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
 
 const query = (parameters: string) => parseDeliveryQuery(new URL(`https://shell.test/email/deliveries?${parameters}`));
-/** A buyer read from the AKROS storefront, which names the company that sold the order. */
-const buyer = (parameters: string) => query(`legalEntityId=${AKROS_CUSTOMER_LEGAL_ENTITY_ID}&${parameters}`);
+/** Any storefront's company: the DEV and STABLE AKROS storefronts sell for different, deployment-configured ones. */
+const storefrontCompany = 'd7ad363a-ddb0-46c6-bb11-8d9362281297';
+/** A buyer read from a storefront, which names the company that sold the order. */
+const buyer = (parameters: string) => query(`legalEntityId=${storefrontCompany}&${parameters}`);
 
 const tenantId = '70000000-0000-4000-8000-000000000020';
 const legalEntityId = '71000000-0000-4000-8000-000000000024';
@@ -44,6 +39,7 @@ const receipt = {
   event: 'ORDER_CREATED',
   eventAt: '2026-10-22T06:00:00.000Z',
   eventLabel: null,
+  reason: null,
   sentAt: null,
   source: 'akros-order',
   status: 'SENDING',
@@ -114,7 +110,10 @@ const makeReceiptServer = (
               }),
               Layer.succeed(EmailDeliveryRequests, {
                 dispatch: Effect.die('Receipt reads must not dispatch an email'),
-                list: (requestQuery) => list(requestQuery).pipe(Effect.map((deliveries) => [...deliveries])),
+                list: (requestQuery) =>
+                  list(requestQuery).pipe(
+                    Effect.map((deliveries) => ({ deliveries: [...deliveries], orderEmailsSince: null })),
+                  ),
               }),
               Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
               Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
@@ -156,22 +155,13 @@ describe('email endpoint policy', () => {
     expect(buyer('source=facility-agenda&subjectNumber=person&recipient=buyer%40real.dev')).toBeNull();
     expect(buyer('source=akros-order&subjectNumber=OBJ-1&recipient=not-email')).toBeNull();
   });
-  it('reads a buyer receipt in the selling storefront company, never in another company', () => {
-    expect(
-      query(
-        `source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${AKROS_CUSTOMER_LEGAL_ENTITY_ID}`,
-      )?.buyer,
-    ).toEqual({ legalEntityId: AKROS_CUSTOMER_LEGAL_ENTITY_ID, tenantId: AKROS_CUSTOMER_TENANT_ID });
-    expect(
-      query(`source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${AKROS_LEGAL_ENTITY_ID}`)
-        ?.buyer,
-    ).toEqual({ legalEntityId: AKROS_LEGAL_ENTITY_ID, tenantId: DEMO_TENANT_ID });
+  it('reads a buyer receipt in the company the storefront names, whichever company that is', () => {
+    const read = (company: string) =>
+      query(`source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${company}`);
+    expect(read(storefrontCompany)?.buyer).toEqual({ legalEntityId: storefrontCompany });
+    expect(read(storefrontCompany.toUpperCase())?.buyer).toEqual({ legalEntityId: storefrontCompany });
     expect(query('source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev')).toBeNull();
-    expect(
-      query(
-        `source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${SIAMPARK_LEGAL_ENTITY_ID}`,
-      ),
-    ).toBeNull();
+    expect(read('akros')).toBeNull();
   });
   it('fails closed for an absent, empty, or wrong dispatch secret and accepts only the bearer header', () => {
     const headers = new Headers({ authorization: 'Bearer fixture-secret' });
@@ -323,7 +313,7 @@ describe('email receipt HTTP boundary', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.getSetCookie()).toEqual([refreshedCookie]);
-      expect(yield* Effect.promise(() => response.json())).toEqual({ deliveries: [receipt] });
+      expect(yield* Effect.promise(() => response.json())).toEqual({ deliveries: [receipt], orderEmailsSince: null });
       expect(observed).toEqual([
         {
           recipient: null,
@@ -356,7 +346,7 @@ describe('email receipt HTTP boundary', () => {
         );
         const response = yield* requestReceipts(
           server,
-          `source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${AKROS_CUSTOMER_LEGAL_ENTITY_ID}`,
+          `source=akros-order&subjectNumber=OBJ-1&recipient=buyer%40real.dev&legalEntityId=${storefrontCompany}`,
         );
         expect(response.status).toBe(200);
         expect(observed).toEqual([
@@ -364,9 +354,8 @@ describe('email receipt HTTP boundary', () => {
             recipient: 'buyer@real.dev',
             scope: {
               kind: 'buyer',
-              legalEntityId: AKROS_CUSTOMER_LEGAL_ENTITY_ID,
+              legalEntityId: storefrontCompany,
               recipient: 'buyer@real.dev',
-              tenantId: AKROS_CUSTOMER_TENANT_ID,
             },
             source: 'akros-order',
             subjectIds: [],

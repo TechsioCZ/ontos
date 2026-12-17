@@ -46,6 +46,7 @@ it.layer(
         event: 'ORDER_CREATED',
         eventAt: '2026-10-21T12:00:00.000Z',
         eventLabel: 'Přijetí objednávky',
+        reason: null,
         sentAt: '2026-10-21T12:00:01.000Z',
         source: 'akros-order',
         status: 'SENT',
@@ -57,6 +58,7 @@ it.layer(
         event: 'CONFIRMED',
         eventAt: '2026-10-21T12:01:00.000Z',
         eventLabel: null,
+        reason: 'provider_unavailable',
         sentAt: null,
         source: 'akros-order',
         status: 'RETRY',
@@ -64,6 +66,7 @@ it.layer(
         subjectNumber: 'OBJ-1',
       },
     ],
+    orderEmailsSince: '2026-10-21T00:00:00.000Z',
   };
 
   test.effect('uses the authenticated uncached Shell path and preserves repeated selectors', () =>
@@ -218,6 +221,7 @@ it.layer(
             recipient: 'private@example.org',
             text: 'Private body',
           })),
+          orderEmailsSince: response.orderEmailsSince,
         }),
       );
       const receipts = yield* listEmailDeliveries({ source: 'akros-order', subjectNumber: 'OBJ-1' }).pipe(

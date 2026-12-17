@@ -11,10 +11,13 @@ const ReceiptSchema = Schema.Struct({
   status: Schema.String,
 });
 type Receipt = typeof ReceiptSchema.Type;
-const isReceiptEnvelope = Schema.is(Schema.Struct({ deliveries: Schema.Array(ReceiptSchema) }));
+const isReceiptEnvelope = Schema.is(
+  Schema.Struct({ deliveries: Schema.Array(ReceiptSchema), enabled: Schema.Boolean }),
+);
 type State =
   | { kind: "loading" }
   | { kind: "unavailable" }
+  | { kind: "notSent" }
   | { deliveries: readonly Receipt[]; kind: "ready" };
 type EmailCopy = Dictionary["checkout"]["emails"];
 const label = (labels: Readonly<Record<string, string>>, key: string) =>
@@ -44,6 +47,8 @@ export const OrderEmailStatus = ({
   useEffect(() => {
     let cancelled = false;
     let polls = 0;
+    // A definite answer (this shop sends no order e-mails) ends polling: asking again cannot change it.
+    let settled = false;
     const load = async () => {
       try {
         const response = await fetch(
@@ -51,12 +56,16 @@ export const OrderEmailStatus = ({
           { cache: "no-store" },
         );
         const body: unknown = response.ok ? await response.json() : null;
-        if (!cancelled) {
-          setState(
-            isReceiptEnvelope(body)
-              ? { deliveries: body.deliveries, kind: "ready" }
-              : { kind: "unavailable" },
-          );
+        if (cancelled) {
+          return;
+        }
+        if (!isReceiptEnvelope(body)) {
+          setState({ kind: "unavailable" });
+        } else if (!body.enabled && body.deliveries.length === 0) {
+          settled = true;
+          setState({ kind: "notSent" });
+        } else {
+          setState({ deliveries: body.deliveries, kind: "ready" });
         }
       } catch {
         if (!cancelled) {
@@ -67,7 +76,7 @@ export const OrderEmailStatus = ({
     void load();
     const timer = window.setInterval(() => {
       polls += 1;
-      if (polls > 60) {
+      if (settled || polls > 60) {
         window.clearInterval(timer);
         return;
       }
@@ -89,6 +98,7 @@ export const OrderEmailStatus = ({
       <p className="wrap-anywhere text-(--color-fg-secondary)">{copy.recipient(email)}</p>
       {state.kind === "loading" && <p>{copy.loading}</p>}
       {state.kind === "unavailable" && <p>{copy.unavailable}</p>}
+      {state.kind === "notSent" && <p>{copy.notSent}</p>}
       {state.kind === "ready" && state.deliveries.length === 0 && <p>{copy.noReceipt}</p>}
       {state.kind === "ready" && state.deliveries.length > 0 && (
         <ul className="grid gap-1">

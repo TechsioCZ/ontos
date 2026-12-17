@@ -4,7 +4,7 @@ import { EmailDeliveryService } from '@app/email-delivery/server';
 import { emailEnvironment, emailTransport } from '../transport.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';
-import { AKROS_CUSTOMER_LEGAL_ENTITY_ID } from './contract.ts';
+import { AKROS_LEGAL_ENTITY_ID } from './contract.ts';
 import {
   claim,
   finish,
@@ -26,8 +26,9 @@ import { inDeliveryScope } from './scope.ts';
 import type { DeliveryScope } from './scope.ts';
 import { agendaSenderFor, senderFor } from './senders.ts';
 import { planPersonInvitationEmail, readPersonInvitations } from './person-invitation.ts';
-import type { PendingDelivery } from './sources.ts';
+import type { PendingDelivery, StorefrontCompany } from './sources.ts';
 import {
+  activateStorefrontOrders,
   parseDeliveryId,
   readAgendaRecipients,
   readAkrosOrders,
@@ -145,33 +146,51 @@ export const scheduleScopes = (pending: readonly PendingDelivery[], limit: numbe
   return [...scopes.values()];
 };
 
+/** The storefront companies served this tick, each with the instant its order e-mails started. */
+interface ServedStorefronts {
+  /** The AKROS storefront's company (ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID) when its order e-mails are enabled. */
+  readonly akros: StorefrontCompany | undefined;
+  /** The demo company's pseudonymous e-shop (ŠroubShop). */
+  readonly shop: StorefrontCompany | undefined;
+}
+
 /** Plans exactly the due e-mails of one scope. Must run inside inDeliveryScope(work.scope). */
 const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails(
   work: ScopeWork,
   enabledSince: string,
+  storefronts: ServedStorefronts,
   transport: EmailTransportRuntime,
   environment: EmailEnvironment,
 ) {
   const { scope } = work;
   const appUrl = environment.ONTOS_PUBLIC_URL ?? 'http://localhost:3020';
-  const customerOrders = scope.legalEntityId === AKROS_CUSTOMER_LEGAL_ENTITY_ID;
-  const customerStorefrontUrl = environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL;
-  const storefrontUrl = customerOrders
-    ? customerStorefrontUrl
-    : (environment.AKROS_STOREFRONT_PUBLIC_URL ?? 'http://localhost:3070');
+  const served = (company: StorefrontCompany | undefined) =>
+    company?.tenantId === scope.tenantId && company.legalEntityId === scope.legalEntityId ? company : undefined;
+  const akros = served(storefronts.akros);
+  const storefront = akros ?? served(storefronts.shop);
+  const storefrontName = akros === undefined ? 'ŠroubShop' : 'AKROS';
+  const storefrontUrl =
+    akros === undefined
+      ? (environment.AKROS_STOREFRONT_PUBLIC_URL ?? 'http://localhost:3070')
+      : environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL;
+  // Only a served company's orders, each only from the instant that company's order e-mails started.
+  const orderPlan =
+    storefront === undefined || storefrontUrl === undefined
+      ? undefined
+      : { enabledSince: storefront.enabledSince, storefrontUrl };
   const orders =
-    storefrontUrl === undefined
+    orderPlan === undefined
       ? []
-      : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((order) => ({ order, storefrontUrl }));
+      : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((order) => ({ order, ...orderPlan }));
   const orderEmails = yield* Effect.forEach(
     orders,
-    ({ order, storefrontUrl: orderStorefrontUrl }) =>
-      senderFor(scope, customerOrders ? 'AKROS' : 'ŠroubShop', environment, transport.kind).pipe(
+    ({ order, ...plan }) =>
+      senderFor(scope, storefrontName, environment, transport.kind).pipe(
         Effect.map((from) =>
           planAkrosOrderEmails(order, {
-            enabledSince,
+            ...plan,
             legalEntityId: scope.legalEntityId,
-            storefrontUrl: orderStorefrontUrl,
+            storefrontName,
             tenantId: scope.tenantId,
           }).map((email) => ({ ...email, from })),
         ),
@@ -230,7 +249,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
         }
         return [];
       }
-      const from = yield* senderFor(scope, customerOrders ? 'AKROS' : 'ŠroubShop', environment, transport.kind);
+      const from = yield* senderFor(scope, storefrontName, environment, transport.kind);
       return [{ ...plan.email, from }];
     }),
     { concurrency: 1 },
@@ -297,12 +316,13 @@ const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(fun
 const dispatchScope = Effect.fn('EmailDispatch.dispatchScope')(function* processScope(
   work: ScopeWork,
   enabledSince: string,
+  storefronts: ServedStorefronts,
   transport: EmailTransportRuntime,
   environment: EmailEnvironment,
 ) {
   const planned = yield* inDeliveryScope(
     work.scope,
-    recoverInterrupted.pipe(Effect.andThen(planScope(work, enabledSince, transport, environment))),
+    recoverInterrupted.pipe(Effect.andThen(planScope(work, enabledSince, storefronts, transport, environment))),
   );
   const counts = yield* Effect.forEach(
     planned.emails,
@@ -324,11 +344,21 @@ export const dispatchEmailBatchWith = Effect.fn('EmailDispatch.dispatchEmailBatc
     return { configured: false, processed: 0, skipped: 0 };
   }
   const enabledSince = yield* readEnabledSince;
-  const akrosCustomerOrders = environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL !== undefined;
-  const work = scheduleScopes(yield* readPendingDeliveries(akrosCustomerOrders), DISPATCH_BATCH_SIZE);
-  const counts = yield* Effect.forEach(work, (item) => dispatchScope(item, enabledSince, transport, environment), {
-    concurrency: 1,
-  });
+  // ŠroubShop has sent order e-mails since the ledger began. The AKROS storefront's company starts when it is first
+  // served here (its storefront URL and company both configured), so no order it took before is ever e-mailed.
+  const [shop] = yield* activateStorefrontOrders(AKROS_LEGAL_ENTITY_ID, enabledSince);
+  const akrosCompany = environment.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID;
+  const [akros] =
+    akrosCompany === undefined || environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL === undefined
+      ? []
+      : yield* activateStorefrontOrders(akrosCompany, null);
+  const storefronts: ServedStorefronts = { akros, shop };
+  const work = scheduleScopes(yield* readPendingDeliveries(storefronts.akros), DISPATCH_BATCH_SIZE);
+  const counts = yield* Effect.forEach(
+    work,
+    (item) => dispatchScope(item, enabledSince, storefronts, transport, environment),
+    { concurrency: 1 },
+  );
   return { configured: true, ...sumCounts(counts) };
 });
 

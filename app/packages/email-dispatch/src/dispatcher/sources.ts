@@ -4,8 +4,6 @@ import { PgClient } from '@effect/sql-pg';
 import { Effect, Match, Schema } from 'effect';
 import type { AgendaRecipientInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
 import {
-  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-  AKROS_CUSTOMER_TENANT_ID,
   AKROS_LEGAL_ENTITY_ID,
   DEMO_TENANT_ID,
   StorefrontInquiryTaskSchema,
@@ -42,21 +40,45 @@ export interface PendingDelivery extends DeliveryScope {
   readonly deliveryId: string;
 }
 
-export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveries')(function* pendingDeliveries(
-  akrosCustomerOrders: boolean,
+/** A storefront company the dispatcher serves: its order e-mails start at `enabledSince`, never earlier. */
+export interface StorefrontCompany extends DeliveryScope {
+  readonly enabledSince: string;
+}
+
+/**
+ * Records, once, the instant this storefront company's order e-mails start (`since`, or now when it is first served) and
+ * returns the company with that instant. None when no such company exists in this deployment.
+ */
+export const activateStorefrontOrders = Effect.fn('EmailSources.activateStorefrontOrders')(function* activate(
+  legalEntityId: string,
+  since: string | null,
 ) {
   const sql = yield* PgClient.PgClient;
+  const rows = yield* sql<{ readonly enabledSince: string; readonly tenantId: string }>`
+    select tenant_id::text as "tenantId", enabled_since as "enabledSince"
+    from demo_email.activate_storefront_orders(${legalEntityId}::uuid, ${since}::timestamptz)`;
+  return rows.map((row): StorefrontCompany => ({ ...row, legalEntityId }));
+});
+
+/**
+ * Due ids of every source; storefront orders and inquiries of the demo company (ŠroubShop), plus the orders of the
+ * AKROS storefront's company when the dispatcher serves it.
+ */
+export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveries')(function* pendingDeliveries(
+  akrosStorefront: DeliveryScope | undefined,
+) {
+  const sql = yield* PgClient.PgClient;
+  const tenantId = akrosStorefront?.tenantId ?? null;
+  const legalEntityId = akrosStorefront?.legalEntityId ?? null;
   return yield* sql<PendingDelivery>`
     select tenant_id::text as "tenantId", legal_entity_id::text as "legalEntityId", delivery_id as "deliveryId"
     from demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${DEMO_TENANT_ID}::uuid, ${AKROS_LEGAL_ENTITY_ID}::uuid)
     union
     select pending.tenant_id::text, pending.legal_entity_id::text, pending.delivery_id
-    from (select 1 where ${akrosCustomerOrders}) enabled
-    cross join lateral demo_email.pending_deliveries(
-      ${PENDING_PAGE_SIZE}, ${AKROS_CUSTOMER_TENANT_ID}::uuid, ${AKROS_CUSTOMER_LEGAL_ENTITY_ID}::uuid
-    ) pending
-    where pending.tenant_id = ${AKROS_CUSTOMER_TENANT_ID}::uuid
-      and pending.legal_entity_id = ${AKROS_CUSTOMER_LEGAL_ENTITY_ID}::uuid
+    from (select 1 where ${akrosStorefront !== undefined}) enabled
+    cross join lateral demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${tenantId}::uuid, ${legalEntityId}::uuid) pending
+    where pending.tenant_id = ${tenantId}::uuid
+      and pending.legal_entity_id = ${legalEntityId}::uuid
       and pending.delivery_id like 'akros-order:%'`;
 });
 

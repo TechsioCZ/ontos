@@ -856,7 +856,7 @@ export const OrderDetailContent = ({
           },
         ]}
       />
-      {storefront && <OrderEmailDeliveries orderId={order.id} />}
+      {storefront && <OrderEmailDeliveries orderCreatedAt={DateTime.formatIso(order.createdAt)} orderId={order.id} />}
       <SectionCard title={t('merchandise.ui.changeHistory')}>
         <OrderHistory currentPrincipalId={currentPrincipalId} order={order} />
       </SectionCard>

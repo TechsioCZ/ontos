@@ -171,8 +171,19 @@ Who may read receipts (`GET /v1/deliveries`, never addresses or bodies):
   (`EMAIL_DISPATCHER_SESSION_URL`) and returns only rows of the session's tenant and selected company; no
   session → 401;
 - ŠroubShop and AKROS storefronts (server-side BFF `/api/ontos/order-emails`): the storefront names the company it
-  sells for (`legalEntityId`, one of the storefront companies), and the order number AND the e-mail the order was
-  placed with (`recipient`) must both match, so other customers' orders cannot be enumerated.
+  sells for (`legalEntityId`, its `ONTOS_STOREFRONT_LEGAL_ENTITY_ID`), and the order number AND the e-mail the order
+  was placed with (`recipient`) must both match, so other customers' orders cannot be enumerated.
+
+Every `akros-order` read also answers `orderEmailsSince`: when that company's storefront order e-mails started, or
+null when its orders get none (the dispatcher does not serve the company, or no e-mail provider is configured). Staff
+see that on the order detail instead of „no e-mail sent yet“; the storefront shows it as a definite answer and stops
+polling. Each failed or skipped receipt carries a `reason` category (`provider_rejected`, e.g. a sender domain the
+provider refuses; `invalid_message`; `provider_unavailable`; `outcome_unknown`; `undeliverable_recipient`).
+
+Storefront order e-mails start per company, never for orders it took before: the first dispatch that serves a company
+records the instant in `demo_email.settings` (`storefront_orders_since:<legal entity>`), and only orders from then on
+are e-mailed. ŠroubShop's starts at the ledger's `enabled_since`; the AKROS storefront's company at its first dispatch
+after it is configured.
 
 | Variable                                        | Default                                                  | Meaning                                                                                                                                                                                                |
 | ----------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -191,8 +202,9 @@ Who may read receipts (`GET /v1/deliveries`, never addresses or bodies):
 | `ONTOS_PUBLIC_URL`                              | `http://localhost:3020`                                  | Links to the staff app in agenda e-mails                                                                                                                                                               |
 | `EMAIL_DISPATCHER_SESSION_URL`                  | `http://127.0.0.1:3020/shell-super-app-api/auth/session` | Shell session check for staff receipt reads                                                                                                                                                            |
 | `AKROS_STOREFRONT_PUBLIC_URL`                   | `http://localhost:3070`                                  | Link in ŠroubShop e-mails                                                                                                                                                                              |
-| `AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL`     | Unset (Zerops: `ONTOS_STOREFRONT_ORIGIN`)                | Enable order e-mails for the AKROS customer tenant and use this URL in its messages. The dispatcher's existing `enabled_since` still limits which orders are eligible.                                 |
-| `AKROS_CUSTOMER_ORDER_EMAIL_FROM`               | `AKROS e-shop <eshop@akros.demo>`                        | SMTP sender override for AKROS customer orders.                                                                                                                                                        |
+| `AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL`     | Unset (Zerops: `ONTOS_STOREFRONT_ORIGIN`)                | Link in AKROS storefront order e-mails. Set together with `ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID`, it enables them.                                                                                   |
+| `ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID`        | Unset                                                    | Company the AKROS storefront sells for (Zerops DEV: app variable; STABLE: the storefront's, set by `materialize.mjs`)                                                                                  |
+| `AKROS_CUSTOMER_ORDER_EMAIL_FROM`               | `AKROS e-shop <eshop@akros.demo>`                        | Sender of AKROS storefront order e-mails. Unset → `AKROS e-shop <the SMTP_FROM address>` when `SMTP_FROM` is set (as on Zerops), else the default.                                                     |
 | `EMAIL_DISPATCHER_PORT`                         | `3096`                                                   | Receipts API (127.0.0.1 only)                                                                                                                                                                          |
 | `EMAIL_DISPATCHER_INTERVAL_MS`                  | `2000`                                                   | Poll interval                                                                                                                                                                                          |
 | `EMAIL_DISPATCHER_ALLOWED_ORIGINS`              | `http://localhost:3020,http://127.0.0.1:3020`            | CORS origins of the staff app                                                                                                                                                                          |

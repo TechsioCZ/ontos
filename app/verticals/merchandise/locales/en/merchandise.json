@@ -212,7 +212,21 @@
           "conversion": {
             "converted": "The contact was converted to a customer"
           },
-          "navigationTimeout": "Opening the order is taking too long. Try again."
+          "navigationTimeout": "Opening the order is taking too long. Try again.",
+          "emails": {
+            "loading": "Checking sent e-mails…",
+            "unavailable": "E-mail status is unavailable – the e-mail service is not running.",
+            "noneYet": "No e-mail has been sent for this order yet. The order confirmation and status changes (Confirmed, Handed to carrier or Ready for pickup, Completed, Cancelled) are sent to the customer automatically.",
+            "notSent": "This company's storefront orders get no e-mails: sending is not enabled for it or no e-mail service is configured.",
+            "beforeStart": "The order was placed before this company's order e-mails started ({{since}}), so it gets none.",
+            "reason": {
+              "invalid_message": "The e-mail could not be built – invalid sender or recipient address.",
+              "outcome_unknown": "Sending was interrupted; the e-mail may or may not have gone out.",
+              "provider_rejected": "The e-mail service refused the message – most often because the sender domain is not allowed.",
+              "provider_unavailable": "The e-mail service was unreachable.",
+              "undeliverable_recipient": "The customer's address is a test or undeliverable address; nothing is sent."
+            }
+          }
         },
         "filters": {
           "allStatuses": "All statuses",

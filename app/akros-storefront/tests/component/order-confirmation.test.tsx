@@ -28,6 +28,7 @@ beforeEach(async () => {
   emailReply = () =>
     Response.json({
       deliveries: [{ event: "ORDER_CREATED", sentAt: "2026-10-27T10:01:00.000Z", status: "SENT" }],
+      enabled: true,
     });
   network = await serveHttp((request) => {
     const path = new URL(request.url).pathname;
@@ -163,7 +164,7 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
 
 it("does not promise a guest e-mail on empty polls and shows a later skipped receipt", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  emailReply = () => Response.json({ deliveries: [] });
+  emailReply = () => Response.json({ deliveries: [], enabled: true });
   window.sessionStorage.setItem(
     "sf-guest-order",
     JSON.stringify({
@@ -182,10 +183,40 @@ it("does not promise a guest e-mail on empty polls and shows a later skipped rec
   expect(screen.queryByText(/připravuje k odeslání|posíláme|Přeskočeno/u)).toBeNull();
 
   emailReply = () =>
-    Response.json({ deliveries: [{ event: "ORDER_CREATED", sentAt: null, status: "SKIPPED" }] });
+    Response.json({
+      deliveries: [{ event: "ORDER_CREATED", sentAt: null, status: "SKIPPED" }],
+      enabled: true,
+    });
   await act(async () => await vi.advanceTimersByTimeAsync(4000));
   expect(await screen.findByText("Přeskočeno – nedoručitelná adresa příjemce")).toBeDefined();
   expect(screen.queryByText(noReceipt)).toBeNull();
+});
+
+const receiptPolls = () =>
+  network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/order-emails")
+    .length;
+
+it("says a shop that sends no order e-mails sends none, and stops asking", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  emailReply = () => Response.json({ deliveries: [], enabled: false });
+  window.sessionStorage.setItem(
+    "sf-guest-order",
+    JSON.stringify({
+      clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+      email: "guest@example.invalid",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
+    }),
+  );
+  render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  expect(
+    await screen.findByText("Tento e-shop potvrzovací e-maily k objednávkám neodesílá."),
+  ).toBeDefined();
+  expect(screen.queryByText("Stav odeslání potvrzovacího e-mailu zatím není znám.")).toBeNull();
+  const asked = receiptPolls();
+  await act(async () => await vi.advanceTimersByTimeAsync(12_000));
+  await settleBrowser();
+  expect(receiptPolls()).toBe(asked);
 });
 
 it("shows a loading placeholder before the browser reads its guest receipt", () => {
