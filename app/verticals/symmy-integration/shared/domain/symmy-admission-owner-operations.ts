@@ -1,3 +1,4 @@
+const demoMerchandise = 'demo.merchandise';
 const priceGroupAssociationRead = {
   access: 'read',
   entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
@@ -41,7 +42,15 @@ export const symmyAdmissionOwnerOperations = [
   {
     access: 'write',
     entrypointKey: 'demo.merchandise.import-source-catalog',
-    moduleId: 'demo.merchandise',
+    moduleId: demoMerchandise,
+    requiresCompany: true,
+    routeKey: 'productsBatch',
+    schemaVersion: '1',
+  },
+  {
+    access: 'write',
+    entrypointKey: 'demo.merchandise.record-order-erp-import',
+    moduleId: demoMerchandise,
     requiresCompany: true,
     routeKey: 'productsBatch',
     schemaVersion: '1',
@@ -49,7 +58,7 @@ export const symmyAdmissionOwnerOperations = [
   {
     access: 'read',
     entrypointKey: 'demo.merchandise.api.demo-catalog-revision',
-    moduleId: 'demo.merchandise',
+    moduleId: demoMerchandise,
     requiresCompany: true,
     routeKey: 'productsBatch',
     schemaVersion: '1',

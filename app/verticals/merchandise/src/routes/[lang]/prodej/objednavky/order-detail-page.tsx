@@ -16,6 +16,7 @@ import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 import { useCustomerDirectory } from './customers-directory.ts';
 import { OrderCancelDialog } from './order-cancel-dialog.tsx';
 import { OrderDetailActions, OrderDetailContent, OrderPendingBody } from './order-detail-content.tsx';
+import { erpReportingOf } from './order-erp-import.ts';
 import { orderDetailTitle, useOrderEditing } from './order-detail-view.ts';
 import { orderNavigationFailureKey } from './order-navigation.ts';
 import { OrderReloadNotice } from './order-reload-notice.tsx';
@@ -195,6 +196,7 @@ export const OrderDetailPage = ({ context, legalEntityId, orderId }: OrderDetail
             customers={directory}
             detail={detail}
             editing={editing}
+            erpReporting={erpReportingOf(records)}
             onClose={back}
             onEdited={handleEdited}
             onEditingChange={setEditing}

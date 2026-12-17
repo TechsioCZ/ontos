@@ -34,6 +34,8 @@ import {
   CatalogVariantIdReferenceSchema,
   ProductIdReferenceSchema,
   EntityIdSchema,
+  ErpDocumentNumberSchema,
+  ErpImportRejectionReasonSchema,
   ImageRefSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
@@ -416,6 +418,18 @@ const ApplyChangeOrderStatusCommandSchema = Schema.TaggedStruct('ChangeOrderStat
   status: OrderStatusSchema,
 });
 
+/**
+ * The ERP integrator's report on one exported order: imported as an ERP document, or refused with the ERP's reason.
+ * Only the order's ERP import state changes; the order itself never does.
+ */
+export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('RecordOrderErpImport', {
+  orderId: OrderIdSchema,
+  result: Schema.Union([
+    Schema.TaggedStruct('Imported', { documentNumber: ErpDocumentNumberSchema }),
+    Schema.TaggedStruct('Rejected', { reason: ErpImportRejectionReasonSchema }),
+  ]),
+});
+
 const ApplyLinkOrderCustomerCommandSchema = Schema.TaggedStruct('LinkOrderCustomer', {
   counterpartyRef: CounterpartyRefSchema,
   expectedPartyId: PartyIdSchema,
@@ -543,6 +557,7 @@ export const MerchandiseCommandSchema = Schema.Union([
    */
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  ApplyRecordOrderErpImportCommandSchema,
   /** Staff-confirmed customer conversion; the server re-reads the native CUSTOMER before linking. */
   ApplyLinkOrderCustomerCommandSchema,
   /** Admin edit of an open order; each changed aspect appends a before/after history entry. */
@@ -646,6 +661,11 @@ export const RecordStockMovementPayloadSchema = Schema.Struct({
 
 export const ChangeOrderStatusPayloadSchema = Schema.Struct({
   command: ApplyChangeOrderStatusCommandSchema,
+  expectedRevision: MerchandiseCommandPayloadSchema.fields.expectedRevision,
+});
+
+export const RecordOrderErpImportPayloadSchema = Schema.Struct({
+  command: ApplyRecordOrderErpImportCommandSchema,
   expectedRevision: MerchandiseCommandPayloadSchema.fields.expectedRevision,
 });
 

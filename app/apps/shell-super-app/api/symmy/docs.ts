@@ -24,6 +24,7 @@ const demoRoutes = {
   demoCategories: { method: 'POST', path: '/api/symmy/v1/categories/batch', successStatus: 200 },
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
+  demoOrderErpImport: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-import', successStatus: 200 },
   demoOrders: { method: 'GET', path: '/api/symmy/v1/orders', successStatus: 200 },
 } as const;
 const routeDefinitions = { ...SYMMY_ROUTES, ...demoRoutes };
@@ -123,6 +124,9 @@ page can hold fewer than \`limit\` customers; \`count\` still counts it. Page wi
 
 \`GET /orders\` and \`GET /orders/{id}\` export existing orders of the credential's selected company.
 They do not create an invoice, push an order into ABRA, or confirm an ERP import.
+After every import attempt, report its result with \`POST /orders/{id}/erp-import\`: the ABRA document number when the
+order was imported, or ABRA's reason when it was refused. Staff see the result on the order; an order without a
+report is shown as waiting for the ERP.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
@@ -354,6 +358,26 @@ The response contains the new catalog \`revision\` and the stored image referenc
 An order outside the credential's company is not exposed. A missing order returns \`404\`.
 This operation does not change the order or create an invoice.`,
     summary: 'Export one order',
+    tag: 'Orders',
+  },
+  demoOrderErpImport: {
+    description: `Report what the ERP did with one exported order, by its owner ID \`{id}\`.
+
+- \`{"outcome": "imported", "documentNumber": "OPP-37/2025"}\`: the ERP saved the order as this document.
+- \`{"outcome": "rejected", "reason": "…"}\`: the ERP refused the order; send the ERP's own error text (at most 1 000
+  characters). Report every failed attempt: the same reason again changes nothing, OntOS keeps when the order was first
+  refused.
+
+An imported order stays imported: a different document number or a later refusal answers \`409\`. An order outside the
+credential's company answers \`404\`. The report never changes the order itself, its status or its stock.`,
+    requestExamples: {
+      imported: { summary: 'Imported into ABRA', value: { documentNumber: 'OPP-37/2025', outcome: 'imported' } },
+      rejected: {
+        summary: 'Refused by ABRA',
+        value: { outcome: 'rejected', reason: 'Množství 2 ks není násobkem nedělitelného množství 10 ks' },
+      },
+    },
+    summary: 'Report the ERP import of one order',
     tag: 'Orders',
   },
   demoOrders: {
@@ -604,6 +628,7 @@ const documentedOrder = [
   'demoMedia',
   'demoOrders',
   'demoOrder',
+  'demoOrderErpImport',
 ] as const satisfies readonly (keyof typeof symmyDocumentedRoutes)[];
 
 const tags = [
@@ -616,7 +641,10 @@ const tags = [
     name: 'Customers',
   },
   { description: 'Native Merchandise categories, products and Core Media images.', name: storefrontTag },
-  { description: "Read-only export of the selected company's native orders.", name: 'Orders' },
+  {
+    description: "Export of the selected company's native orders and the ERP's report on each import.",
+    name: 'Orders',
+  },
   { description: 'Price lists and their prices, for example wholesale.', name: priceListsTag },
 ];
 

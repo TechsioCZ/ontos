@@ -293,6 +293,8 @@ export const RecordsResponseSchema = Schema.Struct({
   totalProducts: Schema.optionalKey(Schema.Int),
   /** Staff reads: products (not archived) imported through Symmy, whole company; the list offers its filter when > 0. */
   symmyProductCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Staff reads: orders whose ERP import the integrator has reported, whole company; > 0 means unreported ones wait. */
+  erpReportedOrderCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** AKROS administrators may reset the company's demo data to its baseline (ResetDemoData). */
   canResetDemo: Schema.optionalKey(Schema.Boolean),
   indicators: Schema.Struct({

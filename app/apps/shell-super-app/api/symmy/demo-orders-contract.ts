@@ -1,7 +1,13 @@
 import { fullOrderTotals } from '@app/merchandise/domain/order-totals';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
+import {
+  ErpDocumentNumberSchema,
+  ErpImportRejectionReasonSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import { recordOrderErpImportActionErrors } from '@app/merchandise/apis/record-order-erp-import-action';
 import { Schema, Struct } from 'effect';
+import { symmyWriteOptions } from './contract.ts';
 
 import type { DemoOrderExportResponseSchema } from '@app/merchandise/apis/demo-order-export';
 import { DemoOrderExportOrderSchema } from '@app/merchandise/apis/demo-order-export';
@@ -69,6 +75,33 @@ export const SymmyDemoOrdersResponseSchema = Schema.Struct({
   orders: Schema.Array(SymmyDemoOrderSchema),
 });
 export const SymmyDemoOrderResponseSchema = Schema.Struct({ order: SymmyDemoOrderSchema });
+
+/** What the ERP did with one exported order: its document number, or the ERP's own reason for refusing it. */
+export const SymmyDemoOrderErpImportRequestSchema = Schema.Union([
+  Schema.Struct({ documentNumber: ErpDocumentNumberSchema, outcome: Schema.Literal('imported') }),
+  Schema.Struct({ outcome: Schema.Literal('rejected'), reason: ErpImportRejectionReasonSchema }),
+]);
+export type SymmyDemoOrderErpImportRequest = typeof SymmyDemoOrderErpImportRequestSchema.Type;
+export const SymmyDemoOrderErpImportResponseSchema = Schema.Struct({
+  orderId: SymmyDemoOrderIdSchema,
+  outcome: Schema.Literals(['imported', 'rejected']),
+  ownerModuleId: Schema.Literal('demo.merchandise'),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export const SymmyDemoOrderErpImportErrors = [...symmyWriteOptions.error, ...recordOrderErpImportActionErrors];
+
+/** The owner command for one report; the order's ERP state is its own, so no catalog revision applies. */
+export const symmyDemoOrderErpImportCommand = (orderId: string, request: SymmyDemoOrderErpImportRequest) => ({
+  command: {
+    _tag: 'RecordOrderErpImport' as const,
+    orderId,
+    result:
+      request.outcome === 'imported'
+        ? { _tag: 'Imported' as const, documentNumber: request.documentNumber }
+        : { _tag: 'Rejected' as const, reason: request.reason },
+  },
+  expectedRevision: 0,
+});
 export const SymmyDemoOrderNotFoundProblemSchema = makeProblemDetailsSchema('SymmyDemoOrderNotFoundProblem', 404);
 export const symmyDemoOrderNotFoundProblem = SymmyDemoOrderNotFoundProblemSchema.make({
   detail: 'The order was not found in the enrolled company.',

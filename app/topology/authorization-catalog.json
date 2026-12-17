@@ -44,6 +44,7 @@
     "demo.crm.party-intake",
     "demo.merchandise.symmy-catalog-import",
     "demo.merchandise.symmy-order-export",
+    "demo.merchandise.symmy-order-import-result",
     "demo.storefront-client",
     "integration.symmy-admit",
     "integration.symmy-customer-export",
@@ -21061,6 +21062,34 @@
               "kind": "protected"
             },
             "entrypointKey": "demo.merchandise.review-order-changes",
+            "moduleKey": "demo.merchandise",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "demo.merchandise.order-erp-import.record",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "order-erp-import",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.record-order-erp-import",
             "moduleKey": "demo.merchandise",
             "role": "action",
             "scope": "tenant"

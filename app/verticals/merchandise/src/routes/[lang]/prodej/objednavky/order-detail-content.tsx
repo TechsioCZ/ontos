@@ -8,7 +8,7 @@ import { Table } from '@techsio/ui-kit/organisms/table';
 import { Dialog } from '@techsio/ui-kit/molecules/dialog';
 import { DetailList, formatDateTime, formatMoney, SectionCard, StatusBadge, surfaceTileClassName } from '@app/admin-ui';
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomValue } from '@app/core-runtime/ui/form';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
@@ -20,6 +20,7 @@ import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
+import { orderWaitsForErp } from './order-erp-import.ts';
 import {
   historyActorLabel,
   historyKindKeys,
@@ -391,9 +392,48 @@ const renderOrderSummary = ({
   />
 );
 
+const formatInstant = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+
+/** The ERP integrator's last report: the document, the refusal with its reason and since when, or waiting. */
+const erpImportValue = (order: Order, erpReporting: boolean, t: Translate) =>
+  Option.match(Option.fromUndefinedOr(order.erpImport), {
+    onNone: () =>
+      orderWaitsForErp(order, erpReporting)
+        ? Option.some(t('merchandise.pages.orders.erpImport.waitingDetail'))
+        : Option.none(),
+    onSome: (report) =>
+      Option.some(
+        Match.value(report).pipe(
+          Match.tag('Imported', ({ documentNumber, reportedAt }) =>
+            t('merchandise.pages.orders.erpImport.importedDetail', {
+              documentNumber,
+              reportedAt: formatInstant(reportedAt),
+            }),
+          ),
+          Match.tag('Rejected', ({ reason, rejectedSince, reportedAt }) => (
+            <StatusText showIcon status="error">
+              {t('merchandise.pages.orders.erpImport.rejectedDetail', {
+                reason,
+                rejectedSince: formatInstant(rejectedSince),
+                reportedAt: formatInstant(reportedAt),
+              })}
+            </StatusText>
+          )),
+          Match.exhaustive,
+        ),
+      ),
+  });
+
+const erpImportField = (order: Order, erpReporting: boolean, t: Translate) =>
+  Option.match(erpImportValue(order, erpReporting, t), {
+    onNone: () => [],
+    onSome: (value) => [{ label: t('merchandise.pages.orders.detail.erpImport'), value }],
+  });
+
 const renderOrderFields = ({
   brand,
   customers,
+  erpReporting,
   opportunityHref,
   order,
   pickupBrand,
@@ -402,6 +442,7 @@ const renderOrderFields = ({
 }: {
   readonly brand: string | undefined;
   readonly customers: CustomerDirectory;
+  readonly erpReporting: boolean;
   readonly opportunityHref: string;
   readonly order: Order;
   readonly pickupBrand: string | undefined;
@@ -475,6 +516,7 @@ const renderOrderFields = ({
       ...(order.note === undefined || order.note === ''
         ? []
         : [{ label: t('merchandise.pages.orders.detail.note'), value: order.note }]),
+      ...erpImportField(order, erpReporting, t),
       {
         label: t('merchandise.pages.orders.detail.source'),
         value: orderSourceValue(storefront, order.demo === true, brand, order.opportunityId, opportunityHref, t),
@@ -629,6 +671,8 @@ export interface OrderDetailContentProps {
    */
   readonly editActionsSlot?: HTMLElement | null | undefined;
   readonly editing: boolean;
+  /** The company's ERP integrator reports order imports, so an unreported order waits. */
+  readonly erpReporting: boolean;
   readonly onClose: () => void;
   readonly onEdited: (message: string) => void;
   readonly onEditingChange: (editing: boolean) => void;
@@ -647,6 +691,7 @@ export const OrderDetailContent = ({
   detail,
   editActionsSlot,
   editing,
+  erpReporting,
   onClose,
   onEdited,
   onEditingChange,
@@ -752,7 +797,7 @@ export const OrderDetailContent = ({
         />
       )}
       <WorkflowSteps status={order.status} />
-      {renderOrderFields({ brand, customers, opportunityHref, order, pickupBrand, storefront, t })}
+      {renderOrderFields({ brand, customers, erpReporting, opportunityHref, order, pickupBrand, storefront, t })}
       <SectionCard flush title={t('merchandise.pages.orders.detail.lines')}>
         <Table appearance="line" size="sm">
           <Table.Header>

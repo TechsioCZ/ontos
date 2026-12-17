@@ -70,6 +70,7 @@ import { productDetailReadApiLive } from './product-detail-read-server.ts';
 import { proposeOrderChangesActionApiLive } from './propose-order-changes-action-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
 import { importSourceCatalogActionApiLive } from './import-source-catalog-action-server.ts';
+import { recordOrderErpImportActionApiLive } from './record-order-erp-import-action-server.ts';
 import { demoCatalogRevisionReadApiLive } from './demo-catalog-revision-read-server.ts';
 import { recordStockMovementActionApiLive } from './record-stock-movement-action-server.ts';
 import { reviewOrderChangesActionApiLive } from './review-order-changes-action-server.ts';
@@ -192,6 +193,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   demoOrderExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   demoCatalogRevisionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   importSourceCatalogActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  recordOrderErpImportActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageCatalogActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageMarketsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   mediaReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

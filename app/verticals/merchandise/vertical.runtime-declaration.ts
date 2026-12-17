@@ -35,6 +35,7 @@ import { placeStorefrontOrderAction } from './src/actions/place-storefront-order
 import { proposeOrderChangesAction } from './src/actions/propose-order-changes.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { recordOrderErpImportAction } from './src/actions/record-order-erp-import.action.ts';
 import { recordStockMovementAction } from './src/actions/record-stock-movement.action.ts';
 import { reviewOrderChangesAction } from './src/actions/review-order-changes.action.ts';
 // </generated-module-manifest-imports>
@@ -76,6 +77,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       manageMarketsAction,
       placeStorefrontOrderAction,
       proposeOrderChangesAction,
+      recordOrderErpImportAction,
       recordStockMovementAction,
       reviewOrderChangesAction,
       // </generated-module-manifest-actions>

@@ -3115,13 +3115,19 @@ it.effect('authenticates and admits the caller of every route before decoding or
     const routes = Object.values(ShellAuthenticationApi.groups.symmy.endpoints).map(
       ({ identifier, method, path }) => [identifier, { method, path }] as const,
     );
-    expect(routes).toHaveLength(21);
+    expect(routes).toHaveLength(22);
     expect(routes).toContainEqual([
       'adminCustomerExport',
       { method: 'GET', path: SYMMY_ROUTES.adminCustomerExport.path },
     ]);
     expect(routes.filter(([, { method }]) => method === 'POST').map(([route]) => route)).toEqual(
-      expect.arrayContaining(['customerGroupsBatch', 'inventoryStockBatch', 'demoCategories', 'demoMedia']),
+      expect.arrayContaining([
+        'customerGroupsBatch',
+        'inventoryStockBatch',
+        'demoCategories',
+        'demoMedia',
+        'demoOrderErpImport',
+      ]),
     );
     for (const [, definition] of routes) {
       for (const key of [undefined, 'wrong-key']) {

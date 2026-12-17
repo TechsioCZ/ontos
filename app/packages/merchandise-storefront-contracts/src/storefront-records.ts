@@ -159,6 +159,36 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   ),
 });
 
+/** The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see. */
+const StorefrontOrderSchema = Schema.Struct({
+  billingAddress: OrderSchema.fields.billingAddress,
+  billingCompany: OrderSchema.fields.billingCompany,
+  channel: OrderSchema.fields.channel,
+  clientRequestId: OrderSchema.fields.clientRequestId,
+  contact: OrderSchema.fields.contact,
+  createdAt: OrderSchema.fields.createdAt,
+  customerAccountId: OrderSchema.fields.customerAccountId,
+  deliveryAddress: OrderSchema.fields.deliveryAddress,
+  deliveryRecipient: OrderSchema.fields.deliveryRecipient,
+  demo: OrderSchema.fields.demo,
+  demoCleanup: OrderSchema.fields.demoCleanup,
+  history: OrderSchema.fields.history,
+  id: OrderSchema.fields.id,
+  lines: OrderSchema.fields.lines,
+  market: OrderSchema.fields.market,
+  note: OrderSchema.fields.note,
+  number: OrderSchema.fields.number,
+  opportunityId: OrderSchema.fields.opportunityId,
+  partyId: OrderSchema.fields.partyId,
+  payment: OrderSchema.fields.payment,
+  pricesIncludeVat: OrderSchema.fields.pricesIncludeVat,
+  shipping: OrderSchema.fields.shipping,
+  status: OrderSchema.fields.status,
+  totalMinor: OrderSchema.fields.totalMinor,
+  totalVatMinor: OrderSchema.fields.totalVatMinor,
+  updatedAt: OrderSchema.fields.updatedAt,
+});
+
 /** What a storefront view answers: the storefront fields of the records read, never a staff field. */
 export const StorefrontRecordsAnswerSchema = Schema.Struct({
   categories: Schema.optionalKey(Schema.Array(CategoryNodeSchema)),
@@ -166,7 +196,7 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
   homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
   market: Schema.optionalKey(StorefrontMarketSchema),
-  orders: Schema.Array(OrderSchema),
+  orders: Schema.Array(StorefrontOrderSchema),
   orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),

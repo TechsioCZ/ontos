@@ -175,6 +175,7 @@ const ColdOrderDialog = () => {
     currentPrincipalId: 'principal-1',
     customers,
     detail: state,
+    erpReporting: false,
     onClose: () => {},
     onEdited: () => {},
     onStatus: () => {},

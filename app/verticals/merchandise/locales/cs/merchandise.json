@@ -89,7 +89,8 @@
           "number": "Číslo",
           "status": "Stav",
           "tags": "Štítky",
-          "total": "Celkem s DPH"
+          "total": "Celkem s DPH",
+          "erpImport": "ERP"
         },
         "confirm": {
           "back": "Zpět",
@@ -212,7 +213,8 @@
           "conversion": {
             "converted": "Kontakt byl převeden na zákazníka"
           },
-          "navigationTimeout": "Otevření objednávky trvá příliš dlouho. Zkuste to znovu."
+          "navigationTimeout": "Otevření objednávky trvá příliš dlouho. Zkuste to znovu.",
+          "erpImport": "Import do ERP"
         },
         "filters": {
           "allStatuses": "Všechny stavy",
@@ -271,6 +273,14 @@
         },
         "customers": {
           "unknown": "Neznámý zákazník"
+        },
+        "erpImport": {
+          "imported": "V ERP: {{documentNumber}}",
+          "importedDetail": "Doklad {{documentNumber}} (nahlášeno {{reportedAt}})",
+          "rejected": "Odmítnuto ERP",
+          "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}} (naposledy {{reportedAt}}): {{reason}}",
+          "waiting": "Čeká na ERP",
+          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala"
         }
       },
       "productDetail": {

@@ -7,6 +7,10 @@ import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
+import {
+  OrderErpImportedSchema,
+  OrderErpRejectedSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { TEST_RATES, TEST_TAX, testTaxBook } from '../support/tax-fixtures.ts';
 
 const recordOf = (product: Parameters<typeof toProductRecord>[0], movements: Parameters<typeof stockLevelsOf>[0]) =>
@@ -908,6 +912,51 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
       'cash-refused',
     ).pipe(Effect.flip);
     expect(isConflict(refused)).toBe(true);
+  }),
+);
+
+type ErpImportResultInput = Extract<CommandInput, { _tag: 'RecordOrderErpImport' }>['result'];
+const refusal = (reason: string): ErpImportResultInput => ({ _tag: 'Rejected', reason });
+const document = (documentNumber: string): ErpImportResultInput => ({ _tag: 'Imported', documentNumber });
+
+it.effect('the ERP integrator report is stored on the order: refused since the first report, then imported once', () =>
+  Effect.gen(function* erpImportReports() {
+    const state = yield* seeded;
+    const placed = yield* apply(state, guestOrder({ clientRequestId: 'erp-request-0001' }), 'erp-order');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.erpImport).toBeUndefined();
+    const t1 = DateTime.makeUnsafe('2026-10-19T10:15:00Z');
+    const report = (from: MerchandiseState, result: ErpImportResultInput, now = t0) =>
+      evolveMerchandiseState(from, decodeCommand({ _tag: 'RecordOrderErpImport', orderId: order.id, result }), {
+        actor,
+        now,
+        resourceId: 'erp-report',
+        tax: TEST_TAX,
+      });
+    const reason = 'Množství 2 ks není násobkem nedělitelného množství 10 ks';
+    const refused = yield* report(placed.state, refusal(reason));
+    const refusedOrder = EffectArray.getUnsafe(refused.state.orders, 0);
+    const firstRefusal = OrderErpRejectedSchema.make({ reason, rejectedSince: t0, reportedAt: t0 });
+    expect(refusedOrder.erpImport).toEqual(firstRefusal);
+    // An ERP report is not an order edit.
+    expect(refusedOrder.updatedAt).toEqual(order.updatedAt);
+    expect(refusedOrder.history).toEqual(order.history);
+    // The integrator retries on every pull: the same refusal changes nothing.
+    expect((yield* report(refused.state, refusal(reason), t1)).state).toBe(refused.state);
+    const otherReason = 'Skladová karta je zablokovaná';
+    const stillRefused = yield* report(refused.state, refusal(otherReason), t1);
+    const laterRefusal = OrderErpRejectedSchema.make({ reason: otherReason, rejectedSince: t0, reportedAt: t1 });
+    expect(EffectArray.getUnsafe(stillRefused.state.orders, 0).erpImport).toEqual(laterRefusal);
+    const imported = yield* report(stillRefused.state, document('OPP-47/2025'), t1);
+    const importedOrder = EffectArray.getUnsafe(imported.state.orders, 0);
+    const importedReport = OrderErpImportedSchema.make({ documentNumber: 'OPP-47/2025', reportedAt: t1 });
+    expect(importedOrder.erpImport).toEqual(importedReport);
+    const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, importedOrder);
+    expect((yield* decodeOrderDocument(row.document)).erpImport).toEqual(importedReport);
+    expect((yield* report(imported.state, document('OPP-47/2025'))).state).toBe(imported.state);
+    for (const result of [document('OPP-48/2025'), refusal(reason)]) {
+      expect(isConflict(yield* report(imported.state, result).pipe(Effect.flip))).toBe(true);
+    }
   }),
 );
 

@@ -104,6 +104,9 @@ import type {
   SymmyInternalProductsProjectionSchema,
 } from './read-projection-contracts.ts';
 import {
+  SymmyDemoOrderErpImportErrors,
+  SymmyDemoOrderErpImportRequestSchema,
+  SymmyDemoOrderErpImportResponseSchema,
   SymmyDemoOrderIdSchema,
   SymmyDemoOrderNotFoundProblemSchema,
   SymmyDemoOrderResponseSchema,
@@ -111,6 +114,7 @@ import {
   SymmyDemoOrdersResponseSchema,
 } from './demo-orders-contract.ts';
 import { readSymmyDemoOrder, readSymmyDemoOrders } from './demo-orders.ts';
+import { executeSymmyDemoOrderErpImport } from './demo-order-erp-import.ts';
 import {
   SymmyDemoCatalogBatchResponseSchema,
   SymmyDemoCatalogRevisionResponseSchema,
@@ -539,6 +543,7 @@ const handle = <Request extends SymmyIngressRequest, Result, DispatchProblem>(
 const demoReadProblems = Schema.Union(symmyReadOptions.error);
 const demoOrderProblems = Schema.Union([...symmyReadOptions.error, SymmyDemoOrderNotFoundProblemSchema]);
 const demoCatalogProblems = Schema.Union([...symmyWriteOptions.error, ...importSourceCatalogActionErrors]);
+const demoOrderErpImportProblems = Schema.Union(SymmyDemoOrderErpImportErrors);
 const demoRevisionPayload = Schema.Struct({});
 const demoOrderParams = Schema.Struct({ id: SymmyDemoOrderIdSchema });
 interface DemoExchangeContext {
@@ -613,7 +618,8 @@ const handleDemoExchange = Effect.fn('SymmyTransport.demoExchange')(
       Effect.mapError((problem) => (Schema.is(input.problems)(problem) ? problem : symmyUnavailableProblem)),
       Effect.tapError((problem) =>
         Predicate.isTagged(problem, 'GatewayAuthenticationRequiredProblem') ||
-        Predicate.isTagged(problem, 'ImportSourceCatalogActionAuthenticationProblem')
+        Predicate.isTagged(problem, 'ImportSourceCatalogActionAuthenticationProblem') ||
+        Predicate.isTagged(problem, 'RecordOrderErpImportActionAuthenticationProblem')
           ? apiKeyChallenge
           : Effect.void,
       ),
@@ -860,6 +866,19 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         run: ({ admission, newRequestIdentifier, scope }) =>
           readSymmyDemoOrder(scope, params.id, admission, newRequestIdentifier),
         success: SymmyDemoOrderResponseSchema,
+      }),
+    )
+    .handle('demoOrderErpImport', ({ headers, params, payload, request }) =>
+      handleDemoExchange({
+        idempotencyKey: headers['idempotency-key'],
+        mode: 'write',
+        payload,
+        payloadSchema: SymmyDemoOrderErpImportRequestSchema,
+        problems: demoOrderErpImportProblems,
+        request,
+        routeKey: 'productsBatch',
+        run: (context: SymmyDemoCatalogContext) => executeSymmyDemoOrderErpImport(context, params.id, payload),
+        success: SymmyDemoOrderErpImportResponseSchema,
       }),
     )
     .handle('demoCategories', ({ headers, payload, request }) =>

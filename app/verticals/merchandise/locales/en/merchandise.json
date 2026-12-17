@@ -89,7 +89,8 @@
           "number": "Number",
           "status": "Status",
           "tags": "Tags",
-          "total": "Total incl. VAT"
+          "total": "Total incl. VAT",
+          "erpImport": "ERP"
         },
         "confirm": {
           "back": "Back",
@@ -212,7 +213,8 @@
           "conversion": {
             "converted": "The contact was converted to a customer"
           },
-          "navigationTimeout": "Opening the order is taking too long. Try again."
+          "navigationTimeout": "Opening the order is taking too long. Try again.",
+          "erpImport": "ERP import"
         },
         "filters": {
           "allStatuses": "All statuses",
@@ -271,6 +273,14 @@
         },
         "customers": {
           "unknown": "Unknown customer"
+        },
+        "erpImport": {
+          "imported": "In ERP: {{documentNumber}}",
+          "importedDetail": "Document {{documentNumber}} (reported {{reportedAt}})",
+          "rejected": "Refused by ERP",
+          "rejectedDetail": "The ERP has refused the order since {{rejectedSince}} (last {{reportedAt}}): {{reason}}",
+          "waiting": "Waiting for ERP",
+          "waitingDetail": "The ERP integration has not yet reported whether it took the order"
         }
       },
       "productDetail": {
