@@ -757,17 +757,16 @@ it('answers under the group membership route only the reads and the write a memb
       }),
     ),
   ).toBe(false);
-  // A person's membership intake keeps its standing grant and the person's subject admission.
+  // A person's membership intake is the same membership synchronisation, on the membership route only; a person's
+  // membership bound to a prepared subject admission, or an organisation's without its business use, is not.
   const { organizationBusinessUse: _business, ...personIntake } = organizationIntake;
-  expect(
-    decide(
-      'customerGroupCustomersBatch',
-      decode({
-        ...personIntake,
-        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
-      }),
-    ),
-  ).toBe(false);
+  const personMembership = {
+    ...personIntake,
+    target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+  };
+  expect(decide('customerGroupCustomersBatch', decode(personMembership))).toBe(true);
+  expect(decide('customersBatch', decode(personMembership))).toBe(false);
+  expect(decide('customerGroupCustomersBatch', decode(personIntake))).toBe(false);
   // Tenant, company, issuer and listed callers stay exactly as the policy has them.
   const use = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(organizationIntake);
   expect(sourceSyncProcessingPolicyMatches(policy, use, routeScope('customerGroupCustomersBatch', use))).toBe(false);
@@ -780,41 +779,41 @@ it('answers under the group membership route only the reads and the write a memb
   ).toBe(false);
 });
 
-it.effect('decides an organisation membership intake signed for the integration on the source-sync policy', () =>
-  Effect.gen(function* test() {
-    yield* TestClock.setTime(Date.parse(at));
-    const enrolled: SourceSyncProcessingPolicy = {
-      ...policy,
-      callers: [...policy.callers, { authMethod: 'system', principalId: intakePrincipalId }],
-    };
-    const membershipSource = {
-      ...source,
-      namespace: `erp-membership-v1:${policy.namespace}`,
-      recordId: 'membership-record',
-      recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
-      routeRef: policy.groupRouteId,
-    };
-    const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
-      consumerModuleId: 'integration.symmy',
-      operation: 'CUSTOMER_SOURCE_INTAKE',
-      organizationBusinessUse: 'GROUP_MEMBERSHIP',
-      source: membershipSource,
-      target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: 'organisation-profile' },
-    });
-    const decide = (use: SourceProcessingEligibilityRequest, granted = enrolled) =>
-      runSourceSyncRead(routeScope('customerGroupCustomersBatch', use), granted, use);
-    expect(yield* decide(organization)).toBe('ALLOWED');
-    // The original integration must be a listed caller, exactly as for every other use of the policy.
-    expect(yield* decide(organization, policy)).toBe('DENIED');
-    // A person's membership is not answered by the policy: no standing grant exists here, so it is refused.
-    const { organizationBusinessUse: _business, ...person } = organization;
-    expect(
-      yield* decide(
-        Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
-          ...person,
-          target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
-        }),
-      ),
-    ).toBe('DENIED');
-  }),
+it.effect(
+  'decides a person or organisation membership intake signed for the integration on the source-sync policy',
+  () =>
+    Effect.gen(function* test() {
+      yield* TestClock.setTime(Date.parse(at));
+      const enrolled: SourceSyncProcessingPolicy = {
+        ...policy,
+        callers: [...policy.callers, { authMethod: 'system', principalId: intakePrincipalId }],
+      };
+      const membershipSource = {
+        ...source,
+        namespace: `erp-membership-v1:${policy.namespace}`,
+        recordId: 'membership-record',
+        recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
+        routeRef: policy.groupRouteId,
+      };
+      const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        consumerModuleId: 'integration.symmy',
+        operation: 'CUSTOMER_SOURCE_INTAKE',
+        organizationBusinessUse: 'GROUP_MEMBERSHIP',
+        source: membershipSource,
+        target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: 'organisation-profile' },
+      });
+      const decide = (use: SourceProcessingEligibilityRequest, granted = enrolled) =>
+        runSourceSyncRead(routeScope('customerGroupCustomersBatch', use), granted, use);
+      expect(yield* decide(organization)).toBe('ALLOWED');
+      // The original integration must be a listed caller, exactly as for every other use of the policy.
+      expect(yield* decide(organization, policy)).toBe('DENIED');
+      // A person's membership is answered by the same policy, without a subject admission.
+      const { organizationBusinessUse: _business, ...person } = organization;
+      const personMembership = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        ...person,
+        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+      });
+      expect(yield* decide(personMembership)).toBe('ALLOWED');
+      expect(yield* decide(personMembership, policy)).toBe('DENIED');
+    }),
 );

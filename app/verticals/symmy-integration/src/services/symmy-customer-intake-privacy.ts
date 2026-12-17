@@ -22,7 +22,7 @@ import {
 } from '@app/privacy/api/admit-source-processing-subject-action';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Config, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { SymmyPinnedEffect, SymmyPinnedJobPlan } from '../../shared/domain/symmy-job-execution.ts';
@@ -523,6 +523,18 @@ const itemRequests = Effect.fn('SymmyCustomerIntakePrivacy.itemRequests')(functi
 const isPersonalUse = (request: SourceProcessingEligibilityRequest) => request.organizationBusinessUse === undefined;
 
 /**
+ * In source-sync mode (every AKROS environment) Privacy's source-sync policy is the authority for Symmy's data: it
+ * answers the intake of a group membership record itself, for a person as for an organisation. A membership then binds
+ * no child to the member's Privacy subject, so its item is never admitted; outside that mode it is.
+ */
+const membershipAdmitted = Config.Boolean('ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED').pipe(
+  Config.withDefault(false),
+  Effect.map((sourceSync) => !sourceSync),
+  Effect.mapError(unavailable),
+);
+const isMembershipItem = (item: Item) => itemOccurrence(item)?.record.entityKind === 'CUSTOMER_GROUP_MEMBERSHIP';
+
+/**
  * The uses and admissions of one plan. A personal use of a contact or an address names the customer record it
  * describes, so Privacy evaluates it for that customer before the binding of the record is committed.
  */
@@ -531,6 +543,7 @@ export const projectSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.
   plan: SymmyPinnedJobPlan,
 ) {
   const items = yield* itemRequests(scope, plan);
+  const admitMemberships = yield* membershipAdmitted;
   const byKey = itemsByKey(plan);
   const describedUses = yield* Effect.forEach(
     items,
@@ -564,7 +577,11 @@ export const projectSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.
   return {
     admissions: yield* projectSymmyCustomerIntakeAdmissions(
       plan,
-      new Set(items.flatMap(({ item, requests: uses }) => (uses.some(isPersonalUse) ? [item.itemKey] : []))),
+      new Set(
+        items.flatMap(({ item, requests: uses }) =>
+          uses.some(isPersonalUse) && (admitMemberships || !isMembershipItem(item)) ? [item.itemKey] : [],
+        ),
+      ),
     ),
     requests: EffectArray.dedupeWith(requests, requestEquivalent),
   };
@@ -700,6 +717,7 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
     }
     const selected = yield* prepared.value.verify({ actionInvocationId, intake, scope });
     const privacy = yield* customerIntakePrivacyCalls(scope);
+    const admitMemberships = yield* membershipAdmitted;
     // Privacy returns commitments in requested CHILD order. Each final Read proves that its precise source,
     // subject and active grant produce that commitment; no extra assertion on the same attempt is selected.
     const childSources = intake.admissions.flatMap(childSourcesOf);
@@ -714,7 +732,8 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
       Effect.fnUntraced(function* confirm(request) {
         if (
           !isPersonalUse(request) ||
-          (request.describedSubjectSource === undefined && request.source?.recordType !== 'CUSTOMER_GROUP_MEMBERSHIP')
+          (request.describedSubjectSource === undefined &&
+            (request.source?.recordType !== 'CUSTOMER_GROUP_MEMBERSHIP' || !admitMemberships))
         ) {
           yield* privacy.check(request);
           return Option.none<string>();
