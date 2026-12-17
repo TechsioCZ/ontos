@@ -3,7 +3,13 @@ import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isPaymentPagePath, localizeHref, sameRouteIn, stripLocale } from "@/ontos/market-locale";
+import {
+  isMarketRedirectPath,
+  isPaymentPagePath,
+  localizeHref,
+  sameRouteIn,
+  stripLocale,
+} from "@/ontos/market-locale";
 import { internalPath, localizePath, ROUTE_PATHS } from "@/ontos/route-paths";
 
 const appRoot = fileURLToPath(new URL("../../src/app", import.meta.url));
@@ -104,5 +110,34 @@ describe("storefront page paths per language", () => {
     expect(isPaymentPagePath(String.raw`/\evil.test/payment/mock`)).toBe(false);
     expect(isPaymentPagePath("https://evil.test/en/payment/mock")).toBe(false);
     expect(isPaymentPagePath("/payment/mock?token=abc")).toBe(false);
+  });
+
+  it("redirects a page only to a same-origin path of its own market", () => {
+    for (const href of [
+      "/en",
+      "/en/product/vrut?variant=m6",
+      "/en/cart/summary#x",
+      "/cs/kategorie/srouby?x=%2F%2F",
+    ]) {
+      expect(isMarketRedirectPath(href, href.slice(1, 3))).toBe(true);
+    }
+    for (const href of [
+      "//evil.com",
+      "/en//evil.com",
+      String.raw`/en/\evil.com`,
+      String.raw`/\evil.com`,
+      "/en/%2F%2Fevil.com",
+      "/en/%2f%2fevil.com",
+      "/en/%5Cevil.com",
+      "/en/%5cevil.com",
+      "/en/%E0%A4%A",
+      "https://evil.com/en",
+      "/sk/product/vrut",
+      "/english",
+      "/en/../evil",
+      "/en/a\nb",
+    ]) {
+      expect(isMarketRedirectPath(href, "en")).toBe(false);
+    }
   });
 });

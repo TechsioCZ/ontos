@@ -74,6 +74,39 @@ export const sameRouteIn = (storePath: string, locale: string): string =>
 
 const SAME_SITE_BASE = "https://storefront.invalid";
 
+/** Decoded once, or undefined for malformed escapes: what a browser or an upstream proxy might read the path as. */
+const decodedPath = (path: string): string | undefined => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The only target the storefront redirects a page request to: a same-origin absolute path that begins with exactly one
+ * `/` and the market `locale` (`/en`, `/en/…`, `/en?…`), with no empty segment (`//`) and no backslash, raw or
+ * percent-encoded anywhere in its path. Anything else (`//evil.com`, `/\evil.com`, `/en/%2F%2Fevil.com`) is not a
+ * redirect target; the request is answered as an unknown page instead.
+ */
+export const isMarketRedirectPath = (href: string, locale: string): boolean => {
+  // Printable ASCII only (a Location header carries nothing else), starting with one `/` and not a second or a `\`.
+  if (!isLocaleSegment(locale) || !/^\/[^/\\][!-~]*$/u.test(href)) {
+    return false;
+  }
+  const url = URL.parse(href, SAME_SITE_BASE);
+  const path = href.split(/[?#]/u)[0] ?? "";
+  const decoded = decodedPath(path);
+  return (
+    url !== null &&
+    url.origin === SAME_SITE_BASE &&
+    decoded !== undefined &&
+    !/\/\/|\\/u.test(decoded) &&
+    (path === `/${locale}` || path.startsWith(`/${locale}/`)) &&
+    url.pathname === path
+  );
+};
+
 /**
  * A market's payment page in that market's own words (`/en/payment/mock?token=…`, `/cs/platba/mock?token=…`): the only
  * place a placed order may send the browser. Anything else (another site, another page, mixed-language words) is not.
