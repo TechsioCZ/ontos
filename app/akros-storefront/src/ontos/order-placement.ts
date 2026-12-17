@@ -2,6 +2,7 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { flow } from "effect/Function";
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { portalCookie, readAccount } from "./account";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { storefrontAction } from "./gateway";
@@ -49,11 +50,13 @@ export const settleSubmission = async (
     account === null
       ? { _tag: "AbandonStorefrontSubmission", clientRequestId }
       : { _tag: "AbandonStorefrontSubmission", clientRequestId, customerAccountId: account.id };
-  // The command checks no catalog revision; the payload's revision is not read.
+  // The command checks no catalog revision; the payload's revision is not read. Every attempt is its own invocation:
+  // settling is idempotent under the owner's lock, and a stored first answer (or a key reused with another account)
+  // must never replace the current one.
   const answer = await storefrontAction(
     "/orders",
     { command, expectedRevision: 0 },
-    `sf-${clientRequestId}-settle`,
+    `sf-${clientRequestId}-settle-${randomUUID()}`,
     {
       ...reads,
       shopper: {

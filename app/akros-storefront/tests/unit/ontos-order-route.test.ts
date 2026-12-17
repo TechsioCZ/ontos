@@ -49,17 +49,27 @@ const decodeOwnerCommand = Schema.decodeUnknownOption(
 const decodeCommandObject = Schema.decodeUnknownOption(
   Schema.Struct({ command: Schema.JsonObject }),
 );
+/** What the Action runtime stored per invocation key: a repeat answers the first reply, another body conflicts. */
+const settleInvocations = new Map<string, { body: string; reply: Schema.JsonObject | null }>();
 /** OntOS's answer to AbandonStorefrontSubmission; null for any other command. */
-const settlementOf = (payload: OwnerCall["query"]) => {
+const settlementOf = (owner: OwnerCall) => {
   if (
-    Option.getOrUndefined(decodeOwnerCommand(payload))?.command._tag !==
+    Option.getOrUndefined(decodeOwnerCommand(owner.query))?.command._tag !==
     "AbandonStorefrontSubmission"
   ) {
     return null;
   }
-  return settlement === null
+  const body = JSON.stringify(owner.query);
+  const key = owner.idempotencyKey ?? "";
+  const stored = settleInvocations.get(key);
+  if (stored !== undefined && stored.body !== body) {
+    return Response.json({ code: "action_request_hash_conflict" }, { status: 409 });
+  }
+  const reply = stored === undefined ? settlement : stored.reply;
+  settleInvocations.set(key, { body, reply });
+  return reply === null
     ? new Response(null, { status: 503 })
-    : Response.json({ entityIds: [], storefrontOrder: settlement });
+    : Response.json({ entityIds: [], storefrontOrder: reply });
 };
 interface MockStorefrontOrder {
   orderId: string;
@@ -142,6 +152,7 @@ beforeEach(async () => {
   onlinePayment = false;
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
+  settleInvocations.clear();
   const placement = await import("@/app/api/ontos/orders/placement/route");
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
@@ -228,7 +239,7 @@ beforeEach(async () => {
           );
         }
       }
-      const settled = path === actionPath ? settlementOf(owner.query) : null;
+      const settled = path === actionPath ? settlementOf(owner) : null;
       if (settled !== null) {
         return settled;
       }
@@ -816,6 +827,69 @@ describe("settling a sent order by its submission id", () => {
     expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
       orderId: "order-0001",
       totalMinor: 13_425,
+    });
+  });
+  it("settles again with its own invocation: as a guest first, then signed in, and after the payment changed", async () => {
+    const unpaid = {
+      issues: [],
+      lines: [],
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "REPLAYED",
+      payment: {
+        label: "Platba kartou (demo)",
+        method: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        status: "PENDING",
+      },
+      totalMinor: 13_425,
+      totalVatMinor: 2330,
+    };
+    authenticated = false;
+    settlement = unpaid;
+    const guestAnswer = await askPlacement();
+    const asGuest = await guestAnswer.json();
+    expect(asGuest.paymentRedirectUrl).toBeDefined();
+    authenticated = true;
+    settlement = { ...unpaid, payment: { ...unpaid.payment, status: "PAID" } };
+    const signedIn = await askPlacement();
+    expect(signedIn.status).toBe(200);
+    // The current answer, not the stored first one: the order is paid now, so no payment page.
+    expect(await signedIn.json()).toEqual({
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      state: "placed",
+    });
+    expect(await settleCommands()).toEqual([
+      { _tag: "AbandonStorefrontSubmission", clientRequestId },
+      { _tag: "AbandonStorefrontSubmission", clientRequestId, customerAccountId: account.id },
+    ]);
+    const calls = await actions();
+    const keys = calls.map((call) => call.idempotencyKey);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+  it("gives no payment page for an order staff cancelled", async () => {
+    settlement = {
+      issues: [],
+      lines: [],
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "REPLAYED",
+      payment: {
+        label: "Platba kartou (demo)",
+        method: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        status: "PENDING",
+      },
+      status: "CANCELLED",
+      totalMinor: 13_425,
+      totalVatMinor: 2330,
+    };
+    const cancelled = await askPlacement();
+    expect(await cancelled.json()).toEqual({
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      state: "placed",
     });
   });
   it("says not placed only when OntOS fenced the id", async () => {

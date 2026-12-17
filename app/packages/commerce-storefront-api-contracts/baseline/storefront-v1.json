@@ -14647,6 +14647,7 @@
             "NOT_AVAILABLE",
             "NOT_FOUND",
             "NOT_OFFERED_IN_MARKET",
+            "ORDER_NOT_PAYABLE",
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
             "PAYMENT_PRICE_CHANGED",

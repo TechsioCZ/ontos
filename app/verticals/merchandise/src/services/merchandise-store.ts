@@ -2141,6 +2141,43 @@ const recordTaxClassificationLive = Effect.fn('MerchandiseStore.recordTaxClassif
 );
 
 /**
+ * Records the storefront submissions a command settled without an order. They are no catalog data: writing them alone
+ * leaves the catalog revision (and every answer cached on it) as it is.
+ */
+export const persistAbandonedSubmissions = Effect.fn('MerchandiseStore.persistAbandonedSubmissions')(
+  function* persistAbandonedSubmissions(
+    db: MerchandiseDb,
+    scope: StoreScope,
+    before: MerchandiseState,
+    after: MerchandiseState,
+    now: DateTime.Utc,
+  ) {
+    const known = new Set(before.abandonedSubmissions);
+    const abandoned = (after.abandonedSubmissions ?? []).filter((id) => !known.has(id));
+    if (abandoned.length > 0) {
+      yield* query(
+        db
+          .insert(abandonedSubmissions)
+          .values(abandoned.map((clientRequestId) => ({ ...scope, abandonedAt: date(now), clientRequestId }))),
+        'Abandoned submission could not be written',
+      );
+    }
+  },
+);
+
+/** Whether a command changed nothing but the abandoned submissions (no catalog write, no new revision). */
+export const onlyAbandonedChanged = (before: MerchandiseState, after: MerchandiseState): boolean => {
+  if (before.abandonedSubmissions === after.abandonedSubmissions) {
+    return false;
+  }
+  const { abandonedSubmissions: _before, ...restBefore } = before;
+  const { abandonedSubmissions: _after, ...restAfter } = after;
+  const previous = new Map(Object.entries(restBefore));
+  const next = Object.entries(restAfter);
+  return next.length === previous.size && next.every(([field, value]) => previous.get(field) === value);
+};
+
+/**
  * Writes exactly what changed between the working set and the command's result: new movements, rewritten
  * products (row + variants + tiers) or only their stock columns, changed orders and categories, the AI slice, and
  * the head revision. Reducers keep unchanged entities by reference, so reference inequality marks a change.
@@ -2155,6 +2192,11 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
   held: HeldRates,
 ) {
   const before = working.state;
+  if (onlyAbandonedChanged(before, after)) {
+    // Settled submissions are no catalog change: the head revision stays.
+    yield* persistAbandonedSubmissions(db, scope, before, after, now);
+    return working.revision;
+  }
   const changes = yield* stockChangesOf(working, after);
   const { changedProducts, newMovements, stockAfter } = changes;
   const rewritten = yield* query(
@@ -2188,16 +2230,7 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
       ),
     { concurrency: 1, discard: true },
   );
-  const known = new Set(before.abandonedSubmissions);
-  const abandoned = (after.abandonedSubmissions ?? []).filter((id) => !known.has(id));
-  if (abandoned.length > 0) {
-    yield* query(
-      db
-        .insert(abandonedSubmissions)
-        .values(abandoned.map((clientRequestId) => ({ ...scope, abandonedAt: date(now), clientRequestId }))),
-      'Abandoned submission could not be written',
-    );
-  }
+  yield* persistAbandonedSubmissions(db, scope, before, after, now);
   yield* persistCategories(db, scope, before, after, now);
   const sliceChanged = after.aiChanges !== before.aiChanges;
   const slice =

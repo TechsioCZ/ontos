@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as completeMockPayment } from "@/app/api/ontos/payments/mock/complete/route";
 import {
@@ -22,6 +23,8 @@ const ordersPath = "/commerce-storefront-api-api/storefront/v1/orders";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let orderRequests: { body: unknown; idempotencyKey: string | null; method: string }[];
 let actionFails = false;
+/** OntOS's answer to the recorded outcome; {} is the edge's answer for a recorded payment in this double. */
+let actionAnswer: Schema.Json = {};
 
 const submit = async (token: string, outcome: string) => {
   const form = new FormData();
@@ -38,6 +41,7 @@ const submit = async (token: string, outcome: string) => {
 beforeEach(async () => {
   orderRequests = [];
   actionFails = false;
+  actionAnswer = {};
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
     if (path === TOKEN_PATH) {
@@ -55,7 +59,7 @@ beforeEach(async () => {
       });
       return actionFails
         ? Response.json({ code: "ACTION_SERVICE_UNAVAILABLE" }, { status: 503 })
-        : Response.json({});
+        : Response.json(actionAnswer);
     }
     return new Response(null, { status: 404 });
   });
@@ -131,5 +135,21 @@ describe("mock hosted payment", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("location")).toBeNull();
     expect(orderRequests).toHaveLength(1);
+  });
+
+  it("tells the payer honestly that a cancelled order took no payment, and does not redirect", async () => {
+    actionAnswer = {
+      issues: [
+        { code: "ORDER_NOT_PAYABLE", message: "Objednávka je stornovaná, platbu nelze přijmout." },
+      ],
+      lines: [],
+      outcome: "REJECTED",
+    };
+    const response = await submit(signMockPaymentToken(session), "PAID");
+    expect(response.status).toBe(409);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.text()).toBe(
+      "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
+    );
   });
 });

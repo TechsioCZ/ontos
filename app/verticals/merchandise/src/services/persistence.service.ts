@@ -141,6 +141,8 @@ import {
   lockHeadForWrite,
   persistChange,
   advanceHeadRevision,
+  onlyAbandonedChanged,
+  persistAbandonedSubmissions,
   loadOrderLines,
   materialiseTaxRatesIfIdle,
   missingGrossPricesExist,
@@ -2943,6 +2945,12 @@ const paymentStatusLabel = {
   UNPAID: 'Platba neuhrazena',
 } as const satisfies Record<NonNullable<OrderPayment['status']>, string>;
 
+const orderNotPayableResult: StorefrontOrderResult = {
+  issues: [{ code: 'ORDER_NOT_PAYABLE', message: 'Objednávka je stornovaná, platbu nelze přijmout.' }],
+  lines: [],
+  outcome: 'REJECTED',
+};
+
 const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')(function* recordPayment(
   state: MerchandiseState,
   value: CommandOf<'RecordStorefrontPayment'>,
@@ -2961,6 +2969,10 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   }
   if (current === 'PAID') {
     return yield* conflict('Platba už byla potvrzena');
+  }
+  if (order.status === 'CANCELLED') {
+    // A cancelled order never becomes paid: the hosted page answers that nothing was recorded.
+    return { entityIds: [], state, storefrontOrder: orderNotPayableResult };
   }
   const payment: OrderPayment = {
     ...order.payment,
@@ -4512,7 +4524,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       tax: CommandTax,
       synced: boolean,
     ) {
-      if (next === working.state) {
+      const unchanged = next === working.state;
+      if (unchanged || onlyAbandonedChanged(working.state, next)) {
+        if (!unchanged) {
+          // A settled submission is no catalog change: the revision every cached catalog answer is keyed on stays.
+          yield* persistAbandonedSubmissions(transaction, store, working.state, next, now).pipe(
+            Effect.mapError(unavailable),
+          );
+        }
         // A sync that changed the company's rates is a change of its own: readers keyed on the revision must see it.
         if (!synced) {
           return working.revision;

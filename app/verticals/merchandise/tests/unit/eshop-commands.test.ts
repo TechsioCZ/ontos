@@ -959,6 +959,30 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
       'payment-conflict',
     ).pipe(Effect.flip);
     expect(isConflict(conflict)).toBe(true);
+    // Staff cancel an order still waiting for its card payment: a late gateway outcome records nothing.
+    const cancelled = yield* apply(
+      placed.state,
+      { _tag: 'ChangeOrderStatus', id: order.id, status: 'CANCELLED' },
+      'cancel-unpaid',
+    );
+    const late = yield* apply(
+      cancelled.state,
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      'payment-after-cancel',
+    );
+    expect(late.storefrontOrder).toMatchObject({
+      issues: [{ code: 'ORDER_NOT_PAYABLE' }],
+      outcome: 'REJECTED',
+    });
+    expect(late.entityIds).toEqual([]);
+    expect(late.state).toBe(cancelled.state);
+    // Settling the submission now answers the cancelled order as it is, never a stored earlier answer.
+    const settled = yield* apply(
+      cancelled.state,
+      { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'online-request-0001' },
+      'settle-cancelled',
+    );
+    expect(settled.storefrontOrder).toMatchObject({ outcome: 'REPLAYED', status: 'CANCELLED' });
     const cash = yield* apply(
       state,
       guestOrder({ clientRequestId: 'cash-request-0001', paymentMethod: 'CASH_ON_DELIVERY' }),

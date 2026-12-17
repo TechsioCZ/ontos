@@ -96,6 +96,8 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'SHIPPING_PRICE_CHANGED',
   /** The chosen payment method's fee differs from `expectedPaymentPriceMinor`. */
   'PAYMENT_PRICE_CHANGED',
+  /** A payment outcome for an order that no longer waits for payment (cancelled): nothing is recorded. */
+  'ORDER_NOT_PAYABLE',
   /** The order names a market that has no offer/price list configured (no product is offered there). */
   'MARKET_UNAVAILABLE',
   /** The product (or variant) is not offered in the order's market. */

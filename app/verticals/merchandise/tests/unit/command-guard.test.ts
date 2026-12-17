@@ -40,6 +40,28 @@ it.effect('rejects reserved commands for non-human principals', () =>
 
 it.effect('lets non-human principals run CreateProduct', () => assertCommandAllowed('non_human', 'CreateProduct'));
 
+it.effect('keeps settling a storefront submission to the storefront relay: a staff session is refused', () =>
+  Effect.gen(function* storefrontRelayOnly() {
+    yield* assertCommandAllowed('non_human', 'AbandonStorefrontSubmission');
+    let ran = false;
+    const guarded = withCommandGuard(
+      (
+        _payload: { readonly command: { readonly _tag: string } },
+        _context: { readonly scope: { readonly authMethod: 'api_key' | 'session' } },
+      ) =>
+        Effect.sync(() => {
+          ran = true;
+        }),
+    );
+    const failure = yield* guarded(
+      { command: { _tag: 'AbandonStorefrontSubmission' } },
+      { scope: { authMethod: 'session' } },
+    ).pipe(Effect.flip);
+    expect(isRejection(failure)).toBe(true);
+    expect(ran).toBe(false);
+  }),
+);
+
 it.effect('guards the wrapped handler before it runs', () =>
   Effect.gen(function* guardedHandler() {
     let ran = false;
