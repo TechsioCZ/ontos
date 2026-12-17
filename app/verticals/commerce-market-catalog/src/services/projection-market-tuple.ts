@@ -2,15 +2,36 @@ import { DateTime } from 'effect';
 
 import { matchesMarketPredicate } from '../../shared/apis/eligible-market-tuples.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
+import type { B2bProjectionMarketTupleRequest } from '../../shared/apis/b2b-projection-market-tuple.ts';
 import type {
-  ProjectionMarketTupleIneligibility,
-  ProjectionMarketTupleRequest,
-  ProjectionMarketTupleSpec,
-  ProjectionMarketTupleUnavailability,
-} from '../../shared/apis/projection-market-tuple.ts';
+  GuestProjectionMarketTupleIneligibility,
+  GuestProjectionMarketTupleRequest,
+  GuestProjectionMarketTupleUnavailability,
+} from '../../shared/apis/guest-projection-market-tuple.ts';
 import type { EligibleMarketTuple, MarketLifecycle } from '../../shared/market-contracts.ts';
 import { resolveCommerceMarket } from '../domain/market-resolution.ts';
 import type { MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
+
+/** The exact projection request of either Channel's read: both publish the same request shape. */
+export type ProjectionMarketTupleRequest = B2bProjectionMarketTupleRequest | GuestProjectionMarketTupleRequest;
+/** Both Channels' contracts publish the same ineligibility and unavailability literals. */
+type ProjectionMarketTupleIneligibility = GuestProjectionMarketTupleIneligibility;
+type ProjectionMarketTupleUnavailability = GuestProjectionMarketTupleUnavailability;
+
+/** One Channel's projection read: the Channel it certifies and the outcome names its contract publishes. */
+export interface ProjectionMarketTupleSpec<
+  Channel extends 'B2B' | 'B2C',
+  Current extends string,
+  NotEligible extends string,
+  Unavailable extends string,
+> {
+  readonly channel: Channel;
+  readonly outcomes: {
+    readonly current: Current;
+    readonly notEligible: NotEligible;
+    readonly unavailable: Unavailable;
+  };
+}
 
 const liveResolvedOutcome = 'MARKET_RESOLVED';
 

@@ -3,41 +3,233 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { projectionMarketTupleContract } from './projection-market-tuple.ts';
+import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
+import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
+import { DateTime, Schema } from 'effect';
+import { matchesMarketPredicate } from './eligible-market-tuples.ts';
+import {
+  MarketLifecycleSchema,
+  MarketStoredLocaleSchema,
+  SellingLegalEntityRefSchema,
+  StorefrontRefSchema,
+} from '../market-contracts.ts';
+import { MarketRefSchema } from '../resources/market.ts';
+import { MarketDefinitionRevisionRefSchema } from '../resources/market-definition-revision.ts';
+import { StorefrontAssociationRefSchema } from '../resources/storefront-association.ts';
+
+const b2bMarketChannel = 'B2B';
+const currentOutcome = 'B2B_PROJECTION_MARKET_TUPLE_CURRENT';
+const notEligibleOutcome = 'B2B_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE';
+const unavailableOutcome = 'B2B_PROJECTION_MARKET_TUPLE_UNAVAILABLE';
+
+const requestedLanguageTag = Schema.String.check(
+  Schema.isMinLength(2),
+  Schema.isMaxLength(35),
+  Schema.makeFilter((value) => {
+    const message = 'Expected a canonical language tag';
+    try {
+      return Intl.getCanonicalLocales(value).at(0) === value ? undefined : message;
+    } catch {
+      return message;
+    }
+  }),
+);
+const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /**
- * The B2B projection read: the seller-restricted, subject-free B2B predicate that a business buyer's discovery
- * admission certifies the Market leg with. It names no company: whether a person may search for one is decided per
- * request. It is a read of its own, so a caller admitted only for the Guest B2C read never obtains B2B facts.
+ * One explicit B2B projection tuple. Nothing in it is optional: the build never asks for a default.
+ * It carries no instant: the instant belongs to the owner snapshot the tuple is resolved over.
  */
-export const b2bProjectionMarketTupleSpec = {
-  channel: 'B2B',
-  label: 'B2B',
-  outcomes: {
-    current: 'B2B_PROJECTION_MARKET_TUPLE_CURRENT',
-    notEligible: 'B2B_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
-    unavailable: 'B2B_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
-  },
-} as const;
-
-const contract = projectionMarketTupleContract(b2bProjectionMarketTupleSpec);
-
-/** One explicit B2B projection tuple. Nothing in it is optional: the build never asks for a default. */
-export const B2bProjectionMarketTupleRequestSchema = contract.RequestSchema;
+export const B2bProjectionMarketTupleRequestSchema = Schema.Struct({
+  languageTag: requestedLanguageTag,
+  marketRef: MarketRefSchema,
+  sellingLegalEntityRef: SellingLegalEntityRefSchema,
+  storefrontRef: StorefrontRefSchema,
+}).check(
+  Schema.makeFilter(({ marketRef, sellingLegalEntityRef, storefrontRef }) =>
+    marketRef.tenantId === storefrontRef.tenantId && sellingLegalEntityRef.tenantId === storefrontRef.tenantId
+      ? undefined
+      : 'B2B projection tuple references must belong to the Storefront Tenant',
+  ),
+);
 export type B2bProjectionMarketTupleRequest = typeof B2bProjectionMarketTupleRequestSchema.Type;
 
 /** The material B2B tuple with the exact owner revisions it was established from. */
-export const B2bProjectionMarketTupleSchema = contract.TupleSchema;
+export const B2bProjectionMarketTupleSchema = Schema.Struct({
+  associationRef: StorefrontAssociationRefSchema,
+  associationRevision: positiveRevision,
+  channel: Schema.Literal(b2bMarketChannel),
+  languageTag: MarketStoredLocaleSchema,
+  marketDefinitionRevisionRef: MarketDefinitionRevisionRefSchema,
+  marketRef: MarketRefSchema,
+  sellingLegalEntityRef: SellingLegalEntityRefSchema,
+  storefrontRef: StorefrontRefSchema,
+}).check(
+  Schema.makeFilter(
+    ({ associationRef, marketDefinitionRevisionRef, marketRef, sellingLegalEntityRef, storefrontRef }) => {
+      const { tenantId } = storefrontRef;
+      return associationRef.tenantId === tenantId &&
+        marketDefinitionRevisionRef.tenantId === tenantId &&
+        marketRef.tenantId === tenantId &&
+        sellingLegalEntityRef.tenantId === tenantId
+        ? undefined
+        : 'B2B projection tuple association, revision, Market, and seller must belong to the Storefront Tenant';
+    },
+  ),
+);
 export type B2bProjectionMarketTuple = typeof B2bProjectionMarketTupleSchema.Type;
 
-export const B2bProjectionMarketTupleOutcomeSchema = contract.OutcomeSchema;
+/**
+ * Why the owner says the tuple is not eligible. A Market that belongs to another seller, or is associated only
+ * for another Channel, is deliberately indistinguishable from one that is not associated at all. Ambiguous
+ * means the seller's Current B2B associations are not materially distinct, on the requested Market or on any
+ * other one: B2B admission refuses that whole set, so the build certifies nothing from it.
+ */
+export const B2bProjectionMarketTupleIneligibilitySchema = Schema.Literals([
+  'ASSOCIATION_AMBIGUOUS',
+  'ASSOCIATION_MISSING',
+  'LOCALE_NOT_SUPPORTED',
+  'MARKET_RETIRED',
+  'MARKET_SUSPENDED',
+]);
+export type B2bProjectionMarketTupleIneligibility = typeof B2bProjectionMarketTupleIneligibilitySchema.Type;
+
+/** Why the owner evidence at hand proves nothing about the requested tuple. Both are worth a fresh read. */
+export const B2bProjectionMarketTupleUnavailabilitySchema = Schema.Literals([
+  'OWNER_INSTANT_NOT_COVERED',
+  'SNAPSHOT_NOT_FOR_REQUEST',
+]);
+export type B2bProjectionMarketTupleUnavailability = typeof B2bProjectionMarketTupleUnavailabilitySchema.Type;
+
+const snapshotStamp = {
+  completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
+  effectiveAt: Schema.DateTimeUtcFromString,
+  evaluatedAt: Schema.DateTimeUtcFromString,
+  nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
+};
+
+interface SnapshotStamp {
+  readonly completenessEvidence: OwnerVerifiableSetCompletenessEvidence;
+  readonly effectiveAt: DateTime.Utc;
+  readonly evaluatedAt: DateTime.Utc;
+  readonly nextApplicabilityBoundary?: DateTime.Utc;
+}
+
+interface OwnerRef {
+  readonly resourceId: string;
+  readonly tenantId: string;
+}
+
+type B2bPredicateSelection = Pick<B2bProjectionMarketTupleRequest, 'sellingLegalEntityRef' | 'storefrontRef'>;
+
+const sameRef = (left: OwnerRef, right: OwnerRef): boolean =>
+  left.resourceId === right.resourceId && left.tenantId === right.tenantId;
+
+const sameInstant = (left: DateTime.Utc, right: DateTime.Utc): boolean =>
+  DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
+
+const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined): boolean =>
+  left === undefined || right === undefined ? left === right : sameInstant(left, right);
+
+/** The stamp's evidence is the exact seller-restricted, no-subject B2B predicate at the stamp's own instant. */
+const stampAnswersPredicate = (stamp: SnapshotStamp, selection: B2bPredicateSelection): boolean =>
+  matchesMarketPredicate(stamp.completenessEvidence, {
+    channel: b2bMarketChannel,
+    effectiveAt: stamp.effectiveAt,
+    sellingLegalEntityRef: selection.sellingLegalEntityRef,
+    storefrontRef: selection.storefrontRef,
+  });
+
+/** The owner observed, evaluated and bounded its answer at one instant with one exclusive end. */
+const stampAtOneInstant = (stamp: SnapshotStamp): boolean =>
+  sameInstant(stamp.effectiveAt, stamp.evaluatedAt) &&
+  sameInstant(stamp.completenessEvidence.observedAt, stamp.effectiveAt) &&
+  sameEnd(stamp.completenessEvidence.nextApplicabilityBoundary, stamp.nextApplicabilityBoundary);
+
+/**
+ * The selection the owner evaluated for a negative answer. The stamped predicate names only the Tenant,
+ * Storefront and seller, so a negative proves absence only for this exact Market and canonical language.
+ */
+export const B2bProjectionMarketTupleSelectionSchema = Schema.Struct({
+  languageTag: B2bProjectionMarketTupleRequestSchema.fields.languageTag,
+  marketRef: B2bProjectionMarketTupleRequestSchema.fields.marketRef,
+});
+
+/** A Current tuple is the owner's answer to the exact B2B predicate for its own Storefront and seller. */
+const B2bProjectionMarketTupleCurrentSchema = Schema.Struct({
+  ...snapshotStamp,
+  outcome: Schema.Literal(currentOutcome),
+  tuple: B2bProjectionMarketTupleSchema,
+}).check(
+  Schema.makeFilter((current) =>
+    stampAnswersPredicate(current, current.tuple)
+      ? undefined
+      : 'A Current B2B projection tuple requires evidence of its exact B2B predicate at its effective instant',
+  ),
+);
+
+export const B2bProjectionMarketTupleOutcomeSchema = Schema.Union([
+  B2bProjectionMarketTupleCurrentSchema,
+  Schema.Struct({
+    ...snapshotStamp,
+    cause: B2bProjectionMarketTupleIneligibilitySchema,
+    marketLifecycle: Schema.optionalKey(MarketLifecycleSchema),
+    outcome: Schema.Literal(notEligibleOutcome),
+    selection: B2bProjectionMarketTupleSelectionSchema,
+  }),
+  Schema.Struct({
+    outcome: Schema.Literal(unavailableOutcome),
+    reason: B2bProjectionMarketTupleUnavailabilitySchema,
+    retryable: Schema.Literal(true),
+  }),
+]);
 export type B2bProjectionMarketTupleOutcome = typeof B2bProjectionMarketTupleOutcomeSchema.Type;
 
 export const B2bProjectionMarketTupleResponseSchema = B2bProjectionMarketTupleOutcomeSchema;
 export type B2bProjectionMarketTupleResponse = typeof B2bProjectionMarketTupleResponseSchema.Type;
 
-/** One B2B answer validated against the request it was given for; see `projectionMarketTupleContract`. */
-export const B2bProjectionMarketTupleExchangeSchema = contract.ExchangeSchema;
+const tupleAnswersRequest = (request: B2bProjectionMarketTupleRequest, tuple: B2bProjectionMarketTuple): boolean =>
+  tuple.languageTag === request.languageTag &&
+  sameRef(tuple.marketRef, request.marketRef) &&
+  sameRef(tuple.sellingLegalEntityRef, request.sellingLegalEntityRef) &&
+  tuple.storefrontRef.appId === request.storefrontRef.appId &&
+  tuple.storefrontRef.tenantId === request.storefrontRef.tenantId;
+
+const answersRequest = (
+  request: B2bProjectionMarketTupleRequest,
+  response: B2bProjectionMarketTupleResponse,
+): boolean => {
+  if (response.outcome === unavailableOutcome) {
+    return true;
+  }
+  return (
+    stampAtOneInstant(response) &&
+    stampAnswersPredicate(response, request) &&
+    (response.outcome === currentOutcome
+      ? tupleAnswersRequest(request, response.tuple)
+      : response.selection.languageTag === request.languageTag &&
+        sameRef(response.selection.marketRef, request.marketRef))
+  );
+};
+
+/**
+ * One answer validated against the request it was given for. A stamped answer, Current or not eligible, is
+ * evidence only when its exact B2B predicate names the request's Tenant, Storefront slug and seller at the
+ * answer's single owner instant with one consistent exclusive end; a Current tuple must also be the requested
+ * Market, seller, Storefront and language, and a negative must name the requested Market and language it
+ * evaluated. An unavailable answer carries no stamp and proves nothing.
+ * This is local validation of a decoded pair, not an HTTP envelope.
+ */
+export const B2bProjectionMarketTupleExchangeSchema = Schema.Struct({
+  request: B2bProjectionMarketTupleRequestSchema,
+  response: B2bProjectionMarketTupleResponseSchema,
+}).check(
+  Schema.makeFilter(({ request, response }) =>
+    answersRequest(request, response)
+      ? undefined
+      : 'The B2B projection Market answer does not establish the requested tuple',
+  ),
+);
 export type B2bProjectionMarketTupleExchange = typeof B2bProjectionMarketTupleExchangeSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

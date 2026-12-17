@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime';
+import { readVerifiedGatewayCompositionRevision } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -11,7 +12,7 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { b2bDiscoveryEnrolmentServicesForTransaction } from '../../src/persistence/b2b-discovery-enrolment-persistence.ts';
+import { b2bDiscoveryEnrolmentServicesForScope } from '../../src/persistence/b2b-discovery-enrolment-persistence.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 
@@ -70,11 +71,13 @@ it.live(
         const page = (storefront: string, after: string | undefined, take: number) =>
           coreDatabase.transaction(
             Effect.fn('B2bDiscoveryEnrolment.page')(function* read(transaction) {
-              const scoped = yield* installOperationalScope(transaction, {
-                ...principal,
-                correlationId: 'internal-b2b-discovery-enrolment',
-              });
-              const { readEnrolmentPage } = yield* b2bDiscoveryEnrolmentServicesForTransaction(scoped);
+              const scope = { ...principal, correlationId: 'internal-b2b-discovery-enrolment' };
+              const scoped = yield* installOperationalScope(transaction, scope);
+              const { readEnrolmentPage } = yield* b2bDiscoveryEnrolmentServicesForScope(
+                scoped,
+                scope,
+                readVerifiedGatewayCompositionRevision(scope),
+              );
               return yield* readEnrolmentPage(storefront, after, take);
             }),
           );

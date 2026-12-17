@@ -1,5 +1,5 @@
 import { defineScopedRoutine, ReadHandlerUnavailable } from '@app/core-runtime';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ReadServiceFactory } from '@app/core-runtime';
 import {
   B2bDiscoveryEnrolledCounterpartySchema,
   B2bDiscoveryEnrolmentGenerationSchema,
@@ -51,9 +51,7 @@ const unavailable = (source: string) =>
     reason: `The B2B discovery enrolment cannot be read (${source})`,
   });
 
-export const b2bDiscoveryEnrolmentServicesForTransaction = (
-  transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
-): Effect.Effect<B2bDiscoveryEnrolmentServices> =>
+export const b2bDiscoveryEnrolmentServicesForScope: ReadServiceFactory<B2bDiscoveryEnrolmentServices> = (transaction) =>
   Effect.succeed({
     readEnrolmentPage: (storefrontAppId, after, take) =>
       transaction.invoke(listB2bDiscoveryCounterpartiesRoutine, [storefrontAppId, after ?? null, take]).pipe(

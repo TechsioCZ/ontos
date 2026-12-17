@@ -168,52 +168,55 @@ const seedMarket = (
     tenant: string;
   }>,
 ) =>
-  Effect.gen(function* seedEligibilityMarket() {
-    const definitionRevisionId = randomUUID();
-    const actionInvocationId = randomUUID();
-    yield* database.insert(markets).values({
-      aggregateRevision: 1,
-      businessCode: code,
-      createdAt: since,
-      createdByActionInvocationId: actionInvocationId,
-      createdByPrincipalId: principalId,
-      currentDefinitionRevision: 1,
-      currentDefinitionRevisionId: definitionRevisionId,
-      marketId: market,
-      sellingLegalEntityId: seller,
-      tenantId: tenant,
-    });
-    yield* database.insert(marketDefinitionRevisions).values({
-      actingPrincipalId: principalId,
-      actionInvocationId,
-      changeReason: 'Create the B2B eligibility fixture.',
-      channels,
-      effectiveFrom: since,
-      jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
-      marketDefinitionRevisionId: definitionRevisionId,
-      marketId: market,
-      purpose: 'Prove Market eligibility on the B2B Channel.',
-      recordedAt: since,
-      revisionNumber: 1,
-      sellingLegalEntityId: seller,
-      supportedLocales: ['cs-CZ'],
-      tenantId: tenant,
-    });
-    yield* database.insert(marketLifecyclePeriods).values({
-      actingPrincipalId: principalId,
-      actionInvocationId,
-      effectiveFrom: since,
-      lifecycle: 'ACTIVE',
-      marketId: market,
-      marketLifecyclePeriodId: randomUUID(),
-      reason: 'Activate the B2B eligibility fixture.',
-      recordedAt: since,
-      revisionNumber: 1,
-      sellingLegalEntityId: seller,
-      tenantId: tenant,
-    });
-    return definitionRevisionId;
-  });
+  // The Market's current-definition foreign key is deferred: the Market and its first definition commit together.
+  database.transaction((transaction) =>
+    Effect.gen(function* seedEligibilityMarket() {
+      const definitionRevisionId = randomUUID();
+      const actionInvocationId = randomUUID();
+      yield* transaction.insert(markets).values({
+        aggregateRevision: 1,
+        businessCode: code,
+        createdAt: since,
+        createdByActionInvocationId: actionInvocationId,
+        createdByPrincipalId: principalId,
+        currentDefinitionRevision: 1,
+        currentDefinitionRevisionId: definitionRevisionId,
+        marketId: market,
+        sellingLegalEntityId: seller,
+        tenantId: tenant,
+      });
+      yield* transaction.insert(marketDefinitionRevisions).values({
+        actingPrincipalId: principalId,
+        actionInvocationId,
+        changeReason: 'Create the B2B eligibility fixture.',
+        channels,
+        effectiveFrom: since,
+        jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+        marketDefinitionRevisionId: definitionRevisionId,
+        marketId: market,
+        purpose: 'Prove Market eligibility on the B2B Channel.',
+        recordedAt: since,
+        revisionNumber: 1,
+        sellingLegalEntityId: seller,
+        supportedLocales: ['cs-CZ'],
+        tenantId: tenant,
+      });
+      yield* transaction.insert(marketLifecyclePeriods).values({
+        actingPrincipalId: principalId,
+        actionInvocationId,
+        effectiveFrom: since,
+        lifecycle: 'ACTIVE',
+        marketId: market,
+        marketLifecyclePeriodId: randomUUID(),
+        reason: 'Activate the B2B eligibility fixture.',
+        recordedAt: since,
+        revisionNumber: 1,
+        sellingLegalEntityId: seller,
+        tenantId: tenant,
+      });
+      return definitionRevisionId;
+    }),
+  );
 
 const seedCompleteness = (database: MarketCatalogTestDatabase, tenant: string) =>
   database.insert(marketCatalogCompletenessGenerations).values({

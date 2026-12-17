@@ -13,7 +13,7 @@ import type {
   B2bDiscoveryCounterpartiesResponse,
 } from '@app/commerce-customer-context-contracts/b2b-discovery-counterparties';
 import { verifiedDiscoveryBuildSeller } from '../integrations/discovery-build-workload.ts';
-import { b2bDiscoveryEnrolmentServicesForTransaction } from '../persistence/b2b-discovery-enrolment-persistence.ts';
+import { b2bDiscoveryEnrolmentServicesForScope } from '../persistence/b2b-discovery-enrolment-persistence.ts';
 import type { B2bDiscoveryEnrolmentServices } from '../persistence/b2b-discovery-enrolment-persistence.ts';
 
 const declarationKey = 'commerce.customer-context.b2b-discovery-counterparties.read';
@@ -115,5 +115,5 @@ export const b2bDiscoveryCounterpartiesRead = defineRead(
     schemaVersion: '1',
   },
   { run: runB2bDiscoveryCounterparties },
-  b2bDiscoveryEnrolmentServicesForTransaction,
+  b2bDiscoveryEnrolmentServicesForScope,
 );

@@ -1,7 +1,6 @@
 import type { DateTime } from 'effect';
 
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
-import { guestProjectionMarketTupleSpec } from '../../shared/apis/guest-projection-market-tuple.ts';
 import type {
   GuestProjectionMarketTupleOutcome,
   GuestProjectionMarketTupleRequest,
@@ -11,6 +10,16 @@ import type { ProjectionMarketSnapshot, ProjectionSnapshotInput } from './projec
 
 /** Only the atomic projection adapter may attest this time basis. */
 export type GuestProjectionMarketSnapshot = ProjectionMarketSnapshot;
+
+/** The Guest B2C projection read: its Channel and the outcome names its contract publishes. */
+export const guestProjectionMarketTupleSpec = {
+  channel: 'B2C',
+  outcomes: {
+    current: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT',
+    notEligible: 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+    unavailable: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
+  },
+} as const;
 
 const guest = projectionMarketTupleResolver(guestProjectionMarketTupleSpec);
 
