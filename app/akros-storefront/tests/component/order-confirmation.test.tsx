@@ -188,6 +188,25 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   );
 });
 
+it("shows a guest the note the order carries", async () => {
+  window.sessionStorage.setItem(
+    "sf-guest-order",
+    JSON.stringify({
+      clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+      email: "guest@example.test",
+      note: "Zvonit dvakrát.\nVrata jsou ze dvora.",
+      orderId: "guest-order-1",
+      orderNumber: "OBJ-2026-0100",
+    }),
+  );
+  await act(async () => {
+    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  });
+  const note = screen.getByRole("region", { name: "Poznámka k objednávce" });
+  expect(note.textContent).toContain("Zvonit dvakrát.\nVrata jsou ze dvora.");
+  await settleBrowser();
+});
+
 it("does not promise a guest e-mail on empty polls and shows a later skipped receipt", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   emailReply = () => Response.json({ deliveries: [], enabled: true });

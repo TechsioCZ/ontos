@@ -660,6 +660,8 @@ const placedOrderOf = (
       JSON.stringify({
         clientRequestId: pending.clientRequestId,
         email: draft.email.trim(),
+        // The guest's confirmation shows the note the order carries (the order route sends it trimmed).
+        note: draft.note.trim(),
         orderId: result.orderId,
         orderNumber: result.orderNumber,
       }),

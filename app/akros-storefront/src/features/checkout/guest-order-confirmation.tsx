@@ -15,6 +15,8 @@ const parseGuestOrder = Schema.decodeUnknownOption(
     Schema.Struct({
       clientRequestId: Schema.String,
       email: Schema.String,
+      /** The shopper's order note; a receipt saved before notes existed has none. */
+      note: Schema.optionalKey(Schema.String),
       orderId: Schema.String,
       orderNumber: Schema.String,
     }),
@@ -34,7 +36,8 @@ const unhydrated = Symbol("guest receipt not yet hydrated");
 const readServerSnapshot = (): typeof unhydrated => unhydrated;
 
 export const GuestOrderConfirmation = ({ orderId }: { orderId: string }) => {
-  const copy = useDictionary().checkout.placed;
+  const { checkout } = useDictionary();
+  const copy = checkout.placed;
   const stored = useSyncExternalStore<string | null | typeof unhydrated>(
     subscribe,
     readStoredGuestOrder,
@@ -62,6 +65,14 @@ export const GuestOrderConfirmation = ({ orderId }: { orderId: string }) => {
         <p>{copy.guestText}</p>
         <LiveOrderStatus clientRequestId={order.clientRequestId} orderId={order.orderId} />
       </header>
+      {order.note !== undefined && order.note !== "" && (
+        <section aria-labelledby="guest-order-note-title" className="grid gap-2 wrap-anywhere">
+          <h2 className="font-bold" id="guest-order-note-title">
+            {checkout.address.noteTitle}
+          </h2>
+          <p className="whitespace-pre-line">{order.note}</p>
+        </section>
+      )}
       <OrderEmailStatus email={order.email} orderNumber={order.orderNumber} />
       <p>
         {copy.accountPrompt}{" "}

@@ -531,6 +531,7 @@ describe("OntOS submission recovery", () => {
     expect(JSON.parse(sessionStorage.getItem("sf-guest-order") ?? "null")).toEqual({
       clientRequestId: body.clientRequestId,
       email: "verified@example.test",
+      note: body.draft.note.trim(),
       orderId: "guest-order-1",
       orderNumber: "OBJ-2026-0100",
     });
