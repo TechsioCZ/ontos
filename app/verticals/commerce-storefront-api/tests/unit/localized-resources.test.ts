@@ -871,6 +871,32 @@ const quoteFor = (id: string) => ({
   path: `/product-details?host=obchod.example.cz&path=/cs/produkt/item&variantId=${id}&quantity=1`,
 });
 
+const staleGuestOwners: Owners = (request) =>
+  request.pathname.endsWith('/reads/storefront-purchasing-context')
+    ? json(200, { outcome: 'GUEST_SESSION_NOT_CURRENT' })
+    : purchaseOwners(request);
+
+it.live('rejects a stale guest session before either purchase decision', () =>
+  Effect.gen(function* staleSession() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, staleGuestOwners);
+    const answer = yield* wire.send({
+      ...quoteFor(variantId),
+      headers: { 'ontos-guest-session': `ccc:guest-session:${variantId}` },
+    });
+    expect(answer.status, answer.text).toBe(400);
+    expect(answer.text).toContain('REQUEST_INVALID');
+    expect(wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/storefront-purchasing-context'))).toHaveLength(
+      1,
+    );
+    expect(
+      wire.calls.some(
+        ({ pathname }) =>
+          pathname.endsWith('/reads/current-pricing-decision') || pathname.endsWith('/reads/current-availability'),
+      ),
+    ).toBe(false);
+  }),
+);
+
 it.live('keeps the selected variant without quoting a purchase in an unknown unit', () =>
   Effect.gen(function* missingUnit() {
     const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, purchaseOwners);

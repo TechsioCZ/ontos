@@ -35,7 +35,7 @@ import { Clock, Context, Layer, Predicate, Effect, Redacted, Result, Schema, Opt
 import { Digest } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
-import { askStorefrontPurchasingContext, issuedPriceContext } from '../ingress/purchasing-context.ts';
+import { purchaseContextFor, issuedPriceContext } from '../ingress/purchasing-context.ts';
 import { readProductAvailability } from '../ingress/product-availability.ts';
 import { readOptionalPrice } from '../ingress/product-price.ts';
 import {
@@ -585,7 +585,8 @@ const withPurchase = Effect.fn('Storefront.withPurchase')(function* withPurchase
   const finishBy = yield* finishByOf('products.localized', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse(unavailable)),
   );
-  const purchasingContext = yield* Effect.cached(askStorefrontPurchasingContext(channel, marketId));
+  const { purchasingContext: asked } = yield* purchaseContextFor(channel, marketId, finishBy);
+  const purchasingContext = yield* Effect.cached(asked);
   const [priced, available] = yield* Effect.all(
     [
       readOptionalPrice(
