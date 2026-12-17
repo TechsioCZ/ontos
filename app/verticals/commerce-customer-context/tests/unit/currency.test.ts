@@ -342,7 +342,7 @@ it.effect('distinguishes absent and broken complete candidate sets', () =>
       purchasingContext,
       policyCompleteness.observedAt,
     ).pipe(Effect.flip);
-    expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(absent)).toBe(true);
+    expect(Schema.is(NoUsablePurchaseCurrency)(absent)).toBe(true);
 
     const broken = yield* composeCurrentPurchaseCurrencyPolicy(
       currentPolicySet([
