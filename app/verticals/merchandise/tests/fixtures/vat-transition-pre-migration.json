@@ -70,6 +70,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 14,
             "units": [
               "ks"
@@ -117,6 +118,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -158,6 +160,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -201,6 +204,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -237,6 +241,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -283,6 +288,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -317,6 +323,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -358,6 +365,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -399,6 +407,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -440,6 +449,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -474,6 +484,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -568,6 +579,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -611,6 +623,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -700,6 +713,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -793,6 +807,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -871,6 +886,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -1016,6 +1032,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 14,
             "units": [
               "ks"
@@ -1133,6 +1150,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -1227,6 +1245,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -1309,6 +1328,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -1350,6 +1370,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -1414,6 +1435,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 14,
             "units": [
               "ks"
@@ -1444,6 +1466,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1489,6 +1512,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -1520,6 +1544,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1552,6 +1577,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1594,6 +1620,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1624,6 +1651,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1661,6 +1689,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1698,6 +1727,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1735,6 +1765,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -1765,6 +1796,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -1890,6 +1922,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -1974,6 +2007,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2010,6 +2044,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2056,6 +2091,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2090,6 +2126,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2131,6 +2168,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2172,6 +2210,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2306,6 +2345,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2399,6 +2439,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2435,6 +2476,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2468,6 +2510,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2509,6 +2552,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -2560,6 +2604,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2601,6 +2646,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2635,6 +2681,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -2692,6 +2739,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2724,6 +2772,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2758,6 +2807,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2790,6 +2840,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 14,
             "units": [
               "ks"
@@ -2886,6 +2937,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -2927,6 +2979,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -2983,6 +3036,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3017,6 +3071,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3058,6 +3113,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3099,6 +3155,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3133,6 +3190,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -3249,6 +3307,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -3343,6 +3402,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 14,
             "units": [
               "ks"
@@ -3441,6 +3501,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 15,
             "units": [
               "ks"
@@ -3488,6 +3549,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3529,6 +3591,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -3572,6 +3635,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3608,6 +3672,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3654,6 +3719,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3688,6 +3754,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3729,6 +3796,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3770,6 +3838,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3811,6 +3880,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3845,6 +3915,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -3939,6 +4010,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -3982,6 +4054,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -4071,6 +4144,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -4164,6 +4238,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -4242,6 +4317,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -4387,6 +4463,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 15,
             "units": [
               "ks"
@@ -4504,6 +4581,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -4598,6 +4676,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -4680,6 +4759,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -4721,6 +4801,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -4785,6 +4866,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 15,
             "units": [
               "ks"
@@ -4815,6 +4897,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -4860,6 +4943,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -4891,6 +4975,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -4923,6 +5008,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -4965,6 +5051,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -4995,6 +5082,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -5032,6 +5120,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -5069,6 +5158,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -5106,6 +5196,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           }
@@ -5136,6 +5227,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -5261,6 +5353,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5345,6 +5438,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5381,6 +5475,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5427,6 +5522,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5461,6 +5557,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5502,6 +5599,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5543,6 +5641,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5677,6 +5776,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5770,6 +5870,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5806,6 +5907,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5839,6 +5941,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5880,6 +5983,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -5931,6 +6035,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -5972,6 +6077,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6006,6 +6112,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -6063,6 +6170,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6095,6 +6203,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6129,6 +6238,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6161,6 +6271,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 15,
             "units": [
               "ks"
@@ -6257,6 +6368,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6298,6 +6410,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -6354,6 +6467,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6388,6 +6502,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6429,6 +6544,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6470,6 +6586,7 @@
             "count": 0,
             "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
             "stockOnHand": 0,
             "units": []
           },
@@ -6504,6 +6621,7 @@
             "count": 2,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
+            "minNetPriceMinor": 9999,
             "stockOnHand": 0,
             "units": [
               "ks"
@@ -6620,6 +6738,7 @@
             "count": 1,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
+            "minNetPriceMinor": 100,
             "stockOnHand": 5,
             "units": [
               "ks"
@@ -6714,6 +6833,7 @@
             "count": 5,
             "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
+            "minNetPriceMinor": 878000,
             "stockOnHand": 15,
             "units": [
               "ks"

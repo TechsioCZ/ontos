@@ -49,7 +49,7 @@ import {
   expectJacketAtVariantPrice,
   expectMarketNetFirst,
   withBookItAt,
-  withoutMarketGrosses,
+  withoutMarketPrices,
 } from '../support/vat-transition-fixture.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -327,7 +327,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         // 1. Right after the migration, Tax not installed: the same bytes as before. The first storefront read asks Tax
         //    (a read syncs a company that has no fresh answer) and is refused; the others wait out the refusal.
         const migrated = yield* storefront;
-        expect(withoutMarketGrosses(migrated)).toEqual(withoutMarketGrosses(fixture.before));
+        expect(withoutMarketPrices(migrated)).toEqual(withoutMarketPrices(fixture.before));
         expectMarketNetFirst(migrated, 10);
         expectJacketAtVariantPrice(migrated);
         expect(yield* Ref.get(taxCalls)).toBe(1);
@@ -384,7 +384,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         ]);
         // The storefront after the orders: exactly what the code before classifications showed after them.
         const after = yield* storefront;
-        expect(withoutMarketGrosses(after)).toEqual(withoutMarketGrosses(fixture.after));
+        expect(withoutMarketPrices(after)).toEqual(withoutMarketPrices(fixture.after));
         expectMarketNetFirst(after, 10);
         expectJacketAtVariantPrice(after);
 
@@ -413,7 +413,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         ]);
         const callsBeforeStorefront = yield* Ref.get(taxCalls);
         const priced = yield* storefront;
-        expect(withoutMarketGrosses(priced)).toEqual(withoutMarketGrosses(withBookItAt(fixture.after, 12)));
+        expect(withoutMarketPrices(priced)).toEqual(withoutMarketPrices(withBookItAt(fixture.after, 12)));
         expectMarketNetFirst(priced, 12);
         expect(yield* Ref.get(taxCalls)).toBe(callsBeforeStorefront);
         // Once Tax prices the company the jacket still sells at its variants' 10 623,80.

@@ -526,6 +526,7 @@ it.live('resolves the active category slug within the tree statement without a l
 
 const categoryContentRow = (id: string, parentId: string | null, published = true) => [
   `Description ${id}`,
+  null,
   true,
   `Heading ${id}`,
   null,
@@ -2302,14 +2303,14 @@ it.live(
       Effect.gen(function* compactMarketOffer() {
         yield* runMarketCommand(fixture, { ...halfPriceMarket, roundingMinor: 10 });
         const page = yield* marketPage(fixture, MARKET_ID, { q: 'LEAF' });
-        // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 Kč -> 25 -> 30 euro cents on
-        // the 10-cent rounding; the gross shown is that net plus 21 % (36), never the converted CZK gross (124 -> 60).
+        // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 Kč -> 25 euro cents, plus 21 %
+        // = 30,25 -> 30 on the 10-cent step, which the net 25 gives exactly; never the converted CZK gross (124 -> 60).
         expect(page.products[0]?.searchMatch).toMatchObject({
           kind: 'single',
           variant: {
             currency: 'EUR',
-            displayPriceExcludingVatMinor: 30,
-            grossPriceMinor: 36,
+            displayPriceExcludingVatMinor: 25,
+            grossPriceMinor: 30,
             id: 'variant-leaf',
             imageSrc: 'media:leaf-image',
             minimumQuantity: 3,
@@ -2325,7 +2326,7 @@ it.live(
           variantIds: ['variant-leaf'],
         });
         expect(full.products[0]?.variantRecords?.[0]).toMatchObject({
-          grossPriceMinor: 36,
+          grossPriceMinor: 30,
           priceMinor: 50,
           stockOnHand: 5,
         });
@@ -2595,13 +2596,13 @@ it.live('historical inline-only compact market offer equals full/cart conversion
       });
       const leaf = approvedInlineLeaf(full, 'legacy-exact');
       // Net first, as in the compact singleton market offer: the shown gross is the converted tier net plus VAT.
-      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([36, 50]);
+      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([30, 50]);
       expect((yield* marketPage(fixture, MARKET_ID, { q: 'INLINE' })).products[0]?.searchMatch).toMatchObject({
         kind: 'single',
         variant: {
           availability: leaf.availability,
           currency: 'EUR',
-          displayPriceExcludingVatMinor: 30,
+          displayPriceExcludingVatMinor: 25,
           grossPriceMinor: leaf.grossPriceMinor,
           id: leaf.id,
           priceMinor: leaf.priceMinor,
