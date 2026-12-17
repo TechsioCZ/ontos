@@ -64,6 +64,7 @@ const CATALOG = '@app/catalog';
 const PRICING = '@app/pricing';
 const CATALOG_SOURCE = 'app/verticals/catalog/src/service.ts';
 const PRICING_SOURCE = 'app/verticals/pricing/src/service.ts';
+const STOREFRONT_SOURCE = 'app/apps/storefront-reference/src/routes/page.tsx';
 const ANOTHER_DIRECTORY = 'verticals/another';
 const CUSTOMER_CONTEXT = '@app/commerce-customer-context';
 const SHELL = '@app/shell-super-app';
@@ -196,7 +197,7 @@ it('keeps building every shard in an affected plan and runs only the owner rows 
 
 it('narrows a storefront application source to its own unit tests and never narrows an unknown app', () => {
   const storefront = planCiChecks({
-    changedPaths: ['app/apps/storefront-reference/src/routes/page.tsx'],
+    changedPaths: [STOREFRONT_SOURCE],
     packages: workspacePackages,
     templates,
   });
@@ -220,7 +221,7 @@ it('selects all storefront price partitions exactly when the Shell package runs'
   for (const changedPath of [
     'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
     PRICING_SOURCE,
-    'app/apps/storefront-reference/src/routes/page.tsx',
+    STOREFRONT_SOURCE,
   ]) {
     const plan = planCiChecks({ changedPaths: [changedPath], packages: workspacePackages, templates });
     const tasks = plan.integration.flatMap((entry) => entry.tasks ?? []);
@@ -1122,7 +1123,7 @@ it('plans with no installed dependencies using the same tested impact algorithm'
     ] as const) {
       for (const [changed, selective] of [
         [PRICING_SOURCE, 'affected'],
-        ['app/apps/storefront-reference/src/routes/page.tsx', 'affected'],
+        [STOREFRONT_SOURCE, 'affected'],
         ['app/scripts/check.mts', 'full'],
       ] as const) {
         writeFileSync(paths, `${changed}\0`);
