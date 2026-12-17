@@ -139,19 +139,20 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
     purchasingContext.currencyResolution.currencyCode !== currencyCode ||
     view.channelId !== 'B2C' ||
     view.marketId !== marketId ||
-    view.sellingLegalEntityId !== channel.sellingLegalEntityId
+    view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
+    new Set(handoffs.map((handoff) => handoff.evidence.membership.attestationId)).size !== handoffs.length
   ) {
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
   return yield* Schema.decodeUnknownEffect(CurrentPricingAlternativesRequestSchema)({
-    purchases: handoffs.map((handoff, index) => ({
+    purchases: handoffs.map((handoff) => ({
       decision: {
         commercialScope: { channelId: view.channelId, marketId, sellingLegalEntityId: view.sellingLegalEntityId },
         currencyCode,
         lines: [
           {
             catalog: handoff,
-            occurrenceId: `selection-${index}`,
+            occurrenceId: handoff.evidence.membership.attestationId,
             pricingBasis: { quantity: STOREFRONT_DISPLAY_PRICE_REQUEST.pricingBasisQuantity, unitRef: handoff.unitRef },
           },
         ],

@@ -1305,12 +1305,18 @@ describe('Retail public Product listing', () => {
           },
         };
         const original = page(20);
-        const purchases = original.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
+        const renewed = page(renewal === 'fresh' ? 30 : 20);
+        const { handoffs } = original.retailPricing.catalog.pricing;
+        const purchases = handoffs.map((catalog) => ({
           decision: {
             commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
             currencyCode: 'CZK',
             lines: [
-              { catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef: wire.unitRef } },
+              {
+                catalog,
+                occurrenceId: catalog.evidence.membership.attestationId,
+                pricingBasis: { quantity: '1', unitRef: wire.unitRef },
+              },
             ],
             monetaryBoundary: 'PRE_TAX',
             operationTime,
@@ -1329,19 +1335,19 @@ describe('Retail public Product listing', () => {
           },
           {
             kind: 'verified',
-            prices: ['12.50', '25.75']
-              .map((amount, index) => ({
-                amount,
+            prices: handoffs
+              .map((catalog, index) => ({
+                amount: index === 0 ? '12.50' : '25.75',
                 currencyCode: 'CZK',
                 monetaryBoundary: 'PRE_TAX',
                 nextApplicabilityBoundary: validUntil,
                 observedAt: operationTime,
-                occurrenceId: `selection-${index}`,
+                occurrenceId: catalog.evidence.membership.attestationId,
               }))
               .toReversed(),
           },
           { ...issued, discoveryProof: continuationProof },
-          page(renewal === 'fresh' ? 30 : 20),
+          renewed,
         ];
         const answer = yield* edge.send('search.list', {
           body: { locale, query: canary, retail: { marketId, pricing: 'one_unit', retailProfileId: profileId } },
@@ -1433,10 +1439,9 @@ describe('Retail public Product listing', () => {
         expectPrivate(edge, answer, [
           'grant-',
           buyerId,
-          id(20),
-          id(21),
-          id(30),
-          id(31),
+          ...[...handoffs, ...renewed.retailPricing.catalog.pricing.handoffs].map(
+            ({ evidence }) => evidence.membership.attestationId,
+          ),
           ...(renewal === 'replayed' ? ['12.50', '25.75'] : []),
         ]);
         if (renewal === 'replayed') {
