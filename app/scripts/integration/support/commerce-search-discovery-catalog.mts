@@ -1502,3 +1502,6 @@ export const seedDiscoveryCompanyProducts = Effect.fn('Discovery.seedCompanyProd
   }
   return products.map(({ productRef }) => productRef.resourceId);
 });
+
+// Shared with the converted-unit scenario, which seeds its own measured Variant Axes.
+export { applyAttribute, catalogActions, confirmMember, createBlue, publishMug, typeMug };
