@@ -103,6 +103,7 @@ import {
   activateDiscoveryOptions,
   readDiscoveryActivations,
   rollbackDiscoveryStorefront,
+  saveDiscoveryMerchandisingDraft,
 } from './commerce-search-discovery-governance.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
 import { runDiscoveryLayering } from './commerce-search-discovery-layering.mts';
@@ -520,6 +521,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
     {
       activate: (rules) => activateDiscoveryMerchandising(first, rules),
+      discardDraft: saveDiscoveryMerchandisingDraft(first, []),
       history: readDiscoveryActivations(governance),
       previous,
       rollback: (source) => rollbackDiscoveryStorefront(first, source),

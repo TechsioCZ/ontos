@@ -184,27 +184,41 @@ const activate = Effect.fnUntraced(function* activate(
 });
 
 /** Replace the storefront's merchandising rules in a new draft, validate it and activate it. */
-export const activateDiscoveryMerchandising = Effect.fn('Discovery.activateMerchandising')(function* merchandising(
+const merchandisingDraft = 'save-search-merchandising-draft';
+
+/**
+ * Replace the storefront's merchandising rules in the Tenant's one draft, without validating or activating. No rules
+ * remove the storefront's merchandising layer, which is how a draft returns to an active revision that has none.
+ */
+export const saveDiscoveryMerchandisingDraft = Effect.fn('Discovery.saveMerchandisingDraft')(function* saveDraft(
   input: DiscoveryGovernanceAccess & { readonly storefrontAppId: string },
   rules: typeof MerchandisingRulesSchema.Encoded,
 ) {
-  const action = 'save-search-merchandising-draft';
   const target = yield* decodeTarget({ kind: 'STOREFRONT', storefrontAppId: input.storefrontAppId });
   const counters = yield* readCounters(input);
   const decoded = yield* Schema.decodeUnknownEffect(MerchandisingRulesSchema)(rules).pipe(
     Effect.mapError(() => new Error('Discovery governance: invalid merchandising rules')),
   );
   const saved = yield* runDiscoveryOwnerAction(
-    action,
+    merchandisingDraft,
     SaveSearchMerchandisingDraftResultSchema,
     executeSaveSearchMerchandisingDraftWithAuthorization(
       { expectedDraftVersion: counters.expectedDraftVersion, rules: decoded, target },
-      ...(yield* credentialsFor(input)(action)),
+      ...(yield* credentialsFor(input)(merchandisingDraft)),
     ),
   );
   if (saved.draftVersion !== counters.expectedDraftVersion + 1) {
-    return yield* unexpected(action);
+    return yield* unexpected(merchandisingDraft);
   }
+  return { counters, saved, target };
+});
+
+export const activateDiscoveryMerchandising = Effect.fn('Discovery.activateMerchandising')(function* merchandising(
+  input: DiscoveryGovernanceAccess & { readonly storefrontAppId: string },
+  rules: typeof MerchandisingRulesSchema.Encoded,
+) {
+  const action = merchandisingDraft;
+  const { counters, saved, target } = yield* saveDiscoveryMerchandisingDraft(input, rules);
   const validationId = yield* validateReady(input, target, saved.revisionId, counters.generation);
   const activation = yield* activate(input, target, counters.generation, {
     kind: 'ACTIVATE',

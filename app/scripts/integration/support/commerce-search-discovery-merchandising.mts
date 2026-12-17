@@ -42,6 +42,11 @@ interface ActivationHistory {
 }
 interface Controls<R> {
   readonly activate: (rules: typeof MerchandisingRulesSchema.Encoded) => Effect.Effect<DiscoveryActivation, unknown, R>;
+  /**
+   * A rollback activates history but leaves the Tenant's one draft as it was. Every later validation requires the
+   * draft to equal the active configuration outside its own target, so the merchandising draft is withdrawn again.
+   */
+  readonly discardDraft: Effect.Effect<unknown, unknown, R>;
   readonly history: Effect.Effect<readonly ActivationHistory[], unknown, R>;
   /** The storefront's activation before merchandising: the rollback returns to it. */
   readonly previous: DiscoveryActivation;
@@ -129,6 +134,7 @@ export const runDiscoveryMerchandising = Effect.fnUntraced(function* runDiscover
     return yield* Effect.fail(failure(problem));
   }
   const rolledBack = yield* controls.rollback(controls.previous);
+  yield* controls.discardDraft;
   if (!isDeepStrictEqual(yield* observe(input), before)) {
     return yield* Effect.fail(failure('the rollback did not restore the previous answers'));
   }
