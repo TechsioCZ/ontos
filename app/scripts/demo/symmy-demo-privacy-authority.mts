@@ -434,8 +434,7 @@ export const symmyDemoAuthorizationState = (
     authorization.lifecycle === 'ACTIVE' &&
     integration !== undefined &&
     authorization.principals.some(
-      ({ authMethod, principalId }) =>
-        authMethod === integration.authMethod && principalId === integration.principalId,
+      ({ authMethod, principalId }) => authMethod === integration.authMethod && principalId === integration.principalId,
     ) &&
     authorization.grants.some(
       ({ consumerModuleId, operation }) =>
@@ -531,7 +530,9 @@ export const ensureSymmyDemoPrivacyAuthority = Effect.fn('SymmyDemoPrivacyAuthor
           )
           .returning({ authorizationId: sourceProcessingAuthorizations.authorizationId });
         if (endedRows.length !== 1) {
-          return yield* refuse(`The Privacy authorization of the AKROS ${spec.label} route changed while it was superseded`);
+          return yield* refuse(
+            `The Privacy authorization of the AKROS ${spec.label} route changed while it was superseded`,
+          );
         }
         superseded = current.id;
       } else if (mode === 'verify') {

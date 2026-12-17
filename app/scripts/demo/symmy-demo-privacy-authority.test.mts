@@ -12,6 +12,8 @@ import {
 
 const issuer = 'symmy-akros';
 const commerce = 'commerce.customer-context';
+const symmy = 'integration.symmy';
+const namespace = 'akros-erp';
 const input = {
   commerceWriterPrincipalId: '72000000-0000-4000-8000-000000000041',
   governancePrincipalId: '72000000-0000-4000-8000-000000000031',
@@ -23,7 +25,7 @@ const input = {
 const customers = symmyDemoCustomerPrivacyAuthority({
   ...input,
   issuer,
-  namespace: 'akros-erp',
+  namespace,
   routeId: '5158ef08-7315-57e1-a9ed-b0fef8cd9ac1',
 });
 const memberships = symmyDemoMembershipPrivacyAuthority({
@@ -32,7 +34,7 @@ const memberships = symmyDemoMembershipPrivacyAuthority({
   namespace: 'erp-membership-v1:akros-erp',
   routeId: '5a6fb39a-c26e-4186-9dc2-5e410210d36c',
 });
-const customerSource = { issuer, namespace: 'akros-erp', recordType: 'CUSTOMER', routeRef: customers.routeId };
+const customerSource = { issuer, namespace, recordType: 'CUSTOMER', routeRef: customers.routeId };
 const integration = { authMethod: 'api_key', principalId: input.integrationPrincipalId } as const;
 const receiver = { authMethod: 'system', principalId: input.privacyReceiverPrincipalId } as const;
 
@@ -43,7 +45,7 @@ it.effect('plans an applicable CONTRACT authorization of the customers route for
     expect(planned.basis.basis).toBe('CONTRACT');
     expect(planned.authorization.source).toEqual({
       issuer,
-      namespace: 'akros-erp',
+      namespace,
       recordTypes: ['CUSTOMER'],
       routeRef: customers.routeId,
     });
@@ -52,7 +54,7 @@ it.effect('plans an applicable CONTRACT authorization of the customers route for
       receiver,
       { authMethod: 'system', principalId: input.commerceWriterPrincipalId },
     ]);
-    expect(planned.authorization.scopeTemplate.recipientRefs).toEqual([commerce, 'integration.symmy', 'party.registry']);
+    expect(planned.authorization.scopeTemplate.recipientRefs).toEqual([commerce, symmy, 'party.registry']);
     expect(symmyDemoAuthorizationState(planned.authorization, customers)).toBe('covers');
     // The selected group's member read: Commerce's current profile read of the customer a membership names, of a
     // person and of an organisation, is signed as the native receiver for the integration. Both are granted.
@@ -68,7 +70,7 @@ it.effect('plans an applicable CONTRACT authorization of the customers route for
         expect(sourceProcessingGrantFor(planned.authorization, memberRead, principal)).toBeDefined();
       }
     }
-    const intake = { consumerModuleId: 'integration.symmy', operation: 'CUSTOMER_SOURCE_INTAKE', source: customerSource };
+    const intake = { consumerModuleId: symmy, operation: 'CUSTOMER_SOURCE_INTAKE', source: customerSource };
     expect(sourceProcessingGrantFor(planned.authorization, { ...intake, target: null }, receiver)).toBeDefined();
     // Every boot plans the same records, so the second boot only verifies them.
     expect(symmyDemoPrivacyAuthorityIds(customers)).toEqual(planned.ids);
@@ -96,7 +98,10 @@ it.effect('supersedes the owner decision recorded without the native receiver, a
     ).toBeUndefined();
     // The intake alone, as the first generation recorded it, does not cover the member read either.
     expect(
-      symmyDemoAuthorizationState({ ...planned.authorization, grants: planned.authorization.grants.slice(0, 1) }, customers),
+      symmyDemoAuthorizationState(
+        { ...planned.authorization, grants: planned.authorization.grants.slice(0, 1) },
+        customers,
+      ),
     ).toBe('incomplete');
     // Another receiver is a different authorization; the purpose stays the route's.
     const other = symmyDemoPrivacyAuthorityIds({
@@ -119,7 +124,7 @@ it.effect('plans the membership source authorization of the intake, the Commerce
     expect(
       planned.authorization.grants.map(({ consumerModuleId, operation }) => [consumerModuleId, operation]),
     ).toEqual([
-      ['integration.symmy', 'CUSTOMER_SOURCE_INTAKE'],
+      [symmy, 'CUSTOMER_SOURCE_INTAKE'],
       [commerce, 'customer-group-membership.write'],
       [commerce, 'customer-group-membership.recover'],
     ]);
