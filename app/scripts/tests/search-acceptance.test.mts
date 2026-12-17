@@ -299,9 +299,10 @@ describe('Search acceptance evidence runner', () => {
         const keys = rows.map(searchEvidenceRowKey);
         expect(new Set(keys).size).toBe(keys.length);
         expect(rows.some(({ status }) => status === pass)).toBe(false);
-        expect(
-          rows.filter(({ issue, status }) => [1686, 1698, 1699].includes(issue) && status === blocked),
-        ).toHaveLength(3);
+        // Owner notice intake is no longer blocked on a decision; without row evidence it is simply not run.
+        const intake = rows.filter(({ scenarioId }) => scenarioId === 'OWNER-SIGNAL-INTAKE');
+        expect(intake.map(({ issue }) => issue).toSorted((left, right) => left - right)).toEqual([1686, 1698, 1699]);
+        expect(intake.every(({ status }) => status === notRun)).toBe(true);
         expect(summaries.map(({ id }) => id)).toEqual(
           expect.arrayContaining([
             'core-foundation',

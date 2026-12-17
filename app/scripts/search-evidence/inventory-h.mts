@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v12';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v13';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -81,11 +81,6 @@ const hybridGroups = blocker(
 );
 const productsOnly = 'Explicit Tenant/Storefront configuration disables Categories and Content.';
 const browser = blocker(1575, d25, 'Exercise server BFF, safe Current URL and detail recheck in an actual storefront.');
-const notices = blocker(
-  1599,
-  'Platform / lean-core',
-  'Resolve open decision 1, then prove authorized owner-topic intake and scope-local recovery.',
-);
 const sink = blocker(
   1709,
   'Native infrastructure / exporters',
@@ -127,6 +122,12 @@ export const commerceUnitSuite = 'commerce-search-unit';
 export const commerceSqlSuite = 'commerce-search-integration';
 export const projectionPostgres = 'projection-run-state-postgres.test.ts';
 export const configurationPostgres = 'configuration-persistence-postgres.test.ts';
+/**
+ * Restore and recovery against PostgreSQL as the runtime role. Its limits: the rebuild after RECOVER is staged by
+ * the test, not run by the real projection runner; the restore is logical (T1 documents and their seal are
+ * published again), not a database backup restore; and it has no executed Privacy DELETE case yet.
+ */
+const storefrontRecovery = 'storefront-recovery-postgres.test.ts';
 export const coreUnitFiles = [
   'search-generations.test.ts',
   'search-planning.test.ts',
@@ -695,8 +696,8 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
       ],
       [
         'H4-12',
-        'Restore preserves executed Privacy restrictions, Current analyzer and retired synonym fences.',
-        { proofFiles: [projectionPostgres] },
+        'Logical restore and RECOVER never revive a withdrawn or revoked Product or a retired synonym.',
+        { proofFiles: [storefrontRecovery] },
       ],
     ],
     commerceSqlSuite,
@@ -823,11 +824,8 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ),
   ...[1686, 1698, 1699].flatMap((issue) =>
     commerceCases(issue, operations, 'ownerSignalIntake', nativeBoundary, 'owner-topic', operatorA, [
-      [
-        'OWNER-SIGNAL-INTAKE',
-        'Owner topic intake records notices without authorizing or applying a stale write.',
-        notices,
-      ],
+      // The notice workers exist and the native journey exercises them, but it writes no row evidence: NOT RUN.
+      ['OWNER-SIGNAL-INTAKE', 'Owner topic intake records notices without authorizing or applying a stale write.'],
     ]),
   ),
 ];
