@@ -57,14 +57,18 @@ export interface ConfigurationScopeFacts {
 }
 
 /** Values only: calling them performs no I/O, so no remote call runs inside the configuration transaction. */
-export interface ConfigurationAssessmentInputs {
-  readonly allocateLaneId: Effect.Effect<string>;
+export interface ConfigurationAssessmentFacts {
   readonly capabilities: CommerceSearchCapabilityStates;
   readonly lexiconBounds: typeof LexiconBoundsSchema.Encoded;
   readonly scopeFacts: (scope: {
     readonly languageTag: string;
     readonly storefrontAppId: string;
   }) => Option.Option<ConfigurationScopeFacts>;
+}
+
+/** The facts and the allocator of the lanes only a validation requests. */
+export interface ConfigurationAssessmentInputs extends ConfigurationAssessmentFacts {
+  readonly allocateLaneId: Effect.Effect<string>;
 }
 
 export const configurationStorageCodecs = {
@@ -165,7 +169,7 @@ const scopeEvidence = (
   slices: readonly ConfigurationLaneSlice[],
   groupUnits: SliceGroupUnits,
   sections: ConfigurationCommandSections,
-  inputs: ConfigurationAssessmentInputs,
+  inputs: ConfigurationAssessmentFacts,
 ) =>
   Effect.forEach(
     [...new Set(slices.map(scopeKey))],
@@ -201,14 +205,17 @@ const scopeEvidence = (
  * Assess one candidate over the Tenant's share-locked lane inventory and the recorded retirements.
  * Shared by validation and by the re-assessment inside activation; it requests no lane itself.
  */
-type AssessmentInputSource<R> = (
+type AssessmentInputSource<Inputs extends ConfigurationAssessmentFacts, R> = (
   inventory: readonly ConfigurationLaneSlice[],
-) => Effect.Effect<ConfigurationAssessmentInputs, ConfigurationPersistenceUnavailable, R>;
+) => Effect.Effect<Inputs, ConfigurationPersistenceUnavailable, R>;
 
-const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')(function* assessCandidate<R>(
+const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')(function* assessCandidate<
+  Inputs extends ConfigurationAssessmentFacts,
+  R,
+>(
   { records, routines, tenantId }: ConfigurationCommandContext,
   { revision, sections, target }: ConfigurationCandidate,
-  collect: AssessmentInputSource<R>,
+  collect: AssessmentInputSource<Inputs, R>,
 ) {
   if (revision.businessDefaultsVersion !== BUSINESS_DEFAULTS_VERSION) {
     return yield* invalid('Unsupported business defaults version');
@@ -236,7 +243,6 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   const { basis, groupRequests, laneRequests, outcome, problems, targetRetirementIds, warnings } = assessment;
   const verdict = yield* decodeVerdict({ outcome, problems, warnings }).pipe(Effect.mapError(unavailable));
   return {
-    allocateLaneId: inputs.allocateLaneId,
     assessment: {
       basis,
       groupRequests,
@@ -245,18 +251,37 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
       targetRetirementIds,
       verdict,
     } satisfies CandidateAssessment,
+    inputs,
   };
 });
+
+/**
+ * Whether a candidate may be activated now, by the eligibility and the assessment a validation records:
+ * it records nothing and requests no lane, so the verdict names what a validation would decide.
+ */
+export const assessActivationReadiness = Effect.fn('CommerceSearch.assessActivationReadiness')(
+  function* assessActivationReadiness<R>(
+    context: ConfigurationCommandContext,
+    candidate: ConfigurationCandidate,
+    collect: AssessmentInputSource<ConfigurationAssessmentFacts, R>,
+  ) {
+    yield* verifyEligibility(context.records, candidate);
+    const {
+      assessment: { basis, verdict },
+    } = yield* assessCandidate(context, candidate, collect);
+    return { basis, verdict };
+  },
+);
 
 const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(function* recordAssessment<R>(
   context: ConfigurationCommandContext,
   candidate: ConfigurationCandidate,
-  collect: AssessmentInputSource<R>,
+  collect: AssessmentInputSource<ConfigurationAssessmentInputs, R>,
 ) {
   yield* verifyEligibility(context.records, candidate);
   const {
-    allocateLaneId,
     assessment: { basis, groupRequests, laneRequests, verdict },
+    inputs: { allocateLaneId },
   } = yield* assessCandidate(context, candidate, collect);
   // Only projection preparation can resolve a missing profile or group unit. Never enqueue work for a rejected policy.
   if (
@@ -298,7 +323,7 @@ const recordAssessment = Effect.fn('CommerceSearch.assessValidationCandidate')(f
 const validateCandidate = Effect.fn('CommerceSearch.validateConfigurationRevision')(function* validateCandidate<R>(
   context: ConfigurationCommandContext,
   input: RecordValidationInput,
-  collect: AssessmentInputSource<R>,
+  collect: AssessmentInputSource<ConfigurationAssessmentInputs, R>,
 ) {
   const { records } = context;
   const recorded = yield* records.recordValidation(input, (revision, target) =>
@@ -354,7 +379,10 @@ export interface ConfigurationCommands {
 
 export const configurationCommandsForContext = (context: ConfigurationCommandContext): ConfigurationCommands => {
   const { records, routines, tenantId } = context;
-  const activate = (input: ActivateConfigurationInput, collect: AssessmentInputSource<never>) =>
+  const activate = (
+    input: ActivateConfigurationInput,
+    collect: AssessmentInputSource<ConfigurationAssessmentFacts, never>,
+  ) =>
     activateConfiguration(
       {
         assess: (candidate) =>

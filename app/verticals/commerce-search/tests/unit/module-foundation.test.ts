@@ -67,6 +67,7 @@ import { guestPreviewRead } from '../../src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from '../../src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from '../../src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from '../../src/api/search-configuration-current.read.ts';
+import { searchConfigurationReadinessRead } from '../../src/api/search-configuration-readiness.read.ts';
 import { searchConfigurationRevisionsRead } from '../../src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from '../../src/api/search-projection-status.read.ts';
 import { staffPreviewAuthorizeRead } from '../../src/api/staff-preview-authorize.read.ts';
@@ -275,6 +276,7 @@ describe('native Commerce Search consumer module', () => {
       'searchConfigurationActivationStatus',
       'searchConfigurationCapabilities',
       'searchConfigurationCurrent',
+      'searchConfigurationReadiness',
       'searchConfigurationRevisions',
       'searchProjectionStatus',
       'staffPreviewAuthorize',
@@ -289,6 +291,7 @@ describe('native Commerce Search consumer module', () => {
       'search-configuration-activation-status',
       'search-configuration-capabilities',
       'search-configuration-current',
+      'search-configuration-readiness',
       'search-configuration-revisions',
       'search-projection-status',
       'staff-preview-authorize',
@@ -314,6 +317,7 @@ describe('native Commerce Search consumer module', () => {
       searchConfigurationActivationStatusRead,
       searchConfigurationCapabilitiesRead,
       searchConfigurationCurrentRead,
+      searchConfigurationReadinessRead,
       searchConfigurationRevisionsRead,
       searchProjectionStatusRead,
     ];
@@ -328,7 +332,7 @@ describe('native Commerce Search consumer module', () => {
         risk: descriptor.accessDeclaration?.risk,
       })),
     ).toEqual(
-      readKeys.slice(1, 6).map((apiKey) => ({
+      readKeys.slice(1, 7).map((apiKey) => ({
         apiKey,
         authorization: 'protected',
         evidence: 'metadata_only',

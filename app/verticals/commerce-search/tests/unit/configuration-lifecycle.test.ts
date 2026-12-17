@@ -25,10 +25,12 @@ import {
 import type { ConfigurationTarget, SearchOptionsPatchSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
 import {
+  CommerceSearchCapabilities,
   catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilitiesService } from '../../src/capabilities/registry.ts';
 import type { ActivationOperation } from '../../src/configuration/lifecycle/activate.ts';
 import {
   ConfigurationPersistenceUnavailable,
@@ -46,6 +48,7 @@ import {
   requestConfigurationLane,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
+import { makeConfigurationReads } from '../../src/configuration/lifecycle/reads.ts';
 import type {
   ConfigurationAssessmentInputs,
   ConfigurationCommands,
@@ -613,6 +616,21 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
         Effect.flatMap(use),
       ),
     );
+  /** The local registry stating exactly the facts the scripted validations assess with. */
+  const registry: CommerceSearchCapabilitiesService = {
+    lexiconBounds: inputs.lexiconBounds,
+    read: Effect.succeed(inputs.capabilities),
+    revision: 'test-capabilities',
+    scopeEvidence: inputs.scopeFacts,
+  };
+  const readiness = (revisionId: string, target: ConfigurationTarget) =>
+    db.transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(
+        Effect.flatMap((executor) => makeConfigurationReads(executor, scope, 'composition-revision')),
+        Effect.flatMap((reads) => reads.readRevisionReadiness({ revisionId, target })),
+        Effect.provideService(CommerceSearchCapabilities, registry),
+      ),
+    );
   const draftVersion = () => Number(store.rows.heads[0]?.['draftVersion'] ?? 0);
   const generation = () => Number(store.rows.heads[0]?.['activeGeneration'] ?? 0);
   const save = (edit: SectionEdit, target: ConfigurationTarget, expectedDraftVersion = draftVersion()) =>
@@ -667,6 +685,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     establish,
     generation,
     inputs,
+    readiness,
     readyValidation,
     refusedPromotions,
     run,
@@ -900,6 +919,69 @@ describe('configuration lifecycle commands', () => {
       expect(routineCalls(second, INVENTORY)).toEqual([]);
       expect(headUpdates(second)).toEqual([]);
       expect(h.generation()).toBe(1);
+    }),
+  );
+
+  it.effect('reads whether a named revision can be activated now without recording or requesting anything', () =>
+    Effect.gen(function* revisionReadiness() {
+      const h = yield* harness();
+      const read = Effect.fn('test.readReadiness')(function* read(revisionId: string, target: ConfigurationTarget) {
+        const mark = h.statements.length;
+        const lanes = structuredClone(h.store().lanes);
+        const readiness = yield* h.readiness(revisionId, target);
+        const statements = h.since(mark);
+        expect(statements.filter(({ sql }) => /^(?:insert|update|delete)/u.test(sql))).toEqual([]);
+        expect(routineCalls(statements, REQUEST)).toEqual([]);
+        expect(promotions(statements)).toEqual([]);
+        expect(h.store().lanes).toEqual(lanes);
+        return readiness;
+      });
+      expect(yield* read(laneUuid(99), tenant)).toEqual({ state: 'UNKNOWN' });
+
+      const draft = yield* h.save(tenantOptions(queryChange), tenant);
+      const assessed = { activeGeneration: 0, revisionId: draft.revisionId, target: tenant };
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        problems: ['PROFILE_GENERATION_REQUIRED'],
+        state: 'BLOCKED',
+        warnings: [],
+      });
+      expect(h.store().rows.validations).toEqual([]);
+      expect(h.store().lanes.filter(({ state }) => state === 'REQUESTED')).toEqual([]);
+
+      // Validation requests the lanes; once sealed, the blocked verdict it recorded no longer holds.
+      expect((yield* h.validate(draft.revisionId, tenant)).outcome).toBe('BLOCKED');
+      yield* h.verifyLanes();
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        warnings: [],
+      });
+      const ready = yield* h.validate(draft.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'READY',
+        validationId: ready.validationId,
+        warnings: [],
+      });
+      // The Tenant change is outside a Storefront target: validation refuses it there, and so does readiness.
+      expect(yield* read(draft.revisionId, summerTarget)).toEqual({
+        ...assessed,
+        state: 'INELIGIBLE',
+        target: summerTarget,
+      });
+      expect(yield* Effect.flip(h.validate(draft.revisionId, summerTarget))).toBeInstanceOf(InvalidConfigurationWrite);
+
+      // READY names exactly what activation accepts; afterwards that validation is of a past generation.
+      const operation = { kind: 'ACTIVATE', revisionId: draft.revisionId, validationId: ready.validationId } as const;
+      expect(yield* h.activate(operation, tenant, { expectedGeneration: 0 })).toMatchObject({ generation: 1 });
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        activeGeneration: 1,
+        state: 'VALIDATION_REQUIRED',
+        warnings: [],
+      });
     }),
   );
 

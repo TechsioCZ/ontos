@@ -38,6 +38,7 @@ import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
+import { searchConfigurationReadinessRead } from './src/api/search-configuration-readiness.read.ts';
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
 import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.read.ts';
@@ -67,6 +68,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
         import('./src/api/search-configuration-activation-status-client.ts'),
       'search-configuration-capabilities': () => import('./src/api/search-configuration-capabilities-client.ts'),
       'search-configuration-current': () => import('./src/api/search-configuration-current-client.ts'),
+      'search-configuration-readiness': () => import('./src/api/search-configuration-readiness-client.ts'),
       'search-configuration-revisions': () => import('./src/api/search-configuration-revisions-client.ts'),
       'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
       'staff-preview-authorize': () => import('./src/api/staff-preview-authorize-client.ts'),
@@ -128,6 +130,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     searchConfigurationActivationStatusRead,
     searchConfigurationCapabilitiesRead,
     searchConfigurationCurrentRead,
+    searchConfigurationReadinessRead,
     searchConfigurationRevisionsRead,
     searchProjectionStatusRead,
     staffPreviewAuthorizeRead,

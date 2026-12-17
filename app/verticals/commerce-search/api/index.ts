@@ -77,6 +77,7 @@ import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchan
 import { searchConfigurationActivationStatusReadApiLive } from './search-configuration-activation-status-read-server.ts';
 import { searchConfigurationCapabilitiesReadApiLive } from './search-configuration-capabilities-read-server.ts';
 import { searchConfigurationCurrentReadApiLive } from './search-configuration-current-read-server.ts';
+import { searchConfigurationReadinessReadApiLive } from './search-configuration-readiness-read-server.ts';
 import { searchConfigurationRevisionsReadApiLive } from './search-configuration-revisions-read-server.ts';
 import { searchProjectionStatusReadApiLive } from './search-projection-status-read-server.ts';
 import { staffPreviewAuthorizeReadApiLive } from './staff-preview-authorize-read-server.ts';
@@ -280,6 +281,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     searchConfigurationActivationStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCapabilitiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    searchConfigurationReadinessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationRevisionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchProjectionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     staffPreviewAuthorizeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
