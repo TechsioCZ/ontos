@@ -315,6 +315,46 @@ it.effect('admits one subject per customer and keeps each contact on the custome
   }),
 );
 
+it.effect(
+  'keeps an organization contact on its customer although the customer and its name item wait on each other',
+  () =>
+    Effect.gen(function* organizationAdmissions() {
+      const customer = admissionItem(1, 'customer-0', 'customer:organization');
+      const [partyEffect] = customer.effects;
+      assert.isDefined(partyEffect);
+      // The onboarding waits for the Party and for the name item, which itself waits for the Party: no effect cycle.
+      const onboarding = {
+        ...partyEffect,
+        dependsOn: ['party-update', { effectKey: 'party-update', itemKey: 'customer-name-0' }],
+        effectKey: 'counterparty-onboard',
+        itemId: partyEffect.itemId,
+        ref: { ...partyEffect.ref, effectId: '10000000-0000-4000-8000-000000000209' },
+      };
+      const admissionPlan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+        items: [
+          { ...customer, effects: [partyEffect, onboarding] },
+          admissionItem(2, 'customer-name-0', 'customer:organization', [
+            { effectKey: 'party-update', itemKey: 'customer-0' },
+          ]),
+          admissionItem(3, 'contact-0-0', 'contact:organization', [
+            { effectKey: 'party-update', itemKey: 'customer-0' },
+          ]),
+        ],
+      });
+      expect(
+        yield* projectSymmyCustomerIntakeAdmissions(admissionPlan, new Set(['customer-0', 'contact-0-0'])),
+      ).toEqual([
+        {
+          occurrenceId: '10000000-0000-4000-8000-000000000301',
+          payload: {
+            childSources: [sourceRecord('contact:organization')],
+            source: sourceRecord('customer:organization'),
+          },
+        },
+      ]);
+    }),
+);
+
 it.effect('asks Privacy nothing about an item without an effect, which pins nothing of its source record', () =>
   Effect.gen(function* refusedCustomerItems() {
     const item = admissionItem(1, 'absent', 'unknown:one');
