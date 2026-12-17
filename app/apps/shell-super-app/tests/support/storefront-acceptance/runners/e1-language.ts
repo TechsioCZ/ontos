@@ -141,7 +141,21 @@ const oneCanonical: AcceptanceRunner = {
     );
     for (const link of links) {
       const path = `${page.path}${link}`;
+      const mark = context.ownerCalls().length;
+      const output = deployment.output.all().length;
       const chosen = yield* ask(context, 'E1-05', deployment, page.host, { path }, 'a Variant preselected by its link');
+      if (chosen.response.status !== 200) {
+        // Keep only timings and status codes, never the deployment log, URLs or visitor headers.
+        yield* Effect.logWarning('E1-05 variant page refused', {
+          deadlineReported: deployment.output.all().slice(output).includes('DEADLINE'),
+          elapsedMs: chosen.response.endAtMs,
+          ownerCalls: context
+            .ownerCalls()
+            .slice(mark)
+            .map(({ response }) => [response.status, response.endAtMs]),
+          status: chosen.response.status,
+        });
+      }
       artifacts.push(chosen.artifact);
       checks.push(statusIs(path, 200, chosen.response), canonicalOf(path, chosen.response.body));
     }

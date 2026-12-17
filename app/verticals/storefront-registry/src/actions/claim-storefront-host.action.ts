@@ -117,6 +117,7 @@ export const claimStorefrontHostAction = defineAction(
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-host.claim',
       kind: 'action',
+      meaningVersion: 'scope.optional',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'storefront-applications', level: 'manage' },
       risk: 'critical',

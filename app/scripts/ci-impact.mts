@@ -34,28 +34,6 @@ export const integrationPhases = (entries: readonly IntegrationEntry[], build: T
 export const lintSweeps = ['all', 'changed'] as const;
 export type LintSweep = (typeof lintSweeps)[number];
 
-/**
- * Unit rows read the build shards' uploads, so each needs the build shards, and each also takes the slot of
- * the check it follows. The work job carries the workspace-unit gate id and follows the source contracts;
- * when none of its rows is selected, the first selected row is promoted into it. The other rows follow the
- * changed-file lint, the static contracts and the repository tooling tests, which free their runners after
- * the owner rows and the bootstrap have taken the build shards' and the database producer's. A whole-tree
- * lint frees two slots, so the static-contracts successor moves there while browser checks take its slot.
- */
-export const unitPhases = (entries: Templates['unit'], lintSweep: LintSweep) => {
-  const phase = (row: Templates['unit'][number]) =>
-    row['after-check'] === 'static' && lintSweep === 'all' ? 'lint' : row['after-check'];
-  const work = entries.filter((row) => phase(row) === undefined);
-  const promoted = work.length === 0 ? entries[0] : undefined;
-  const deferred = entries.filter((row) => row !== promoted);
-  return {
-    afterLint: deferred.filter((row) => phase(row) === 'lint'),
-    afterStatic: deferred.filter((row) => phase(row) === 'static'),
-    afterTooling: deferred.filter((row) => phase(row) === 'tooling'),
-    work: promoted === undefined ? work : [promoted],
-  };
-};
-
 /** Runtime federation references are consumer edges even when package manifests omit them. */
 export const withCiTopologyDependencies = (
   packages: readonly CiWorkspacePackage[],
@@ -327,7 +305,7 @@ export const taskDirectory = (task: string) =>
 /** Every task form run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>
   /^root:scripts\/integration\/(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+\.test\.mts$/u.test(task) ||
-  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|content-acceptance|preproposal-basis|preproposal-approval)$/u.test(
+  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|content-acceptance|storefront-acceptance|storefront-price-(?:markets|availability|outcomes)|preproposal-basis|preproposal-approval)$/u.test(
     task,
   ) ||
   taskDirectory(task) !== undefined;
@@ -409,6 +387,12 @@ export const planCiChecks = (input: {
       if (task === 'whole:party-worker') {
         return affectedDirectories.has('verticals/party-registry');
       }
+      if (task === 'whole:storefront-acceptance') {
+        return affectedDirectories.has(SHELL_DIRECTORY) || affectedDirectories.has(STOREFRONT_REFERENCE_DIRECTORY);
+      }
+      if (task.startsWith('whole:storefront-price-')) {
+        return affectedDirectories.has(SHELL_DIRECTORY);
+      }
       if (task === 'whole:core-media') {
         return [SHELL_DIRECTORY, 'packages/core-runtime', 'verticals/catalog'].some((directory) =>
           affectedDirectories.has(directory),
@@ -479,12 +463,10 @@ export const planCiChecks = (input: {
 /** Every ci-plan job output except `mode`, keyed exactly as the workflow reads them. */
 export const ciPlanOutputs = (plan: ReturnType<typeof planCiChecks>, lintSweep: LintSweep) => {
   const phases = integrationPhases(plan.integration, plan.build);
-  const units = unitPhases(plan.unit, lintSweep);
   return {
     expected: plan.expected,
     integration: phases.database,
-    integrationBrowser: lintSweep === 'all' ? [] : phases.browser,
-    integrationBrowserAfterStatic: lintSweep === 'all' ? phases.browser : [],
+    integrationBrowser: phases.browser,
     integrationBuild: phases.build,
     integrationOwners: phases.owners,
     integrationTopology: phases.topology,
@@ -494,9 +476,6 @@ export const ciPlanOutputs = (plan: ReturnType<typeof planCiChecks>, lintSweep: 
       rows: lintSweep === 'all' ? 2 : 1,
     })),
     source: plan.source,
-    unit: units.work,
-    unitAfterLint: units.afterLint,
-    unitAfterStatic: units.afterStatic,
-    unitAfterTooling: units.afterTooling,
+    unit: plan.unit,
   };
 };

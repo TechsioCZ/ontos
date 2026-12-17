@@ -396,6 +396,11 @@ if validation fails. It never generates replacements.
   [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md).
   Configuring the keys does not grant access or change release membership.
 
+The isolated MAIN demo runs [stage accounts bootstrap](#stage-accounts-bootstrap) before opening its public
+listener. Set `DEMO_OWNER_PASSWORD` to 12–128 UTF-16 code units before creating, recreating or changing the
+owner credential. If bootstrap rejects it, correct the secret on `app` and restart. A matching 8–11 character
+password still works on restart with the existing credential.
+
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
 Each binding is `{compositionRevision, providerKeyId, sourceAppId, sourceBuildMarker}`: the module key's Better Auth ID, the module's topology app ID, and the composition revision and build that module runs. The Shell refuses module and API-key issuance (as unavailable) while the value is absent or malformed, so a deployment with no module enrolled sets `[]`.
@@ -548,32 +553,30 @@ Rollback restores the previous application artifact. A rollback must not resurre
 
 ### Access catalog release
 
-A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` and records a pending Novinky item per Tenant that a person adopts or declines. It grants nothing.
+The approved Application Composition determines the global [authorization catalog](./AUTHORIZATION.md). Installation affects use. Bootstrap pins the current release, creating the first release only if none exists. Later publication records changes for explicit review in Novinky. Publishing alone never grants access.
 
-**Publication is the last step of a promotion, and nothing runs it for you.** The migrator runs before the application deploys and never publishes. An instance of the previous build does not know the item kind `declaration_changed`, and reading a Tenant's changes then fails for the whole Tenant, which breaks Novinky and the role editor. So:
+**Build and retain evidence.** Run `mise exec -- pnpm authorization:catalog:artifact:check` before building. The committed `topology/authorization-catalog.json` supplies declaration data. Each generated deployment contract pins the SHA-256 of that owner's decoded declarations, including the owner ID and even an explicitly empty set. The Shell runtime contract pins Shell and Core together. Keep the original inventory with each immutable release. The approved Composition binds these pins to exact deployments through their contract documents and the observed Shell runtime.
 
-1. Apply the additive Core migration (the migrator does it). The migrator also runs the command with `--check`, read-only, and logs whether a publication is owed (`Access catalog release publication is pending…`); a forgotten step shows there. It never publishes.
-2. Deploy the application and wait until every instance of every service serves the new build.
-3. Publish, on the `migrator` service, which the plan deploys first and which keeps running, so it carries the promoted build's `app/scripts` and `app/topology`:
+- For the first upgrade from contracts without pins, deploy readers supporting the optional fields before promoting contracts that carry them. Build and approve all previously unpinned owners and Shell through the existing release process. The catalog publisher refuses a missing pin. Keep existing database history intact.
+- A selective build retains the original approved deployment and contract of each unchanged owner. If the current inventory differs from that owner's pin, ship its original inventory at `app/topology/authorization-catalog/<accessCatalogSha256>.json` on the publisher and bootstrap host. The owner slice must match independently. Missing or conflicting evidence stops publication. Only an explicit change to approved membership can drop an owner.
+- Keep the administrative identity and approval source on the target environment. Use the existing active source (`ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL` and its read credential when required) or pass `--approved-snapshot <path>` to the CLI with the complete captured active snapshot. A supplied file still undergoes lease, contract and revision validation. The target database must hold that exact active, unexpired Composition revision. The shared runtime role has SELECT only on the release tables.
 
-   ```sh
-   cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
-   ```
+**Publish last.** The migrator applies additive migrations and uses `--check --keep-superseded` for a read-only reminder. The check sees the active Composition at that instant. An unavailable source or a still-active predecessor cannot prove a forthcoming release is current. Promote the approved Composition, verify all serving instances have the intended builds and repeat the check on that revision. Run the operator command on the migrator with its existing `DATABASE_ADMIN_URL`.
 
-   The migrator artifact ships Node, `app/scripts`, `app/packages`, `app/topology`, `app/node_modules` and the verticals (`zerops.yaml`), but not the pnpm and mise toolchain, so `mise exec -- pnpm authorization:catalog:publish` does not exist there; that form is for a workstation. The administrative identity is `DATABASE_ADMIN_URL`, a variable of the `migrator` service itself (`zerops.yaml` builds it from the database superuser), so nothing is set by hand.
+```sh
+cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
+```
 
-4. Roll forward after publishing. A build from before this change cannot read the recorded items of that kind, so rolling the application back to one breaks the Tenants that hold such an item. A build that knows the kind can be rolled back freely, and from this build on an item of a kind it does not know is left out of what it reads instead of failing the Tenant.
+The workstation equivalent uses `mise exec -- pnpm authorization:catalog:publish --keep-superseded --application-live` from `app/`. The flag attests that rollout finished. Approval and actual target checks remain mandatory. Keep the attempt ID, Composition revision, Shell build marker and returned catalog ID with the promotion evidence. Different builds may publish identical canonical content.
 
-`--application-live` is an attestation, not a measurement: nothing in the repository can observe which build an instance serves, so the command trusts the operator that step 2 is done and refuses to run without the flag. The deployment plan (`pnpm deployment-impact:plan`) reports `catalogPublication: true` when the committed catalog changed or the whole plan deploys, and a changed catalog also deploys the migrator, so the publish step runs from the right artifact.
-
-- **`--check`** plans the same run without publishing or recording anything and exits non-zero when the build differs from the current release (`publication_required`, or a kept release). It needs no `--application-live`.
-- **Tenants it would freeze.** (A role-editor save that only takes authority away is still accepted in a frozen Tenant; a save that adds a cell is refused until the repair.) Before publishing, each Tenant is planned with the successor as its newest declaration. A Tenant the compiler would then refuse (for instance a capped delegation over a role whose cell carries no ceiling, for a capability that gains an amount input) stops the publication with its reason. `--check` lists such Tenants without failing on them. Repair their roles in the role editor first, or name them with `--accept-frozen-tenants <id,...>` to accept it. An accepted Tenant fails closed: publishing changes nothing by itself, but from then on every role-editor save in it, a revocation of another role's cell included, is refused until the delegated role is repaired in the editor (add a ceiling), so an administrator cannot revoke through the editor in the meantime. Whether an administrator may revoke during such a freeze is a product-owner decision; the behaviour is unchanged. A writer that skips the editor's compile check (role creation, a direct store write) would instead leave the Tenant unable to reconcile; a revoked cell, an ended assignment, a removed membership and a membership suspension are all still enforced at the gate from intent, which was exercised natively for cell revocation and suspension. The planning and the publication are two steps, not one transaction: a role saved between them is not covered, and that small window is accepted.
-- **Idempotent.** An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
-- **No release rollback.** `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. A run with the flag never publishes a removal.
-- **A kept run that also adds a capability fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
-- Without a flag the command refuses content that equals an earlier release and publishes any other. `--republish-superseded` publishes the earlier content as a new release.
-- A refusal prints its reason once, without a stack trace, and ends with a non-zero status.
-- The shared runtime role holds `SELECT` only on the release tables (`core.access_catalog_snapshots`, `core.access_catalog_entries`). A release is global, so only this command, over the administrative identity, can publish one.
+- **Release facts.** Releases carry `searchAliasesRecorded` on field read groups and `admitsAdminSurface` on admin capabilities. A release stored without them does not equal a build that records them, so the first build after the upgrade owes one publication even with identical declarations. It records no Novinky item. An older build, including `main` before this change, refuses a stored entry carrying either field. Once such a release is published, or created by a first bootstrap, that build cannot project the affected Tenants: a revocation is recorded but not applied. Do not roll back the application. Roll forward.
+- **Admission changes.** The publication and `--check` output name each page whose recorded administration admission the build opens or closes. The first publication after the upgrade names none, because the current release records none. Review them with the promotion evidence.
+- **No effect.** `--check` never writes and exits nonzero for `publication_required`. With `no_release_yet`, the first authorized bootstrap creates the snapshot. `--keep-superseded` keeps the head on removal. An addition, or a changed declaration no release has published, held back together with a removal exits nonzero. A rollback exits zero only when the current release has every capability the build declares and each changed declaration was released before; its verdict says the kept release is not verified equal to the approved revision and names the capabilities that keep the current declaration. A deliberate return to an earlier declaration cannot be told apart and passes the same way. A rollback past a removal, rename or split exits nonzero because that capability is not served: publish nothing and recover forward. After reviewing an intentional removal, rerun without that flag. Use `--republish-superseded` only for an intentional forward successor with earlier content.
+- **Incompatible or conflicting.** Repair the reported Roles first. No override can freeze a Tenant. A concurrent incompatible save or changed head requires fresh validation. Revocation remains available. A pending or declined Adoption by itself never blocks publication.
+- **Verified commit.** Compare the reported Composition and release IDs with the intended transition. Core verifies the stored head, digest and actual entries before handing off changes. An unchanged retry repairs missing items without replacing decisions.
+- **Partial handoff.** A verified global release can have incomplete Novinky for named Tenants. The command exits nonzero and lists them. Healthy Tenants continue. Repair the local failure and repeat the authorized run. Verify complete lists without duplicate decisions or grants. Activating a module for a Tenant records what earlier publications changed in it, in the same transaction, so an installation needs no repeated run. If the stored history cannot say what is owed, the installation still happens and that Tenant's Novinky stays unavailable until a repaired run succeeds.
+- **Releases without field paths.** A release published before releases carried the paths of its field groups makes every read of those parents unavailable, because no later build can say what it governed. Record them once from the build that published it: `node scripts/authorization-catalog-publish.mts --historical-declarations <that build's topology/authorization-catalog.json>`. Nothing is published and no release row changes. A release takes paths only when the file reproduces its stored digest, which covers everything about an entry except the paths, so keep the file of the build you actually deployed. A wrong path therefore changes who reads what, and a recorded path cannot be taken back: add `--check` first, which lists each release, group and path without writing. The first file recorded for a group decides its paths; run the command again for another build only to cover releases the first file did not reproduce. The command lists releases that still lack paths. Recorded paths are read as the release's own, so a Role pinned on it keeps the effect it was reviewed with, and nothing else is granted.
+- **Unknown result.** After a timeout, lost response or interruption, inspect current authority and use the read-only check before retrying. If a newer approval won, reconcile from that revision. Never force the old attempt over it. Roll back application code only if every reader safely supports persisted pins, changes and revocations, including declaration `meaningVersion`, the two release facts above and the `acceptedDecision` and `undoneDecision` markers on Role cells. Otherwise roll forward. No rollback rewrites the catalog.
 
 ### Stage accounts bootstrap
 
@@ -609,7 +612,7 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
           "principalId": "<uuid>",
           "authBindingId": "<uuid>",
           "email": "<email>",
-          "password": "<at least 8 characters>",
+          "password": "<12–128 characters>",
           "displayName": "<name>",
           "grants": {
             "owner": true,
@@ -630,7 +633,13 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 - The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
+- Use 12–128 characters (Better Auth counts UTF-16 code units) for new or changed passwords. An existing matching 8–11 character password can still sign in and rerun bootstrap unchanged. Replace it in the operator file before recreating the account.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
+
+For urgent retirements, keep the remaining accounts' matching passwords and complete the retirement run
+before adding accounts or rotating passwords. A rejected password stops the run **before any retirements**;
+earlier credential changes and session revocations are not rolled back. Correct the file, rerun and verify
+that the retired accounts and tenants no longer have access.
 
 #### Stage workload bindings and enrollment
 

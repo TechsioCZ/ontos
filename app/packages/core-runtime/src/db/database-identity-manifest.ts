@@ -200,6 +200,12 @@ export const ACCESS_DECISION_REQUEST_GRANTS: readonly DatabaseTableGrant[] = Obj
     table: 'core.access_catalog_entries',
   },
   {
+    columns: { select: ['capability_key', 'catalog_snapshot_id', 'field_path'] },
+    privileges: ['select'],
+    reason: 'Core access/enforcement/released-field-paths.ts reads the recorded paths of an older release',
+    table: 'core.access_catalog_field_paths',
+  },
+  {
     columns: { select: ['kind', 'principal_id', 'tenant_id'] },
     privileges: ['select'],
     reason: 'Core access/enforcement/actor.ts reads the acting principal kind before the engine is asked',

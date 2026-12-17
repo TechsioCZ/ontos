@@ -39,6 +39,19 @@ if [[ "${1:-}" == --execute ]]; then
     whole:customer-roundtrip)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --pool.maxWorkers 1 ;;
+    whole:storefront-acceptance)
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 ;;
+    whole:storefront-price-markets|whole:storefront-price-availability|whole:storefront-price-outcomes)
+      # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by
+      # individual case names; the last partition also runs any future ungrouped cases.
+      case "$task" in
+        whole:storefront-price-markets) pattern='^[^>]+ > Market selection > ' ;;
+        whole:storefront-price-availability) pattern='^[^>]+ > Guest and unavailable prices > ' ;;
+        whole:storefront-price-outcomes) pattern='^(?![^>]+ > (Market selection|Guest and unavailable prices) > )' ;;
+      esac
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 -t "$pattern" ;;
     whole:core-media)
       exec bash scripts/ci/run-core-media-proof.sh ;;
     whole:content-acceptance)
@@ -72,7 +85,9 @@ if [[ "${1:-}" == --execute ]]; then
     # whole:core-media runs these against a real object store; a shard without one would only skip them.
     if [[ "${task%#*}" == ./apps/shell-super-app ]]; then
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 \
-        --shard "${task##*#}" --exclude 'tests/integration/core-media-e2e-*.test.ts'
+        --shard "${task##*#}" --exclude 'tests/integration/core-media-e2e-*.test.ts' \
+        --exclude tests/integration/storefront-e0-acceptance.test.ts \
+        --exclude tests/integration/commerce-storefront-price.test.ts
     fi
     if [[ "${task%#*}" == ./packages/core-runtime ]]; then
       exec mise exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 \
@@ -120,8 +135,9 @@ status=0
 # need most of it even beside a light lane: whole Current Pricing 14-22 s, the eight Market Actions 15-25 s,
 # and the governed Party source lifecycle of reviewed-match-reuse 12-23 s, which took 27.6 s and then timed
 # out at 30.1 s beside the Privacy whole proof. Give them the runner before admitting independent lanes, so
-# no packing can pair them with a heavy proof. Proofs with minutes-long budgets share it with one lane.
-exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4)
+# no packing can pair them with a heavy proof. D25 runs for minutes, but each real storefront page
+# still has an 8 s read budget. Keep it off the parallel lanes regardless of Shell's file sharding.
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4)
 parallel_tasks=()
 for task in "${tasks[@]}"; do
   if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then

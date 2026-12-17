@@ -1,4 +1,6 @@
-import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { configuredCell, effectiveDeclaration, releaseForCell, releaseLineages } from '../catalog/compatibility.ts';
+import type { CellMeaning } from '../catalog/compatibility.ts';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Clock, Context, DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';
 
@@ -20,8 +22,9 @@ import {
   tenantModuleStates,
 } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
-import { tenantStatesAllowingAccess } from '../../modules/module-state-gate.ts';
+import { tenantStatesAllowingAccess } from '../../modules/module-state-access.ts';
 import { catalogReleaseLines } from '../catalog/release.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { configureBasesOf } from '../changes/authority.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -70,14 +73,14 @@ import {
   AgentConnectionSchema,
   AmountCeilingSchema,
   AssignmentSchema,
-  CatalogSnapshotEntrySchema,
+  StoredCatalogEntrySchema,
   ConsentCeilingSchema,
   DelegationSchema,
   HolderSchema,
   RoleRevisionSchema,
   holderKey,
 } from '../model.ts';
-import type { AmountCeiling, Cell, DelegatedLimits, Delegation, Holder } from '../model.ts';
+import type { AmountCeiling, CatalogSnapshotEntry, Cell, DelegatedLimits, Delegation, Holder } from '../model.ts';
 import type { AccessLifecycleError } from '../lifecycle/errors.ts';
 import type { AccessIntentError } from './errors.ts';
 import { intentConflict } from './errors.ts';
@@ -175,7 +178,7 @@ const decodeAssignment = Schema.decodeUnknownResult(AssignmentSchema, ACCESS_MOD
 const decodeDelegation = Schema.decodeUnknownResult(DelegationSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeConnection = Schema.decodeUnknownResult(AgentConnectionSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeRevision = Schema.decodeUnknownResult(RoleRevisionSchema, ACCESS_MODEL_PARSE_OPTIONS);
-const decodeCatalogEntry = Schema.decodeUnknownResult(CatalogSnapshotEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
+const decodeCatalogEntry = Schema.decodeUnknownResult(StoredCatalogEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeModuleKey = Schema.decodeUnknownResult(ModuleKeySchema);
 const decodeHolder = Schema.decodeUnknownResult(HolderSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeCeiling = Schema.decodeUnknownResult(ConsentCeilingSchema, ACCESS_MODEL_PARSE_OPTIONS);
@@ -442,7 +445,7 @@ const revisionOf = (row: RevisionRow) =>
   decodeStored(
     decodeRevision({
       catalogSnapshotId: row.catalogSnapshotId,
-      cells: row.cellsJson,
+      cells: row.cellsJson.map(configuredCell),
       createdAt: asDate(row.createdAt),
       createdBy: row.createdBy,
       id: row.roleRevisionId,
@@ -614,6 +617,7 @@ interface AuthorityCellCandidate {
   readonly deadline?: Date;
   readonly grantIncarnationId: string;
   readonly holder: Holder;
+  readonly meaning: CellMeaning;
   readonly mode: Cell['mode'];
   readonly roleId: string;
   readonly roleRevisionId: string;
@@ -627,18 +631,15 @@ interface DelegationBasis {
 }
 
 interface CandidateInput {
-  /**
-   * Whether the asked capability's catalog entry declares an `amountInput`, or nothing when the
-   * catalog the held revisions pin does not declare it. Read only when an assignment is delegated.
-   */
-  readonly amountGoverned: Option.Option<boolean>;
   readonly capabilityKey: AuthorityCellQuery['capabilityKey'];
   readonly delegationById: ReadonlyMap<string, Delegation>;
   readonly envelopeByAssignment: ReadonlyMap<string, DelegatedLimits>;
   readonly grantOfCell: ReadonlyMap<string, string>;
   readonly holder: Holder;
   readonly mode: Cell['mode'];
+  readonly releases: readonly { readonly catalogSnapshotId: string; readonly entryJson: CatalogSnapshotEntry | null }[];
   readonly revisionById: ReadonlyMap<string, RevisionRow>;
+  readonly revisions: readonly RevisionRow[];
   readonly rows: readonly AssignmentRow[];
 }
 
@@ -677,6 +678,25 @@ const cellCeilingOf = (
       delegatedCellCeiling({ amountGoverned, cell, delegation, frozen, holder: input.holder, roleId: row.roleId }),
   });
 
+// Once the successor has its own local history a removed grant must not fall back
+// to the predecessor. An explicit grant on that key is the only one that counts.
+const hasSuccessorHistory = (input: CandidateInput, head: RevisionRow, cell: Cell): boolean => {
+  const keys = new Set(
+    input.releases.flatMap(({ entryJson }) =>
+      entryJson === null || entryJson.key === cell.capabilityKey ? [] : [entryJson.key],
+    ),
+  );
+  return input.revisions.some(
+    (revision) =>
+      revision.roleId === head.roleId &&
+      revision.revision <= head.revision &&
+      revision.cellsJson.some(
+        (held) =>
+          keys.has(held.capabilityKey) && held.mode === cell.mode && capabilitySlot(held) === capabilitySlot(cell),
+      ),
+  );
+};
+
 /**
  * Every cell of the asked capability and mode that is held right now, folded without an imperative
  * loop: the revision gives the cells, the incarnation that holds the cell's slot gives the witness, the
@@ -689,21 +709,22 @@ const cellCandidates = (input: CandidateInput): readonly AuthorityCellCandidate[
     const basis = delegationBasisOf(input, row);
     // A delegated assignment lives only while its delegation does, and only inside the envelope it
     // froze: a revoked, past or envelope-less delegation leaves no cell behind, rather than a wider one.
-    // Its money limit applies only to a capability the catalog declares, so a capability the pinned
-    // catalog does not know leaves no delegated cell either (fail closed).
-    if (
-      revision === undefined ||
-      (row.delegatedBy !== null && (Option.isNone(basis) || Option.isNone(input.amountGoverned)))
-    ) {
+    if (revision === undefined || (row.delegatedBy !== null && Option.isNone(basis))) {
       return [];
     }
-    const amountGoverned = Option.getOrElse(input.amountGoverned, () => false);
     return revision.cellsJson.flatMap((cell): readonly AuthorityCellCandidate[] => {
       const grantIncarnationId = input.grantOfCell.get(`${row.roleId}|${capabilitySlot(cell)}`);
       if (cell.capabilityKey !== input.capabilityKey || cell.mode !== input.mode || grantIncarnationId === undefined) {
         return [];
       }
-      const ceiling = cellCeilingOf(input, amountGoverned, row, cell, basis);
+      const meaning = effectiveDeclaration(input.releases, releaseForCell(input.revisions, revision, cell), cell);
+      if (
+        meaning === undefined ||
+        (meaning.current.key !== cell.capabilityKey && hasSuccessorHistory(input, revision, cell))
+      ) {
+        return [];
+      }
+      const ceiling = cellCeilingOf(input, meaning.current.amountInput !== undefined, row, cell, basis);
       if (Result.isFailure(ceiling)) {
         // The cell disagrees with the envelope that was granted for it, so the decision must not see it.
         return [];
@@ -722,6 +743,7 @@ const cellCandidates = (input: CandidateInput): readonly AuthorityCellCandidate[
           capabilityKey: cell.capabilityKey,
           grantIncarnationId,
           holder: input.holder,
+          meaning,
           mode: cell.mode,
           roleId: row.roleId,
           roleRevisionId: row.roleRevisionId,
@@ -761,6 +783,61 @@ const decodeCatalogRows = (rows: readonly EntryRow[]) =>
     (entry) => decodeStored(decodeCatalogEntry(entry.entryJson), `catalog entry ${entry.capabilityKey}`),
     { concurrency: 1 },
   );
+
+// Read only the requested keys across the interval, including releases where they were
+// absent. A safe rename checks and witnesses the original grant, including its scope and limits.
+const readDecisionCatalog = Effect.fn('TenantIntentLoader.readDecisionCatalog')(function* readDecisionCatalogEffect(
+  transaction: CoreTransaction,
+  queries: readonly AuthorityCellQuery[],
+) {
+  const keys = [...new Set(queries.map((query) => query.capabilityKey))];
+  const rows = yield* transaction
+    .select({
+      catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
+      entry: reviewedEntryJson,
+    })
+    .from(accessCatalogSnapshots)
+    .leftJoin(
+      accessCatalogEntries,
+      and(
+        eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
+        or(
+          inArray(accessCatalogEntries.capabilityKey, keys),
+          sql`${accessCatalogEntries.entryJson}->'lineage'->'renamedFrom' is not null`,
+        ),
+      ),
+    )
+    .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId));
+  const releases = new Map<string, Map<string, CatalogSnapshotEntry>>();
+  const indexEntries = (records: typeof rows) =>
+    Effect.forEach(
+      records,
+      ({ catalogSnapshotId, entry }) => {
+        const entries = releases.get(catalogSnapshotId) ?? new Map<string, CatalogSnapshotEntry>();
+        releases.set(catalogSnapshotId, entries);
+        return entry === null
+          ? Effect.void
+          : decodeStored(decodeCatalogEntry(entry), 'decision catalog entry').pipe(
+              Effect.map((decoded) => entries.set(decoded.key, decoded)),
+            );
+      },
+      { concurrency: 1, discard: true },
+    );
+  yield* indexEntries(rows);
+  const parents = new Set(rows.flatMap(({ entry }) => entry?.lineage?.renamedFrom ?? []));
+  if (parents.size > 0) {
+    const previous = yield* transaction
+      .select({
+        catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
+        entry: reviewedEntryJson,
+      })
+      .from(accessCatalogEntries)
+      .where(inArray(accessCatalogEntries.capabilityKey, [...parents]));
+    yield* indexEntries(previous.filter((row) => releases.has(row.catalogSnapshotId)));
+  }
+  const lineages = new Map(keys.map((key) => [key, releaseLineages(releases, key)] as const));
+  return { keys: [...new Set([...lineages.values()].flatMap((paths) => [...paths.keys()]))], lineages };
+});
 
 const makeIntentLoaderOver = (
   transactions: AccessTransactions,
@@ -854,7 +931,6 @@ const makeIntentLoaderOver = (
   const readReleaseRows = Effect.fn('TenantIntentLoader.readReleaseRows')(function* readReleaseRowsEffect(
     transaction: CoreTransaction,
     ids: readonly string[],
-    capabilityKeys?: readonly string[],
   ) {
     return yield* Effect.all(
       [
@@ -870,37 +946,13 @@ const makeIntentLoaderOver = (
           .select({
             capabilityKey: accessCatalogEntries.capabilityKey,
             catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-            entryJson: accessCatalogEntries.entryJson,
+            entryJson: reviewedEntryJson,
           })
           .from(accessCatalogEntries)
-          .where(
-            and(
-              inArray(accessCatalogEntries.catalogSnapshotId, [...ids]),
-              capabilityKeys === undefined
-                ? undefined
-                : inArray(accessCatalogEntries.capabilityKey, [...new Set(capabilityKeys)]),
-            ),
-          ),
+          .where(inArray(accessCatalogEntries.catalogSnapshotId, [...ids])),
       ],
       { concurrency: 1 },
     );
-  });
-
-  /**
-   * The catalog entries the pinned revisions reference, newest release first per key (O1); with
-   * capability keys, only those capabilities' entries.
-   */
-  const readCatalogEntries = Effect.fn('TenantIntentLoader.readCatalogEntries')(function* readCatalogEntriesEffect(
-    transaction: CoreTransaction,
-    snapshotIds: readonly string[],
-    capabilityKeys?: readonly string[],
-  ) {
-    const ids = [...new Set(snapshotIds)];
-    if (ids.length === 0) {
-      return [];
-    }
-    const [releases, entries] = yield* readReleaseRows(transaction, ids, capabilityKeys);
-    return yield* decodeCatalogRows(newestEntryByKey(entries, releases));
   });
 
   /**
@@ -970,6 +1022,7 @@ const makeIntentLoaderOver = (
       capabilityKey: candidate.capabilityKey,
       grantIncarnationId: identity.grantIncarnationId,
       holder: candidate.holder,
+      meaning: candidate.meaning,
       mode: candidate.mode,
       roleId: identity.roleId,
       roleRevisionId: identity.roleRevisionId,
@@ -1006,6 +1059,7 @@ const makeIntentLoaderOver = (
     if (rows.length === 0) {
       return queries.map((): readonly AuthorityCell[] => []);
     }
+    const catalog = yield* readDecisionCatalog(transaction, queries);
     const [revisions, grants, delegationRows] = yield* Effect.all(
       [
         transaction
@@ -1014,9 +1068,10 @@ const makeIntentLoaderOver = (
           .where(
             and(
               eq(accessRoleRevisions.tenantId, query.tenantId),
-              inArray(accessRoleRevisions.roleRevisionId, [...new Set(rows.map((row) => row.roleRevisionId))]),
+              inArray(accessRoleRevisions.roleId, [...new Set(rows.map((row) => row.roleId))]),
             ),
-          ),
+          )
+          .orderBy(desc(accessRoleRevisions.revision)),
         transaction
           .select({
             capabilityKey: accessGrantIncarnations.capabilityKey,
@@ -1031,7 +1086,7 @@ const makeIntentLoaderOver = (
               eq(accessGrantIncarnations.tenantId, query.tenantId),
               eq(accessGrantIncarnations.scopeId, query.scopeId),
               eq(accessGrantIncarnations.status, 'active'),
-              inArray(accessGrantIncarnations.capabilityKey, [...new Set(queries.map((one) => one.capabilityKey))]),
+              inArray(accessGrantIncarnations.capabilityKey, catalog.keys),
               inArray(accessGrantIncarnations.mode, [...new Set(queries.map((one) => one.mode))]),
               inArray(accessGrantIncarnations.roleId, [...new Set(rows.map((row) => row.roleId))]),
             ),
@@ -1059,19 +1114,6 @@ const makeIntentLoaderOver = (
       { concurrency: 1 },
     );
     const liveDelegations = yield* Effect.forEach(delegationRows, (row) => delegationOf(row), { concurrency: 1 });
-    // Whether a delegation's money limit applies is the catalog's to say (D10b), so a delegated read
-    // loads the asked capabilities' entries from the releases its held revisions pin.
-    const delegatedRevisionIds = new Set(delegatedRows.map((row) => row.roleRevisionId));
-    const entries =
-      delegatedRows.length === 0
-        ? []
-        : yield* readCatalogEntries(
-            transaction,
-            revisions.flatMap((revision) =>
-              delegatedRevisionIds.has(revision.roleRevisionId) ? [revision.catalogSnapshotId] : [],
-            ),
-            queries.map((one) => one.capabilityKey),
-          );
     const delegationById = new Map(liveDelegations.map((delegation) => [delegation.id, delegation] as const));
     const envelopeByAssignment = new Map(envelopes.flat());
     const revisionById = new Map(revisions.map((revision) => [revision.roleRevisionId, revision]));
@@ -1083,27 +1125,24 @@ const makeIntentLoaderOver = (
       known.set(`${grant.roleId}|${grant.slot}`, grant.grantIncarnationId);
       grantsOf.set(key, known);
     }
+    const grantsForQuery = (one: AuthorityCellQuery) =>
+      [...(catalog.lineages.get(one.capabilityKey) ?? [])].flatMap(([key, releases]) =>
+        cellCandidates({
+          capabilityKey: key,
+          delegationById,
+          envelopeByAssignment,
+          grantOfCell: grantsOf.get(`${key}\u0000${one.mode}`) ?? new Map<string, string>(),
+          holder: one.holder,
+          mode: one.mode,
+          releases,
+          revisionById,
+          revisions,
+          rows,
+        }),
+      );
     return yield* Effect.forEach(
       queries,
-      (one) =>
-        Effect.forEach(
-          cellCandidates({
-            amountGoverned: Option.map(
-              Option.fromUndefinedOr(entries.find((entry) => entry.key === one.capabilityKey)),
-              (entry) => entry.amountInput !== undefined,
-            ),
-            capabilityKey: one.capabilityKey,
-            delegationById,
-            envelopeByAssignment,
-            grantOfCell: grantsOf.get(`${one.capabilityKey}\u0000${one.mode}`) ?? new Map<string, string>(),
-            holder: one.holder,
-            mode: one.mode,
-            revisionById,
-            rows,
-          }),
-          (candidate) => decodeAuthorityCell(candidate),
-          { concurrency: 1 },
-        ),
+      (one) => Effect.forEach(grantsForQuery(one), (candidate) => decodeAuthorityCell(candidate), { concurrency: 1 }),
       { concurrency: 1 },
     );
   });

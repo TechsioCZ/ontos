@@ -2811,6 +2811,7 @@ export const {
   accessAgentConnections,
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessChangeDecisions,
   accessChangeItems,

@@ -804,7 +804,8 @@
           }
         }
       ],
-      "moduleId": "commerce.assortment"
+      "moduleId": "commerce.assortment",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -844,7 +845,8 @@
           }
         }
       ],
-      "moduleId": "commerce.availability"
+      "moduleId": "commerce.availability",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -1082,7 +1084,8 @@
           }
         }
       ],
-      "moduleId": "commerce.cart"
+      "moduleId": "commerce.cart",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -7115,7 +7118,8 @@
           }
         }
       ],
-      "moduleId": "commerce.catalog"
+      "moduleId": "commerce.catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -7405,6 +7409,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-changes.read",
             "kind": "read",
             "modes": [
@@ -7475,6 +7480,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published-set.read",
             "kind": "read",
             "modes": [
@@ -7510,6 +7516,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.content.published.read",
             "kind": "read",
             "modes": [
@@ -7714,7 +7721,8 @@
           }
         }
       ],
-      "moduleId": "commerce.content"
+      "moduleId": "commerce.content",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -12519,7 +12527,8 @@
           }
         }
       ],
-      "moduleId": "commerce.customer-context"
+      "moduleId": "commerce.customer-context",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -13633,7 +13642,8 @@
           }
         }
       ],
-      "moduleId": "commerce.inventory"
+      "moduleId": "commerce.inventory",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -14214,7 +14224,8 @@
           }
         }
       ],
-      "moduleId": "commerce.market-catalog"
+      "moduleId": "commerce.market-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -14689,7 +14700,8 @@
           }
         }
       ],
-      "moduleId": "commerce.order"
+      "moduleId": "commerce.order",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -15463,7 +15475,8 @@
           }
         }
       ],
-      "moduleId": "commerce.pricing"
+      "moduleId": "commerce.pricing",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -15977,7 +15990,8 @@
           }
         }
       ],
-      "moduleId": "commerce.promotion"
+      "moduleId": "commerce.promotion",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -16385,12 +16399,14 @@
           }
         }
       ],
-      "moduleId": "commerce.search"
+      "moduleId": "commerce.search",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-address.change",
             "kind": "action",
             "modes": [
@@ -16419,6 +16435,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-addresses.read",
             "kind": "read",
             "modes": [
@@ -16674,6 +16691,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.claim",
             "kind": "action",
             "modes": [
@@ -16702,6 +16720,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.release",
             "kind": "action",
             "modes": [
@@ -16730,6 +16749,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
             "key": "commerce.storefront-registry.storefront-host.transfer",
             "kind": "action",
             "modes": [
@@ -16758,6 +16778,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-language.change",
             "kind": "action",
             "modes": [
@@ -16786,6 +16807,7 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.storefront-registry.storefront-reader.manage",
             "kind": "action",
             "modes": [
@@ -16813,7 +16835,8 @@
           }
         }
       ],
-      "moduleId": "commerce.storefront-registry"
+      "moduleId": "commerce.storefront-registry",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -17286,7 +17309,8 @@
           }
         }
       ],
-      "moduleId": "commerce.tax"
+      "moduleId": "commerce.tax",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -17777,7 +17801,8 @@
           }
         }
       ],
-      "moduleId": "communications.core"
+      "moduleId": "communications.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18249,7 +18274,8 @@
           }
         }
       ],
-      "moduleId": "core.identity"
+      "moduleId": "core.identity",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18481,7 +18507,8 @@
           }
         }
       ],
-      "moduleId": "core.media"
+      "moduleId": "core.media",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18512,7 +18539,8 @@
           }
         }
       ],
-      "moduleId": "core.modules"
+      "moduleId": "core.modules",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18621,7 +18649,8 @@
           }
         }
       ],
-      "moduleId": "core.shell"
+      "moduleId": "core.shell",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18678,7 +18707,8 @@
           }
         }
       ],
-      "moduleId": "core.themes"
+      "moduleId": "core.themes",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -18787,7 +18817,8 @@
           }
         }
       ],
-      "moduleId": "integration.symmy"
+      "moduleId": "integration.symmy",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -21057,7 +21088,8 @@
           }
         }
       ],
-      "moduleId": "party.registry"
+      "moduleId": "party.registry",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -21690,7 +21722,8 @@
           }
         }
       ],
-      "moduleId": "payment.core"
+      "moduleId": "payment.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -22002,7 +22035,8 @@
           }
         }
       ],
-      "moduleId": "payment.term-catalog"
+      "moduleId": "payment.term-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -22254,7 +22288,8 @@
           }
         }
       ],
-      "moduleId": "pricing.price-group-catalog"
+      "moduleId": "pricing.price-group-catalog",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24086,7 +24121,8 @@
           }
         }
       ],
-      "moduleId": "privacy.core"
+      "moduleId": "privacy.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24354,7 +24390,8 @@
           }
         }
       ],
-      "moduleId": "projects.core"
+      "moduleId": "projects.core",
+      "searchAliasesRecorded": true
     },
     {
       "descriptors": [
@@ -24521,7 +24558,8 @@
           }
         }
       ],
-      "moduleId": "shell-super-app"
+      "moduleId": "shell-super-app",
+      "searchAliasesRecorded": true
     }
   ],
   "schemaVersion": 1

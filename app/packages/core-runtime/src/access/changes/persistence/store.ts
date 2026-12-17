@@ -1,11 +1,15 @@
-import { Context } from 'effect';
+import { Context, Schema } from 'effect';
 import type { Effect, Option } from 'effect';
 
+import { AccessChangeDecisionIdSchema, CatalogSnapshotIdSchema } from '../../ids.ts';
+import { UndoSkipSchema } from '../undo.ts';
 import type { OperationalScope } from '../../../operations/context.ts';
 import type { CoreTransaction } from '../../../db/types.ts';
 import type { AssignmentIncarnationId, CatalogSnapshotId } from '../../ids.ts';
 import type { GrantorCover } from '../authority.ts';
-import type { AccessChangeDecision, AccessChangeItem, CatalogSnapshot, Role, RoleRevision } from '../../model.ts';
+import type { StoredRelease } from '../../catalog/release.ts';
+import type { AccessChangeDecision, AccessChangeItem, CatalogSnapshot, Cell, Role, RoleRevision } from '../../model.ts';
+import { DecisionSelectionSchema } from '../adoption.ts';
 import type { AdoptionPlan, DeclinePlan } from '../adoption.ts';
 import type { ChangeItemPlan } from '../items.ts';
 import type { RoleCellEdit, RoleWithRevision } from '../role-edits.ts';
@@ -17,10 +21,22 @@ import type { AccessChangesStoreError } from './errors/index.ts';
  * one snapshot of the tenant, read in one transaction under the tenant's own scope, so the plan that
  * follows is built from a consistent state rather than from separate reads that could disagree.
  */
+export const DecisionReceiptSchema = Schema.Struct({
+  catalogSnapshotId: CatalogSnapshotIdSchema,
+  decisionIds: Schema.Array(AccessChangeDecisionIdSchema),
+  /** An adoption's selected Roles, apart from the revisions its decisions name. */
+  selections: Schema.optionalKey(Schema.Array(DecisionSelectionSchema)),
+  skipped: Schema.Array(UndoSkipSchema),
+});
+export type DecisionReceipt = typeof DecisionReceiptSchema.Type;
+
 export interface AccessChangesState {
+  readonly acceptedSlots?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Append-only decisions, oldest first. */
   readonly decisions: readonly AccessChangeDecision[];
   readonly items: readonly AccessChangeItem[];
+  readonly receipts?: ReadonlyMap<string, DecisionReceipt>;
+  readonly releaseForGrant?: (revision: RoleRevision, cell: Cell) => string | undefined;
   /** Every revision of every role in role and revision order; an undo reads history from here (R2-M8). */
   readonly revisions: readonly RoleRevision[];
   /** Each role with the revision that currently expresses its intent. */
@@ -38,6 +54,7 @@ export interface CatalogPublication {
 }
 
 export interface PublishCatalogInput {
+  readonly approvedCompositionRevision?: string;
   /**
    * The release this one succeeds. Under the publication lock the store refuses the write when another
    * release became current meanwhile, so two promotions never fork the catalog's history.
@@ -48,6 +65,7 @@ export interface PublishCatalogInput {
 }
 
 export interface RecordRoleInput {
+  readonly expectedCurrentId?: CatalogSnapshotId;
   readonly revision: RoleRevision;
   readonly role: Role;
   /**
@@ -68,6 +86,7 @@ export interface RecordRoleRevisionInput {
   /** The instant Core records the decision at, never a time the request supplied. */
   readonly decidedAt: Date;
   readonly edit: RoleCellEdit;
+  readonly expectedCurrentId?: CatalogSnapshotId;
   /**
    * The live holders a delegated manager's authority was checked against. Under the role's write lock
    * the store refuses the edit when the role has gained a holder since, because the envelope never
@@ -97,6 +116,7 @@ export interface RecordAdoptionInput {
 }
 
 export interface RecordDeclineInput {
+  readonly catalogSnapshotId: CatalogSnapshotId;
   readonly plan: DeclinePlan;
   readonly scope: OperationalScope;
 }
@@ -125,14 +145,15 @@ export interface AccessChangesStoreService {
    */
   readonly loadPublishedCatalog: (
     transaction?: CoreTransaction,
-  ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessChangesStoreError>;
+  ) => Effect.Effect<Option.Option<StoredRelease>, AccessChangesStoreError>;
   /**
    * Releases in publication order, oldest first. With ids, only those releases and each one's
    * predecessor: what a change of declarations is read from.
    */
   readonly loadReleaseHistory: (
     snapshotIds?: readonly string[],
-  ) => Effect.Effect<readonly CatalogSnapshot[], AccessChangesStoreError>;
+    approvedCompositionRevision?: string,
+  ) => Effect.Effect<readonly StoredRelease[], AccessChangesStoreError>;
   /** One tenant's intent, visible only under that tenant's installed scope. */
   readonly loadTenantChanges: (scope: OperationalScope) => Effect.Effect<AccessChangesState, AccessChangesStoreError>;
   /** Publishes one release; a retry of the same digest is a no-op, a different one is refused. */

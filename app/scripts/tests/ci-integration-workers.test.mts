@@ -169,7 +169,11 @@ it('launches package and root suites with the assigned lane and propagates failu
     for (const [task, command] of [
       [
         './apps/shell-super-app#2/17',
-        'exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 --shard 2/17 --exclude tests/integration/core-media-e2e-*.test.ts',
+        'exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 --shard 2/17 --exclude tests/integration/core-media-e2e-*.test.ts --exclude tests/integration/storefront-e0-acceptance.test.ts --exclude tests/integration/commerce-storefront-price.test.ts',
+      ],
+      [
+        'whole:storefront-acceptance',
+        'exec -- pnpm --filter ./apps/shell-super-app run test:integration tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1',
       ],
       [
         './packages/core-runtime#2/4',
@@ -198,6 +202,25 @@ it('launches package and root suites with the assigned lane and propagates failu
         '2',
         `exec -- pnpm exec rstest --project integration scripts/integration/${file}.test.mts --pool.maxWorkers 1`,
       ]);
+    }
+    const pricePatterns = new Map<string, RegExp>();
+    for (const partition of ['markets', 'availability', 'outcomes']) {
+      execFileSync('/bin/bash', [script, '--task', `whole:storefront-price-${partition}`], { env: launchEnvironment });
+      const command = readFileSync(output, 'utf-8');
+      expect(command).toContain('tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 -t ');
+      pricePatterns.set(partition, new RegExp(command.split(' -t ')[1]?.trim() ?? '', 'u'));
+    }
+    for (const [name, expected] of [
+      ['Market selection > prices the chosen Market', 'markets'],
+      ['Guest and unavailable prices > refuses an unknown session', 'availability'],
+      ['Pricing outcomes > keeps the stale outcome', 'outcomes'],
+      ['a new case outside the named groups', 'outcomes'],
+    ] as const) {
+      const title = `display price on the Commerce Storefront API > ${name}`;
+      expect(
+        [...pricePatterns].filter(([, pattern]) => pattern.test(title)).map(([part]) => part),
+        title,
+      ).toEqual([expected]);
     }
     const privacyAdmissionTask = 'whole:privacy';
     const privacyRecoveryTask = 'whole:privacy-recovery';

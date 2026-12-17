@@ -1,6 +1,10 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { configuredCell } from '../catalog/compatibility.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Match, Option, Schema } from 'effect';
 
+import { tenantFrozenUnder } from '../changes/prospective-projection.ts';
+import { joinedTenantIntentLoader } from './tenant-intent-loader.ts';
 import { CoreDatabase } from '../../db/client.ts';
 import {
   accessAssignments,
@@ -25,12 +29,12 @@ import {
   TenantIdSchema,
 } from '../ids.ts';
 import type { CatalogSnapshotId } from '../ids.ts';
-import type { Assignment, CatalogSnapshot, Delegation, Role, RoleRevision } from '../model.ts';
+import type { Assignment, CatalogSnapshot, Cell, Delegation, Role, RoleRevision } from '../model.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AmountCeilingSchema,
   AssignmentSchema,
-  CatalogSnapshotSchema,
+  StoredCatalogSnapshotSchema,
   DelegationSchema,
   RoleRevisionSchema,
   RoleSchema,
@@ -329,7 +333,7 @@ const roleOf = (row: {
 
 const roleRevisionOf = (row: {
   readonly catalogSnapshotId: string;
-  readonly cellsJson: readonly unknown[];
+  readonly cellsJson: readonly Cell[];
   readonly createdAt: Date | string;
   readonly createdBy: string;
   readonly provenance: string;
@@ -341,7 +345,7 @@ const roleRevisionOf = (row: {
 }) => {
   const base = {
     catalogSnapshotId: row.catalogSnapshotId,
-    cells: row.cellsJson,
+    cells: row.cellsJson.map(configuredCell),
     createdAt: asDate(row.createdAt),
     createdBy: row.createdBy,
     id: row.roleRevisionId,
@@ -708,7 +712,7 @@ const readRelease = Effect.fn('AccessPeopleStore.readRelease')(function* readRel
     return Option.none();
   }
   const entries = yield* transaction
-    .select({ entryJson: accessCatalogEntries.entryJson })
+    .select({ entryJson: reviewedEntryJson })
     .from(accessCatalogEntries)
     .where(eq(accessCatalogEntries.catalogSnapshotId, header.catalogSnapshotId));
   return Option.some({ entries, snapshot: header });
@@ -726,7 +730,7 @@ const readRetiredEntries = Effect.fn('AccessPeopleStore.readRetiredEntries')(fun
   pinned: ReadonlySet<string>,
 ) {
   const rows = yield* transaction
-    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: accessCatalogEntries.entryJson })
+    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: reviewedEntryJson })
     .from(accessRoleRevisions)
     .innerJoin(accessCatalogEntries, eq(accessCatalogEntries.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId))
     .innerJoin(
@@ -760,6 +764,52 @@ const readRoleRelease = Effect.fn('AccessPeopleStore.readRoleRelease')(function*
   return Option.some({ ...release.value, entries: [...release.value.entries, ...retired] });
 });
 
+const readCatalogSnapshot = Effect.fn('AccessPeopleStore.readCatalogSnapshot')(function* readCatalogSnapshotEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  catalogSnapshotId?: CatalogSnapshotId,
+  carriedByRoleId?: string,
+) {
+  const read = yield* readRoleRelease(transaction, tenantId, catalogSnapshotId, carriedByRoleId);
+  if (Option.isNone(read)) {
+    return Option.none<CatalogSnapshot>();
+  }
+  const { entries, snapshot } = read.value;
+  return Option.some(
+    yield* decodeStored(
+      Schema.decodeResult(
+        StoredCatalogSnapshotSchema,
+        ACCESS_MODEL_PARSE_OPTIONS,
+      )({
+        digest: snapshot.digest,
+        entries: entries.map((row) => row.entryJson),
+        id: snapshot.catalogSnapshotId,
+        publishedAt: asDate(snapshot.publishedAt),
+      }),
+      `catalog snapshot ${snapshot.catalogSnapshotId}`,
+    ),
+  );
+});
+
+/** Re-read the complete intent including the uncommitted assignments while publication is fenced.
+ * A Role pinned before a capability gained an amount input may now exceed its delegated ceiling. */
+const requireCompatibleAssignments = Effect.fn('AccessPeopleStore.requireCompatibleAssignments')(
+  function* requireCompatibleAssignmentsEffect(transaction: CoreTransaction, scope: OperationalScope) {
+    const release = yield* readCatalogSnapshot(transaction, scope.tenantId);
+    if (Option.isNone(release)) {
+      return yield* intentConflict('access_intent_record_conflict', 'No published catalog for this assignment');
+    }
+    const intent = yield* joinedTenantIntentLoader(transaction).loadProjection(scope);
+    if (tenantFrozenUnder(release.value, intent)) {
+      return yield* intentConflict(
+        'access_intent_record_conflict',
+        'These assignments cannot reconcile against the current catalog release',
+      );
+    }
+    return yield* Effect.void;
+  },
+);
+
 /** The roles a change adds holders to: each is locked before its head is read (`lockRoles`). */
 const assignedRoleIds = (writes: readonly PeopleIntentWrite[]): readonly string[] =>
   writes.flatMap((write) =>
@@ -769,7 +819,43 @@ const assignedRoleIds = (writes: readonly PeopleIntentWrite[]): readonly string[
     ),
   );
 
+const persistPeopleChange = Effect.fn('AccessPeopleStore.persistPeopleChange')(function* persistPeopleChangeEffect(
+  transaction: CoreTransaction,
+  scope: OperationalScope,
+  writes: readonly PeopleIntentWrite[],
+  expectedCurrentId?: CatalogSnapshotId,
+) {
+  const roleIds = assignedRoleIds(writes);
+  // Acquire the catalog lock before Role locks, matching the Role writer's lock order.
+  if (roleIds.length > 0 || expectedCurrentId !== undefined) {
+    yield* transaction.execute(
+      sql`select pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`,
+      'objects',
+    );
+  }
+  if (expectedCurrentId !== undefined) {
+    const [head] = yield* transaction
+      .select({ id: accessCatalogSnapshots.catalogSnapshotId })
+      .from(accessCatalogSnapshots)
+      .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+      .limit(1);
+    if (head?.id !== expectedCurrentId) {
+      return yield* intentConflict('access_intent_record_conflict', 'The reviewed delegation release changed');
+    }
+  }
+  yield* lockRoles(transaction, { mode: 'share', roleIds, tenantId: scope.tenantId });
+  yield* Effect.forEach(writes, (write) => applyWrite(transaction, scope, write), {
+    concurrency: 1,
+    discard: true,
+  });
+  if (roleIds.length > 0) {
+    yield* requireCompatibleAssignments(transaction, scope);
+  }
+  return yield* Effect.void;
+});
+
 export interface ApplyPeopleChangeInput {
+  readonly expectedCurrentId?: CatalogSnapshotId;
   readonly writes: readonly PeopleIntentWrite[];
 }
 
@@ -899,52 +985,24 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
     catalogSnapshotId?: CatalogSnapshotId,
     carriedByRoleId?: string,
   ) {
-    const read = yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-      readRoleRelease(transaction, scope.tenantId, catalogSnapshotId, carriedByRoleId),
-    );
-    if (Option.isNone(read)) {
-      return Option.none<CatalogSnapshot>();
-    }
-    const { entries, snapshot } = read.value;
-    return Option.some(
-      yield* decodeStored(
-        Schema.decodeResult(
-          CatalogSnapshotSchema,
-          ACCESS_MODEL_PARSE_OPTIONS,
-        )({
-          digest: snapshot.digest,
-          entries: entries.map((row) => row.entryJson),
-          id: snapshot.catalogSnapshotId,
-          publishedAt: asDate(snapshot.publishedAt),
-        }),
-        `catalog snapshot ${snapshot.catalogSnapshotId}`,
-      ),
+    return yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
+      readCatalogSnapshot(transaction, scope.tenantId, catalogSnapshotId, carriedByRoleId),
     );
   });
 
   const applyPeopleChange: AccessPeopleStoreService['applyPeopleChange'] = Effect.fn(
     'AccessPeopleStore.applyPeopleChange',
-  )(function* applyPeopleChangeEffect(scope: OperationalScope, { writes }: ApplyPeopleChangeInput) {
+  )(function* applyPeopleChangeEffect(scope: OperationalScope, { expectedCurrentId, writes }: ApplyPeopleChangeInput) {
     const issue = writeIssue(scope, writes);
     if (issue !== null) {
       return yield* intentConflict('access_intent_scope_mismatch', issue);
     }
-    return yield* writes.length === 0
-      ? Effect.void
-      : runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-          lockRoles(transaction, {
-            mode: 'share',
-            roleIds: assignedRoleIds(writes),
-            tenantId: scope.tenantId,
-          }).pipe(
-            Effect.andThen(
-              Effect.forEach(writes, (write) => applyWrite(transaction, scope, write), {
-                concurrency: 1,
-                discard: true,
-              }),
-            ),
-          ),
-        );
+    if (writes.length === 0) {
+      return yield* Effect.void;
+    }
+    return yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
+      persistPeopleChange(transaction, scope, writes, expectedCurrentId),
+    );
   });
 
   return Object.freeze({ applyPeopleChange, loadCatalogSnapshot, loadTenantPeople, loadWriteProvenance });

@@ -250,6 +250,7 @@ export const publishedContentSetRead = defineRead(
     accessDeclaration: {
       key: 'commerce.content.published-set.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'published-set', level: 'basic' },
       risk: 'routine',

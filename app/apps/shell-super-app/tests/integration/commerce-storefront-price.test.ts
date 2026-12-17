@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { describe, expect, it } from 'effect-rstest';
 
 import {
   StorefrontProductVariantPriceResponseSchema,
@@ -662,50 +662,56 @@ const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 seconds' })(
   'display price on the Commerce Storefront API',
   (suite) => {
-    suite.effect(
-      'answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
-      () => decidesThroughPricing,
-      1_200_000,
-    );
-    suite.effect(
-      'prices the Market the customer chose and asks for a choice between two',
-      () => decidesPerMarket,
-      1_200_000,
-    );
-    suite.effect(
-      'keeps one application from pricing through another application’s Market',
-      () => keepsApplicationsApart,
-      1_200_000,
-    );
-    suite.effect(
-      'prices for a Guest session Customer Context verifies and refuses one it does not hold current',
-      () => pricesForAGuestSession,
-      1_200_000,
-    );
-    suite.effect(
-      'leaves the anonymous Variant price unverified and refuses the customer’s own price while Pricing is down',
-      () => survivesPricingOutage,
-      1_200_000,
-    );
-    suite.effect(
-      'does not price a quantity Catalog cannot prepare, and does not call it a Pricing conflict',
-      () => doesNotPriceAnUnpreparedQuantity,
-      1_200_000,
-    );
-    suite.effect(
-      'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
-      () => keepsStaleAndConflict,
-      1_200_000,
-    );
-    suite.effect(
-      'prices an anonymous visitor and a signed-in customer while Promotion is installed with no offer',
-      () => pricesWithPromotionInstalled,
-      1_200_000,
-    );
-    suite.effect(
-      'refuses a signed-in customer’s price while Pricing’s relay is not opted in by name',
-      () => refusesWithoutOptIn,
-      1_200_000,
-    );
+    describe('Market selection', () => {
+      suite.effect(
+        'answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
+        () => decidesThroughPricing,
+        1_200_000,
+      );
+      suite.effect(
+        'prices the Market the customer chose and asks for a choice between two',
+        () => decidesPerMarket,
+        1_200_000,
+      );
+      suite.effect(
+        'keeps one application from pricing through another application’s Market',
+        () => keepsApplicationsApart,
+        1_200_000,
+      );
+    });
+    describe('Guest and unavailable prices', () => {
+      suite.effect(
+        'prices for a Guest session Customer Context verifies and refuses one it does not hold current',
+        () => pricesForAGuestSession,
+        1_200_000,
+      );
+      suite.effect(
+        'leaves the anonymous Variant price unverified and refuses the customer’s own price while Pricing is down',
+        () => survivesPricingOutage,
+        1_200_000,
+      );
+      suite.effect(
+        'does not price a quantity Catalog cannot prepare, and does not call it a Pricing conflict',
+        () => doesNotPriceAnUnpreparedQuantity,
+        1_200_000,
+      );
+    });
+    describe('Pricing outcomes', () => {
+      suite.effect(
+        'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
+        () => keepsStaleAndConflict,
+        1_200_000,
+      );
+      suite.effect(
+        'prices an anonymous visitor and a signed-in customer while Promotion is installed with no offer',
+        () => pricesWithPromotionInstalled,
+        1_200_000,
+      );
+      suite.effect(
+        'refuses a signed-in customer’s price while Pricing’s relay is not opted in by name',
+        () => refusesWithoutOptIn,
+        1_200_000,
+      );
+    });
   },
 );

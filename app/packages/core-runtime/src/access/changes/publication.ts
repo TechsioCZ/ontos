@@ -54,6 +54,7 @@ const ownsKey = (moduleId: string, key: string): boolean => {
  * plain boundary contract so a hand-written or stale module descriptor is refused, not trusted.
  */
 export interface CatalogEntryInput {
+  readonly admitsAdminSurface?: boolean;
   readonly amountInput?: string;
   readonly ephemeral?: true;
   readonly fieldClass?: string;
@@ -61,6 +62,7 @@ export interface CatalogEntryInput {
   readonly key: string;
   readonly kind: string;
   readonly lineage?: { readonly renamedFrom?: readonly string[]; readonly splitFrom?: string };
+  readonly meaningVersion?: string;
   readonly modes: readonly string[];
   readonly moduleKey: string;
   readonly parentKey?: string;
@@ -77,6 +79,7 @@ const projectEntry = (
   fields: readonly string[] | undefined,
 ): CatalogEntryInput => {
   const base = {
+    ...withOptional({}, 'meaningVersion', declaration.meaningVersion),
     key: declaration.key,
     kind: declaration.kind,
     modes: declaration.modes,
@@ -94,9 +97,14 @@ const projectEntry = (
       : { ...withFieldClass, amountInput: declaration.amountInput };
   const withLineage =
     declaration.lineage === undefined ? withAmountInput : { ...withAmountInput, lineage: declaration.lineage };
+  // Both answers are recorded for an admin capability, so withdrawing the admission is as visible as adding it.
+  const withAdminSurface =
+    declaration.kind === 'admin'
+      ? { ...withLineage, admitsAdminSurface: declaration.admitsAdminSurface === true }
+      : withLineage;
   // A field group carries the declaration its access rides; the snapshot schema refuses a parent on
   // anything else and a field group without one, so nothing here decides that rule twice (O87).
-  return withOptional(withOptional(withLineage, 'parentKey', parentKey), 'fields', fields);
+  return withOptional(withOptional(withAdminSurface, 'parentKey', parentKey), 'fields', fields);
 };
 
 /** One catalog entry, validated against the model's snapshot schema (O1, O5). */
