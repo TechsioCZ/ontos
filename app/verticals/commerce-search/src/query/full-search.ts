@@ -18,6 +18,7 @@ import {
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
+import type { LexicalTerms } from './lexical-plan.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
   BindingError,
@@ -48,10 +49,12 @@ export interface OptionalHit {
   readonly content: CommerceSearchContentHit;
 }
 
+/** One group's read: its hits for the admitted request, matched with the Product query's lexical terms. */
 type GroupRead<Hit, E, R> = (
   intent: FullSearchIntent | SuggestionIntent,
   binding: DiscoveryQueryBinding,
   limit: number,
+  terms: LexicalTerms,
 ) => Effect.Effect<readonly Hit[], E, R>;
 
 export type OptionalGroupReaders<E, R> = { readonly [Group in OptionalGroup]?: GroupRead<OptionalHit[Group], E, R> };
@@ -91,13 +94,16 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
   limit: number,
   states: CommerceSearchCapabilityStates,
   readers: OptionalGroupReaders<E, R>,
+  terms: LexicalTerms,
 ): Effect.Effect<Effect.Effect<readonly OptionalHit[Group][], Unavailable, R>, Unavailable> => {
   const { languageTag, tenantId } = binding.discovery.guest;
   const reader: GroupRead<OptionalHit[Group], E, R> | undefined = readers[group];
   return reader === undefined || states[capability[group]].kind !== 'installed'
     ? Effect.fail(unavailableCoreQuery())
     : Effect.succeed(
-        Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
+        Effect.suspend(() =>
+          reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit, copyAdapterValue(terms)),
+        ).pipe(
           Effect.mapError(unavailableCoreQuery),
           Effect.flatMap((returned) => {
             const hits = copyAdapterValue(returned);
@@ -113,6 +119,20 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
       );
 };
 
+/**
+ * The lexical terms the Product query is planned with (the scope's analyzer and protected identity terms), resolved once
+ * for the request's optional groups: they match with the same plan.
+ */
+export const groupLexicalTerms = <E, R>(
+  binding: DiscoveryQueryBinding,
+  options: Pick<PagedProductOptions<E, R>, 'resolveTerms'>,
+): Effect.Effect<LexicalTerms, E, R> => {
+  const { configuration, discovery } = copyAdapterBinding(binding);
+  return options
+    .resolveTerms(discovery, configuration)
+    .pipe(Effect.map(({ analyzer, protectedIdentityTerms }) => ({ analyzer, protectedIdentityTerms })));
+};
+
 export const explicitSetting = (binding: DiscoveryQueryBinding, path: string) => {
   const origin = binding.configuration.provenance.get(path)?.kind;
   return origin === 'TENANT' || origin === 'STOREFRONT' ? origin : undefined;
@@ -125,6 +145,7 @@ const prepareFullGroup = <Group extends OptionalGroup, E, R>(
   binding: DiscoveryQueryBinding,
   states: CommerceSearchCapabilityStates,
   readers: OptionalGroupReaders<E, R>,
+  terms: LexicalTerms | undefined,
 ): Effect.Effect<Effect.Effect<DisabledGroup | ReadyGroup<OptionalHit[Group]>, Unavailable, R>, Unavailable> => {
   if (!binding.configuration.options.fullSearch[group]) {
     const setting = explicitSetting(binding, `fullSearch.${group}`);
@@ -132,7 +153,10 @@ const prepareFullGroup = <Group extends OptionalGroup, E, R>(
       ? Effect.fail(unavailableCoreQuery())
       : Effect.succeed(Effect.succeed({ setting, state: 'disabled' } as const));
   }
-  return prepareOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers).pipe(
+  if (terms === undefined) {
+    return Effect.fail(unavailableCoreQuery());
+  }
+  return prepareOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers, terms).pipe(
     Effect.map(Effect.map((hits) => ({ hits, state: 'ready' }) as const)),
   );
 };
@@ -178,13 +202,15 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       }
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
+      const groupsOn = binding.configuration.options.fullSearch;
+      const terms = groupsOn.categories || groupsOn.content ? yield* groupLexicalTerms(binding, options) : undefined;
       // A group refused without its owner answers before the Product query, Categories first. The owners' routine reads
       // run in the release's Search transaction: neither answer decides the other or the coverage. They are read once,
       // and a refusal of either still answers the request ahead of the Product query's own outcome, Categories first.
       const [categoryRead, contentRead] = yield* Effect.all(
         [
-          prepareFullGroup(categories, intent, binding, states, readers),
-          prepareFullGroup(content, intent, binding, states, readers),
+          prepareFullGroup(categories, intent, binding, states, readers, terms),
+          prepareFullGroup(content, intent, binding, states, readers, terms),
         ],
         { concurrency: 1 },
       );

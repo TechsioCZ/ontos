@@ -414,9 +414,14 @@ continuation.
 
 - **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
   `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
-  The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they
-  run inside the one fence transaction; on the full path each enabled group reads in its own Search transaction before
-  the coverage call. See
+  The owners keep the rules (current publication, exact scope and language, the owner's grants) and hand over only what
+  a visitor may read: Catalog the public Category labels, Content the published titles and their public summary and
+  description. Search matches those rows with the Product query's own Core lexical request (`group-match.ts`: the
+  active configuration's word prefix, typo budgets and exceptions, the active Lexicon's synonyms and Czech word forms,
+  each field's typo eligibility) and ranks them by the configured tier order (exact title, direct, word form, synonym,
+  typo), then the weight of the fields matched, folded title and identity. Long Content body text is not matched: it
+  needs an index, not a per-request read. On the fast path they run inside the one fence transaction; on the full path
+  each enabled group reads in its own Search transaction before the coverage call. See
   [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's

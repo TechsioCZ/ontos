@@ -208,6 +208,33 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
   }
 });
 
+/** Search's public Category read hands over the public population only: the matching routines it replaced are gone. */
+export const verifyPublicCategoryRead = Effect.fn('verifyPublicCategoryRead')(function* verifyPublicCategoryRead(
+  client: PgClient.PgClient,
+) {
+  const [categoryRead] = yield* client
+    .unsafe<{ valid: boolean }>(
+      `select coalesce(array_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+          || case when p.prosecdef then ' definer' else ' invoker' end
+          || case when has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') then ' runtime' else '' end
+          || case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+            where a.grantee = 0) then ' public' else '' end), '{}')
+          = array['public_category_search(p_tenant_id uuid, p_locale text) invoker runtime'] as valid
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'catalog' and p.proname in ('public_category_search', 'search_folded_tokens')`,
+    )
+    .pipe(
+      Effect.mapError(
+        () => new CatalogSchemaVerificationError({ reason: 'Unable to inspect Catalog public Category read' }),
+      ),
+    );
+  if (categoryRead?.valid !== true) {
+    yield* new CatalogSchemaVerificationError({
+      reason: 'Catalog public Category read differs in signature, rights or execution grants',
+    });
+  }
+});
+
 const verification = Effect.gen(function* verifyCatalogDatabase() {
   const configuration = yield* loadDatabaseConnectionPair();
   const client = yield* PgClient.makeClient({ url: Redacted.make(configuration.admin.connectionString) }).pipe(
@@ -393,6 +420,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     ),
   );
   yield* verifyDiscoverySourceFence(client);
+  yield* verifyPublicCategoryRead(client);
   const [discoveryAuthority] = yield* inspect<{ valid: boolean }>(
     'Unable to inspect Catalog discovery authority storage',
     `select

@@ -29,6 +29,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { MorphologyDictionary } from '@app/core-runtime/search/lexical/contracts';
 import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { GatewaySearchCursorKeys, GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
@@ -167,7 +168,8 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
  * reads share one effective configuration cache for the host's lifetime. The cursor keyring of the host's provisioned
  * module credential reaches the storefront reads only when the host has one, the same installation
  * `CommerceSearchCapabilities` reports. The storefront address lookup reaches them only when the deployment gives Search
- * its consumer identity.
+ * its consumer identity. The installed Czech dictionary reaches them too: the Category and Content groups analyze word
+ * forms with it, as the lanes they page were indexed with it.
  */
 const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: CommerceSearchCapabilities }>()(
   Effect.all(
@@ -179,11 +181,12 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
       DiscoveryReadStores,
       CoreSearchProjectionStore,
       Effect.serviceOption(StorefrontAddressesLookupService),
+      MorphologyDictionary,
     ],
-    { concurrency: 7 },
+    { concurrency: 8 },
   ).pipe(
     Effect.map(
-      ([service, cursorKeys, configurationCache, fastPathMemo, readStores, generations, addresses]) =>
+      ([service, cursorKeys, configurationCache, fastPathMemo, readStores, generations, addresses, dictionary]) =>
         (request) =>
           commerceSearchRequestContext.pipe(
             Effect.provideService(CommerceSearchCapabilities, service),
@@ -204,6 +207,7 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
                     Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
                     Effect.provideService(DiscoveryReadStores, readStores),
                     Effect.provideService(CoreSearchProjectionStore, generations),
+                    Effect.provideService(MorphologyDictionary, dictionary),
                   ),
             ),
           ),
@@ -300,8 +304,10 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
             EffectiveConfigurationCacheLive,
             // The storefront fast path's per-process memo of Guest admissions and serving lanes.
             StorefrontFastPathMemoLive,
-            // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
+            // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with, and
+            // match the Category and Content groups with the same dictionary.
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
+            CzechMorphologyDictionaryLive,
             // Each storefront read checks the published generation of the lane it pages.
             DiscoveryGenerationStoreLive.pipe(Layer.provide(DiscoveryGenerationRegistrationsLive)),
             storefrontAddressLookupLive,

@@ -267,6 +267,21 @@ const verification = Effect.gen(function* verifyContentDatabase() {
         where schemaname = 'drizzle' and tablename = '__drizzle_migrations_content'`,
     sorted(['migration journal', 'runtime usage']),
   );
+  // Search's published page read hands over the public population only: the matching routines it replaced are gone.
+  yield* requireCatalogEntries(
+    'published page read for Search',
+    sql`select routine.proname || '(' || pg_catalog.pg_get_function_identity_arguments(routine.oid) || ')'
+          || case when routine.prosecdef then ' definer' else ' invoker' end
+          || case when has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE') then ' runtime' else '' end
+          || case when exists (
+            select 1 from pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner)))
+              as acl where acl.grantee = 0) then ' public' else '' end as entry
+        from pg_catalog.pg_proc as routine
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
+        where namespace.nspname = ${CONTENT_SCHEMA_NAME}
+          and routine.proname in ('published_content_search', 'search_title_tokens')`,
+    ['published_content_search(p_tenant_id uuid, p_language text) invoker runtime'],
+  );
   return { adminUser: connections.admin.user, typedTableCount: expectedTables.length };
 });
 

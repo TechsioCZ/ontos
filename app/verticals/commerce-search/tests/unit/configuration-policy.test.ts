@@ -444,7 +444,8 @@ describe('effective policy readiness', () => {
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
           }),
       );
-      // No group owner matches the Category description or the Content text: enabling them is refused.
+      // Catalog hands over no Category description: enabling it is refused. Content hands over its public text, which
+      // needs Content's publication read like its title.
       const texts = yield* assess({
         fields: [
           { enabled: true, key: { kind: 'CATEGORY_DESCRIPTION' } },
@@ -453,8 +454,11 @@ describe('effective policy readiness', () => {
       }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
       expect(texts.problems).toEqual([
         { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CATEGORY_DESCRIPTION', 'enabled'] },
-        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CONTENT_TEXT', 'enabled'] },
       ]);
+      expect(texts.requirements).toContainEqual({
+        capability: 'content.publication',
+        path: ['fields', 'CONTENT_TEXT', 'enabled'],
+      });
     }),
   );
 
@@ -567,6 +571,13 @@ describe('effective policy combinations', () => {
           fullSearch: { categories: false, content: false },
         }),
       ).toStrictEqual([]);
+      // A Content page still matches by its public text with the title off (#1765 I2-F10: one eligible mechanism).
+      expect(
+        yield* problemsOf({ fields: [...titlesOff.fields, { enabled: true, key: { kind: 'CONTENT_TEXT' } }] }),
+      ).toStrictEqual([
+        { code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'categories'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['autocompleteLimits', 'categories'] },
+      ]);
     }),
   );
 
