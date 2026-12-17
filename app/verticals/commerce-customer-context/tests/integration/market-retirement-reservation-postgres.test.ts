@@ -21,6 +21,7 @@ import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import type { CommerceCustomerContextTransaction } from '../../src/database/types.ts';
 import {
   MarketRetirementReservationConflictError,
+  MarketRetirementReservationInvalidRequestError,
   marketAffectedUseAssessmentRepositoryForInvoker,
   marketRetirementReservationForTransaction,
   marketRetirementReservationRecoveryForInvoker,
@@ -295,6 +296,10 @@ const releaseInput = (reservation: ReserveMarketRetirementResult): FinishPayload
 const isReservationConflict = (exit: Exit.Exit<unknown, unknown>): boolean =>
   Exit.isFailure(exit) &&
   Option.exists(Cause.findErrorOption(exit.cause), Schema.is(MarketRetirementReservationConflictError));
+
+const isInvalidReservation = (exit: Exit.Exit<unknown, unknown>): boolean =>
+  Exit.isFailure(exit) &&
+  Option.exists(Cause.findErrorOption(exit.cause), Schema.is(MarketRetirementReservationInvalidRequestError));
 
 const isReferenceGuardConflict = (exit: Exit.Exit<unknown, unknown>): boolean =>
   Exit.isFailure(exit) &&
@@ -913,54 +918,54 @@ it.live('reserves against installed Cart and Order evidence and refuses it when 
         installedOwnerEvidence,
       );
       const payload = reserveInput(assessment);
-      const localEvidence = payload.sourceEvidence.filter(({ sourceId }) =>
-        sourceId.startsWith('commerce.customer-context.'),
-      );
+      // Each refused set is assessed on its own, so its digest is exact and only the owner guard can refuse it.
       const refusals = [
         [
           'installed owner without its evidence',
           [
-            ...localEvidence,
             presenceEvidence('commerce.cart'),
             presenceEvidence('commerce.order'),
             ownerEvidence('commerce.order', installedLegalEntityId),
           ],
           actionInvocationIds.installedMissingOwnerEvidence,
+          isInvalidReservation,
         ],
         [
           'owner evidence of another company',
           [
-            ...localEvidence,
             presenceEvidence('commerce.cart'),
             ownerEvidence('commerce.cart', otherInstalledLegalEntityId),
             presenceEvidence('commerce.order'),
             ownerEvidence('commerce.order', installedLegalEntityId),
           ],
           actionInvocationIds.installedForeignCompany,
+          isReservationConflict,
         ],
         [
           'owner evidence beside an absence proof',
           [
-            ...localEvidence,
             compositionEvidence('commerce.cart'),
             ownerEvidence('commerce.cart', installedLegalEntityId),
             presenceEvidence('commerce.order'),
             ownerEvidence('commerce.order', installedLegalEntityId),
           ],
           actionInvocationIds.installedAbsentWithOwnerEvidence,
+          isInvalidReservation,
         ],
       ] as const;
-      for (const [kind, sourceEvidence, actionInvocationId] of refusals) {
-        const exit = yield* Effect.exit(
-          execute(
-            runtime,
-            installedTenantId,
-            installedLegalEntityId,
-            { ...payload, sourceEvidence },
-            actionInvocationId,
-          ),
+      for (const [kind, ownerSourceEvidence, actionInvocationId, isExpectedRefusal] of refusals) {
+        const refused = yield* assess(
+          runtime,
+          installedTenantId,
+          installedLegalEntityId,
+          installedMarketId,
+          3,
+          ownerSourceEvidence,
         );
-        expect(Exit.isFailure(exit), kind).toBe(true);
+        const exit = yield* Effect.exit(
+          execute(runtime, installedTenantId, installedLegalEntityId, reserveInput(refused), actionInvocationId),
+        );
+        expect(isExpectedRefusal(exit), kind).toBe(true);
       }
 
       const reservation = yield* execute(
