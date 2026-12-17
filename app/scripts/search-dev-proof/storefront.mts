@@ -154,7 +154,7 @@ export const bearerRevision = (
     : undefined;
 };
 
-type PinnedConfig = DevProofConfig & {
+export type PinnedConfig = DevProofConfig & {
   readonly pin: { readonly buildMarker: string; readonly compositionRevision: string };
 };
 
@@ -961,7 +961,7 @@ export const awaitServing = <E, R>(
  * A Guest reader for the proof's question suites, on the same release-pinned bearer as every storefront read. A
  * refused renewal answers the read with its refusal, so a suite never mistakes it for an answer. None without a token.
  */
-const withGuestReader = <A, E, R>(
+export const withGuestReader = <A, E, R>(
   config: PinnedConfig,
   client: StorefrontClient,
   suites: (read: GuestRead) => Effect.Effect<A, E, R>,
@@ -970,11 +970,6 @@ const withGuestReader = <A, E, R>(
     Effect.gen(function* guestReader() {
       const next = yield* scopedBearer(issueBearer(config, client));
       if (Result.isFailure(yield* Effect.result(next))) {
-        yield* record(
-          check(PHASE, 'Guest question suites (leak, outcomes)', 'BLOCKED', {
-            expected: 'a release-pinned Storefront Client token for the Guest reader',
-          }),
-        );
         return Option.none<A>();
       }
       const read: GuestRead = (route, body) =>
@@ -987,6 +982,20 @@ const withGuestReader = <A, E, R>(
         });
       return Option.some(yield* suites(read));
     }),
+  );
+
+const guestSuite = <A, E, R>(
+  config: PinnedConfig,
+  client: StorefrontClient,
+  suite: string,
+  run: (read: GuestRead) => Effect.Effect<A, E, R>,
+) =>
+  withGuestReader(config, client, run).pipe(
+    Effect.tap((done) =>
+      Option.isNone(done)
+        ? record(check(PHASE, suite, 'BLOCKED', { expected: 'a release-pinned Storefront Client token' }))
+        : Effect.void,
+    ),
   );
 
 type CodeSearch = readonly [StorefrontRoute, string];
@@ -1165,7 +1174,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     // While Catalog has made the Product ACTIVE and Assortment has not published it, the Guest may not see it anywhere.
     if (Option.isSome(activated)) {
       const { assignedCategoryId, marker, productId } = product;
-      yield* withGuestReader(config, client, (read) =>
+      yield* guestSuite(config, client, 'hidden Product leak suite', (read) =>
         runLeakSuite(
           read,
           assignedCategoryId === undefined
@@ -1220,7 +1229,9 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       suggested,
     );
     // Once the Product is served: blank, invalid and no-results questions answer with their own outcome.
-    yield* withGuestReader(config, client, (read) => runOutcomeChecks(read, input.token, input.freshnessTimeout));
+    yield* guestSuite(config, client, 'Guest answer outcomes', (read) =>
+      runOutcomeChecks(read, input.token, input.freshnessTimeout),
+    );
 
     if (Option.isSome(coded)) {
       yield* checkExactCodes(config, client, product, codes);

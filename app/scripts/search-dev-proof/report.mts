@@ -17,6 +17,7 @@ export const ProofPhaseSchema = Schema.Literals([
   'seed',
   'staff-search',
   'storefront',
+  'configuration',
 ]);
 export type ProofPhase = typeof ProofPhaseSchema.Type;
 
