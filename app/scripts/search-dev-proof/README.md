@@ -201,7 +201,26 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
     retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
 
-11. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+11. **Settings checks** (`settings-proof.mts`), after the suggestion groups and before the index drills, as demo-owner
+    on the storefront of the lifecycle (7). Each change reads its own baseline exactly like the lifecycle
+    (`settings.mts`: storefront layer alone reproduces the fingerprint, no pending draft, otherwise BLOCKED and nothing
+    changes), is saved, validated READY, activated, polled live to the freshness bound, and then always rolled back
+    (save the original, validate, ROLLBACK to the original activation) with the original options, fingerprint, draft
+    head and live answer verified. Step names carry the check's label.
+    - **Preview** (`preview.mts`, read-only, #1772): the capabilities read must state `preview.guest-test-scope`
+      installed and usable for the Demo storefront; otherwise FAIL and `needsOnDev` names the Search host's preview key
+      (`COMMERCE_SEARCH_PREVIEW_KEYS`). Preview as a signed-in Retail or business customer is not built (owner decision
+      DEC-PREVIEW): the read must offer no other preview scope, so it answers unavailable; a customer scope appearing
+      FAILs, because this check would then have to test it.
+    - **Sort and facets** (`sort-facets.mts`, #1768): the default sort turns to a title order the storefront allows,
+      read from the `sort` of a listing no record answers (`nula<token>`); the Brand facet turns off on the first
+      `--existing-query` whose listing offers one. Without such a query, or with Brand already off, the facet part is
+      BLOCKED and only the default sort changes.
+    - **Pin** (`pin.mts`, #1770): on the first `--existing-query` whose relevance listing has at least two Products, a
+      Pin conditioned on exactly that question puts the last of them first; the others must keep their order, and the
+      rollback must bring back the original order. Without such a query it is BLOCKED.
+
+12. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
     and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
     ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
     for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
@@ -225,7 +244,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
       listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
 
-12. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+13. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound

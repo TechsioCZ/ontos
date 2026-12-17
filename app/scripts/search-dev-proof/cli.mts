@@ -28,6 +28,7 @@ import {
   exitCodeOf,
   record,
 } from './report.mts';
+import { runSettingsProof } from './settings-proof.mts';
 import { runStaffProof, signInAll } from './staff.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, runStorefrontProof } from './storefront.mts';
@@ -161,6 +162,17 @@ const runProof = (
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
       wideQuery: options.wideQuery,
+    });
+    // Settings changes (sort, Brand facet, Pin) after every stage that measures or compares live answers; each is
+    // rolled back and its rollback verified before the next reads its own baseline.
+    enter('configuration');
+    yield* runSettingsProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      queries: options.existingQueries,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
     });
     // Each drill changes the index state of the Demo storefront and ends only once it serves again, so the drills
     // follow every check that compares live answers and finish before the outage stage brings about its own rebuild.
