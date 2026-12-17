@@ -338,6 +338,21 @@ it.live(
       expect((yield* pageDetails({})).items[0]?.localizedNames).toEqual(afterChange.items[0]?.localizedNames);
       const thirdText = { ...changedText, expectedRevision: 2, facts: { name: 'Třetí český název ABRA' } };
       expect(yield* setLocalized(thirdText, yield* nextId)).toEqual({ changed: true, revision: 3 });
+      expect((yield* pageDetails({})).items[0]?.localizedDescriptions).toEqual([{ locale: 'cs-CZ' }]);
+      // The current localized description follows a change and a clear; the creation description never moves.
+      const describedText = {
+        ...thirdText,
+        expectedRevision: 3,
+        facts: { description: 'Popis z ABRA', name: 'Třetí český název ABRA' },
+      };
+      expect(yield* setLocalized(describedText, yield* nextId)).toEqual({ changed: true, revision: 4 });
+      const described = yield* pageDetails({});
+      expect(described.items[0]?.localizedDescriptions).toEqual([{ description: 'Popis z ABRA', locale: 'cs-CZ' }]);
+      expect(described.items[0]?.product.description).toBe('Blue ONE');
+      expect(described.items[1]?.localizedDescriptions).toEqual([]);
+      const clearedText = { ...thirdText, expectedRevision: 4 };
+      expect(yield* setLocalized(clearedText, yield* nextId)).toEqual({ changed: true, revision: 5 });
+      expect((yield* pageDetails({})).items[0]?.localizedDescriptions).toEqual([{ locale: 'cs-CZ' }]);
 
       deniedAccess.deny(fixture.manager.principalId, 'commerce.catalog.catalog-source-product-page.read');
       expect((yield* rawRead({ ...source, limit: 50, offset: 0 })).status).toBe(403);

@@ -383,12 +383,14 @@ export const catalogSourceProductPageForScope = (
           .where(sourceProductsMatching(scope.tenantId, input))
           .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
       getCurrent,
-      // Only current SET facts of the already-qualified page products; removed and description-only locales add no name.
-      productNames: (productIds: readonly string[]) =>
+      // Only current SET facts of the already-qualified page products (a removed locale has no texts); a locale may hold a
+      // name, a description or both.
+      productTexts: (productIds: readonly string[]) =>
         productIds.length === 0
           ? Effect.succeed([])
           : transaction
               .select({
+                description: productLocalizedFacts.description,
                 locale: productLocalizedFacts.locale,
                 name: productLocalizedFacts.name,
                 productId: productLocalizedFacts.productId,

@@ -163,6 +163,24 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     expect(logError).not.toHaveBeenCalled();
   });
 
+  it("refuses a charge for an own-group price with more than two decimals instead of rounding it or using the shared price", async () => {
+    answer([{ ...groupPrice, netAmount: "0.364000000" }]);
+    const page = sharedPage();
+    await expect(readPrices(page, true)).rejects.toThrow(
+      `Customer group prices unavailable: PRICE_PRECISION for ${variantId}`,
+    );
+    expect(page.products[0]?.customerPrice).toBeUndefined();
+  });
+
+  it("keeps an exact own-group price with trailing zeros", async () => {
+    answer([{ ...groupPrice, netAmount: "17.090000000" }]);
+    const priced = await readPrices(sharedPage(), true);
+    expect(priced.products[0]?.customerPrice).toMatchObject({
+      netMinor: 1709,
+      priceGroupId: groupId,
+    });
+  });
+
   it("refuses a charge for a page the edge did not price", async () => {
     vi.mocked(portalRequest).mockResolvedValue(Response.json({ outcome: "CURRENCY_NOT_CURRENT" }));
     await expect(readPrices(sharedPage(), true)).rejects.toThrow(
