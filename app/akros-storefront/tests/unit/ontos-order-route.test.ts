@@ -922,6 +922,31 @@ describe("settling a sent order by its submission id", () => {
       totalMinor: 13_425,
     });
   });
+  it("sends an online order whose card payment the shopper cancelled on to a fresh payment page", async () => {
+    settlement = {
+      issues: [],
+      lines: [],
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "REPLAYED",
+      payment: {
+        label: "Platba kartou (demo)",
+        method: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        status: "CANCELLED",
+      },
+      status: "NEW",
+      totalMinor: 13_425,
+      totalVatMinor: 2330,
+    };
+    const response = await askPlacement();
+    const body = await response.json();
+    const url = new URL(body.paymentRedirectUrl, network.origin);
+    expect(url.pathname).toBe("/cs/platba/mock");
+    expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
+      orderId: "order-0001",
+    });
+  });
   it("settles again with its own invocation: as a guest first, then signed in, and after the payment changed", async () => {
     const unpaid = {
       issues: [],

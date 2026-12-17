@@ -3054,7 +3054,8 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
     return yield* conflict('Objednávka nemá online platbu');
   }
   const current = order.payment.status ?? 'UNPAID';
-  if (current === value.outcome) {
+  // The same gateway outcome again is a replay; a new attempt after a cancelled or failed one is recorded as its own.
+  if (current === value.outcome && order.payment.providerRef === value.providerRef) {
     return { entityIds: [yield* entityIdOf(order.id)], state };
   }
   if (current === 'PAID') {
