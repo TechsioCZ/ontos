@@ -3,6 +3,7 @@
 // (`scripts/integration/tests/vat-fixture.old-release.mts`), and the checks every consumer runs on the answers.
 import { Schema } from 'effect';
 import { expect } from 'effect-rstest';
+import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 import type { RecordsRequestEncoded } from '../../shared/apis/records.ts';
 
@@ -82,5 +83,79 @@ export const expectJacketAtVariantPrice = (responses: Readonly<Record<string, Sc
   ] as const) {
     const shown = grossesOf(responses[view] ?? null);
     expect([view, shown.length > 0, shown.filter((entry) => entry !== gross)]).toEqual([view, true, []]);
+  }
+};
+
+/** The views read in the EUR market. */
+const MARKET_VIEWS: ReadonlySet<string> = new Set(['marketCards', 'marketDetail']);
+
+/** A value without its gross prices: every `*gross*` key, and a tier's (net and gross) gross `priceMinor`. */
+const withoutGrosses = (value: Schema.Json): Schema.Json => {
+  if (Array.isArray(value)) {
+    return value.map((item: Schema.Json) => withoutGrosses(item));
+  }
+  if (!Schema.is(JsonRecordSchema)(value)) {
+    return value;
+  }
+  const tier = 'priceExcludingVatMinor' in value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !/gross/iu.test(key) && !(tier && key === 'priceMinor'))
+      .map(([key, item]) => [key, withoutGrosses(item)]),
+  );
+};
+
+/**
+ * The responses with the market views' gross prices left out. Since 2026-12-17 a market shows the gross of the net it
+ * charges (net first, `market-pricing.ts`), not the converted CZK gross the code before classifications showed; every
+ * other byte of a market view, and every CZK view, stays exactly as before.
+ */
+export const withoutMarketGrosses = (responses: Schema.Json): Schema.Json =>
+  Schema.is(JsonRecordSchema)(responses)
+    ? Object.fromEntries(
+        Object.entries(responses).map(([view, response]) => [
+          view,
+          MARKET_VIEWS.has(view) ? withoutGrosses(response) : response,
+        ]),
+      )
+    : responses;
+
+const MarketProductSchema = Schema.Struct({
+  currentPriceMinor: Schema.Number,
+  grossPriceMinor: Schema.optionalKey(Schema.Number),
+  id: Schema.String,
+  priceTiers: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ priceExcludingVatMinor: Schema.Number, priceMinor: Schema.Number })),
+  ),
+  variantSummary: Schema.optionalKey(Schema.Struct({ count: Schema.Number })),
+  vatRate: Schema.optionalKey(Schema.Number),
+});
+const MarketViewSchema = Schema.Struct({ products: Schema.Array(MarketProductSchema) });
+
+/**
+ * Every gross a market view shows is the gross of the market net it charges (net first): a priced tier's gross is its
+ * net plus VAT at the product's rate, and so is the gross of an untiered product without variants. BOOK-IT, held at
+ * 10 % until Tax prices it, shows its 19,60 € net plus `bookItRate`.
+ */
+export const expectMarketNetFirst = (responses: Readonly<Record<string, Schema.Json>>, bookItRate: number) => {
+  for (const view of MARKET_VIEWS) {
+    const { products } = Schema.decodeUnknownSync(MarketViewSchema)(responses[view]);
+    for (const product of products) {
+      const rate = product.vatRate ?? 0;
+      for (const tier of product.priceTiers ?? []) {
+        expect(tier.priceMinor <= 0 || tier.priceMinor === grossUnitPriceMinor(tier.priceExcludingVatMinor, rate)).toBe(
+          true,
+        );
+      }
+      const plain = (product.variantSummary?.count ?? 0) === 0 && (product.priceTiers ?? []).length === 0;
+      if (plain && product.grossPriceMinor !== undefined && product.grossPriceMinor > 0) {
+        expect([product.id, product.grossPriceMinor]).toEqual([
+          product.id,
+          grossUnitPriceMinor(product.currentPriceMinor, rate),
+        ]);
+      }
+    }
+    const bookIt = products.find(({ id }) => id === 'book-it');
+    expect(bookIt?.grossPriceMinor).toBe(grossUnitPriceMinor(1960, bookItRate));
   }
 };

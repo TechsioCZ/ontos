@@ -502,6 +502,45 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
 
 // The storefront half of this agreement (product page, cart line, recap) is akros-storefront's
 // tests/unit/market-price-agreement.test.ts, which reads the record this test pins (net 10,30 €, gross 11,54 €).
+it.effect('a card without its variants and a tier without a price convert net first too', () =>
+  Effect.gen(function* marketCardAndZeroTier() {
+    const state = yield* seeded;
+    const product = requireFixture(state.products[0]);
+    const record = {
+      ...toProductRecord(product, stockLevelsOf(state.movements, product.id), TEST_RATES, {}),
+      vatRate: 12,
+    };
+    const { variantRecords: _variants, ...card } = record;
+    const summary = {
+      count: 2,
+      firstOrderableQuantity: Option.some(1),
+      minGrossPriceMinor: Option.some(28_900),
+      stockOnHand: 10,
+      units: ['ks'],
+    };
+    // A card names its lowest variant only by its CZK gross (289 Kč = 258,04 + 12 %): the same 11,54 € as the variant.
+    const converted = productInMarketCurrency({ ...card, variantSummary: summary }, orderMarket);
+    expect(converted.grossPriceMinor).toBe(1154);
+    expect(converted.variantSummary?.minGrossPriceMinor).toEqual(Option.some(1154));
+    // A tier without a price (zero gross) stays without one; its net is converted.
+    const { variantRecords: _v, variantSummary: _s, ...plain } = record;
+    const tiered = productInMarketCurrency(
+      {
+        ...plain,
+        priceTiers: [
+          { minimumQuantity: 1, priceExcludingVatMinor: 25_804, priceMinor: 28_900 },
+          { minimumQuantity: 10, priceExcludingVatMinor: 20_000, priceMinor: 0 },
+        ],
+      },
+      orderMarket,
+    );
+    expect(tiered.priceTiers).toEqual([
+      { minimumQuantity: 1, priceExcludingVatMinor: 1030, priceMinor: 1154 },
+      { minimumQuantity: 10, priceExcludingVatMinor: 800, priceMinor: 0 },
+    ]);
+  }),
+);
+
 it.effect('an EUR shopper is charged exactly the gross the market shows: product page, cart, recap, stored order', () =>
   Effect.gen(function* shownIsCharged() {
     const state = yield* seeded;

@@ -47,7 +47,9 @@ import {
   JACKET_GROSS,
   VAT_TRANSITION_VIEWS,
   expectJacketAtVariantPrice,
+  expectMarketNetFirst,
   withBookItAt,
+  withoutMarketGrosses,
 } from '../support/vat-transition-fixture.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -325,7 +327,8 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         // 1. Right after the migration, Tax not installed: the same bytes as before. The first storefront read asks Tax
         //    (a read syncs a company that has no fresh answer) and is refused; the others wait out the refusal.
         const migrated = yield* storefront;
-        expect(migrated).toEqual(fixture.before);
+        expect(withoutMarketGrosses(migrated)).toEqual(withoutMarketGrosses(fixture.before));
+        expectMarketNetFirst(migrated, 10);
         expectJacketAtVariantPrice(migrated);
         expect(yield* Ref.get(taxCalls)).toBe(1);
 
@@ -381,7 +384,8 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         ]);
         // The storefront after the orders: exactly what the code before classifications showed after them.
         const after = yield* storefront;
-        expect(after).toEqual(fixture.after);
+        expect(withoutMarketGrosses(after)).toEqual(withoutMarketGrosses(fixture.after));
+        expectMarketNetFirst(after, 10);
         expectJacketAtVariantPrice(after);
 
         // 2. Tax is installed and seeded, and the wait after its refusal has passed; one staff read syncs the company
@@ -409,7 +413,8 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         ]);
         const callsBeforeStorefront = yield* Ref.get(taxCalls);
         const priced = yield* storefront;
-        expect(priced).toEqual(withBookItAt(fixture.after, 12));
+        expect(withoutMarketGrosses(priced)).toEqual(withoutMarketGrosses(withBookItAt(fixture.after, 12)));
+        expectMarketNetFirst(priced, 12);
         expect(yield* Ref.get(taxCalls)).toBe(callsBeforeStorefront);
         // Once Tax prices the company the jacket still sells at its variants' 10 623,80.
         expectJacketAtVariantPrice(priced);
