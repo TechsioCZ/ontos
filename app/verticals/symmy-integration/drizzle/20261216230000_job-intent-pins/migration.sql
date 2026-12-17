@@ -23,13 +23,12 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, symmy_
   FROM jsonb_array_elements(p_plan->'items') WITH ORDINALITY AS item(value, ordinality)
 $$;
 --> statement-breakpoint
--- Read the original, never resolved_effect. Historical inline plans and tombstones already stand alone.
+-- Read the original, never resolved_effect. Organization-only jobs may have no digest pins at all.
 CREATE FUNCTION symmy_integration.restore_symmy_job_plan(p_tenant uuid, p_job uuid, p_plan jsonb)
 RETURNS jsonb LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
 DECLARE v_plan jsonb;
 BEGIN
-  IF NOT jsonb_path_exists(p_plan, '$.items[*].effects[*].effectSha256') THEN RETURN p_plan; END IF;
   SELECT jsonb_set(p_plan, '{items}', jsonb_agg(
     jsonb_set(item.value, '{effects}', coalesce((
       SELECT jsonb_agg(e.effect ORDER BY pin.ordinality)
@@ -43,7 +42,7 @@ BEGIN
   IF symmy_integration.compact_symmy_job_plan(v_plan,
     jsonb_path_query_array(p_plan, '$.items[*].effects[*] ? (exists (@.intent)).ref.effectId')
   ) IS DISTINCT FROM p_plan THEN
-    RAISE EXCEPTION 'inconsistent Symmy job effect pin' USING ERRCODE = '22023';
+    RAISE EXCEPTION 'inconsistent Symmy job effect' USING ERRCODE = '22023';
   END IF;
   RETURN v_plan;
 END;

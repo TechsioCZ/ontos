@@ -273,7 +273,8 @@ const verification = Effect.gen(function* verifySymmySchema() {
         where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public_execute,
       has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') as runtime_execute,
       p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp']
-        and (not p.prosecdef or p.proconfig @> array['row_security=on']) as safe_settings
+        and (not p.prosecdef or p.proconfig @> array['row_security=on'])
+        and (p.proname <> 'restore_symmy_job_plan' or p.provolatile = 's') as safe_settings
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'symmy_integration' order by p.proname
   `;

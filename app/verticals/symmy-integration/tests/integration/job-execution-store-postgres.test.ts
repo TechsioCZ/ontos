@@ -1098,6 +1098,36 @@ it.live('keeps organization evidence readable from a newly admitted mixed plan w
       expect(JSON.stringify(row.plan)).not.toContain(value);
       expect(JSON.stringify(plan)).toContain(value);
     }
+
+    // Removing the personal siblings must not disable verification of the same business evidence.
+    const companyOnly = yield* admit('organization-only', 'customersBatch', { items: [fixturePlan.items[0]] });
+    const [inline] = yield* admin
+      .select({ plan: symmyImportJobs.executionPlan })
+      .from(symmyImportJobs)
+      .where(eq(symmyImportJobs.jobId, companyOnly.jobId));
+    assert.isDefined(inline);
+    assert.isNotNull(inline.plan);
+    for (const effect of inline.plan.items[0].effects) {
+      expect(effect).not.toHaveProperty('effectSha256');
+    }
+    const loadCompany = scoped((_, execution) => execution.load(companyOnly.jobId));
+    const [original] = Option.getOrThrow(yield* loadCompany).plan.items[0].effects;
+    assert.isDefined(original);
+    expect(original).toHaveProperty('intent.payload.candidate.businessName', 'Acme');
+    const { effectId } = original.ref;
+    yield* admin
+      .update(symmyJobEffects)
+      .set({
+        effect: sql`jsonb_set(${symmyJobEffects.effect}, '{intent,payload,candidate,businessName}', '"Other"'::jsonb)`,
+      })
+      .where(eq(symmyJobEffects.effectId, effectId));
+    expect(yield* loadCompany.pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+    expect(
+      yield* scoped((_, execution) => execution.claim(companyOnly.jobId, effectId, crypto.randomUUID())),
+    ).toMatchObject({
+      effect: Option.none(),
+      mode: 'blocked',
+    });
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
