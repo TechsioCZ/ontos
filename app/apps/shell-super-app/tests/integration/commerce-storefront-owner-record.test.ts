@@ -39,10 +39,7 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * problem, so the defect record is proven through the real HTTP boundary in the vertical's own tests.
  */
 
-const registryRead = 'commerce.storefront-registry.api.current-storefront-application';
-const assortmentVisibility = 'commerce.assortment.api.storefront-product-visibility';
 const catalogPage = 'commerce.catalog.api.customer-product-page';
-const catalogDetail = 'commerce.catalog.api.customer-product-detail';
 
 /** The one record the edge wrote for a followed request, with the owner it names. */
 const recordOf = (transcript: string, correlationId: string) => {
@@ -62,23 +59,22 @@ interface OwnerOutage {
 }
 
 /** Each owner of the Product detail, in the order the edge asks it, with the owners called up to its failure. */
+// Localized detail also resolves destinations. Registry, Assortment and Catalog each declare multiple
+// reads on this route, so the record must name the failed owner without guessing a capability.
 const detailOutages: readonly OwnerOutage[] = [
   {
     failedOwner: 'storefront-registry',
-    ownerCapability: registryRead,
     ownersCalled: ['storefront-registry'],
     unit: registry,
   },
   {
     failedOwner: 'assortment',
-    ownerCapability: assortmentVisibility,
     ownersCalled: ['storefront-registry', 'assortment'],
     unit: assortment,
   },
   {
     failedOwner: 'catalog',
     failingRead: 'customer-product-detail',
-    ownerCapability: catalogDetail,
     ownersCalled: ['storefront-registry', 'assortment', 'catalog'],
     unit: catalog,
   },
