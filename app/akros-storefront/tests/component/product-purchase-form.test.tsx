@@ -1,3 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { act } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { settleBrowser } from "../support/browser";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +17,7 @@ import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
 import { browserAt, serveHttp } from "../support/http";
-import { renderStorefront as render } from "../support/storefront";
+import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
 const variants: CatalogProductVariant[] = [
   {
@@ -1223,6 +1227,87 @@ describe("ProductPurchaseForm", () => {
         }),
       ]),
     );
+  });
+
+  it("serves the buy buttons disabled, so a click before hydration is never silently lost", async () => {
+    const ui = (
+      <StorefrontProviders>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} />
+          <CartLines />
+        </CartProvider>
+      </StorefrontProviders>
+    );
+    const container = document.createElement("div");
+    container.append(document.createRange().createContextualFragment(renderToString(ui)));
+    document.body.append(container);
+    const buy = () => within(container).getByRole("button", { name: "Koupit" });
+    // The server's HTML has no click handler until React hydrates it: it must not look ready.
+    expect(buy().hasAttribute("disabled")).toBe(true);
+    const root = await act(async () => hydrateRoot(container, ui));
+    expect(buy().hasAttribute("disabled")).toBe(false);
+    await userEvent.setup().click(buy());
+    await waitFor(() =>
+      expect(
+        JSON.parse(within(container).getByLabelText("Řádky košíku").textContent ?? "[]"),
+      ).toEqual([expect.objectContaining({ productId: "product-hex-bolt", quantity: 1 })]),
+    );
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("adds the item when OntOS needs longer than eight seconds to verify it", async () => {
+    const verify = answer;
+    answer = async (request) => {
+      await delay(8100);
+      return await verify(request);
+    };
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={variants} />
+        <CartLines />
+      </CartProvider>,
+    );
+    const buy = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+    await user.click(buy);
+    expect(buy.hasAttribute("disabled")).toBe(true);
+    await waitFor(
+      () =>
+        expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
+          expect.objectContaining({ quantity: 10, variantId: "item-2" }),
+        ]),
+      { timeout: 12_000 },
+    );
+    expect(screen.getByLabelText("Chyba nákupu").textContent).toBe("");
+  }, 15_000);
+
+  it("tells the shopper the stock when the typed quantity is above it, before and after the clamp", async () => {
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm
+          product={product}
+          variants={[{ ...variants[1], minimumQuantity: 1, quantityStep: 1, stockCount: 2 }]}
+        />
+      </CartProvider>,
+    );
+    const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 4 × 16" });
+    const buy = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+    await user.clear(input);
+    await user.type(input, "3");
+    // Announced: a live status region next to the field, which also describes the field.
+    const notice = screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]');
+    expect(notice).not.toBeNull();
+    expect(input.getAttribute("aria-describedby")).toContain(notice?.id);
+    expect(buy.hasAttribute("disabled")).toBe(true);
+    await user.tab();
+    await waitFor(() => expect(input.value).toBe("2"));
+    expect(screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]')).not.toBeNull();
+    expect(buy.hasAttribute("disabled")).toBe(false);
+    await user.clear(input);
+    await user.type(input, "1");
+    expect(screen.queryByText("Skladem je jen 2 ks.")).toBeNull();
   });
 });
 

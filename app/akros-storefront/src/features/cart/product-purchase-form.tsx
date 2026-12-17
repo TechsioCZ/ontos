@@ -15,6 +15,7 @@ import { priceUnavailableText } from "@/lib/format";
 import { getProductStockStatus, stockStatusLabel } from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import type { NumericRange } from "@/lib/product-variant-filters";
+import { useStockLimit } from "./stock-limit";
 import { VariantRangeFilter } from "./variant-range-filter";
 import {
   matchesProductVariantSearch,
@@ -111,10 +112,25 @@ const isPurchaseUnavailable = (item: CatalogPurchaseProduct | CatalogPurchaseVar
   (item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "") ||
   item.availabilityUnknown === true;
 
+/** A buy button waits for the restored cart: until then the server-rendered button has no click handler. */
+const isBuyDisabled = ({
+  adding,
+  item,
+  maximum,
+  ready,
+  validQuantity,
+}: {
+  adding: boolean;
+  item: CatalogPurchaseProduct | CatalogPurchaseVariant;
+  maximum: number;
+  ready: boolean;
+  validQuantity: boolean;
+}) => !ready || adding || maximum <= 0 || !validQuantity || isPurchaseUnavailable(item);
+
+/** Why a quantity within the stock cannot be bought; more than the stock is told by the stock notice. */
 const orderQuantityError = (
   quantity: number,
   minimum: number,
-  maximum: number,
   step: number,
   unit: string,
   cs: Dictionary,
@@ -126,9 +142,6 @@ const orderQuantityError = (
   }
   if (quantity < minimum) {
     return cs.product.quantityMinimum(format(minimum), unit);
-  }
-  if (quantity > maximum) {
-    return cs.product.quantityMaximum(format(maximum), unit);
   }
   const lower = Number((Math.floor(quantity / step) * step).toFixed(6));
   const upper = Number((Math.ceil(quantity / step) * step).toFixed(6));
@@ -193,6 +206,20 @@ const validateVariantOrder = (
   return { quantityToAdd, validQuantity };
 };
 
+/** Announced next to the quantity field when the shopper asked for more than the stock. */
+const StockLimitNotice = ({ item }: { item: CartItemSnapshot }) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  return (
+    <NumericInput.StatusText className="col-span-full text-start" size="sm" status="warning">
+      {cs.cart.quantityStockLimit(
+        getMaximumOrderQuantity(item).toLocaleString(money.locale, { maximumFractionDigits: 6 }),
+        item.unit,
+      )}
+    </NumericInput.StatusText>
+  );
+};
+
 const VariantBuyLabel = ({
   isAdjustedPackage,
   isPackage,
@@ -240,31 +267,32 @@ const VariantBuyLabel = ({
 
 /** A variant's quantity editor and purchase action, composed from UI-kit controls. */
 const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderControlProps) => {
-  const { adding } = useCart();
+  const { adding, ready } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const inputId = useId();
   const constraints = getVariantOrderConstraints({ mode, product, variant });
-  const { countsPackages, isAdjustedPackage, isPackage, maximum, minimum, packageQuantity, step } =
-    constraints;
+  const {
+    countsPackages,
+    isAdjustedPackage,
+    isPackage,
+    item,
+    maximum,
+    minimum,
+    packageQuantity,
+    step,
+  } = constraints;
   const [selectedQuantity, setSelectedQuantity] = useState(minimum);
   const [showError, setShowError] = useState(false);
+  const [stockLimited, trackStockLimit] = useStockLimit(maximum);
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, selectedQuantity);
   const label = formatVariantLabel(variant);
-  const disabled = adding || maximum <= 0 || !validQuantity || isPurchaseUnavailable(variant);
+  const disabled = isBuyDisabled({ adding, item: variant, maximum, ready, validQuantity });
   let error: string | undefined;
-  if (showError && !validQuantity) {
+  if (showError && !validQuantity && !stockLimited) {
     error = countsPackages
       ? cs.product.packageQuantityInvalid
-      : orderQuantityError(
-          selectedQuantity,
-          minimum,
-          maximum,
-          step,
-          variant.unit,
-          cs,
-          money.locale,
-        );
+      : orderQuantityError(selectedQuantity, minimum, step, variant.unit, cs, money.locale);
   }
   const hasError = Boolean(error);
   let describedBy: string | undefined;
@@ -286,6 +314,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
       onChange={(quantity) => {
         setSelectedQuantity(quantity);
         setShowError(false);
+        trackStockLimit(quantity);
       }}
       onValueCommit={() => setShowError(true)}
       size="sm"
@@ -354,6 +383,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           {error}
         </NumericInput.StatusText>
       )}
+      {stockLimited && <StockLimitNotice item={item} />}
     </NumericInput>
   );
 };
@@ -942,21 +972,21 @@ const SingleProductPurchase = ({
   showQuantityError: boolean;
   variant?: CatalogPurchaseVariant;
 }) => {
-  const { adding, addItem } = useCart();
+  const { adding, addItem, ready } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const productCartItem = getProductCartItem(product, variant);
   const purchaseItem = variant ?? product;
   const maximumQuantity = getMaximumOrderQuantity(productCartItem);
+  const [stockLimited, trackStockLimit] = useStockLimit(maximumQuantity);
   const validQuantity =
     Number.isFinite(quantity) && normalizeOrderQuantity(productCartItem, quantity) === quantity;
   const step = purchaseItem.quantityStep ?? purchaseItem.minimumQuantity;
   const error =
-    showQuantityError && !validQuantity
+    showQuantityError && !validQuantity && !stockLimited
       ? orderQuantityError(
           quantity,
           purchaseItem.minimumQuantity,
-          maximumQuantity,
           step,
           purchaseItem.unit,
           cs,
@@ -979,6 +1009,7 @@ const SingleProductPurchase = ({
         onChange={(value) => {
           setQuantity(value);
           setShowQuantityError(false);
+          trackStockLimit(value);
         }}
         // A typed quantity out of range is clamped on blur; an off-step one is flagged then.
         onValueCommit={() => setShowQuantityError(true)}
@@ -1002,9 +1033,13 @@ const SingleProductPurchase = ({
         <Button
           block
           className="max-lg:order-last"
-          disabled={
-            adding || maximumQuantity <= 0 || !validQuantity || isPurchaseUnavailable(purchaseItem)
-          }
+          disabled={isBuyDisabled({
+            adding,
+            item: purchaseItem,
+            maximum: maximumQuantity,
+            ready,
+            validQuantity,
+          })}
           icon="token-icon-cart"
           onClick={() => {
             void addItem(
@@ -1034,6 +1069,7 @@ const SingleProductPurchase = ({
             {error}
           </NumericInput.StatusText>
         )}
+        {stockLimited && <StockLimitNotice item={productCartItem} />}
       </NumericInput>
     </div>
   );

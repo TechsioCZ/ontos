@@ -218,7 +218,7 @@ describe("cart action notifications", () => {
     const user = userEvent.setup();
     renderCart();
     await screen.findByDisplayValue("2,5");
-    await user.click(screen.getAllByRole("button", { name: "Odebrat Tyč" })[0]);
+    await user.click(screen.getByRole("button", { name: "Odebrat Tyč 6 mm / A2" }));
     expect(await screen.findByText("Položka odebrána")).not.toBeNull();
     expect(lines()).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Zvýšit množství: Tyč 8 mm / A4" }));
@@ -245,7 +245,7 @@ describe("cart action notifications", () => {
       ).not.toBe("true"),
     );
     await settleBrowser();
-    await user.click(screen.getByRole("button", { name: "Odebrat Tyč" }));
+    await user.click(screen.getByRole("button", { name: "Odebrat Tyč 6 mm / A2" }));
     await user.click(add);
     await waitFor(() =>
       expect(
@@ -272,7 +272,7 @@ describe("cart action notifications", () => {
       ).not.toBe("true"),
     );
     await settleBrowser();
-    await user.click(screen.getByRole("button", { name: "Odebrat Tyč" }));
+    await user.click(screen.getByRole("button", { name: "Odebrat Tyč 6 mm / A2" }));
     expect(await screen.findByRole("button", { name: "Obnovit" })).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Vyprázdnit košík" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Obnovit" })).toBeNull());
@@ -291,7 +291,7 @@ describe("cart action notifications", () => {
       ).not.toBe("true"),
     );
     await settleBrowser();
-    await user.click(screen.getByRole("button", { name: "Odebrat Tyč" }));
+    await user.click(screen.getByRole("button", { name: "Odebrat Tyč 6 mm / A2" }));
     await screen.findByRole("button", { name: "Obnovit" });
     await user.click(screen.getByRole("button", { name: "Zavřít oznámení" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Obnovit" })).toBeNull());
@@ -321,11 +321,9 @@ describe("cart action notifications", () => {
     );
     const user = userEvent.setup();
     renderCart();
-    const remove = { name: "Odebrat Podložka" };
-    const buttons = await screen.findAllByRole("button", remove);
-    await user.click(buttons[0]);
+    await user.click(await screen.findByRole("button", { name: "Odebrat Podložka 13" }));
     const undo = await screen.findByRole("button", { name: "Obnovit" });
-    const next = screen.getByRole("button", remove);
+    const next = screen.getByRole("button", { name: "Odebrat Podložka 15" });
     // DOM clicks alone bypass hit testing, even when a fixed toast covers the next row.
     expect(undo.closest('[data-scope="toast"]')).toBeNull();
     expect(next.compareDocumentPosition(undo)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -348,7 +346,7 @@ describe("cart action notifications", () => {
     const user = userEvent.setup();
     renderCart(1);
     await screen.findByDisplayValue("3");
-    await user.click(screen.getByRole("button", { name: "Odebrat Tyč" }));
+    await user.click(screen.getByRole("button", { name: "Odebrat Tyč 6 mm / A2" }));
     await user.click(screen.getByRole("button", { name: "Přidat do košíku: Tyč 6 mm / A2" }));
     await waitFor(() =>
       expect(

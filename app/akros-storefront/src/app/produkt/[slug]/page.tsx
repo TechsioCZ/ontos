@@ -125,7 +125,9 @@ const getPurchaseState = (product: CatalogProduct, cs: Dictionary, money: Money)
   const basePriceTier =
     purchasePriceTiers.find((tier) => tier.minimumQuantity === purchaseItem.minimumQuantity) ??
     purchasePriceTiers[0];
-  const { packageQuantity } = purchaseItem;
+  // A product with several variants has no one package (the projection carries its cheapest variant's):
+  // each variant row and variant detail shows its own.
+  const packageQuantity = hasMultipleVariants ? undefined : purchaseItem.packageQuantity;
   const { customerPrice } = purchaseItem;
   // The base is struck through only when the customer's own price is below it: a group price above it is no discount.
   const BaseCustomerPrice: "s" | "span" =

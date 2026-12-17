@@ -20,7 +20,13 @@ const line = {
   stockCount: 100,
   unit: "ks",
 };
-const writeCart = (lines: readonly (typeof line & { quantityStep?: number })[]) => {
+const writeCart = (
+  lines: readonly (typeof line & {
+    quantityStep?: number;
+    variantId?: string;
+    variantLabel?: string;
+  })[],
+) => {
   window.localStorage.setItem(storageKey, JSON.stringify({ lines, version: 3 }));
 };
 const readCart = Schema.decodeUnknownSync(
@@ -196,8 +202,52 @@ describe("checkout cart quantity", () => {
         await user.click(plus);
       }
       await waitFor(() => expect(storedQuantity()).toBe(maximum));
-      expect(screen.getByText(`Ze skladu max. ${maximum} ks`)).toBeTruthy();
+      expect(screen.getByText(`Skladem je jen ${maximum} ks.`)).toBeTruthy();
       expect(plus.disabled).toBe(true);
     },
   );
+
+  it("announces the stock when the shopper types more than it, and keeps saying so after the clamp", async () => {
+    writeCart([{ ...line, minimumQuantity: 1, quantity: 1, stockCount: 2 }]);
+    const user = userEvent.setup({ delay: 40 });
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    const input = await screen.findByRole("spinbutton", { name: "Množství: Vrut" });
+    await user.clear(input);
+    await user.type(input, "3");
+    const notice = screen.getByText("Skladem je jen 2 ks.");
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(input.getAttribute("aria-describedby")).toContain(notice.closest("[id]")?.id);
+    expect(storedQuantity()).toBe(1);
+    await user.tab();
+    await waitFor(() => expect(storedQuantity()).toBe(2));
+    expect(screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]')).not.toBeNull();
+  });
+});
+
+describe("checkout cart removal", () => {
+  it("names each remove button by its variant, like the quantity controls", async () => {
+    writeCart([
+      { ...line, quantity: 10, variantId: "item-1", variantLabel: "M 5 × 40" },
+      { ...line, quantity: 20, variantId: "item-2", variantLabel: "M 6 × 16" },
+    ]);
+    const user = userEvent.setup();
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    expect(await screen.findByRole("spinbutton", { name: "Množství: M 5 × 40" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Odebrat M 6 × 16" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Odebrat M 6 × 16" })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "Odebrat M 5 × 40" })).toBeTruthy();
+    expect(
+      readCart(window.localStorage.getItem(storageKey)).lines.map((item) => item.quantity),
+    ).toEqual([10]);
+  });
 });

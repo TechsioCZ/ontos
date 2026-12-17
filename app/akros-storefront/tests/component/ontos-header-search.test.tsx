@@ -118,6 +118,29 @@ describe("SiteHeader search through the OntOS BFF", () => {
     expect(asks).toBe(2);
   });
 
+  it("never reports „nothing found“ for an answer that stays partial", async () => {
+    let asks = 0;
+    network = await serveHttp(() => {
+      asks += 1;
+      return Response.json({ categories: [], items: [], partial: true, total: 0 });
+    });
+    browserAt(`${network.origin}/cs`);
+    const user = userEvent.setup();
+    renderHeader();
+    await user.type(
+      screen.getByRole("combobox", { name: "Vyhledat v katalogu" }),
+      "10093300050040",
+    );
+    expect(await screen.findByText("Hledám v katalogu OntOS…")).toBeDefined();
+    expect(
+      await screen.findByText("Vyhledávání v OntOS je teď nedostupné.", undefined, {
+        timeout: 8000,
+      }),
+    ).toBeDefined();
+    expect(screen.queryByText(/nenašli žádné produkty/u)).toBeNull();
+    expect(asks).toBe(9);
+  }, 12_000);
+
   it("shows „Cena není dostupná“ instead of 0,00 Kč for a zero or foreign-currency suggestion", async () => {
     network = await serveHttp(() =>
       Response.json({
