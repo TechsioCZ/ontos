@@ -92,6 +92,17 @@ describe("mock hosted payment", () => {
     expect(paid.invocationKey.length).toBeGreaterThan(8);
   });
 
+  it.each([
+    ["en", "/en/order-confirmation"],
+    ["sk", "/sk/potvrdenie-objednavky"],
+  ])("returns a %s shopper to the confirmation page in their own words", async (locale, page) => {
+    const response = await submit(signMockPaymentToken({ ...session, locale }), "PAID");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(
+      `${page}?order=${encodeURIComponent(session.orderId)}`,
+    );
+  });
+
   it("records a confirmed outcome through the storefront order endpoint and redirects to confirmation", async () => {
     const token = signMockPaymentToken(session);
     const response = await submit(token, "PAID");

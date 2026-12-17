@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { brandLocale, getBrand } from "@/brand";
 import { dictionaryFor } from "@/i18n";
 import { getMarketResolution, getStorePath } from "@/ontos/active-market";
-import { isCatalogPath } from "@/ontos/market-locale";
+import { isCatalogPath, localizeHref } from "@/ontos/market-locale";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const [resolution, path, requestHeaders] = await Promise.all([
@@ -35,7 +35,8 @@ export const generateMetadata = async (): Promise<Metadata> => {
   const [forwardedProtocol] = requestHeaders.get("x-forwarded-proto")?.split(",") ?? [];
   const protocol = forwardedProtocol?.trim() ?? "";
   const host = requestHeaders.get("host");
-  const href = (marketLocale: string) => `/${marketLocale}${path === "/" ? "" : path}`;
+  // The same page in each market's own page words (`path` is the internal Czech route path).
+  const href = (marketLocale: string) => localizeHref(path, marketLocale);
   const alternates: NonNullable<Metadata["alternates"]> = {
     canonical: href(resolution.market.locale),
   };

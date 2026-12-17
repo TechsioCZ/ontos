@@ -1,8 +1,11 @@
 import "server-only";
 import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
 
-/** The same reads the pages make (shared, 15 s): does this product or category exist and sell? */
-const exists = async (path: string): Promise<boolean> => {
+/**
+ * The same reads the pages make (shared, 15 s): does this product or category exist and sell, and under which slug does
+ * the request language show it? Undefined: not found. A path that names no product or category answers `true`.
+ */
+const shownSlug = async (path: string): Promise<string | true | undefined> => {
   const { kind, raw } =
     /^\/(?<kind>produkt|kategorie)\/(?<raw>[^/]+)\/?$/u.exec(path)?.groups ?? {};
   if (kind === undefined || raw === undefined) {
@@ -11,18 +14,26 @@ const exists = async (path: string): Promise<boolean> => {
   const id = decodeURIComponent(raw);
   if (kind === "produkt") {
     const { model } = await getCatalogPage({ pageSize: 1, slug: id }, { fields: "full" });
-    return model.getProductBySlug(id) !== undefined;
+    return model.getProductBySlug(id)?.slug;
   }
   const catalog = await getCatalog(id);
-  return catalog.getCategoryBySlug(id) !== undefined;
+  return catalog.getCategoryBySlug(id)?.slug;
 };
 
-/** Proxy → here before a document render: 404 lets the proxy answer the not-found page with its real status. */
+/**
+ * Proxy → here before a document render (internal Czech page path): 404 lets the proxy answer the not-found page with
+ * its real status; a product or category answers its shown slug, so the proxy moves another language's slug to it in
+ * the same redirect as the page words.
+ */
+const headers = { "cache-control": "no-store" };
+
 export const GET = async (request: Request) => {
   const path = new URL(request.url).searchParams.get("path") ?? "";
-  const found = await exists(path).catch(() => true);
-  return new Response(null, {
-    headers: { "cache-control": "no-store" },
-    status: found ? 204 : 404,
-  });
+  const found = await shownSlug(path).catch((): true => true);
+  if (found === undefined) {
+    return new Response(null, { headers, status: 404 });
+  }
+  return found === true
+    ? new Response(null, { headers, status: 204 })
+    : Response.json({ slug: found }, { headers });
 };

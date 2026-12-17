@@ -3,7 +3,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
-import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { signMockPaymentToken } from "@/ontos/mock-payment";
 import {
   guard,
@@ -127,7 +127,7 @@ const onlinePaymentRedirectUrl = (
     orderNumber: order.orderNumber,
     totalMinor: order.totalMinor,
   });
-  return `/${locale}/platba/mock?token=${encodeURIComponent(token)}`;
+  return localizeHref(`/platba/mock?token=${encodeURIComponent(token)}`, locale);
 };
 const isOwnerIssue = Schema.is(Schema.JsonObject);
 const ownerText = Schema.decodeUnknownOption(Schema.String);

@@ -92,7 +92,7 @@ describe("market links", () => {
     );
     expect(href("Košík")).toBe("/sk/kosik");
     expect(href("Domov")).toBe("/sk");
-    expect(href("Hľadať")).toBe("/sk/vyhledavani?q=vrut");
+    expect(href("Hľadať")).toBe("/sk/vyhladavanie?q=vrut");
     expect(href("Kontakty")).toBe("/sk/kontakty");
     expect(href("Výroba")).toBe("https://www.akroscz.cz/");
   });

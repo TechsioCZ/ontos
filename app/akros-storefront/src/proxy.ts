@@ -9,8 +9,11 @@ import {
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
 import { storefrontMarketKind } from "@/ontos/market";
+import { Option, Schema } from "effect";
+import { internalPath } from "@/ontos/route-paths";
 import {
   DEFAULT_MARKET_LOCALE,
+  localizeHref,
   MARKET_LOCALE_HEADER,
   splitLocale,
   STORE_PATH_HEADER,
@@ -28,16 +31,32 @@ const passThrough = (pathname: string, locale: string | undefined) =>
 const ITEM_PATH = /^\/(?:produkt|kategorie)\/[^/]+\/?$/u;
 const CACHE_CONTROL = "cache-control";
 
-/** A document request for a product or category the market does not sell (soft navigations skip). */
-const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) => {
-  if (!ITEM_PATH.test(rest) || rest.startsWith("/kategorie/akroscz-vyroba")) {
-    return false;
+const ShownSlugSchema = Schema.Struct({ slug: Schema.String });
+const parseShownSlug = Schema.decodeUnknownOption(ShownSlugSchema);
+
+/** What the catalog says of a product or category document: not sold here, or the slug its language shows. */
+type ItemProbe =
+  | { readonly kind: "missing" }
+  | { readonly kind: "shown"; readonly slug: string }
+  | undefined;
+
+/**
+ * A document request for a product or category (soft navigations skip; the page redirects those itself): `missing`
+ * when the market does not sell it, else the slug the request language shows. Undefined when not an item or unknown.
+ */
+const probeItem = async (
+  internal: string,
+  headers: Headers,
+  signal: AbortSignal,
+): Promise<ItemProbe> => {
+  if (!ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
+    return undefined;
   }
   if (headers.has("rsc") || headers.has("next-router-prefetch")) {
-    return false;
+    return undefined;
   }
   const probe = new URL("/api/ontos/exists", `http://127.0.0.1:${process.env.PORT ?? "3000"}`);
-  probe.searchParams.set("path", rest);
+  probe.searchParams.set("path", internal);
   const forwarded = new Headers({
     [MARKET_LOCALE_HEADER]: headers.get(MARKET_LOCALE_HEADER) ?? "",
   });
@@ -53,11 +72,27 @@ const missingItem = async (rest: string, headers: Headers, signal: AbortSignal) 
       headers: forwarded,
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     });
-    return response.status === 404;
+    if (response.status === 404) {
+      return { kind: "missing" };
+    }
+    if (response.status !== 200) {
+      return undefined;
+    }
+    const shown = Option.getOrUndefined(parseShownSlug(await response.json()));
+    return shown === undefined ? undefined : { kind: "shown", slug: shown.slug };
   } catch {
-    return false;
+    return undefined;
   }
 };
+
+/** The internal item path with the slug its language shows (`/produkt/<cs-slug>` → `/produkt/<en-slug>`). */
+const withShownSlug = (internal: string, probe: ItemProbe) =>
+  probe?.kind === "shown"
+    ? internal.replace(
+        /^(?<kind>\/[^/]+\/)[^/]+(?<end>\/?)$/u,
+        `$<kind>${encodeURIComponent(probe.slug)}$<end>`,
+      )
+    : internal;
 
 /**
  * Path-based markets. `/{locale}/rest` is rewritten to Kai's existing route `/rest` with the locale in a
@@ -70,7 +105,7 @@ export const proxy = async (request: NextRequest) => {
   if (hasCredentialQuery(request.nextUrl)) {
     // Next's proxy adapter requires an absolute redirect, using the browser's origin rather than its loopback URL.
     const response = NextResponse.redirect(
-      new URL(`/${locale ?? DEFAULT_MARKET_LOCALE}/prihlaseni`, requestOrigin(request)),
+      new URL(localizeHref("/prihlaseni", locale ?? DEFAULT_MARKET_LOCALE), requestOrigin(request)),
       303,
     );
     response.headers.set(CACHE_CONTROL, "no-store");
@@ -106,11 +141,13 @@ export const proxy = async (request: NextRequest) => {
   );
   // NextURL normalizes loopback IPs to localhost. Rewrites must keep the receiving
   // server origin, otherwise Next treats them as external and runs the proxy again.
+  // The page the path addresses, in its Czech route words (each market's own words, or the Czech ones of old links).
+  const internal = internalPath(rest, locale);
   const target = new URL(request.url);
   if (kind === "unknown") {
     target.pathname = UNKNOWN_MARKET_PATH;
   } else {
-    target.pathname = kind === "not-active" ? UNAVAILABLE_MARKET_PATH : rest;
+    target.pathname = kind === "not-active" ? UNAVAILABLE_MARKET_PATH : internal;
   }
   const headers = new Headers(request.headers);
   // Never trust a browser-supplied preview header, including when preview is disabled.
@@ -119,10 +156,17 @@ export const proxy = async (request: NextRequest) => {
     headers.set(THEME_HEADER, themeChoice.theme);
   }
   headers.set(MARKET_LOCALE_HEADER, locale);
-  headers.set(STORE_PATH_HEADER, rest);
+  headers.set(STORE_PATH_HEADER, internal);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
-  if (kind === "live" && (await missingItem(rest, headers, request.signal))) {
+  const item = kind === "live" ? await probeItem(internal, headers, request.signal) : undefined;
+  if (item?.kind === "missing") {
     target.pathname = UNKNOWN_MARKET_PATH;
+  }
+  // Another language's page words or slug (old Czech links under /en or /sk) move permanently to this language's,
+  // words and slug in one redirect, keeping the query.
+  const canonical = localizeHref(withShownSlug(internal, item), locale);
+  if (kind === "live" && item?.kind !== "missing" && canonical !== pathname) {
+    return NextResponse.redirect(new URL(`${canonical}${search}`, requestOrigin(request)), 308);
   }
   const response = NextResponse.rewrite(target, { request: { headers } });
   if (themeChoice.kind === "selected") {

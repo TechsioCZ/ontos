@@ -75,9 +75,9 @@ describe("credential query guard", () => {
       url.searchParams.set(key, "query-probe");
       const response = await requestProxy(url);
       expect(response.status).toBe(303);
-      // The login page of the same market.
+      // The login page of the same market, in its own words.
       expect(new URL(response.headers.get("location") ?? "").href).toBe(
-        "https://store.test/sk/prihlaseni",
+        "https://store.test/sk/prihlasenie",
       );
       expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     },
