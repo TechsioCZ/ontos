@@ -175,13 +175,10 @@ export const detectors = {
     describe: 'D24 mounts distinct localized product, article and homepage reads',
     lane: 'd1',
     rules: [
-      matches(
-        'verticals/commerce-storefront-api/api/ingress/products-ingress.ts',
-        /routeKey:\s*'products\.localized'/u,
-      ),
+      matches('verticals/commerce-storefront-api/api/ingress/products-ingress.ts', /routeKey:\s*'products\.detail'/u),
       matches(
         'verticals/commerce-storefront-api/api/ingress/contents-ingress.ts',
-        both(/routeKey:\s*'contents\.localized'/u, /routeKey:\s*'contents\.homepage'/u),
+        both(/routeKey:\s*'contents\.read'/u, /routeKey:\s*'contents\.list'/u),
       ),
     ],
   },

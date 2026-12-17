@@ -167,11 +167,13 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: 'products.detail',
       });
       return yield* answerOf(result, (api) =>
-        verified(
-          api.productId === productRef.resourceId && api.locale === locale,
-          'The Product answer is not for the Product and locale asked',
-          api,
-        ),
+        'page' in api
+          ? mismatch('A localized resource cannot answer a Product identifier read')
+          : verified(
+              api.productId === productRef.resourceId && api.locale === locale,
+              'The Product answer is not for the Product and locale asked',
+              api,
+            ),
       );
     }),
   });
@@ -364,14 +366,16 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: subject === undefined ? 'contents.read' : 'contents.product-read',
       });
       const answer = yield* answerOf(result, (api) =>
-        verified(
-          api.useKey === pageUse.useKey &&
-            api.language === context.language &&
-            sameContentSubject(api.subject, subject) &&
-            (contentRef === undefined || api.contentId === contentRef.resourceId),
-          'The Content answer is not for the use, subject, language and text asked',
-          api,
-        ),
+        'page' in api
+          ? mismatch('A localized resource cannot answer a Content identifier read')
+          : verified(
+              api.useKey === pageUse.useKey &&
+                api.language === context.language &&
+                sameContentSubject(api.subject, subject) &&
+                (contentRef === undefined || api.contentId === contentRef.resourceId),
+              'The Content answer is not for the use, subject, language and text asked',
+              api,
+            ),
       );
       // A scope is read as itself, never widened to another, so that is the scope every disclosed text was read from.
       return answer.outcome === 'DISCLOSED' ? { ...answer, servedScope: scope } : answer;

@@ -1,3 +1,4 @@
+import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
@@ -21,12 +22,17 @@ import {
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
-import { LocalizedProductQuerySchema, LocalizedProductResponseSchema } from './host-bindings.ts';
+import {
+  LocalizedProductQuerySchema,
+  LocalizedProductResponseSchema,
+  localizedSelectors,
+  StorefrontPublicPathSchema,
+} from './host-bindings.ts';
 import { localizedRead } from './contents.ts';
 import {
   StorefrontProductsListQuerySchema,
   StorefrontProductsListResponseSchema,
-  StorefrontProductsDetailParamsSchema,
+  storefrontPurchaseSelectors,
   StorefrontProductsDetailQuerySchema,
   StorefrontProductsDetailResponseSchema,
   StorefrontProductVariantParamsSchema,
@@ -58,12 +64,44 @@ export {
   StorefrontProductVariantPriceResponseSchema,
   type StorefrontProductVariantPriceResponse,
 } from './product-model.ts';
+export const StorefrontProductDetailParamsSchema = Schema.Struct({
+  productId: Schema.Union([storefrontPurchaseSelectors.productId, StorefrontPublicPathSchema]),
+});
+export type StorefrontProductDetailParams = typeof StorefrontProductDetailParamsSchema.Type;
+
+const productQuery = LocalizedProductQuerySchema.fields;
+export const StorefrontProductDetailInputSchema = Schema.Struct({
+  ...localizedSelectors,
+  hintVariantId: productQuery.hintVariantId,
+  language: productQuery.language,
+  locale: Schema.optionalKey(StorefrontProductsDetailQuerySchema.fields.locale),
+  marketId: productQuery.marketId,
+  productUses: productQuery.productUses,
+  quantity: productQuery.quantity,
+  variantId: productQuery.variantId,
+}).check(
+  Schema.makeFilter((input) =>
+    input.host === undefined
+      ? input.locale !== undefined &&
+        input.language === undefined &&
+        input.variantId === undefined &&
+        input.hintVariantId === undefined &&
+        input.quantity === undefined &&
+        input.productUses === undefined &&
+        input.sellingLegalEntityId === undefined &&
+        input.includeHomepage === undefined &&
+        input.homepageUses === undefined
+      : input.locale === undefined,
+  ),
+);
+export type StorefrontProductDetailInput = typeof StorefrontProductDetailInputSchema.Type;
+export const StorefrontProductDetailResultSchema = Schema.Union([
+  StorefrontProductsDetailResponseSchema,
+  LocalizedProductResponseSchema,
+]);
+export type StorefrontProductDetailResult = typeof StorefrontProductDetailResultSchema.Type;
+
 const productsEndpoints = [
-  HttpApiEndpoint.get('localized', '/storefront/v1/product-details', {
-    error: storefrontProblemSchemas,
-    query: LocalizedProductQuerySchema,
-    success: LocalizedProductResponseSchema,
-  }),
   HttpApiEndpoint.get('list', '/storefront/v1/products', {
     error: storefrontProblemSchemas,
     query: StorefrontProductsListQuerySchema,
@@ -71,9 +109,9 @@ const productsEndpoints = [
   }),
   HttpApiEndpoint.get('detail', '/storefront/v1/products/:productId', {
     error: storefrontProblemSchemas,
-    params: StorefrontProductsDetailParamsSchema,
-    query: StorefrontProductsDetailQuerySchema,
-    success: StorefrontProductsDetailResponseSchema,
+    params: StorefrontProductDetailParamsSchema,
+    query: StorefrontProductDetailInputSchema,
+    success: StorefrontProductDetailResultSchema,
   }),
   HttpApiEndpoint.get('price', '/storefront/v1/products/:productId/variants/:variantId/price', {
     error: storefrontProblemSchemas,
@@ -109,14 +147,11 @@ export const ProductsChannelApi = HttpApi.make('ProductsChannelApi').add(
             'The informational availability of one exact purchase of a Variant of a Product an anonymous visitor may see. It reserves nothing; an availability no owner could verify is INDETERMINATE with a notice, never a negative. A Variant the Product does not list is an invalid request.',
           waitingComponents: [waitingProductComponents.availability],
         }),
-        detail: publicRead({
-          audience: anonymousVisitor,
-          errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
-          ownerOperations: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL],
-          positive: [apiContextTest('ID-05', 'RD-01', 'RD-02')],
-          purpose:
-            'One Product an anonymous visitor of the storefront may see, with its recorded Variants. A hidden and an absent Product answer the same refusal.',
-        }),
+        detail: localizedRead(
+          'Read a visible Product and its recorded Variants. Supply a Product UUID and locale, or supply host with either a percent-encoded public path in productId or a UUID and language. Hidden and missing Products are indistinguishable. Host reads return canonical and verified alternate URLs or a routing outcome. Supply marketId and sellingLegalEntityId together when needed. Use variantId for an exact selection or hintVariantId for a navigation hint. Include quantity with the exact variant for public price and availability in its unit. Optional productUses accepts up to eight comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key pairs. Only verified notes are included. Set includeHomepage=true for an optional homepage breadcrumb verified against homepageUses at the same routing revision.',
+          apiContextTest('ID-05', 'RD-01', 'RD-02'),
+          [STOREFRONT_PURCHASING_CONTEXT, QUANTITY_PREPARATION, PRICING_DECISION, CURRENT_AVAILABILITY],
+        ),
         list: publicRead({
           audience: anonymousVisitor,
           errorCodes: anonymousProductCodes,
@@ -125,10 +160,6 @@ export const ProductsChannelApi = HttpApi.make('ProductsChannelApi').add(
           purpose:
             'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. A page is full or the last one; when the bounded candidate scan of a request ends before either is proven, the whole request is the declared retryable error PRODUCT_DATA_UNAVAILABLE, without Products or a cursor.',
         }),
-        localized: localizedRead(
-          'Read a localized product by host and path or by host, language and product:UUID. Returns the visible product and variants. Use variantId for an exact selection or hintVariantId for a navigation hint. Include quantity with the exact variant for public price and availability in its unit. Optional productUses accepts up to eight comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key pairs. Only verified notes are included. Supply marketId and sellingLegalEntityId together when needed. Returns canonical and verified alternate URLs or a routing outcome. Set includeHomepage=true for an optional homepage breadcrumb verified against homepageUses at the same routing revision.',
-          [STOREFRONT_PURCHASING_CONTEXT, QUANTITY_PREPARATION, PRICING_DECISION, CURRENT_AVAILABILITY],
-        ),
         price: publicRead({
           audience: anonymousVisitor,
           errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],

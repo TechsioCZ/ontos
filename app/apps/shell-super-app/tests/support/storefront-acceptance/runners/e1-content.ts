@@ -151,8 +151,8 @@ const pageUseBindings = Effect.fn('E1.pageUseBindings')(function* pageUseBinding
     language = 'cs',
   ) {
     const { answer, artifact } = yield* consumer.lookup(
-      `/contents/${contentId}`,
-      { alternates: 'true', language, scope: 'tenant', useKey },
+      `/contents/${encodeURIComponent(useKey)}`,
+      { alternates: 'true', contentId, contentScope: 'TENANT', language },
       note,
     );
     artifacts.push(artifact);

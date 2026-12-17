@@ -13,6 +13,7 @@ import {
   D24HostAdmission,
   D24Reader,
   RetailPriceReads,
+  readLocalizedResource,
   resourceOperation,
   StorefrontOwnerFacts,
   StorefrontTokenProvider,
@@ -95,51 +96,36 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
   const uses = profile.contentUses.homepage.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
   const query = uses.length === 0 ? base : { ...base, homepageUses: [...new Set(uses)].join(',') };
   const operation = resourceOperation(profile, normalized.path);
-  if (operation === 'contents.homepage') {
-    return { operation, query } as const;
+  if (operation === 'contents.list') {
+    return query;
   }
   const detail = { ...query, includeHomepage: 'true' } as const;
-  if (operation === 'contents.localized') {
-    return { operation, query: detail } as const;
+  if (operation === 'contents.read') {
+    return detail;
   }
   const notes = profile.contentUses.product.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
   const product = notes.length === 0 ? detail : { ...detail, productUses: [...new Set(notes)].slice(0, 8).join(',') };
   const values = url.searchParams.getAll(profile.queryClasses.variantParameter);
   const [variantId] = values;
   if (values.length !== 1 || !validVariant(variantId)) {
-    return { operation, query: product } as const;
+    return product;
   }
   const exact = { ...product, variantId };
   const signedIn = Option.isSome(sessionOfCookie(request.headers.get('cookie')));
   const quantity = askedQuantityOf(request.headers) ?? '1';
-  return { operation, query: signedIn || !isQuantity(quantity) ? exact : { ...exact, quantity } } as const;
+  return signedIn || !isQuantity(quantity) ? exact : { ...exact, quantity };
 };
 const fetchPage = Effect.fn('StorefrontServer.fetchPage')(function* fetchPage(
   input: Exclude<ReturnType<typeof pageQuery>, number>,
   profile: ConnectionValue['profile'],
 ) {
-  const reader = yield* D24Reader;
-  return yield* reader
-    .read<NonNullable<StorefrontDeploymentValue['response']>>({
-      call: (client) => {
-        if (input.operation === 'products.localized') {
-          return client.products.localized({ query: input.query });
-        }
-        if (input.operation === 'contents.localized') {
-          return client.contents.localized({ query: input.query });
-        }
-        return client.contents.homepage({ query: input.query });
-      },
-      context: { application: profile.application, channel: profile.d24.channel },
-      operation: input.operation,
-    })
-    .pipe(
-      Effect.map((reply) => (reply.outcome === 'ANSWER' ? Option.some(reply.value) : Option.none())),
-      withNewD24Page(4),
-      Effect.timeoutOption('10 seconds'),
-      Effect.map(Option.flatten),
-      Effect.result,
-    );
+  return yield* readLocalizedResource(profile, input).pipe(
+    Effect.map((reply) => (reply.outcome === 'ANSWER' ? Option.some(reply.value) : Option.none())),
+    withNewD24Page(4),
+    Effect.timeoutOption('10 seconds'),
+    Effect.map(Option.flatten),
+    Effect.result,
+  );
 });
 const pageFailureStatus = (error: OwnerFactsError) =>
   Predicate.isTagged(error, 'OwnerConfigurationError') &&
@@ -193,7 +179,7 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   const deployment: StorefrontDeploymentValue = {
     credentials,
     profile: { ...profile, indexable },
-    requestHost: query.query.host,
+    requestHost: query.host,
     response: result.value,
   };
   const response = yield* Effect.scoped(

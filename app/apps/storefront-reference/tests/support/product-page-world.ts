@@ -117,6 +117,11 @@ const productAddress = (id: string, path: string) => ({
 });
 
 const isToken = (seen: SeenRequest) => seen.url.pathname.endsWith('/auth/oauth2/token');
+const publicPath = (url: URL) =>
+  url.pathname.endsWith('/contents')
+    ? url.searchParams.get('path')
+    : decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf('/') + 1));
+
 const localeOf = (seen: SeenRequest) => seen.url.searchParams.get('locale') ?? '';
 
 export interface ProductWorldOptions {
@@ -135,6 +140,8 @@ export interface ProductWorldOptions {
   readonly movedTo?: string;
   /** The public name every language's Product page starts with. */
   readonly name?: string;
+  /** A valid Product by ID, missing the requested localized representation. */
+  readonly plainProduct?: boolean;
   /** The text the Product's Content starts with. */
   readonly text?: string;
   readonly unassigned?: number;
@@ -177,6 +184,7 @@ export const productWorld = ({
   links = 0,
   movedTo,
   name = 'Vrtačka',
+  plainProduct = false,
   text = 'Text ',
   unassigned = 0,
   uses = ['product-description'],
@@ -320,14 +328,19 @@ export const productWorld = ({
       json(200, documented('context.read', 200)),
     ],
     [
-      (seen) => ['/product-details', '/articles', '/homepage'].some((suffix) => seen.url.pathname.endsWith(suffix)),
+      ({ url }) => plainProduct && url.pathname.includes('/products/%2F'),
+      () => json(200, documented(PRODUCT_DETAIL, 200, { locale: 'cs-CZ' })),
+    ],
+    [
+      ({ url }) =>
+        url.searchParams.has('host') && /\/(?:products\/%2F[^/]+|contents(?:\/%2F[^/]+)?)$/u.test(url.pathname),
       (seen: SeenRequest) => {
         const params = seen.url.searchParams;
 
         if (addressOutage) {
           return json(503, documented(PRODUCT_DETAIL, 503));
         }
-        const path = params.get('path');
+        const path = publicPath(seen.url);
         if (path === '/cs/cs-p/retired') {
           return reply({ _tag: 'GONE' });
         }

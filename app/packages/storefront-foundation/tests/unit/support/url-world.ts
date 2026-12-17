@@ -93,13 +93,13 @@ export const world = (options: WorldOptions = {}) => {
   const network = fakeNetwork([
     [(seen) => seen.url.pathname.endsWith('/token'), referenceTokenIssued('test-token')],
     [
-      (seen) => ['/product-details', '/articles', '/homepage'].some((path) => seen.url.pathname.endsWith(path)),
+      (seen) => /\/storefront\/v1\/(?:products\/%2F[^/]+|contents(?:\/%2F[^/]+)?)$/u.test(seen.url.pathname),
       (seen: SeenRequest) => {
         addresses.push(seen);
         if (options.unavailable === true) {
           return new Response(null, { status: 503 });
         }
-        const path = seen.url.searchParams.get('path');
+        const path = seen.url.searchParams.get('path') ?? decodeURIComponent(seen.url.pathname.split('/').at(-1) ?? '');
         if (path === options.gone) {
           return pageReply({ _tag: 'GONE' });
         }

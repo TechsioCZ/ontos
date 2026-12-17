@@ -39,7 +39,7 @@ const edge = process.getBuiltinModule('node:http').createServer((request, respon
   response.setHeader('content-type', 'application/json');
   if (path === '/token') {
     response.end(JSON.stringify({ access_token: 'fixture-only', expires_in: 300, token_type: 'Bearer' }));
-  } else if (path === '/api/storefront/v1/homepage' && request.headers.authorization === 'Bearer fixture-only') {
+  } else if (path === '/api/storefront/v1/contents' && request.headers.authorization === 'Bearer fixture-only') {
     response.end(
       JSON.stringify({
         context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },

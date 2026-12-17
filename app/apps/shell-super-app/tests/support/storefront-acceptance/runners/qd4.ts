@@ -62,7 +62,7 @@ const replayed = (
 ): RawRequest => {
   const url = new URL(call.request.path, 'https://edge.invalid');
   // Ask the standalone content intent with the same credential, language and market.
-  url.pathname = url.pathname.replace(/\/storefront\/v1\/homepage$/u, SCOPED_READ);
+  url.pathname = url.pathname.replace(/\/storefront\/v1\/contents$/u, SCOPED_READ);
   const market = url.searchParams.get('marketId');
   url.search = new URLSearchParams({ contentScope: 'STOREFRONT', language: 'cs' }).toString();
   if (market !== null) {
@@ -96,7 +96,8 @@ const scopedContent: AcceptanceRunner = {
             calls.length === 1 &&
               answer?.page.target.kind === 'HOMEPAGE' &&
               answer.query.get('host') === host &&
-              answer.query.get('path') === path &&
+              answer.address === path &&
+              answer.query.get('uses')?.split(',').includes('STOREFRONT:shop-notice') === true &&
               answer.page.language === language,
             'one matching homepage read',
             String(calls.length),

@@ -7,6 +7,12 @@ import { alternateHost, hiddenProductId, hiddenSlug, host, productWorld } from '
 import type { ProductWorldOptions } from '../support/product-page-world.ts';
 
 const BUDGET = 40;
+const expectProductReads = (world: ReturnType<typeof productWorld>, path: string) => {
+  expect(world.reads().map(({ url }) => [url.pathname.split('/v1/').at(-1), url.searchParams.get('view')])).toEqual([
+    ['context', null],
+    [`products/${encodeURIComponent(path)}`, null],
+  ]);
+};
 
 const request = (options: ProductWorldOptions, rawPath: string, method = 'GET', requestedHost = host) => {
   const world = productWorld(options);
@@ -43,15 +49,8 @@ it.effect('answers a hidden Product page with the bytes of an unknown address, a
     expect(one).toEqual(other);
     expect(`${one?.body}`).not.toContain(hiddenSlug);
     expect(`${one?.body}`).not.toContain(hiddenProductId);
-    expect(
-      stored.world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')]),
-    ).toEqual([
-      ['context', null],
-      ['product-details', null],
-    ]);
-    expect(stored.world.reads().map(({ url }) => url.pathname)).toEqual(
-      absent.world.reads().map(({ url }) => url.pathname),
-    );
+    expectProductReads(stored.world, `/cs/cs-p/${hiddenSlug}`);
+    expectProductReads(absent.world, '/cs/cs-p/nikdy');
   }),
 );
 
@@ -92,21 +91,18 @@ it.effect('holds missing, hidden and alias-to-hidden answers to the same floor a
   Effect.gen(function* masked() {
     const fibers = [];
     for (const path of maskedPaths) {
-      fibers.push(yield* Effect.forkChild(request({ floorMillis: 300 }, path)));
+      fibers.push({ fiber: yield* Effect.forkChild(request({ floorMillis: 300 }, path)), path });
     }
     yield* TestClock.adjust('299 millis');
-    for (const fiber of fibers) {
+    for (const { fiber } of fibers) {
       expect(fiber.pollUnsafe()).toBeUndefined();
     }
     // HTTP decoding can complete asynchronously during the first adjustment.
     yield* TestClock.adjust('300 millis');
     const responses: Effect.Success<ReturnType<typeof bytesOf>>[] = [];
-    for (const fiber of fibers) {
+    for (const { fiber, path } of fibers) {
       const { decision, world } = yield* Fiber.join(fiber);
-      expect(world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')])).toEqual([
-        ['context', null],
-        ['product-details', null],
-      ]);
+      expectProductReads(world, path);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(404);
       if (decision.kind === 'ANSWER') {
         responses.push(yield* bytesOf(decision.response));
@@ -177,7 +173,9 @@ it.effect('uses only an explicit verified x-default, independently of the unpref
   Effect.gen(function* designated() {
     const implicit = yield* request({}, '/cs/cs-p/aku-vrtacka');
     const explicit = yield* request({ xDefaultLanguage: 'en' }, '/cs/cs-p/aku-vrtacka');
-    const queries = explicit.world.reads().filter(({ url }) => url.pathname.endsWith('/product-details'));
+    const queries = explicit.world
+      .reads()
+      .filter(({ url }) => url.pathname.endsWith(`/products/${encodeURIComponent(explicit.world.productPath)}`));
     expect(queries).toHaveLength(1);
     expect(queries.every(({ url }) => !url.searchParams.has('bindingSnapshot'))).toBe(true);
     expect(implicit.decision.kind === 'RENDER' && implicit.decision.view.page.head.xDefault).toBeUndefined();

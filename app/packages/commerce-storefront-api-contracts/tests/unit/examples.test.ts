@@ -98,7 +98,7 @@ const pathValues = (template: string, path: string): Readonly<Record<string, str
   return Object.fromEntries(
     declared.flatMap((segment, index) => {
       if (segment.startsWith(':')) {
-        return [[segment.slice(1), stated[index] ?? '']];
+        return [[segment.slice(1), decodeURIComponent(stated[index] ?? '')]];
       }
       expect(stated[index]).toBe(segment);
       return [];

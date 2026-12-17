@@ -138,7 +138,7 @@ const rows: readonly Row[] = [
     kind: 'BROWSER',
     owners: ['c1', 'c2'],
     requires: [guard, pages],
-    route: 'browser -> own BFF -> D24 /storefront/v1/product-details',
+    route: 'browser -> own BFF -> D24 /storefront/v1/products/{encoded public path}',
     title: 'Browser to own BFF to native D24, with no client secret or token in browser-visible bytes',
   },
   {

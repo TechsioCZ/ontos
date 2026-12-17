@@ -1,3 +1,4 @@
+import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import type { StorefrontApplicationHostsResponse } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import { executeStorefrontApplicationHostsWithAuthorization } from '@app/storefront-registry-contracts/storefront-application-hosts/client';
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
@@ -153,9 +154,9 @@ const homepageUse = Schema.Struct({
   useKey: StorefrontContentUseKeySchema,
 });
 const operations = {
-  CONTENT: 'contents.localized',
-  HOMEPAGE: 'contents.homepage',
-  PRODUCT: 'products.localized',
+  CONTENT: 'contents.read',
+  HOMEPAGE: 'contents.list',
+  PRODUCT: 'products.detail',
 } as const;
 interface StorefrontAddressQuery {
   readonly hintVariantId?: string;
@@ -401,6 +402,31 @@ const redirectOnly = (primary: Found): StorefrontAddressResponse => {
 const permitsAlias = (disposition: string, query: StorefrontAddressQuery & { readonly primaryOnly?: boolean }) =>
   disposition !== 'CANONICAL' && query.path !== undefined && query.primaryOnly !== true;
 
+// A known resource read cannot be answered by a different resource, even of the same kind.
+const matchesReference = (reference: string | undefined, target: Found['target']) => {
+  if (reference === undefined) {
+    return true;
+  }
+  const requested = decodeTargetReference(reference);
+  if (Option.isNone(requested)) {
+    return false;
+  }
+  const expected = requested.value;
+  if (expected.kind === 'PRODUCT') {
+    return target.kind === 'PRODUCT' && target.productId === expected.productId;
+  }
+  if (expected.kind === 'CONTENT') {
+    return (
+      target.kind === 'CONTENT' &&
+      target.contentId === expected.contentId &&
+      target.useKey === expected.useKey &&
+      target.contentScope === expected.scope.kind &&
+      target.productId === undefined
+    );
+  }
+  return target.kind === 'HOMEPAGE' && expected.kind === 'HOMEPAGE';
+};
+
 const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   query: StorefrontAddressQuery & {
     readonly bindingSnapshot: string;
@@ -432,14 +458,11 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   if (answer.outcome !== 'BOUND' || answer.address === undefined) {
     return yield* channel.refuse(unavailable);
   }
-  if (
-    query.bindingSnapshot !== undefined &&
-    query.bindingSnapshot !== (yield* bindingSnapshotOf(binding.success, channel))
-  ) {
+  if (query.bindingSnapshot !== (yield* bindingSnapshotOf(binding.success, channel))) {
     return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
   }
   const route = binding.success.routing?.languages.find((entry) => entry.language === language);
-  if (route === undefined || (host !== undefined && !binding.success.hosts.some((h) => h.host === host))) {
+  if (route === undefined || !binding.success.hosts.some((h) => h.host === host)) {
     return unknownAddress;
   }
   const { address } = answer;
@@ -449,7 +472,10 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   if (address.target.kind !== query.kind && !permitsAlias(address.disposition, query)) {
     return yield* maskPath(channel, query, route);
   }
-  if (!binding.success.hosts.some((h) => h.host === address.host)) {
+  if (
+    !matchesReference(query.resource, address.target) ||
+    !binding.success.hosts.some((h) => h.host === address.host)
+  ) {
     return yield* channel.refuse(unavailable);
   }
   const { alternates, ...base } = address;
@@ -602,7 +628,7 @@ const withPurchase = Effect.fn('Storefront.withPurchase')(function* withPurchase
     return page;
   }
   const purchase = { productId: product.productId, quantity, unitId, variantId };
-  const finishBy = yield* finishByOf('products.localized', channel.startedAtMillis).pipe(
+  const finishBy = yield* finishByOf('products.detail', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse(unavailable)),
   );
   const { purchasingContext: asked } = yield* purchaseContextFor(channel, marketId, finishBy);

@@ -1,10 +1,11 @@
-import { readProductDetail, ResourceServices } from '../application/read-page.ts';
+import { readProduct } from '../application/read-resources.ts';
+import { ResourceServices } from '../application/read-page.ts';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead } from 'effect/crypto';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { answerList, answerDetail, answerPrice, answerAvailability } from '../application/read-products.ts';
+import { answerList, answerPrice, answerAvailability } from '../application/read-products.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -16,9 +17,8 @@ export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
 
 export const productsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'products', (handlers) =>
   handlers
-    .handle('localized', publicRead({ channels: ['B2C'], routeKey: 'products.localized' }, readProductDetail))
     .handle('list', publicRead({ channels: ['B2C'], routeKey: 'products.list' }, answerList))
-    .handle('detail', publicRead({ channels: ['B2C'], routeKey: 'products.detail' }, answerDetail))
+    .handle('detail', publicRead({ channels: ['B2C'], routeKey: 'products.detail' }, readProduct))
     .handle('price', publicRead({ channels: ['B2C'], routeKey: 'products.price' }, answerPrice))
     .handle('availability', publicRead({ channels: ['B2C'], routeKey: 'products.availability' }, answerAvailability)),
 ).pipe(

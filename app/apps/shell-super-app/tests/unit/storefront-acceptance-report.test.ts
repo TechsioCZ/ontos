@@ -102,7 +102,7 @@ const ownerCallsOf = ({ origin, ownerCalls, ownerPath }: ExchangeInput) =>
         bodyExcerpt: 'ok',
         bodySha256: 'd'.repeat(64),
         method: 'GET',
-        path: ownerPath ?? '/storefront/v1/product-details',
+        path: ownerPath ?? '/storefront/v1/products/%2Fcs%2Fproduct?host=shop.example.test',
         status,
       }));
 
@@ -704,6 +704,9 @@ it.effect('a served page requires one successful resource call without discovery
         { ownerCalls: [200, 200] },
         { ownerCalls: [200], ownerPath: '/storefront/v1/products' },
         { ownerCalls: [200], ownerPath: '/storefront/v1/pages' },
+        { ownerCalls: [200], ownerPath: '/storefront/v1/products/123?host=shop.example.test&path=/cs' },
+        { ownerCalls: [200], ownerPath: '/storefront/v1/contents?host=shop.example.test&path=/cs&homepageUses=old' },
+        { ownerCalls: [200], ownerPath: '/storefront/v1/contents/about-us?language=cs' },
         { method: 'HEAD', ownerCalls: [] },
         { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context' },
         { ownerCalls: [200], ownerPath: '/commerce-storefront-api-api/storefront/v1/context?marketId=a' },

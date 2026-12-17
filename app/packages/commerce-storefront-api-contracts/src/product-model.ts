@@ -82,9 +82,6 @@ export const StorefrontProductsListResponseSchema = Schema.Struct({
 });
 export type StorefrontProductsListResponse = typeof StorefrontProductsListResponseSchema.Type;
 
-export const StorefrontProductsDetailParamsSchema = Schema.Struct({
-  productId: productSelector,
-});
 /** The accepted query selectors; an undeclared one is refused. */
 export const StorefrontProductsDetailQuerySchema = Schema.Struct({
   locale,

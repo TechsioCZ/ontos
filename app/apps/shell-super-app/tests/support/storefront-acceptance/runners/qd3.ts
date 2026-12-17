@@ -106,8 +106,8 @@ const hostMove: AcceptanceRunner = {
 
     const consumer = yield* openConsumer(context, ROW, MULTI);
     const linked = yield* consumer.lookup(
-      `/contents/${text.contentId}`,
-      { language: 'cs', scope: 'tenant', useKey: text.useKey },
+      `/contents/${encodeURIComponent(text.useKey)}`,
+      { contentId: text.contentId, contentScope: 'TENANT', language: 'cs' },
       'the link of the moved text',
     );
     const entries = yield* consumer.inventory(slovak);

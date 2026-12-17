@@ -24,7 +24,11 @@ describe('Current Product visibility (D25 D2-F10)', () => {
       const read = () => wire.send({ channel: 'B2C', method: 'GET', path: `/products/${productId}?locale=cs-CZ` });
       const asked = (suffix: string) => wire.calls.filter(({ pathname }) => pathname.endsWith(suffix)).length;
 
-      expect((yield* read()).status).toBe(200);
+      const legacy = yield* read();
+      expect(legacy.status).toBe(200);
+      expect(decodeJson(legacy.text)).toMatchObject({ locale: 'cs-CZ', name: 'Židle', productId });
+      expect(decodeJson(legacy.text)).not.toHaveProperty('page');
+      expect(asked('/reads/storefront-application-hosts')).toBe(0);
       disclosed = false;
       const hidden = yield* read();
       const decodeCode = Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }));

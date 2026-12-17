@@ -90,7 +90,7 @@ const singleProductPage = (calls: readonly RelayedCall[], published: PublishedPa
     'one page read returns the localized product and its verified destinations',
     calls.length === 1 &&
       answer?.query.get('host') === published.host &&
-      answer.query.get('path') === published.path &&
+      answer.address === published.path &&
       answer.page.product?.productId === published.productId &&
       answer.page.language === published.language &&
       answer.page.canonicalUrl === urlOf(published) &&

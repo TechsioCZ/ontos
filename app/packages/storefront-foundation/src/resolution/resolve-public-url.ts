@@ -1,8 +1,5 @@
-import { resourceOperation } from '../d24/host-admission.ts';
-import type {
-  StorefrontAddressResponse,
-  StorefrontPageResponse,
-} from '@app/commerce-storefront-api-contracts/host-bindings';
+import { readLocalizedResource } from '../d24/localized-resource.ts';
+import type { StorefrontAddressResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { ConsumerTargetSchema, encodeTargetReference, routeTargetOf } from '@app/storefront-url-contracts/consumer';
 
 import { ContentFacts } from './content-facts.ts';
@@ -14,7 +11,7 @@ import { homepageAlternateLimit, StorefrontLinks } from '../address/links.ts';
 
 import { addressProfileFromDeployment } from '../address/profile.ts';
 import { StorefrontUrlResolution } from './url-resolution.ts';
-import { D24Reader } from '../d24/d24-reader.ts';
+import type { D24Reader } from '../d24/d24-reader.ts';
 import { StorefrontDeployment } from '../host/deployment.ts';
 
 import {
@@ -238,8 +235,7 @@ const possibleAddress = (profile: AddressProfile, path: string): boolean =>
 export const registryPageLayer = Layer.unwrap(
   Effect.gen(function* registryPage() {
     const { profile, response } = yield* StorefrontDeployment;
-    const reader = yield* D24Reader;
-    const ports = yield* Effect.context<TargetOwners>();
+    const ports = yield* Effect.context<TargetOwners | D24Reader>();
     const selected = yield* Ref.make(Option.none<StorefrontMarketContext>());
     const addressProfile = yield* Effect.fromResult(addressProfileFromDeployment(profile)).pipe(
       Effect.mapError(lookupFailure),
@@ -315,22 +311,10 @@ export const registryPageLayer = Layer.unwrap(
           market === undefined
             ? address
             : { ...address, marketId: market.marketId, sellingLegalEntityId: market.sellingLegalEntityId };
-        const operation = resourceOperation(profile, input.path);
-        const result = yield* reader
-          .read<StorefrontPageResponse>({
-            call: (client) => {
-              if (operation === 'products.localized') {
-                return client.products.localized({ query });
-              }
-              if (operation === 'contents.localized') {
-                return client.contents.localized({ query });
-              }
-              return client.contents.homepage({ query });
-            },
-            context: withOptional({ application: profile.application, channel: profile.d24.channel }, 'market', market),
-            operation,
-          })
-          .pipe(stopOnFailure);
+        const result = yield* readLocalizedResource(profile, query, market).pipe(
+          Effect.provideContext(ports),
+          stopOnFailure,
+        );
         if (result.outcome !== 'ANSWER') {
           return yield* lookupFailure(result.outcome);
         }

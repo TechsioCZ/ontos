@@ -1,5 +1,5 @@
 import type { RunContext } from './context.ts';
-import { madeBy } from '../callers.ts';
+import { localizedRead, madeBy } from '../callers.ts';
 import { ProductSubjectSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/domain/subject.ts';
 import { MediaAssetRefSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/domain/references.ts';
 import { ContentRefSchema } from '../../../../../../packages/commerce-storefront-api-contracts/src/published-content/resources/content.ts';
@@ -11,7 +11,7 @@ import {
   LocalizedArticleResponseSchema,
   HomepageResponseSchema,
 } from '@app/commerce-storefront-api-contracts/host-bindings';
-import { Match, Option, Predicate, Schema } from 'effect';
+import { Option, Predicate, Schema } from 'effect';
 import type { RelayedCall } from '../owner-relay.ts';
 
 const product = Schema.decodeUnknownOption(Schema.fromJsonString(LocalizedProductResponseSchema));
@@ -21,22 +21,25 @@ const homepage = Schema.decodeUnknownOption(Schema.fromJsonString(HomepageRespon
 /** Validate against the requested resource contract, including absence of unrelated fields. */
 export const resourceAnswer = (endpoint: string, body: string): StorefrontPageResponse | null => {
   const strict = { onExcessProperty: 'error' } as const;
-  return Match.value(endpoint).pipe(
-    Match.when('product-details', () => Option.getOrNull(product(body, strict))),
-    Match.when('articles', () => Option.getOrNull(article(body, strict))),
-    Match.when('homepage', () => Option.getOrNull(homepage(body, strict))),
-    Match.orElse(() => null),
-  );
+  if (/^products\/[^/]+$/u.test(endpoint)) {
+    return Option.getOrNull(product(body, strict));
+  }
+  if (/^contents\/[^/]+$/u.test(endpoint)) {
+    return Option.getOrNull(article(body, strict));
+  }
+  return endpoint === 'contents' ? Option.getOrNull(homepage(body, strict)) : null;
 };
 
 export const pageAnswer = (call: RelayedCall | undefined) => {
   if (call?.request.method !== 'GET' || call.response.status !== 200) {
     return null;
   }
-  const url = new URL(call.request.path, 'https://edge.invalid');
-  const [, endpoint = ''] = url.pathname.split('/storefront/v1/');
-  const page = resourceAnswer(endpoint, call.response.body)?.page;
-  return Predicate.isTagged(page, 'FOUND') ? { page, query: url.searchParams } : null;
+  const read = localizedRead(call.request.path);
+  if (read === null) {
+    return null;
+  }
+  const page = resourceAnswer(read.endpoint, call.response.body)?.page;
+  return Predicate.isTagged(page, 'FOUND') ? { page, ...read } : null;
 };
 
 /** One authenticated detail request must supply both facts for the same selected unit. */
@@ -96,7 +99,7 @@ export const declaredContentIds = (tenant: string | undefined, path: string, bod
   if (tenant === undefined || tenant.length === 0 || !body.includes(tenant)) {
     return [];
   }
-  const endpoint = path.split('?')[0]?.split('/').at(-1) ?? '';
+  const endpoint = path.split('?')[0]?.split('/storefront/v1/').at(-1) ?? '';
   const page = resourceAnswer(endpoint, body)?.page;
   if (!Predicate.isTagged(page, 'FOUND')) {
     return [];

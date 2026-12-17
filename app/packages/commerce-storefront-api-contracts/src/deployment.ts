@@ -21,9 +21,7 @@ type Operation = OperationsOf<StorefrontGroups>;
 /** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
 export type ChannelRouteKey = Operation['id'];
 
-export const isLocalizedResourceKey = Schema.is(
-  Schema.Literals(['products.localized', 'contents.localized', 'contents.homepage']),
-);
+export const isLocalizedResourceKey = Schema.is(Schema.Literals(['products.detail', 'contents.read', 'contents.list']));
 
 /** The operations that change something: every one that is not a `GET`, handled as `customerAction` or `publicAction`. */
 export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
@@ -72,18 +70,16 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
  */
 const ownerAttemptsOf = {
   'contents.changes': contentOwnerAttempts,
-  'contents.homepage': () => routingOwnerAttempts(false),
-  'contents.list': contentOwnerAttempts,
-  'contents.localized': () => routingOwnerAttempts(false),
+  'contents.list': () => routingOwnerAttempts(false),
   'contents.product-read': contentOwnerAttempts,
-  'contents.read': contentOwnerAttempts,
+  'contents.read': () => routingOwnerAttempts(false),
   'contents.variant-read': contentOwnerAttempts,
   /** The Market list asks for one display currency per Market, the last declared owner call. */
   'markets.list': (ownerCalls: number) => ownerCalls - 1 + STOREFRONT_MARKETS_BUDGET,
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': () => 2,
+  'products.detail': (ownerCalls: number) => Math.max(ownerCalls, routingOwnerAttempts(false)),
   'products.list': () => 2 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
-  'products.localized': (ownerCalls: number) => Math.max(ownerCalls, routingOwnerAttempts(false)),
 } as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
 
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
@@ -97,9 +93,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
   Option.liftPredicate(
     {
       'contents.changes': declared('contents.changes'),
-      'contents.homepage': declared('contents.homepage'),
       'contents.list': declared('contents.list'),
-      'contents.localized': declared('contents.localized'),
       'contents.product-read': declared('contents.product-read'),
       'contents.read': declared('contents.read'),
       'contents.variant-read': declared('contents.variant-read'),
@@ -131,7 +125,6 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'products.availability': declared('products.availability'),
       'products.detail': declared('products.detail'),
       'products.list': declared('products.list'),
-      'products.localized': declared('products.localized'),
       'products.price': declared('products.price'),
       'retail-address-book.add': declared('retail-address-book.add'),
       'retail-address-book.clear-default-billing': declared('retail-address-book.clear-default-billing'),

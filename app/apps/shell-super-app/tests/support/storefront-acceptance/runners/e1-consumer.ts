@@ -54,7 +54,7 @@ const textPageOf = (context: RunContext, key: string, language: string) =>
   };
 
 const contentLookup = (consumer: Consumer, contentId: string, useKey: string, language: string, note: string) =>
-  consumer.lookup(`/contents/${contentId}`, { language, scope: 'tenant', useKey }, note);
+  consumer.lookup(`/contents/${encodeURIComponent(useKey)}`, { contentId, contentScope: 'TENANT', language }, note);
 
 const oneLinkPerReference: AcceptanceRunner = {
   id: 'E1-11',
@@ -130,7 +130,7 @@ const oneLinkPerReference: AcceptanceRunner = {
       'cs',
       'a published text for its page use',
     );
-    const home = yield* consumer.lookup('/homepage', { language: 'cs' }, 'the homepage');
+    const home = yield* consumer.lookup('/contents', { language: 'cs' }, 'the homepage');
     artifacts.push(text.artifact, home.artifact);
     checks.push(
       resolvesTo('a Content page', `https://${published.host}${published.path}`, text.answer),
@@ -162,7 +162,7 @@ const oneLinkPerReference: AcceptanceRunner = {
     checks.push(
       check('the Category is given an address', addressed.code === 0, 'exit 0', addressed.output.slice(-200)),
     );
-    const categoryPath = '/cs/cs-category/kategorie';
+    const categoryPath = `/products/${encodeURIComponent('/cs/cs-category/kategorie')}`;
     const refusals = [
       { label: 'a hidden Product', reasons: ['UNKNOWN'], route: `/products/${context.acceptance.hidden.productId}` },
       { label: 'an unknown Product', reasons: ['UNKNOWN'], route: `/products/${UNKNOWN_PRODUCT}` },
@@ -171,7 +171,7 @@ const oneLinkPerReference: AcceptanceRunner = {
     for (const { label, reasons, route } of refusals) {
       const { answer, artifact } = yield* consumer.lookup(
         route,
-        route === categoryPath ? { language: 'cs', path: categoryPath } : { language: 'cs' },
+        route === categoryPath ? {} : { language: 'cs' },
         label,
       );
       artifacts.push(artifact);
