@@ -3921,6 +3921,49 @@ describe('storefront fast path', () => {
           expect(selected.events.slice(start)).toContain('call:guest');
         }).pipe(Effect.provide(keyring)),
     );
+    // Answers no fence statement decides: a blank question, suggestions switched off or limited to nothing.
+    const blank = { ...query, query: ' ' };
+    const blankListing = { ...listing, query: ' ' };
+    const memoOnly = {
+      'blank full search': [
+        disabledOptions,
+        (selected: Selected) => runFullSearch(blank, selected.options, selected.context),
+      ],
+      'blank suggestions': [
+        disabledOptions,
+        (selected: Selected) => runSuggestions(blank, selected.options, selected.context),
+      ],
+      'listing with a blank query and no filter': [
+        disabledOptions,
+        (selected: Selected) => runProductListing(blankListing, selected.listingOptions, selected.context),
+      ],
+      'suggestions limited to nothing': [
+        { autocompleteLimits: { categories: 0, content: 0, products: 0 } },
+        (selected: Selected) => runSuggestions(query, selected.options, selected.context),
+      ],
+      'suggestions switched off': [
+        { autocompleteEnabled: false },
+        (selected: Selected) => runSuggestions(query, selected.options, selected.context),
+      ],
+    } as const;
+    for (const [variant, [patch, operation]] of Object.entries(memoOnly)) {
+      it.effect(`refuses the next warm Guest ${variant} after ${change}`, () =>
+        Effect.gen(function* refuseMemoOnlyAnswer() {
+          const selected = yield* fixture({ patch, states: groupStates });
+          const memo = yield* makeMemo;
+          const read = () => answer(selected, operation, memo);
+          const first = yield* yield* read();
+          const warm = selected.events.length;
+          // Warm and unchanged: answered from the memo with one generation read, no owner asked.
+          expect(yield* yield* read()).toEqual(first);
+          expect(selected.events.slice(warm)).toEqual(['generations']);
+          selected.guestAnswer.denied = true;
+          selected.ownerGenerations[owner] = '2';
+          const refused = yield* read();
+          expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
+        }).pipe(Effect.provide(keyring)),
+      );
+    }
   }
   it.effect.each(['listing', 'full', 'suggestions'] as const)(
     'answers the next warm Guest %s under the configuration activated since its memo',

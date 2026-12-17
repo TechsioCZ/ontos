@@ -505,11 +505,14 @@ const servedLane = (
 
 const makeHandle = ({
   context,
+  fenced,
   prepared: { admission, lane },
   signal,
   slot,
 }: {
   readonly context: FastContext;
+  /** Set once a fence statement found the admission standing; an answer without it is confirmed separately. */
+  readonly fenced: Ref.Ref<boolean>;
   readonly prepared: Prepared;
   readonly signal: Ref.Ref<FastSignal>;
   readonly slot: MemoSlot;
@@ -605,6 +608,7 @@ const makeHandle = ({
     call: DiscoveryReleaseContext['call'],
   ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
     const decision = yield* checkFence(evidence, recheck, groupReads, evidence.seal.policyEpoch);
+    yield* Ref.set(fenced, true);
     const ownerFence = {
       policyEpoch: decision.livePolicyEpoch ?? evidence.seal.policyEpoch,
       sourceEpoch: decision.sourceEpoch,
@@ -660,6 +664,28 @@ const makeHandle = ({
 };
 
 /**
+ * An answer the attempt gave without a fence statement (a blank query, a listing without query or filter, suggestions
+ * switched off or with every limit zero) stands on the memoized admission only while its owner generations do: one
+ * statement reads them, as the fence would. A moved generation retires the admission and the read runs again, admitting
+ * afresh; generations no owner function can state send it to the full path.
+ */
+const confirmAdmission = Effect.fnUntraced(function* confirmAdmission(
+  slot: MemoSlot,
+  context: FastContext,
+  { admission }: Prepared,
+) {
+  const generations = yield* readGenerations(context);
+  if (Option.isNone(generations)) {
+    return 'undecided' as const;
+  }
+  if (sameGenerations(generations.value, admission.generations) && admissionLive(admission, yield* DateTime.now)) {
+    return 'stands' as const;
+  }
+  yield* forgetObserved(slot, { admission });
+  return 'moved' as const;
+});
+
+/**
  * Serve a storefront read on the fast path: memoized admission and lane, Core's page, one fence statement. A read the
  * fence cannot decide, a storefront without a memo service, a scope that is not a storefront edge relay or a slice
  * whose admission disagrees with its lane runs `full` (today's release check) instead. A read whose memoized lane or
@@ -693,9 +719,22 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
       return yield* full;
     }
     const signal = yield* Ref.make<FastSignal>('none');
+    const fenced = yield* Ref.make(false);
     const exit = yield* Effect.exit(
-      attempt({ ...context, fast: makeHandle({ context, prepared: prepared.value, signal, slot }) }),
+      attempt({ ...context, fast: makeHandle({ context, fenced, prepared: prepared.value, signal, slot }) }),
     );
+    // No answer is given from the memo alone: one the fence never saw is confirmed by the admission's generations.
+    if (Exit.isSuccess(exit) && !(yield* Ref.get(fenced))) {
+      const confirmed = yield* confirmAdmission(slot, context, prepared.value);
+      if (confirmed === 'undecided') {
+        return yield* full;
+      }
+      if (confirmed === 'moved') {
+        return restarts === FAST_RESTARTS
+          ? yield* fenceUnavailable(context.scope, 'FastAdmissionMoved')
+          : yield* run(restarts + 1);
+      }
+    }
     const outcome = yield* Ref.get(signal);
     if (Exit.isSuccess(exit) || Exit.hasInterrupts(exit) || outcome === 'none') {
       return yield* exit;
