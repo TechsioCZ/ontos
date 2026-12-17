@@ -15,6 +15,8 @@ import { facetMappingBinding } from '../facets/evidence.ts';
 import {
   DiscoveryFacetValueSchema,
   FACET_PARSE_OPTIONS,
+  attributeKind,
+  axisKind,
   facetTermOf,
   facetUnitOf,
   valuesFitKey,
@@ -30,6 +32,7 @@ export type ReadLaneFacets = (binding: string) => Effect.Effect<Dictionary, Retu
 type Policy = Pick<EffectivePolicy, 'options' | 'scope'>;
 type Measurement = Extract<DiscoveryFacetValue, { readonly kind: 'measurement' }>;
 type ExactUnit = Pick<Measurement, 'dimension' | 'revision' | 'unitRef'>;
+type AttributeDefinitionRef = Extract<DiscoveryFacetKey, { readonly definitionRef: unknown }>['definitionRef'];
 interface LaneFacet {
   /** Units a range may be asked in because Catalog converted listed values into them; never counted. */
   readonly equivalentUnits: Map<string, ExactUnit>;
@@ -130,15 +133,115 @@ const indexDictionary = (
   return facets;
 };
 
+type AttributeSelection = NonNullable<NonNullable<StorefrontListingRequest['filters']>['attributes']>[number];
+type SelectedValue = NonNullable<AttributeSelection['values']>[number];
+
+/**
+ * The role a storefront offers a definition in when no released Product carries any of its FACET values. Neither role
+ * can match then, so the answer is the same complete empty page in either; the descriptive role is taken first.
+ * Undefined when the storefront offers the definition in no role: an invalid filter.
+ */
+const offeredKey = (definitionRef: AttributeDefinitionRef, { facetSelections }: Policy['options']) =>
+  ([attributeKind, axisKind] as const)
+    .map((kind): DiscoveryFacetKey => ({ definitionRef, kind }))
+    .find((key) => facetSelection(facetSelections, selectionKey(key))?.enabled === true);
+
+/**
+ * One selected value as Core is asked for it: the released value the dictionary holds, else the value itself, which no
+ * released Product carries and Core therefore matches on none. A measured term is an amount in one exact Unit, and only
+ * a released value names that Unit's identity: without one it stays unavailable.
+ */
+const selectedValue = (
+  value: SelectedValue,
+  target: LaneFacet | undefined,
+  tenantId: string,
+): Effect.Effect<
+  DiscoveryFacetValue,
+  ReturnType<typeof invalidCoreQuery> | ReturnType<typeof unavailableCoreQuery>
+> => {
+  if (value.kind === 'category' || value.kind === 'brand') {
+    return Effect.fail(invalidCoreQuery());
+  }
+  const known = target?.values.get(facetValueKey(value));
+  if (known !== undefined) {
+    return Effect.succeed(known);
+  }
+  if (value.kind !== 'measurement') {
+    return inTenant(value, tenantId) ? Effect.succeed(value) : Effect.fail(invalidCoreQuery());
+  }
+  if (value.unitRef.tenantId !== tenantId) {
+    return Effect.fail(invalidCoreQuery());
+  }
+  const unit = target?.units.get(value.unitRef.resourceId) ?? target?.equivalentUnits.get(value.unitRef.resourceId);
+  if (unit === undefined) {
+    return Effect.fail(unavailableCoreQuery());
+  }
+  const { dimension, revision, unitRef } = unit;
+  return Effect.succeed({ amount: value.amount, dimension, kind: 'measurement', revision, unitRef });
+};
+
+/**
+ * One attribute selection, with the rule of a Brand or Category: what the dictionary does not hold no released Product
+ * carries. The role comes from the dictionary or the offered facets, never from the request. Released Products that
+ * carry the definition in both roles leave the public key ambiguous (unavailable), and a range needs a released
+ * measured value naming its exact Unit, indexed in it for every released value (0f9403b3d8).
+ */
+const attributeFilter = Effect.fnUntraced(function* attributeFilter(
+  { definitionRef, range, values }: AttributeSelection,
+  facets: ReadonlyMap<string, LaneFacet>,
+  { options, scope: { tenantId } }: Policy,
+) {
+  if (definitionRef.tenantId !== tenantId) {
+    return yield* invalidCoreQuery();
+  }
+  const [target, other] = [...facets.values()].filter(
+    ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === definitionRef.resourceId,
+  );
+  if (other !== undefined) {
+    return yield* unavailableCoreQuery();
+  }
+  const key = target?.key ?? offeredKey(definitionRef, options);
+  if (key === undefined || !('definitionRef' in key)) {
+    return yield* invalidCoreQuery();
+  }
+  if (range !== undefined) {
+    const { unitRef, ...bounds } = range;
+    if (unitRef.tenantId !== tenantId) {
+      return yield* invalidCoreQuery();
+    }
+    const measured = target === undefined ? undefined : rangeUnit(target, unitRef.resourceId);
+    if (measured === undefined) {
+      return yield* unavailableCoreQuery();
+    }
+    const { dimension, revision } = measured;
+    const filter: DiscoveryFilter = {
+      ...bounds,
+      key,
+      kind: 'range',
+      unit: { dimension, revision, unitRef: measured.unitRef },
+    };
+    return [filter];
+  }
+  if (values === undefined) {
+    return [];
+  }
+  const resolved = yield* Effect.forEach(values, (value) => selectedValue(value, target, tenantId), {
+    concurrency: 1,
+  });
+  const filter: DiscoveryFilter = { key, kind: 'terms', values: resolved };
+  return [filter];
+});
+
 const filtersOf = Effect.fnUntraced(function* filtersOf(
   { attributes = [], brands = [], categories = [] }: NonNullable<StorefrontListingRequest['filters']>,
   facets: ReadonlyMap<string, LaneFacet>,
-  tenantId: string,
+  policy: Policy,
 ) {
+  const { tenantId } = policy.scope;
   const filters: DiscoveryFilter[] = [];
-  // The dictionary holds the FACET-granted Brands and Categories of the released Products only. A ref it does not hold
-  // has no Product this audience may see under that filter: Core matches none and the answer is a complete empty page
-  // (#1625 A5, #1684 E2). A value only hidden Products carry, one without a FACET grant (a MATCH-only Brand) and one
+  // The dictionary holds the FACET-granted values of the released Products only. A value it does not hold has no
+  // Product this audience may see under that filter: Core matches none and the answer is a complete empty page
+  // (#1625 A5, #1684 E2, #1685 E3). A value only hidden Products carry, one without a FACET grant (MATCH only) and one
   // that does not exist answer alike, so none can be told apart (#1628 B3-F10, #1685 E3-F08); an outage never stands
   // in for that answer. Whether the storefront offers the facet at all is the compiled filter's question (invalid).
   const relations = [
@@ -157,39 +260,10 @@ const filtersOf = Effect.fnUntraced(function* filtersOf(
     }
     filters.push({ key, kind: 'terms', values });
   }
-  for (const { definitionRef, range, values } of attributes) {
-    if (definitionRef.tenantId !== tenantId) {
-      return yield* invalidCoreQuery();
-    }
-    const [target, other] = [...facets.values()].filter(
-      ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === definitionRef.resourceId,
-    );
-    // The public attribute key does not distinguish an axis from a descriptive attribute.
-    if (target === undefined || other !== undefined || !('definitionRef' in target.key)) {
-      return yield* unavailableCoreQuery();
-    }
-    if (range !== undefined) {
-      const { unitRef, ...bounds } = range;
-      const measured = rangeUnit(target, unitRef.resourceId);
-      if (unitRef.tenantId !== tenantId || measured === undefined) {
-        return yield* unavailableCoreQuery();
-      }
-      const { dimension, revision } = measured;
-      filters.push({
-        ...bounds,
-        key: target.key,
-        kind: 'range',
-        unit: { dimension, revision, unitRef: measured.unitRef },
-      });
-    } else if (values !== undefined) {
-      const resolved = values.flatMap((value) => target.values.get(facetValueKey(value)) ?? []);
-      if (resolved.length !== values.length) {
-        return yield* unavailableCoreQuery();
-      }
-      filters.push({ key: target.key, kind: 'terms', values: resolved });
-    }
-  }
-  return filters;
+  const selected = yield* Effect.forEach(attributes, (selection) => attributeFilter(selection, facets, policy), {
+    concurrency: 1,
+  });
+  return [...filters, ...selected.flat()];
 });
 
 /** No explicit term list: only positive buckets from Core's lifted, coherent paths are eligible. The
@@ -253,7 +327,7 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
   }
   const listingTerms: DiscoveryListingTerms = {
     counts: count && !metrics ? countsOf(facets) : empty.counts,
-    filters: yield* filtersOf(filters, facets, policy.scope.tenantId),
+    filters: yield* filtersOf(filters, facets, policy),
     metricFilters: [],
   };
   const facetValues =

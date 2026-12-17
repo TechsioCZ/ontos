@@ -1080,10 +1080,16 @@ const lengthValue = (amount: string, withEquivalents: boolean) => {
   const value = { amount, dimension: 'length', kind: 'MEASUREMENT', unit: { revision: 3, unitRef: lengthUnit } };
   return withEquivalents ? { ...value, equivalents: millimetres(amount) } : value;
 };
+/** A further color a Variant carries, with its own grant: a MATCH-only one never becomes a facet value. */
+interface ExtraColor {
+  readonly text: string;
+  readonly uses: readonly string[];
+}
 const pipelineVariants = (
   productRef: ReturnType<typeof catalogRef<'product'>>,
   index: number,
   withEquivalents: 'all' | 'none' | 'partial',
+  extraColor?: ExtraColor,
 ) =>
   (index === 0 ? ['10', '20'] : ['30']).map((amount, ordinal) => ({
     axes: [
@@ -1095,6 +1101,14 @@ const pipelineVariants = (
             uses: ['FACET'],
             value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: ordinal === 0 ? red.text : blue.text },
           },
+          ...(extraColor === undefined || ordinal !== 0
+            ? []
+            : [
+                {
+                  uses: extraColor.uses,
+                  value: { kind: 'TEXT', language: { kind: 'NONLINGUISTIC' }, text: extraColor.text },
+                },
+              ]),
         ],
       },
       {
@@ -1153,6 +1167,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
   {
     admission = 'ADMITTED',
+    colors = {},
     coverage = 'CURRENT',
     lane = 'SERVING',
     legacy = false,
@@ -1162,6 +1177,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     withEquivalents = 'none',
   }: {
     readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
+    /** With axes: a MATCH-only color on the first released Product, a color only an unreleased Product carries. */
+    readonly colors?: { readonly hidden?: string; readonly matchOnly?: string };
     readonly coverage?: 'CATCHING_UP' | 'CURRENT' | 'STALE';
     readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
     readonly legacy?: boolean;
@@ -1292,9 +1309,26 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     worker,
   );
   const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(pipelineLane);
-  const documents = yield* Effect.forEach(
-    pipelineCategories,
-    (categoryRef, index) =>
+  // An unreleased Product (Assortment did not include it) is built like the others but never becomes a document.
+  const [firstCategory = catalogRef('product-category', '2'), ...otherCategories] = pipelineCategories;
+  const releasedProduct = (categoryRef: typeof firstCategory, extraColor?: ExtraColor) => ({
+    categoryRef,
+    extraColor,
+    released: true,
+  });
+  const products = [
+    releasedProduct(
+      firstCategory,
+      colors.matchOnly === undefined ? undefined : { text: colors.matchOnly, uses: ['MATCH'] },
+    ),
+    ...otherCategories.map((categoryRef) => releasedProduct(categoryRef)),
+    ...(colors.hidden === undefined
+      ? []
+      : [{ categoryRef: firstCategory, extraColor: { text: colors.hidden, uses: ['FACET'] }, released: false }]),
+  ];
+  const built = yield* Effect.forEach(
+    products,
+    ({ categoryRef, extraColor, released }, index) =>
       Effect.gen(function* buildPipelineDocument() {
         const productRef = catalogRef('product', String(index + 4));
         const document = yield* buildDiscoveryDocument({
@@ -1309,7 +1343,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             pageOrdinal: 0,
             receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
               buildId,
-              includedProductRefs: [productRef],
+              includedProductRefs: released ? [productRef] : [],
               outcome: 'STAGED',
               pageOrdinal: 0,
               step: 'PAGE',
@@ -1352,7 +1386,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             productValues: [],
             title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}`, uses: ['DISPLAY', 'MATCH'] },
             validUntil: { kind: 'UNBOUNDED' },
-            variants: withAxes ? pipelineVariants(productRef, index, withEquivalents) : [],
+            variants: withAxes ? pipelineVariants(productRef, index, withEquivalents, extraColor) : [],
             vector: {
               attributes: withAxes ? pipelineFamily : pipelineEmpty,
               brand: pipelineFamily,
@@ -1367,17 +1401,21 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             },
           },
         });
+        if (!released) {
+          return document === null ? [] : yield* Effect.die('An unreleased Product must not become a document');
+        }
         if (document?.structured === undefined) {
           return yield* Effect.die('Fixture must build a structured Product');
         }
         if (legacy && index === 0) {
           const { facetDictionary: _dictionary, ...structured } = document.structured;
-          return { ...document, structured };
+          return [{ ...document, structured }];
         }
-        return document;
+        return [document];
       }),
     { concurrency: 1 },
   );
+  const documents = built.flat();
   const staged = yield* memory.projectionStore.rebuildGeneration(
     { ...generation, documents, kind: 'stage', page: 0 },
     worker,
@@ -1721,6 +1759,41 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(category).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
       expect(brand).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
       expect(JSON.stringify(category)).not.toContain(unseenCategory.resourceId);
+    }),
+  );
+
+  it.effect('answers hidden-only, MATCH-only and unknown attribute values with byte-identical empty pages', () =>
+    Effect.gen(function* unseenAttributeValue() {
+      // Green is FACET-granted on a Product Assortment does not release; olive is a MATCH-only color of a released one.
+      const pipeline = yield* storefrontPipeline(listingKey, {
+        colors: { hidden: 'green', matchOnly: 'olive' },
+        withAxes: true,
+      });
+      type Attribute = NonNullable<
+        NonNullable<Parameters<typeof runStorefrontProductSearch>[0]['filters']>['attributes']
+      >[number];
+      const ask = (attribute: Attribute) =>
+        pipeline
+          .provide(
+            runStorefrontProductSearch(
+              { ...tableQuery, facets: 'include', filters: { attributes: [attribute] } },
+              pipeline.context,
+            ),
+          )
+          .pipe(Effect.map(({ result }) => JSON.stringify(result)));
+      const color = (text: string) => ask({ definitionRef: colorAxis, values: [{ kind: 'text', text }] });
+      const hidden = yield* color('green');
+      const matchOnly = yield* color('olive');
+      const unknown = yield* color('teal');
+      const visible = yield* color('red');
+      expect(JSON.parse(hidden)).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
+      expect(matchOnly).toBe(hidden);
+      expect(unknown).toBe(hidden);
+      expect(hidden).not.toContain('green');
+      expect(JSON.parse(visible)).toMatchObject({ products: { total: { value: 2 } }, state: 'results' });
+      // A range no released length falls into is the same kind of empty page, in a Unit every length is indexed in.
+      const range = yield* ask({ definitionRef: lengthAxis, range: { min: '500', unitRef: lengthUnit } });
+      expect(JSON.parse(range)).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
     }),
   );
 
