@@ -40,10 +40,11 @@ interface GroupDocumentContext {
   /** The binding of the group unit: its profile decides which fields are indexed and Core validates against it. */
   readonly binding: CoreSearchStructuredBinding;
   /**
-   * The owner position the rows were read at (Catalog source epoch, Content change position), decimal text. The
-   * projection version is one above it, so it is positive and a later read always carries a higher version.
+   * The unit's Core projection version the documents are written at, positive decimal text: the rebuild version of
+   * a new generation, or the version of one covered change. It belongs to the unit's own version line, never to an
+   * owner position, so an effective edge or a change right after a rebuild still writes above everything Core holds.
    */
-  readonly ownerPosition: string;
+  readonly projectionVersion: string;
 }
 
 export const skippedGroupDocument = (resourceId: string, reason: GroupDocumentSkipReason): GroupDocumentOutcome => ({
@@ -51,8 +52,6 @@ export const skippedGroupDocument = (resourceId: string, reason: GroupDocumentSk
   reason,
   resourceId,
 });
-
-const projectionVersionOf = (ownerPosition: string): string => (BigInt(ownerPosition) + 1n).toString();
 
 const declaredRoles = (binding: CoreSearchStructuredBinding): ReadonlySet<string> =>
   new Set(binding.profile.roles.map(({ key }) => key));
@@ -83,7 +82,7 @@ const validated = (
  */
 export const categoryGroupDocument = (
   { categoryId, label, labelRevision }: PublicCategoryDocumentRow,
-  { binding, ownerPosition }: GroupDocumentContext,
+  { binding, projectionVersion }: GroupDocumentContext,
 ): GroupDocumentOutcome => {
   if (label.trim().length === 0) {
     return skippedGroupDocument(categoryId, 'MISSING_TITLE');
@@ -95,7 +94,7 @@ export const categoryGroupDocument = (
       archived: false,
       facets: [],
       metadata: [],
-      projectionVersion: projectionVersionOf(ownerPosition),
+      projectionVersion,
       ref: {
         moduleId: CATEGORY_GROUP_MODULE,
         resourceId: categoryId,
@@ -124,7 +123,7 @@ export const categoryGroupDocument = (
  */
 export const contentGroupDocument = (
   { contentId, revisionId, texts, title, useKey, variantId }: PublishedSearchDocumentRow,
-  { binding, ownerPosition }: GroupDocumentContext,
+  { binding, projectionVersion }: GroupDocumentContext,
 ): GroupDocumentOutcome => {
   if (Option.isNone(title) || title.value.trim().length === 0) {
     return skippedGroupDocument(useKey, 'MISSING_TITLE');
@@ -140,7 +139,7 @@ export const contentGroupDocument = (
         metadataId('variant-id', variantId),
         metadataId('revision-id', revisionId),
       ],
-      projectionVersion: projectionVersionOf(ownerPosition),
+      projectionVersion,
       ref: {
         moduleId: CONTENT_GROUP_MODULE,
         resourceId: useKey,

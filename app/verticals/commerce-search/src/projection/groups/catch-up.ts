@@ -2,6 +2,7 @@ import { PUBLIC_CATEGORY_DOCUMENT_KEY_LIMIT } from '@app/catalog-selection-contr
 import { PUBLISHED_SEARCH_KEY_LIMIT } from '@app/content-contracts/published-search-documents';
 import type {
   CoreSearchProjectionInvalid,
+  CoreSearchProjectionStoreService,
   CoreSearchProjectionUnavailable,
   CoreSearchProjectionUnit,
   CoreSearchStructuredBinding,
@@ -11,7 +12,7 @@ import { CoreSearchCoveredChangeSchema } from '@app/core-runtime/search/catch-up
 import type { CoreSearchCatchUpStoreService } from '@app/core-runtime/search/catch-up/contracts';
 import { Array as EffectArray, Clock, DateTime, Duration, Effect, Option, Order, Schema } from 'effect';
 
-import { groupRowOutcome, logSkipped } from './build.ts';
+import { groupNextVersion, groupRowOutcome, logSkipped } from './build.ts';
 import type { GroupLease, GroupOwnerRow } from './build.ts';
 import { groupUnavailable, isCategoryGroup } from './units.ts';
 import type { GroupChangeCoverage, GroupUnitRow } from './units.ts';
@@ -21,7 +22,9 @@ import type { GroupChangeCoverage, GroupUnitRow } from './units.ts';
  * Once per seller turn: one change read per owner from the oldest position any unit covers, one keyed document read
  * per language for the changed keys, then one Core covered change per unit (upsert what the owner returns, delete
  * what it no longer returns). Every unit then covers the answer's position and instant, also when nothing in it
- * changed. Projection versions are owner positions, so a late read never overwrites a newer document. More keys than
+ * changed. Each covered change writes at the unit's next own version (`groupNextVersion`) under the fence Core holds
+ * now, with a change key unique to that fence, so an effective edge with no new owner position and the first change
+ * after a rebuild are keyed changes, not rebuilds; the runner lease orders all writes of a unit. More keys than
  * one covered change holds, a history the owner cannot follow, a new Catalog incarnation or a change Core refuses all
  * mean a rebuild of the unit: the unit keeps serving its generation until the rebuild activates, inside the
  * storefront's 5-minute staleness bound.
@@ -37,6 +40,7 @@ export const GROUP_CATCH_UP_BOUND = Duration.minutes(5);
 export interface GroupCatchUpStore {
   readonly binding: CoreSearchStructuredBinding;
   readonly catchUp: Pick<CoreSearchCatchUpStoreService, 'applyCoveredChange'>;
+  readonly projection: Pick<CoreSearchProjectionStoreService, 'readGenerationForWorker'>;
   readonly unit: CoreSearchProjectionUnit;
 }
 
@@ -117,11 +121,12 @@ const applyUnitChange = Effect.fn('CommerceSearch.applyGroupUnitChange')(functio
     return yield* ports.leased(({ state }) => state.recordCatchUp(row.unitId, coverage, 0));
   }
   const store = yield* ports.storeFor(row);
-  const outcomes = rows.map((raw) => groupRowOutcome(row, store.binding, change.position, raw));
+  const fence = yield* store.projection.readGenerationForWorker(store.unit, ports.context);
+  const version = groupNextVersion(fence);
+  const outcomes = rows.map((raw) => groupRowOutcome(row, store.binding, version, raw));
   yield* logSkipped(row, outcomes);
   const upserts = outcomes.flatMap((outcome) => (outcome.kind === 'document' ? [outcome.document] : []));
   const kept = new Set<string>(upserts.map(({ ref }) => ref.resourceId));
-  const version = (BigInt(change.position) + 1n).toString();
   const { projection, ...ref } = store.unit;
   const proof: GroupChangeCoverage = {
     fromPosition: from.toString(),
@@ -131,10 +136,11 @@ const applyUnitChange = Effect.fn('CommerceSearch.applyGroupUnitChange')(functio
     unitId: row.unitId,
   };
   const command = yield* decodeCoveredChange({
-    changeKey: `group:${row.unitId}:${from.toString()}:${change.position}`,
+    // Core advances the invalidation revision with every covered change, so the key names exactly this change.
+    changeKey: `group:${row.unitId}:${fence.invalidationRevision}`,
     coverage: proof,
-    expectedActiveRevision: coverage.coreActiveRevision,
-    expectedInvalidationRevision: coverage.coreInvalidationRevision,
+    expectedActiveRevision: fence.activeRevision,
+    expectedInvalidationRevision: fence.invalidationRevision,
     mutations: [
       ...upserts.map((document) => ({ document, kind: 'upsert', projection })),
       ...keys.flatMap((resourceId) =>

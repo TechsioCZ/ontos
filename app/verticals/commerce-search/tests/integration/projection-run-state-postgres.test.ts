@@ -8,6 +8,7 @@ import {
   findPostgresFailure,
   loadDatabaseConnectionPair,
   makeCoreSearchProjectionStoreLive,
+  resolveCoreSearchStructuredProfile,
   scopedRoutineInvokerFromTransaction,
   DATABASE_POOLS,
 } from '@app/core-runtime';
@@ -15,7 +16,10 @@ import type { CoreSearchProjectionRegistration, ScopedRoutineInvoker } from '@ap
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import { CoreSearchCatchUpStore } from '@app/core-runtime/search/catch-up/contracts';
+import { makeCoreSearchCatchUpLive } from '@app/core-runtime/search/catch-up/live';
 import {
+  CORE_SEARCH_TIER_MECHANISMS,
   CoreSearchStructuredProfileSchema,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
@@ -23,10 +27,17 @@ import { makeCoreSearchStructuredStoreLive } from '@app/core-runtime/search/stru
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
-import { groupUnitState } from '../../src/projection/groups/units.ts';
+import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
+import { buildGroupUnits } from '../../src/projection/groups/build.ts';
+import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
+import { catchUpGroupUnits } from '../../src/projection/groups/catch-up.ts';
+import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
+import { groupRegistration, GroupUnitRowSchema, groupUnitState } from '../../src/projection/groups/units.ts';
 import type { DesiredGroupUnit, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import {
@@ -43,6 +54,7 @@ import {
   rotateProjectionRequests,
   writeReconcilePass,
 } from '../../src/projection/run/run-state.ts';
+import { catalogOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
 const owner = 'runner-first';
@@ -2026,5 +2038,180 @@ it.live('points a serving slice only at a serving group unit and retires a unit 
     expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: null }]);
     expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
+ * D26 review finding 1, against PostgreSQL Core: Core accepts a covered change only above the unit's rebuild version,
+ * so group versions are the unit's own line, not owner positions. An effective edge with no new Catalog epoch, a
+ * second one at the same epoch, the first change after a RECOVER rebuild and a withdrawal are all keyed changes; the
+ * unit is never rebuilt for them and Core's rebuild version only moves with the RECOVER rebuild.
+ */
+it.live('applies Category edge changes, a change after RECOVER and a withdrawal as keyed changes in Core', () =>
+  Effect.gen(function* groupVersionProof() {
+    const { admin, connections, tenant } = yield* fixture;
+    const compositionRevision = yield* installCoreAuthority(admin);
+    const slug = `group-test-${tenant}`;
+    yield* admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+      values (${tenant}, ${slug}, 'Group version test', 'active', 'cs')`;
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* cleanCoreFixture() {
+        yield* admin`delete from core.search_projection_invalidations where tenant_id = ${tenant}`;
+        yield* admin`delete from core.search_projection_rebuilds where tenant_id = ${tenant}`;
+        yield* admin`delete from core.search_index_entries where tenant_id = ${tenant}`;
+        yield* admin`delete from core.search_structured_scopes where tenant_id = ${tenant}`;
+        yield* admin`delete from core.tenants where tenant_id = ${tenant}`;
+      }).pipe(Effect.orDie),
+    );
+    const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+    const groupProfile = yield* discoveryStructuredProfile({
+      analyzer: { kind: 'none' },
+      group: 'CATEGORIES',
+      language: 'cs',
+      metrics: [],
+      options,
+    });
+    const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
+      analyzerIdentity: 'none',
+      build: {},
+      coreActiveRevision: null,
+      coreInvalidationRevision: null,
+      coveredAtMs: null,
+      coveredPosition: null,
+      groupKind: 'CATEGORIES',
+      incarnation: null,
+      languageTag: 'cs',
+      nextEdgeMs: null,
+      profile: groupProfile,
+      profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+      skippedCount: 0,
+      state: 'REQUESTED',
+      storefrontAppId: 'sample-store',
+      unitId: crypto.randomUUID(),
+    });
+    const { registration, unit } = yield* groupRegistration(row, tenant);
+    const binding = yield* Effect.fromNullishOr(
+      Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+    );
+    const database = Layer.succeed(
+      CoreDatabase,
+      yield* makeCoreDatabase(connections.runtime, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 }),
+    );
+    const built = yield* Layer.build(
+      Layer.mergeAll(
+        makeCoreSearchProjectionStoreLive([registration]),
+        makeCoreSearchCatchUpLive([registration]),
+        makeCoreSearchStructuredStoreLive([registration]),
+      ).pipe(Layer.provide(database)),
+    );
+    const projection = Context.get(built, CoreSearchProjectionStore);
+    const catchUpStore = Context.get(built, CoreSearchCatchUpStore);
+    const structured = Context.get(built, CoreSearchStructuredStore);
+    const worker = attestOutboxWorkerHandlerContext({
+      attemptNumber: 1,
+      claimId: row.unitId,
+      compositionRevision,
+      consumerModuleKey: unit.projection.writerModuleKey,
+      deliveryId: row.unitId,
+      domainEventId: row.unitId,
+      legalEntityScope: 'required',
+      messageId: row.unitId,
+      ...discoveryProjectionWorker,
+      tenantId: tenant,
+      tenantSequenceNo: 1n,
+    });
+    const operational = {
+      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        authBindingId: crypto.randomUUID(),
+        authContextRef: 'better-auth-session:group-versions',
+        authMethod: 'session',
+        principalId: crypto.randomUUID(),
+        tenantId: tenant,
+      })),
+      correlationId: row.unitId,
+    };
+
+    const inventory = inventoryOf(3);
+    const [first = '', second = '', third = ''] = [...inventory.keys()];
+    const answers: unknown[] = [changesAnswer()];
+    const catalog = catalogOf(inventory, answers);
+    const seller = sellerOf(row);
+    const ports: GroupBuildPorts & GroupCatchUpPorts = {
+      context: worker,
+      leased: (work) => work({ owners: catalog.owners, state: seller.state }),
+      newId: Effect.sync(() => crypto.randomUUID()),
+      storeFor: () => Effect.succeed({ binding, catchUp: catchUpStore, projection, unit }),
+    };
+    const total = (query: string) =>
+      structured
+        .queryPage(
+          {
+            binding: 'configuration-1',
+            counts: [],
+            filters: [],
+            include: { matchedMembers: 0, total: true },
+            lexical: {
+              query,
+              request: {
+                policy: {
+                  morphology: { kind: 'disabled' },
+                  prefix: false,
+                  synonyms: false,
+                  typo: { kind: 'disabled' },
+                },
+                rules: [],
+                scope: {
+                  actualLanguage: 'cs',
+                  consumer: 'commerce-search',
+                  storefrontId: 'sample-store',
+                  tenantId: tenant,
+                },
+                slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+              },
+            },
+            order: {
+              adjustments: [],
+              classWeights: { A: 1000, B: 300, C: 100, D: 10 },
+              kind: 'relevance',
+              priorities: CORE_SEARCH_TIER_MECHANISMS,
+            },
+            pageSize: 5,
+            profileFingerprint: binding.fingerprint,
+            unit,
+          },
+          operational,
+        )
+        .pipe(Effect.map((page) => page.total));
+    const catchUp = (categoryIds: readonly string[], epoch: string) => {
+      answers.push(changesAnswer({ categoryIds: [...categoryIds], sourceEpoch: epoch, watermark: epoch }));
+      return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+    };
+    const rebuildVersion = () =>
+      projection.readGenerationForWorker(unit, worker).pipe(Effect.map((state) => state.rebuildVersion));
+
+    yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+    expect(seller.current()).toMatchObject({ coveredPosition: Option.some('7'), state: 'SERVING' });
+    const builtVersion = yield* rebuildVersion();
+
+    // Two grant edges take effect with no Catalog epoch since the build.
+    inventory.set(first, { label: 'Židle', labelRevision: 2 });
+    yield* catchUp([first], '7');
+    inventory.set(second, { label: 'Stoly', labelRevision: 2 });
+    yield* catchUp([second], '7');
+    expect([yield* total('zidle'), yield* total('stoly'), yield* total('kategorie')]).toEqual([1, 1, 1]);
+    expect(yield* rebuildVersion()).toBe(builtVersion);
+
+    // RECOVER rebuilds the unit at the same epoch; the next one-epoch change, a withdrawal, is a keyed delete.
+    yield* seller.state.rebuildUnits();
+    answers.push(changesAnswer());
+    yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+    expect(seller.current()).toMatchObject({ build: Option.none(), state: 'SERVING' });
+    const recoveredVersion = yield* rebuildVersion();
+    inventory.delete(third);
+    yield* catchUp([third], '8');
+    expect(yield* total('kategorie')).toBe(0);
+    expect(seller.current().coveredPosition).toEqual(Option.some('8'));
+    expect(yield* rebuildVersion()).toBe(recoveredVersion);
+    expect(seller.writes.filter((write) => write === 'rebuild')).toEqual([]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );

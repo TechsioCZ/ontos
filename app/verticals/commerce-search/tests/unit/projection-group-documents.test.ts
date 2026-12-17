@@ -69,7 +69,7 @@ describe('group documents', () => {
     const label = `Mikiny/svetry ${'dlouhý popis '.repeat(40)}konec`;
     const outcome = categoryGroupDocument(
       { categoryId, label, labelRevision: 2 },
-      { binding: categories, ownerPosition: '41' },
+      { binding: categories, projectionVersion: '42' },
     );
     expect(outcome.kind).toBe('document');
     if (outcome.kind !== 'document') {
@@ -91,7 +91,7 @@ describe('group documents', () => {
   });
 
   it('projects a page use with its title and public text, each only while its field is on', () => {
-    const context = (binding: typeof content) => ({ binding, ownerPosition: '0' });
+    const context = (binding: typeof content) => ({ binding, projectionVersion: '1' });
     const outcome = contentGroupDocument(page, context(content));
     expect(fieldsOf(outcome)).toEqual([
       { role: 't', text: 'O nás' },
@@ -116,7 +116,7 @@ describe('group documents', () => {
   });
 
   it('skips one bad row with a reason and keeps an over-long token', () => {
-    const context = { binding: content, ownerPosition: '7' };
+    const context = { binding: content, projectionVersion: '8' };
     expect(contentGroupDocument({ ...page, title: Option.none() }, context)).toEqual({
       kind: 'skipped',
       reason: 'MISSING_TITLE',
@@ -129,7 +129,7 @@ describe('group documents', () => {
     expect(
       categoryGroupDocument(
         { categoryId, label: 'Mikiny\u0000svetry', labelRevision: 1 },
-        { binding: categories, ownerPosition: '1' },
+        { binding: categories, projectionVersion: '2' },
       ),
     ).toEqual({ kind: 'skipped', reason: 'CORE_REFUSED', resourceId: categoryId });
     const url = `https://example.com/${'a'.repeat(400)}`;

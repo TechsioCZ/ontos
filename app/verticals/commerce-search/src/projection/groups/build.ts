@@ -98,12 +98,12 @@ const rowKey = (row: GroupOwnerRow, field: 'categoryId' | 'useKey'): Option.Opti
 export const groupRowOutcome = (
   row: GroupUnitRow,
   binding: CoreSearchStructuredBinding,
-  ownerPosition: string,
+  projectionVersion: string,
   raw: GroupOwnerRow,
 ): GroupDocumentOutcome => {
   const category = isCategoryGroup(row.groupKind);
   const key = Option.getOrElse(rowKey(raw, category ? 'categoryId' : 'useKey'), () => '');
-  const context = { binding, ownerPosition };
+  const context = { binding, projectionVersion };
   return category
     ? Option.match(decodeCategoryRow(raw), {
         onNone: () => skippedGroupDocument(key, 'UNDECODABLE_ROW'),
@@ -157,6 +157,17 @@ const readStart = (owners: GroupOwnerReads, row: GroupUnitRow) =>
 
 const maxOf = (left: bigint, right: bigint) => (left > right ? left : right);
 
+/**
+ * The version of the unit's next Core write: one above both its rebuild version and the latest version written into
+ * it. Versions are the unit's own line, independent of owner positions: Core accepts a covered change only above
+ * the rebuild version and a document only at or above its stored one, so an effective edge with no new owner
+ * position, or the first change after a rebuild or RECOVER, still writes above everything the unit holds.
+ */
+export const groupNextVersion = (state: {
+  readonly latestProjectionVersion: string;
+  readonly rebuildVersion: string;
+}) => (maxOf(BigInt(state.latestProjectionVersion), BigInt(state.rebuildVersion)) + 1n).toString();
+
 const decodeGenerationKey = (key: string) =>
   Schema.decodeUnknownEffect(GroupGenerationKeySchema)(key).pipe(
     Effect.mapError((cause) => groupUnavailable('The new generation key is not a UUID', cause)),
@@ -176,8 +187,8 @@ const beginBuild = Effect.fn('CommerceSearch.beginGroupBuild')(function* beginBu
     ],
     { concurrency: 1 },
   );
-  // Every staged document carries the start position plus one; the version never goes below the unit's latest.
-  const rebuildVersion = maxOf(BigInt(start.position) + 1n, BigInt(state.latestProjectionVersion) + 1n).toString();
+  // The unit's own version line: a new generation and every staged document sit one above all Core holds for it.
+  const rebuildVersion = groupNextVersion(state);
   const progress = yield* store.projection.rebuildGeneration(
     {
       ...store.unit,
@@ -256,7 +267,7 @@ const stagePage = Effect.fn('CommerceSearch.stageGroupPage')(function* stagePage
   const { after, done, rows } = yield* ports.leased(({ owners }) =>
     readNextRows(owners, row, Option.fromNullishOr(build.cursor)),
   );
-  const outcomes = rows.map((raw) => groupRowOutcome(row, store.binding, build.begun.position, raw));
+  const outcomes = rows.map((raw) => groupRowOutcome(row, store.binding, build.begun.rebuildVersion, raw));
   yield* logSkipped(row, outcomes);
   const documents: CoreSearchProjectionDocument[] = outcomes.flatMap((outcome) =>
     outcome.kind === 'document' ? [outcome.document] : [],

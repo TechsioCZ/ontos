@@ -1,4 +1,3 @@
-import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
 import {
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
@@ -34,7 +33,8 @@ import {
 import { desiredGroupUnits, groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
 import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
-import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
+import type { GroupOwnerReads } from '../../src/projection/groups/units.ts';
+import { catalogOf, categoryIdOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
  * A Category group unit built from empty and kept current over the in-memory Core stores (D26 design sections 4 and
@@ -47,8 +47,6 @@ import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/pr
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const unitId = '40000000-0000-4000-8000-000000000001';
 const storefrontAppId = 'store-one';
-const categoryIdOf = (index: number) => `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
-const edgesAt = '2026-12-17T10:00:00.000000Z';
 const nextEdge = '2099-01-01T00:00:00.000000Z';
 
 const worker = attestOutboxWorkerHandlerContext({
@@ -75,118 +73,6 @@ const scope: OperationalScope = {
     tenantId,
   }),
   correlationId: 'group-units-test',
-};
-
-interface OwnerCategory {
-  readonly label: string;
-  readonly labelRevision: number;
-}
-
-/** Catalog as the runner reads it: public Categories by id, and the change answers the test scripts in order. */
-const catalogOf = (inventory: Map<string, OwnerCategory>, answers: unknown[]) => {
-  const reads: string[] = [];
-  const rowsOf = (ids: readonly string[]) =>
-    ids.flatMap((categoryId) => {
-      const category = inventory.get(categoryId);
-      return category === undefined ? [] : [{ categoryId, ...category }];
-    });
-  const owners: GroupOwnerReads = {
-    categoryChanges: (afterEpoch, _edgesAfter, limit) =>
-      Effect.sync(() => {
-        reads.push(`changes:${afterEpoch}:${String(limit)}`);
-        return Schema.decodeUnknownSync(PublicCategoryChangesRowSchema)(answers.shift());
-      }),
-    categoryDocuments: (_locale, page, limit) =>
-      Effect.sync(() => {
-        reads.push(Option.isSome(page.ids) ? `keyed:${String(page.ids.value.length)}` : `page:${String(limit)}`);
-        if (Option.isSome(page.ids)) {
-          return rowsOf(page.ids.value);
-        }
-        const after = Option.getOrElse(page.after, () => '');
-        return rowsOf(
-          [...inventory.keys()]
-            .toSorted()
-            .filter((key) => key > after)
-            .slice(0, limit),
-        );
-      }),
-    contentChanges: () => Effect.die('No Content read is expected'),
-    contentDocuments: () => Effect.die('No Content read is expected'),
-  };
-  return { owners, reads };
-};
-
-const changesAnswer = (fields: Partial<typeof PublicCategoryChangesRowSchema.Encoded> = {}) => ({
-  categoryIds: [],
-  edgesAt,
-  incarnation: '60000000-0000-4000-8000-000000000001',
-  more: false,
-  nextEdge: null,
-  restart: false,
-  sourceEpoch: '7',
-  watermark: '0',
-  ...fields,
-});
-
-/** The seller's unit rows as the runner routines keep them, and every write in order. */
-const sellerOf = (initial: GroupUnitRow) => {
-  let row = initial;
-  const writes: string[] = [];
-  const state: GroupUnitState = {
-    attachUnits: () =>
-      Effect.sync(() => {
-        writes.push('attach');
-        return [];
-      }),
-    readUnits: () => Effect.sync(() => [row]),
-    rebuildUnits: () =>
-      Effect.sync(() => {
-        writes.push('rebuild-all');
-        row = { ...row, build: Option.some({}) };
-        return [row.unitId];
-      }),
-    recordBuild: (_unitId, build) =>
-      Effect.sync(() => {
-        writes.push(Option.isSome(build) && build.value.begun !== undefined ? 'checkpoint' : 'rebuild');
-        row = { ...row, build };
-      }),
-    recordCatchUp: (_unitId, coverage, skipped) =>
-      Effect.sync(() => {
-        writes.push(`catch-up:${coverage.coveredPosition}`);
-        row = {
-          ...row,
-          coreActiveRevision: Option.some(coverage.coreActiveRevision),
-          coreInvalidationRevision: Option.some(coverage.coreInvalidationRevision),
-          coveredAtMs: Option.some(String(coverage.coveredAtMs)),
-          coveredPosition: Option.some(coverage.coveredPosition),
-          nextEdgeMs: coverage.nextEdgeMs.pipe(Option.map(String)),
-          skippedCount: row.skippedCount + skipped,
-        };
-      }),
-    requestUnit: () => Effect.succeed(false),
-    retireUnits: () =>
-      Effect.sync(() => {
-        writes.push('retire');
-        return [];
-      }),
-    serveUnit: (_unitId, coverage, incarnation, skipped) =>
-      Effect.sync(() => {
-        writes.push(`serve:${coverage.coveredPosition}`);
-        row = {
-          ...row,
-          build: Option.none(),
-          coreActiveRevision: Option.some(coverage.coreActiveRevision),
-          coreInvalidationRevision: Option.some(coverage.coreInvalidationRevision),
-          coveredAtMs: Option.some(String(coverage.coveredAtMs)),
-          coveredPosition: Option.some(coverage.coveredPosition),
-          incarnation,
-          nextEdgeMs: coverage.nextEdgeMs.pipe(Option.map(String)),
-          skippedCount: skipped,
-          state: 'SERVING',
-        };
-      }),
-  };
-  return { current: () => row, state, writes };
 };
 
 const fixture = Effect.gen(function* groupUnitFixture() {
@@ -225,14 +111,6 @@ const fixture = Effect.gen(function* groupUnitFixture() {
   );
   return { binding, core, row, unit };
 });
-
-const inventoryOf = (count: number) =>
-  new Map(
-    Array.from({ length: count }, (_, index) => [
-      categoryIdOf(index + 1),
-      { label: `Kategorie ${String(index + 1)}`, labelRevision: 1 },
-    ]),
-  );
 
 const titleSearch = (
   unit: Effect.Success<typeof fixture>['unit'],
@@ -366,6 +244,57 @@ describe('Category group unit', () => {
         expect(seller.writes.at(-1)).toBe('rebuild');
         expect(seller.current()).toMatchObject({ build: Option.some({}), state: 'SERVING' });
       }),
+  );
+
+  // Core accepts a covered change only above the unit's rebuild version. The unit's own version line keeps an
+  // effective edge with no new Catalog epoch, a second one at the same epoch and the first change after a RECOVER
+  // rebuild keyed changes; a withdrawal is a keyed delete. None of them rebuilds the unit.
+  it.effect('applies edge-only changes, a change right after a RECOVER rebuild and a withdrawal as keyed changes', () =>
+    Effect.gen(function* keyedOnly() {
+      const { binding, core, row, unit } = yield* fixture;
+      const inventory = inventoryOf(3);
+      const [first = '', second = '', third = ''] = [...inventory.keys()];
+      const answers: unknown[] = [changesAnswer()];
+      const catalog = catalogOf(inventory, answers);
+      const seller = sellerOf(row);
+      let generations = 0;
+      const ports: GroupBuildPorts & GroupCatchUpPorts = {
+        context: worker,
+        leased: (work) => work({ owners: catalog.owners, state: seller.state }),
+        // Every rebuild begins a new generation.
+        newId: Effect.sync(() => {
+          generations += 1;
+          return `50000000-0000-4000-8000-${String(generations).padStart(12, '0')}`;
+        }),
+        storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
+      };
+      const total = (query: string) =>
+        core.structuredStore.queryPage(titleSearch(unit, binding, query), scope).pipe(Effect.map((page) => page.total));
+      const catchUp = (categoryIds: readonly string[], epoch: string) => {
+        answers.push(changesAnswer({ categoryIds: [...categoryIds], sourceEpoch: epoch, watermark: epoch }));
+        return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+      };
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      expect(seller.current().coveredPosition).toEqual(Option.some('7'));
+
+      // A grant edge takes effect with no Catalog epoch since the build, then a second one at the same epoch.
+      inventory.set(first, { label: 'Židle', labelRevision: 2 });
+      yield* catchUp([first], '7');
+      inventory.set(second, { label: 'Stoly', labelRevision: 2 });
+      yield* catchUp([second], '7');
+      expect([yield* total('zidle'), yield* total('stoly'), yield* total('kategorie')]).toEqual([1, 1, 1]);
+
+      // RECOVER rebuilds the unit at the unchanged epoch; the next one-epoch change still applies as a keyed change.
+      yield* seller.state.rebuildUnits();
+      answers.push(changesAnswer());
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      expect(seller.current()).toMatchObject({ build: Option.none(), state: 'SERVING' });
+      inventory.delete(third);
+      yield* catchUp([third], '8');
+      expect(yield* total('kategorie')).toBe(0);
+      expect(seller.current().coveredPosition).toEqual(Option.some('8'));
+      expect(seller.writes.filter((write) => write === 'rebuild')).toEqual([]);
+    }),
   );
 });
 
