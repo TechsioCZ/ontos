@@ -354,6 +354,38 @@ describe('group units under RECOVER', () => {
       expect(routines).toHaveLength(1);
     }),
   );
+
+  // Nothing else remembers that a recovery owes the units their rebuild, so the acknowledgement waits for the mark.
+  it.effect('keeps the RECOVER pending when the mark fails or the slot ends first, and marks at the next turn', () =>
+    Effect.gen(function* heldRecover() {
+      const routines: string[] = [];
+      const fenced = { pending: false, recoveryFenceCommitted: true } as const;
+      const failing: ScopedRoutineInvoker = {
+        invoke: (routine) =>
+          Effect.sync(() => routines.push(routine.routineKey)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ScopedRoutineInvocationError({
+                  code: 'scoped_routine_invocation_failed',
+                  constraint: Option.none(),
+                  ownerModuleKey: routine.ownerModuleKey,
+                  postgresCode: Option.none(),
+                  reason: 'test outage',
+                  routineKey: routine.routineKey,
+                }),
+              ),
+            ),
+          ),
+      };
+      const held = { pending: true, recoveryFenceCommitted: true, wakeAtMs: 1000 };
+      expect(yield* groupRecoverStep(recoverInput(routines, failing), fenced)).toEqual(held);
+      expect(routines).toEqual(['projection.rebuild_group_units']);
+      expect(yield* groupRecoverStep({ ...recoverInput(routines), deadlineMs: 0 }, fenced)).toEqual(held);
+      expect(routines).toHaveLength(1);
+      expect(yield* groupRecoverStep(recoverInput(routines), fenced)).toEqual(fenced);
+      expect(routines).toEqual(['projection.rebuild_group_units', 'projection.rebuild_group_units']);
+    }),
+  );
 });
 
 /** A failing owner or Core call, as the runner reads it. */

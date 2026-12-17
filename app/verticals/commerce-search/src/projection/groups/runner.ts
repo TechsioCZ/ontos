@@ -29,8 +29,9 @@ import type { GroupUnitRow } from './units.ts';
 /*
  * The group units in the seller runner's turn (D26 design section 4): their builds in the rebuild slot after the
  * Product lane builds, their catch-up in the catch-up slot after the Product lanes, each until its slot's deadline.
- * The Product result alone decides the slot's `pending`, request acknowledgement and lease; group work only asks
- * for a wake, and a group failure is logged and retried at the seller's next wake.
+ * In those slots the Product result alone decides `pending`, request acknowledgement and lease; group work only asks
+ * for a wake, and a group failure is logged and retried at the seller's next wake. RECOVER is the one exception: its
+ * acknowledgement waits until the group units are marked for their rebuild.
  */
 
 type StepInput = Parameters<RunnerSteps<never>['catchUp']>[0];
@@ -194,15 +195,39 @@ export const groupCatchUpStep =
   (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
     after(product, input.deadlineMs, catchUpGroupUnits(portsOf(delivery, input), { deadlineMs: input.deadlineMs }));
 
+/** A RECOVER whose group units are not marked yet stays pending: its next turn replays the fence and marks again. */
+const recoverHeld = (product: RunnerStepResult, failure: GroupFailure) =>
+  Effect.logWarning('commerce-search.group-recover-held').pipe(
+    Effect.annotateLogs({ kind: failure._tag, reason: failure.reason }),
+    Effect.andThen(Clock.currentTimeMillis),
+    Effect.map((now): RunnerStepResult => ({
+      ...product,
+      pending: true,
+      wakeAtMs: Math.min(product.wakeAtMs ?? Infinity, now + GROUP_FOLLOW_UP_MS),
+    })),
+  );
+
 /**
- * RECOVER, once its fence committed: every live group unit of the seller rebuilds from empty, as its Product lanes do.
- * The units keep serving until their rebuilds activate.
+ * RECOVER, once its fence committed: every live group unit is marked to rebuild from empty, as its Product lanes are,
+ * and keeps serving until its rebuild activates. Nothing else records that a recovery still owes the units their
+ * rebuild, so the request is acknowledged only after the mark: a mark that fails or that the slot's deadline stops
+ * keeps the RECOVER pending, and the next turn replays the committed fence and marks again.
  */
+const markForRecovery = Effect.fnUntraced(function* markForRecovery(input: StepInput, product: RunnerStepResult) {
+  if (product.recoveryFenceCommitted !== true) {
+    return product;
+  }
+  if ((yield* Clock.currentTimeMillis) >= input.deadlineMs) {
+    return yield* recoverHeld(product, {
+      _tag: 'GroupDeadline',
+      reason: 'The slot ended before the units were marked',
+    });
+  }
+  return yield* leasedOf(input)(({ state }) => state.rebuildUnits()).pipe(
+    Effect.as(product),
+    Effect.catch((error) => recoverHeld(product, error)),
+  );
+});
+
 export const groupRecoverStep = (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
-  product.recoveryFenceCommitted === true
-    ? after(
-        product,
-        input.deadlineMs,
-        leasedOf(input)(({ state }) => state.rebuildUnits()).pipe(Effect.as({ pending: false })),
-      )
-    : Effect.succeed(product);
+  markForRecovery(input, product);
