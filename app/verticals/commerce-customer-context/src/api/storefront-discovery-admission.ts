@@ -10,6 +10,7 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { MarketBootstrapResolutionResponse } from '../../shared/apis/market-bootstrap-resolution.ts';
+import { currentRegistryFact } from '../services/guest-projection-basis.ts';
 import type { GuestProjectionBasisFacts } from '../services/guest-projection-basis.ts';
 import { marketBootstrapResolutionServicesForTransaction } from './market-bootstrap-resolution-services.ts';
 import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution.read.ts';
@@ -324,23 +325,10 @@ export const liveMaterialBasisFacts = (
     supportedLocales: tuple.supportedLocales,
     tenantId: tuple.marketRef.tenantId,
   } as const;
-  const registryFact = {
-    channel: storefront.requestedChannel,
-    effectiveAt: DateTime.makeUnsafe(storefront.effectiveAt),
-    kind: 'CURRENT',
-    ownerRevision: storefront.ownerRevision,
-    storefrontAppId: storefront.storefrontAppId,
-    storefrontApplicationId,
-    tenantId: storefront.tenantId,
-  } as const;
-  const applicationEnd = storefront.effectiveInterval.effectiveTo;
   return {
     evaluatedAt,
     market: marketBoundary === undefined ? marketFact : { ...marketFact, unchangedUntil: marketBoundary },
-    registry:
-      applicationEnd === undefined
-        ? registryFact
-        : { ...registryFact, unchangedUntil: DateTime.makeUnsafe(applicationEnd) },
+    registry: currentRegistryFact(storefront, storefrontApplicationId),
     tuple: requestedTuple,
   };
 };

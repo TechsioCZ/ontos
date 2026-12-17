@@ -19,6 +19,7 @@ import type {
   B2bMaterialFacts,
 } from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
 import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
+import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -83,6 +84,29 @@ export type GuestProjectionMarketFact =
       readonly tenantId: string;
       readonly unchangedUntil?: DateTime.Utc;
     };
+
+/**
+ * The material Registry fact of a CURRENT application, the one mapping the live admission and the build read share,
+ * so the two can never key one unchanged slice differently. Its end is the application's registered interval end.
+ * The Registry's next applicability boundary decides how long an answer may be relied on, so it fences admission and
+ * the build read; it is not a material fact of the slice.
+ */
+export const currentRegistryFact = (
+  current: Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>,
+  storefrontApplicationId: string,
+): Extract<GuestProjectionRegistryFact, { readonly kind: 'CURRENT' }> => {
+  const fact = {
+    channel: current.requestedChannel,
+    effectiveAt: DateTime.makeUnsafe(current.effectiveAt),
+    kind: 'CURRENT',
+    ownerRevision: current.ownerRevision,
+    storefrontAppId: current.storefrontAppId,
+    storefrontApplicationId,
+    tenantId: current.tenantId,
+  } as const;
+  const { effectiveTo } = current.effectiveInterval;
+  return effectiveTo === undefined ? fact : { ...fact, unchangedUntil: DateTime.makeUnsafe(effectiveTo) };
+};
 
 export interface GuestProjectionBasisFacts {
   readonly evaluatedAt: DateTime.Utc;

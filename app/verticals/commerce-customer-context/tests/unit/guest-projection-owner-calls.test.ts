@@ -441,6 +441,22 @@ it.effect(
     ),
 );
 
+it.effect('keys the slice on the application end, not on an earlier Registry recheck boundary', () =>
+  Effect.gen(function* checkRecheckBoundary() {
+    // The Registry may be relied on only until its recheck boundary, which precedes both the application end and the
+    // Market end. The build read is fenced by it, but the material basis is the one the live admission states for the
+    // same answer: the application end, so a live admission and a build of one unchanged slice share one key.
+    const { ports } = harness({ marketEnd: laterBoundary, registryBoundary: boundary, registryEnd: laterBoundary });
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, ports);
+    expect(facts.registry).toMatchObject({ kind: 'CURRENT', unchangedUntil: DateTime.makeUnsafe(laterBoundary) });
+    const basis = yield* assessGuestProjectionBasis(facts);
+    expect(basis).toMatchObject({
+      basis: { interval: { validUntil: DateTime.makeUnsafe(laterBoundary) } },
+      outcome: 'ELIGIBLE_PROJECTION_BASIS',
+    });
+  }),
+);
+
 it.effect('accepts an earlier atomic Market instant but still fences Registry revision and horizon', () =>
   Effect.gen(function* checkEarlierInstant() {
     yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));

@@ -455,7 +455,7 @@ it.effect(
       });
       const boundary = DateTime.makeUnsafe(millis + 120_000);
       // The facts the build reader maps from the same owners: Market's exact B2B tuple with its boundary, and the
-      // Registry application with its horizon, both at the owner instant of the admission.
+      // Registry application with its registered end (none here), both at the owner instant of the admission.
       const built = yield* assessB2bDiscoveryBasis({
         evaluatedAt: start,
         market: {
@@ -480,7 +480,6 @@ it.effect(
           storefrontAppId,
           storefrontApplicationId,
           tenantId,
-          unchangedUntil: boundary,
         },
         tuple: {
           channel: 'B2B',

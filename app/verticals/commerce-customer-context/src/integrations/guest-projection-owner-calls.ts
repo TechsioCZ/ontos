@@ -24,10 +24,10 @@ import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-regis
 import { executeCurrentStorefrontApplicationWithAuthorization } from '@app/storefront-registry-contracts/current-storefront-application/client';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { currentRegistryFact } from '../services/guest-projection-basis.ts';
 import type {
   GuestProjectionBasisFacts,
   GuestProjectionMarketFact,
-  GuestProjectionRegistryFact,
   GuestProjectionRequestedTuple,
 } from '../services/guest-projection-basis.ts';
 import {
@@ -195,7 +195,10 @@ const hasExpired = (end: DateTime.Utc | undefined, at: DateTime.Utc): boolean =>
 
 type CurrentStorefrontApplication = Extract<CurrentStorefrontApplicationResponse, { outcome: typeof current }>;
 
-/** The Registry fact of a Storefront the owner confirmed as current before and after the Market read. */
+/**
+ * The Registry fact of a Storefront the owner confirmed as current before and after the Market read. Both legs must
+ * state the same recheck boundary and horizon, and the answer must arrive before it.
+ */
 const mapCurrentRegistry = Effect.fn('GuestProjectionOwnerFacts.registryFact')(function* mapCurrent(
   answeredAt: DateTime.Utc,
   before: CurrentStorefrontApplication,
@@ -217,19 +220,8 @@ const mapCurrentRegistry = Effect.fn('GuestProjectionOwnerFacts.registryFact')(f
   if (storefrontApplicationId === undefined || storefrontApplicationId !== before.storefrontApplicationId) {
     return yield* unavailable('Registry did not return the Storefront application identity');
   }
-  const registry: Extract<GuestProjectionRegistryFact, { kind: typeof current }> & { unchangedUntil?: DateTime.Utc } = {
-    channel: after.requestedChannel,
-    effectiveAt: DateTime.makeUnsafe(after.effectiveAt),
-    kind: current,
-    ownerRevision: after.ownerRevision,
-    storefrontAppId: after.storefrontAppId,
-    storefrontApplicationId,
-    tenantId: after.tenantId,
-  };
-  if (horizon !== undefined) {
-    registry.unchangedUntil = horizon;
-  }
-  return registry;
+  // The horizon fenced the read above; the fact itself is the one the live admission states for the same answer.
+  return currentRegistryFact(after, storefrontApplicationId);
 });
 
 const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFacts(
