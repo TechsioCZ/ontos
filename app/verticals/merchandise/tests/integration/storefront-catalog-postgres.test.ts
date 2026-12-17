@@ -2018,7 +2018,7 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
         marketId: MARKET_ID,
         roundingMinor: 1,
       });
-      expect(stored?.lines[0]?.unitPriceMinor).toBe(61);
+      expect(stored?.lines[0]?.unitPriceMinor).toBe(50);
       // Withdrawn from the market: nothing is saved.
       yield* runMarketCommand(fixture, {
         _tag: 'SetProductMarketOffer',

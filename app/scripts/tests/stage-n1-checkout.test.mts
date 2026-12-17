@@ -199,7 +199,7 @@ const quoteResponse = (input: typeof CheckoutRequestSchema.Type, mode: string) =
       ? []
       : [
           {
-            lineTotalMinor: 100,
+            lineTotalMinor: 121,
             name: 'Fixture',
             productId: 'second',
             quantity: 1,
@@ -214,8 +214,8 @@ const quoteResponse = (input: typeof CheckoutRequestSchema.Type, mode: string) =
     scope,
     shippingPriceMinor: rejected ? null : 0,
     status: null,
-    totalMinor: rejected ? null : 100,
-    totalVatMinor: rejected ? null : 17,
+    totalMinor: rejected ? null : 121,
+    totalVatMinor: rejected ? null : 21,
   } satisfies typeof CheckoutResultSchema.Encoded;
   const fixture = checkoutFixture(value);
   if (!rejected && malformedQuoteFields.has(mode)) {
@@ -322,8 +322,8 @@ for (const scenario of [
               issues: rejected ? [{ code: 'NOT_AVAILABLE' }] : [],
               outcome: rejected ? 'REJECTED' : 'VALID',
               scope,
-              totalMinor: rejected ? null : 100,
-              totalVatMinor: rejected ? null : 17,
+              totalMinor: rejected ? null : 121,
+              totalVatMinor: rejected ? null : 21,
             };
             return HttpServerResponse.text(Schema.encodeUnknownSync(Schema.fromJsonString(CartQuoteSchema))(value), {
               contentType: 'application/json',
@@ -487,8 +487,8 @@ it.live('retains only cleanup identifiers before sending a place request that ne
             issues: [],
             outcome: 'VALID',
             scope,
-            totalMinor: 100,
-            totalVatMinor: 17,
+            totalMinor: 121,
+            totalVatMinor: 21,
           });
         }
         const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(yield* request.json);
@@ -500,7 +500,7 @@ it.live('retains only cleanup identifiers before sending a place request that ne
           issues: [],
           lines: [
             {
-              lineTotalMinor: 100,
+              lineTotalMinor: 121,
               name: 'Fixture',
               productId: 'second',
               quantity: 1,
@@ -515,8 +515,8 @@ it.live('retains only cleanup identifiers before sending a place request that ne
           scope,
           shippingPriceMinor: 0,
           status: null,
-          totalMinor: 100,
-          totalVatMinor: 17,
+          totalMinor: 121,
+          totalVatMinor: 21,
         });
       }
       const documents = new Map([
@@ -585,7 +585,7 @@ for (const journalWritable of [true, false]) {
           issues: [],
           lines: [
             {
-              lineTotalMinor: 100,
+              lineTotalMinor: 121,
               name: 'Fixture',
               productId: 'second',
               quantity: 1,
@@ -600,8 +600,8 @@ for (const journalWritable of [true, false]) {
           scope,
           shippingPriceMinor: 0,
           status: 'CONFIRMED',
-          totalMinor: 100,
-          totalVatMinor: 17,
+          totalMinor: 121,
+          totalVatMinor: 21,
         };
         const browserPath = yield* Config.String('PLAYWRIGHT_BROWSERS_PATH').pipe(Config.option);
         const application = Effect.gen(function* placementJournalHttp() {
@@ -613,8 +613,8 @@ for (const journalWritable of [true, false]) {
                 issues: [],
                 outcome: 'VALID',
                 scope,
-                totalMinor: 100,
-                totalVatMinor: 17,
+                totalMinor: 121,
+                totalVatMinor: 21,
               });
             }
             if (request.url === STATUS_PATH) {

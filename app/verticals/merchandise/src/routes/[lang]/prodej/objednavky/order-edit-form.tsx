@@ -914,43 +914,46 @@ const STORED_AMOUNTS_NOTE =
   'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla: její položky, doprava a platba se nemění, ostatní údaje ano.';
 
 /** The lines of an order stored gross first, as stored: quantity, gross unit price and line gross. */
-const StoredOrderLines = ({ order }: { readonly order: Order }) => (
-  <div className="flex flex-col gap-150 p-200">
-    <StatusText showIcon size="sm" status="warning">
-      {STORED_AMOUNTS_NOTE}
-    </StatusText>
-    <ScrollRegion label="Uložené položky objednávky">
-      <Table appearance="line" size="sm">
-        <Table.Header>
-          <Table.Row>
-            <Table.ColumnHeader>Položka</Table.ColumnHeader>
-            <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
-            <Table.ColumnHeader align="end">Cena/j s DPH</Table.ColumnHeader>
-            <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
-          </Table.Row>
-        </Table.Header>
-        <Table.Body>
-          {order.lines.map((line) => (
-            <Table.Row key={`${line.productId}-${line.variantId ?? ''}`}>
-              <Table.Cell>
-                {line.variantName === undefined ? line.productName : `${line.productName} (${line.variantName})`}
-              </Table.Cell>
-              <Table.Cell align="end" className="tabular-nums">
-                {line.quantity.toLocaleString('cs-CZ')}
-              </Table.Cell>
-              <Table.Cell align="end" className="tabular-nums">
-                {formatMoney(line.unitPriceMinor, orderCurrency(order))}
-              </Table.Cell>
-              <Table.Cell align="end" className="tabular-nums">
-                {formatMoney(lineGrossMinor(line, 'GROSS_FIRST_STORED'), orderCurrency(order))}
-              </Table.Cell>
+const StoredOrderLines = ({ order }: { readonly order: Order }) => {
+  const { t } = useModernI18n();
+  return (
+    <div className="flex flex-col gap-150 p-200">
+      <StatusText showIcon size="sm" status="warning">
+        {STORED_AMOUNTS_NOTE}
+      </StatusText>
+      <ScrollRegion label={t('merchandise.ui.orderItems')}>
+        <Table appearance="line" size="sm">
+          <Table.Header>
+            <Table.Row>
+              <Table.ColumnHeader>Položka</Table.ColumnHeader>
+              <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
+              <Table.ColumnHeader align="end">Cena/j s DPH</Table.ColumnHeader>
+              <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
             </Table.Row>
-          ))}
-        </Table.Body>
-      </Table>
-    </ScrollRegion>
-  </div>
-);
+          </Table.Header>
+          <Table.Body>
+            {order.lines.map((line) => (
+              <Table.Row key={`${line.productId}-${line.variantId ?? ''}`}>
+                <Table.Cell>
+                  {line.variantName === undefined ? line.productName : `${line.productName} (${line.variantName})`}
+                </Table.Cell>
+                <Table.Cell align="end" className="tabular-nums">
+                  {line.quantity.toLocaleString('cs-CZ')}
+                </Table.Cell>
+                <Table.Cell align="end" className="tabular-nums">
+                  {formatMoney(line.unitPriceMinor, orderCurrency(order))}
+                </Table.Cell>
+                <Table.Cell align="end" className="tabular-nums">
+                  {formatMoney(lineGrossMinor(line, 'GROSS_FIRST_STORED'), orderCurrency(order))}
+                </Table.Cell>
+              </Table.Row>
+            ))}
+          </Table.Body>
+        </Table>
+      </ScrollRegion>
+    </div>
+  );
+};
 
 /** The shipping of an order stored gross first, as stored. */
 const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
