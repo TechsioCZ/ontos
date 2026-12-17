@@ -5,9 +5,11 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
+  CustomerAttributeValueIdSchema,
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
   CustomerUnitIdSchema,
+  CustomerVariantAxisIdSchema,
   CustomerVariantIdSchema,
   translatedCustomerProductFields,
   untranslatedCustomerProductFields,
@@ -22,14 +24,77 @@ export type CustomerProductDetailRequest = typeof CustomerProductDetailRequestSc
 /** The most Variants one detail lists. A Product with more ACTIVE Variants is unavailable, never truncated. */
 export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 
+/** The most Variant Axes Catalog lets one Product declare. */
+export const CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM = 32;
+/** The most items one value of one axis holds: an axis allows at most this many values. */
+export const CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM = 1000;
+
+/** The canonical identity of one value of one axis of this Product: two keys are equal exactly when the values are. */
+export const CustomerVariantAxisValueKeySchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
+  Schema.brand('CatalogCustomerVariantAxisValueKey'),
+);
+export type CustomerVariantAxisValueKey = typeof CustomerVariantAxisValueKeySchema.Type;
+
+/** An owner-approved label in exactly the requested locale, never another language's. */
+const customerLabelSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000), Schema.isTrimmed());
+
+/**
+ * One item of an axis value, as Catalog stored it. A Controlled Attribute Value has a `label` only where Catalog holds
+ * one approved and granted for display in exactly the requested locale. A measurement is its amount, as a decimal, in
+ * the unit symbol it was recorded in. A text has no stated language, so its words are never given: only its key tells it
+ * apart.
+ */
+export const CustomerVariantAxisValueItemSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('CONTROLLED'),
+    label: Schema.optionalKey(customerLabelSchema),
+    valueId: CustomerAttributeValueIdSchema,
+  }),
+  Schema.Struct({
+    amount: Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
+    kind: Schema.Literal('MEASUREMENT'),
+    unit: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+  }),
+  Schema.Struct({ kind: Schema.Literal('SPECIAL'), state: Schema.Literals(['NONE', 'NOT_APPLICABLE', 'UNKNOWN']) }),
+  Schema.Struct({ kind: Schema.Literal('TEXT') }),
+]);
+export type CustomerVariantAxisValueItem = typeof CustomerVariantAxisValueItemSchema.Type;
+
+/**
+ * One Variant Axis of the Product, in Catalog's axis order. `label` is the axis's own label, present only where Catalog
+ * holds one approved and granted for display in exactly the requested locale. `values` are exactly the values the
+ * listed Variants carry on it, each once, in the order the listed Variants first carry them: a value only an unlisted
+ * Variant carries is never named, and the Product's allowed values are not stated.
+ */
+const customerVariantAxisSchema = Schema.Struct({
+  axisId: CustomerVariantAxisIdSchema,
+  label: Schema.optionalKey(customerLabelSchema),
+  values: Schema.Array(
+    Schema.Struct({
+      items: Schema.Array(CustomerVariantAxisValueItemSchema).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM),
+      ),
+      key: CustomerVariantAxisValueKeySchema,
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM)),
+});
+
 /**
  * Every ACTIVE Variant whose recorded combination Catalog verifies Current; none when Catalog verifies that no
  * combination is recorded. A listed Variant is not a purchase-ready Catalog Selection. `unitId` is the ACTIVE Unit the
  * Variant's own quantity is stated in, and `unitLabel` that Unit's own label; absent, none is Current. `name` is the
  * Variant's Catalog name in exactly the requested locale, absent when it has none there, and never another language's.
+ * `axisValues` is the Variant's value on each of the Product's `variantAxes`, in their order, and is present exactly
+ * when they are.
  */
 const customerProductVariantsSchema = Schema.Array(
   Schema.Struct({
+    axisValues: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({ axisId: CustomerVariantAxisIdSchema, key: CustomerVariantAxisValueKeySchema }),
+      ).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM)),
+    ),
     name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
     unitId: Schema.optionalKey(CustomerUnitIdSchema),
     unitLabel: Schema.optionalKey(
@@ -40,13 +105,82 @@ const customerProductVariantsSchema = Schema.Array(
 ).check(Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
 
 /**
+ * The Variant Axes of the Product the listed Variants are told apart by; absent when no Variant is listed or the
+ * Product has no Current Variant Axis.
+ */
+const customerProductVariantAxesSchema = Schema.optionalKey(
+  Schema.Array(customerVariantAxisSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM),
+  ),
+);
+
+interface AxesOfVariants {
+  readonly variantAxes?:
+    | readonly {
+        readonly axisId: string;
+        readonly values: readonly { readonly key: string }[];
+      }[]
+    | undefined;
+  readonly variants: readonly {
+    readonly axisValues?: readonly { readonly axisId: string; readonly key: string }[] | undefined;
+  }[];
+}
+
+/**
+ * The axes describe exactly the listed Variants: each Variant has one value on every axis, in axis order, and each value
+ * an axis names is carried by at least one of them, so nothing about an unlisted Variant can be read from the answer.
+ */
+export const variantAxesDescribeVariants = ({ variantAxes, variants }: AxesOfVariants): boolean => {
+  if (variantAxes === undefined) {
+    return variants.every(({ axisValues }) => axisValues === undefined);
+  }
+  const axisIds = variantAxes.map(({ axisId }) => axisId);
+  if (variants.length === 0 || new Set(axisIds).size !== axisIds.length) {
+    return false;
+  }
+  const carried = variantAxes.map(() => new Set<string>());
+  const describedVariants = variants.every(
+    ({ axisValues }) =>
+      axisValues?.length === variantAxes.length &&
+      axisValues.every(({ axisId, key }, index) => {
+        const axis = variantAxes[index];
+        if (axis?.axisId !== axisId || !axis.values.some((value) => value.key === key)) {
+          return false;
+        }
+        carried[index]?.add(key);
+        return true;
+      }),
+  );
+  return (
+    describedVariants &&
+    variantAxes.every(
+      ({ values }, index) =>
+        new Set(values.map(({ key }) => key)).size === values.length && carried[index]?.size === values.length,
+    )
+  );
+};
+
+/**
  * One Catalog-ready ACTIVE Product. An absent, inactive or not Catalog-ready Product answers the same not-found
  * problem. Catalog states no Assortment visibility, Price or availability.
  */
 export const CustomerProductDetailResponseSchema = Schema.Union([
-  Schema.Struct({ ...translatedCustomerProductFields, variants: customerProductVariantsSchema }),
-  Schema.Struct({ ...untranslatedCustomerProductFields, variants: customerProductVariantsSchema }),
-]);
+  Schema.Struct({
+    ...translatedCustomerProductFields,
+    variantAxes: customerProductVariantAxesSchema,
+    variants: customerProductVariantsSchema,
+  }),
+  Schema.Struct({
+    ...untranslatedCustomerProductFields,
+    variantAxes: customerProductVariantAxesSchema,
+    variants: customerProductVariantsSchema,
+  }),
+]).check(
+  Schema.makeFilter(
+    (detail) => variantAxesDescribeVariants(detail) || 'Variant Axes must describe the listed Variants',
+  ),
+);
 export type CustomerProductDetailResponse = typeof CustomerProductDetailResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

@@ -17,8 +17,15 @@ import type {
   CustomerProductDetailResponse,
 } from '@app/catalog-customer-product-contracts/customer-product-detail';
 
+import type { CustomerVariantAxisId } from '@app/catalog-customer-product-contracts/customer-product';
+
 import { customerProductReadsForScope } from '../persistence/customer-product-reads.ts';
-import type { CustomerProductReads } from '../persistence/customer-product-reads.ts';
+import type {
+  CustomerAxisLabels,
+  CustomerProductReads,
+  CustomerRecordedAxisValue,
+  CustomerRecordedVariant,
+} from '../persistence/customer-product-reads.ts';
 
 /** One answer for absent, inactive and not Catalog-ready, so hidden Products are not disclosed. */
 const notFound = () =>
@@ -32,6 +39,44 @@ const unavailable = <Cause>(cause: Cause) => {
   Object.defineProperty(error, 'cause', { configurable: true, value: cause });
   return error;
 };
+
+/**
+ * The Product's axes as the listed Variants carry them, in Catalog's axis order: each value once, in the order the
+ * listed Variants first carry it. Only listed Variants are read, so no value, count or gap of an unlisted one shows.
+ */
+const variantAxesOf = (listed: readonly CustomerRecordedVariant[]) => {
+  type AxisValues = Map<string, Pick<CustomerRecordedAxisValue, 'items' | 'key'>>;
+  const axes = new Map<CustomerVariantAxisId, AxisValues>();
+  for (const { axisValues } of listed) {
+    for (const { axisId, items, key } of axisValues) {
+      const values: AxisValues = axes.get(axisId) ?? new Map();
+      if (!values.has(key)) {
+        values.set(key, { items, key });
+      }
+      axes.set(axisId, values);
+    }
+  }
+  return [...axes].map(([axisId, values]) => ({ axisId, values: [...values.values()] }));
+};
+
+const noLabels: CustomerAxisLabels = { axes: new Map(), values: new Map() };
+
+/** Labels go only where Catalog approved and granted one in exactly the requested locale; none is borrowed. */
+const labelled = (axes: ReturnType<typeof variantAxesOf>, labels: CustomerAxisLabels) =>
+  axes.map(({ axisId, values }) => {
+    const axisLabel = labels.axes.get(axisId);
+    const axis = {
+      axisId,
+      values: values.map(({ items, key }) => ({
+        items: items.map((item) => {
+          const label = item.kind === 'CONTROLLED' ? labels.values.get(item.valueId) : undefined;
+          return label === undefined ? item : { ...item, label };
+        }),
+        key,
+      })),
+    };
+    return axisLabel === undefined ? axis : { ...axis, label: axisLabel };
+  });
 
 export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.read')(
   function* readCustomerProductDetail(
@@ -47,26 +92,46 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
       return yield* notFound();
     }
     const summary = yield* services.summary(input.productId, input.locale).pipe(Effect.mapError(unavailable));
-    const variantIds = yield* services.recordedVariantIds(input.productId).pipe(Effect.mapError(unavailable));
+    const recorded = yield* services.recordedVariants(input.productId).pipe(Effect.mapError(unavailable));
     // A verified Current absence of recorded combinations is an answer; an unverifiable read has already failed above.
-    if (variantIds.length === 0) {
+    if (recorded.length === 0) {
       return { ...summary, variants: [] };
     }
+    const listed = recorded.toSorted((left, right) => (left.variantId < right.variantId ? -1 : 1));
+    const variantIds = listed.map(({ variantId }) => variantId);
+    const axes = variantAxesOf(listed);
     // One transaction connection: the reads stay sequential.
-    const [units, facts] = yield* Effect.all(
-      [services.variantUnits(variantIds), services.variantFacts(input.productId, variantIds, input.locale)],
+    const [units, facts, labels] = yield* Effect.all(
+      [
+        services.variantUnits(variantIds),
+        services.variantFacts(input.productId, variantIds, input.locale),
+        axes.length === 0
+          ? Effect.succeed(noLabels)
+          : services.axisLabels(
+              input.locale,
+              axes.map(({ axisId }) => axisId),
+              [
+                ...new Set(
+                  axes.flatMap(({ values }) =>
+                    values.flatMap(({ items }) =>
+                      items.flatMap((item) => (item.kind === 'CONTROLLED' ? [item.valueId] : [])),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+      ],
       { concurrency: 1 },
     ).pipe(Effect.mapError(unavailable));
-    return {
-      ...summary,
-      variants: variantIds.toSorted().map((variantId) => {
-        const unit = units.get(variantId);
-        const name = facts.get(variantId)?.name;
-        const listed = { variantId };
-        const named = name === undefined ? listed : { ...listed, name };
-        return unit === undefined ? named : { ...named, unitId: unit.unitId, unitLabel: unit.label };
-      }),
-    };
+    const variants = listed.map(({ axisValues, variantId }) => {
+      const unit = units.get(variantId);
+      const name = facts.get(variantId)?.name;
+      const named = name === undefined ? { variantId } : { name, variantId };
+      const described =
+        axes.length === 0 ? named : { ...named, axisValues: axisValues.map(({ axisId, key }) => ({ axisId, key })) };
+      return unit === undefined ? described : { ...described, unitId: unit.unitId, unitLabel: unit.label };
+    });
+    return axes.length === 0 ? { ...summary, variants } : { ...summary, variantAxes: labelled(axes, labels), variants };
   },
 );
 

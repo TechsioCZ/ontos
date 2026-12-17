@@ -40,7 +40,13 @@ import { customerProductDetailReadApiLive } from '../../api/customer-product-det
 import { customerProductPageReadApiLive } from '../../api/customer-product-page-read-server.ts';
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import {
+  DISCOVERY_FIELD_GRANT_CHANGE,
+  DISCOVERY_LOCALIZED_LABEL_CHANGE,
+} from '../../shared/actions/govern-discovery-authority.ts';
+import { DISCOVERY_SCOPE } from '../../shared/domain/discovery-field-use.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
+import { discoveryAuthorityChangesForScope } from '../../src/persistence/discovery-authority-changes.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
@@ -50,6 +56,67 @@ const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
 const catalogOrigin = 'http://catalog.test';
 const productIdOf = (ref: { readonly resourceId: string }) => CustomerProductIdSchema.make(ref.resourceId);
+
+type OwnerTransaction = Parameters<typeof discoveryAuthorityChangesForScope>[0];
+type OwnerScope = Parameters<typeof discoveryAuthorityChangesForScope>[1];
+const axisLabelReason = 'Observed sample axis label for customers';
+const attributeDefinitionType = 'commerce.catalog.attribute-definition';
+
+/** Approved labels of an axis in English and in Czech, of which only the English one is granted for display. */
+const labelAxis = Effect.fn('CustomerProductReads.labelAxis')(function* labelAxis(
+  transaction: OwnerTransaction,
+  scope: OwnerScope,
+  axisId: string,
+  at: DateTime.Utc,
+) {
+  const { prepare } = discoveryAuthorityChangesForScope(transaction, scope, yield* nextId, at);
+  const labels = [
+    ['en', 'Surface finish'],
+    ['cs', 'Povrch'],
+  ] as const;
+  for (const [locale, label] of labels) {
+    const labelled = yield* prepare(
+      {
+        decision: {
+          label,
+          locale,
+          resourceId: axisId,
+          resourceType: attributeDefinitionType,
+          revision: 1,
+          state: 'APPROVED',
+          tenantId: scope.tenantId,
+        },
+        expectedRevision: 0,
+        kind: DISCOVERY_LOCALIZED_LABEL_CHANGE,
+      },
+      axisLabelReason,
+    );
+    yield* labelled.write;
+  }
+  const granted = yield* prepare(
+    {
+      decision: {
+        effectiveFrom: at,
+        revision: 1,
+        state: 'GRANTED',
+        target: {
+          field: 'ATTRIBUTE_LABEL',
+          language: 'en',
+          resourceId: axisId,
+          resourceType: attributeDefinitionType,
+          scope: DISCOVERY_SCOPE,
+          tenantId: scope.tenantId,
+        },
+        use: 'DISPLAY',
+      },
+      evidenceRefs: [],
+      expectedRevision: 0,
+      kind: DISCOVERY_FIELD_GRANT_CHANGE,
+    },
+    axisLabelReason,
+  );
+  yield* granted.write;
+});
 
 it.live(
   'serves only Catalog-ready ACTIVE Products and their recorded ACTIVE Variants to the customer reads',
@@ -126,6 +193,13 @@ it.live(
         .pipe(Effect.provideContext(accessContext));
       const { draft, first, second, third } = prepared;
       assert('product' in draft);
+
+      // The finish axis has an approved label in English and in Czech, but only the English one is granted for display.
+      const axisId = first.attributeDefinitionRef.resourceId;
+      const labelAt = DateTime.subtract(yield* DateTime.now, { minutes: 1 });
+      yield* fixture
+        .prepareOwner((transaction, scope) => labelAxis(transaction, scope, axisId, labelAt))
+        .pipe(Effect.provideContext(accessContext));
 
       const keyPair = yield* Effect.sync(() => generateKeyPairSync('ed25519'));
       const kid = 'catalog-customer-product-reads';
@@ -289,17 +363,32 @@ it.live(
         [first.selected, first.alternate].map(({ variantRef }): string => variantRef.resourceId),
         Order.String,
       );
-      expect(yield* detail({ locale: 'en', productId })).toEqual({
+      const finishKey = expect.stringMatching(/^[0-9a-f]{64}$/u);
+      const finish = { items: [{ kind: 'TEXT' }], key: finishKey };
+      const english = yield* detail({ locale: 'en', productId });
+      expect(english).toEqual({
         locale: 'en',
         name: 'Observed sample',
         productId,
         translationStatus: 'PRESENT',
+        variantAxes: [{ axisId, label: 'Surface finish', values: [finish, finish] }],
         variants: variantIds.map((variantId) => ({
+          axisValues: [{ axisId, key: finishKey }],
           unitId: expect.any(String),
           unitLabel: expect.any(String),
           variantId,
         })),
       });
+      // The two Variants are told apart by their finish; a text's words are never given, in any locale.
+      const finishOf = (variantId: string) =>
+        english.variants.find((variant) => variant.variantId === variantId)?.axisValues?.[0]?.key;
+      const selectedFinish = finishOf(first.selected.variantRef.resourceId);
+      const alternateFinish = finishOf(first.alternate.variantRef.resourceId);
+      expect(selectedFinish).not.toBe(alternateFinish);
+      expect(JSON.stringify(english)).not.toContain('matte');
+      // The Czech label is approved but not granted for display: the axis has no label, and none is borrowed.
+      const czech = yield* detail({ locale: 'cs', productId });
+      expect(czech.variantAxes).toEqual([{ axisId, values: [finish, finish] }]);
       const hidden = (id: CustomerProductId) => detail({ locale: 'en', productId: id }).pipe(Effect.flip);
       const absent = yield* hidden(CustomerProductIdSchema.make(yield* nextId));
       const unreleased = yield* hidden(productIdOf(draft.product.productRef));
@@ -327,9 +416,18 @@ it.live(
           Match.orElse(() => false),
         );
       expect(isRetired(yield* retire(first.selected.variantRef))).toBe(true);
-      expect(yield* detail({ locale: 'en', productId })).toMatchObject({
-        variants: [{ variantId: first.alternate.variantRef.resourceId }],
+      const afterRetirement = yield* detail({ locale: 'en', productId });
+      expect(afterRetirement).toMatchObject({
+        variants: [
+          { axisValues: [{ axisId, key: alternateFinish }], variantId: first.alternate.variantRef.resourceId },
+        ],
       });
+      // The retired Variant's finish is gone with it: no value, count or gap tells of it.
+      expect(afterRetirement.variantAxes).toEqual([
+        { axisId, label: 'Surface finish', values: [{ items: [{ kind: 'TEXT' }], key: alternateFinish }] },
+      ]);
+      assert(selectedFinish !== undefined);
+      expect(JSON.stringify(afterRetirement)).not.toContain(selectedFinish);
       expect(isRetired(yield* retire(first.alternate.variantRef))).toBe(true);
       expect(Schema.is(CustomerProductDetailNotFoundProblemSchema)(yield* hidden(productId))).toBe(true);
       expect((yield* page({ limit: 50, locale: 'en' })).items.map((item) => item.productId)).toEqual(

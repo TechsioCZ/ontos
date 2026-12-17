@@ -140,4 +140,55 @@ describe('customer Product contracts', () => {
       );
     }),
   );
+
+  it.effect('carries Variant Axes that describe exactly the listed Variants and nothing beyond them', () =>
+    Effect.gen(function* axesOfListedVariants() {
+      const axisId = '44444444-4444-4444-8444-444444444444';
+      const valueId = '55555555-5555-4555-8555-555555555555';
+      const small = 'a'.repeat(64);
+      const large = 'b'.repeat(64);
+      const hidden = 'c'.repeat(64);
+      const value = (key: string, items: Schema.Json = [{ kind: 'CONTROLLED', label: 'S', valueId }]) => ({
+        items,
+        key,
+      });
+      const described = (values: Schema.Json, variants: Schema.Json) =>
+        acceptsDetail({ ...translated, variantAxes: [{ axisId, label: 'Velikost', values }], variants });
+      const carrying = (key: string, id = variantId) => ({ axisValues: [{ axisId, key }], variantId: id });
+      expect(
+        yield* described(
+          [value(small), value(large, [{ amount: '42.5', kind: 'MEASUREMENT', unit: 'mm' }])],
+          [carrying(small), carrying(large, otherId)],
+        ),
+      ).toBe(true);
+      expect(
+        yield* described(
+          [value(small, [{ kind: 'TEXT' }]), value(large, [{ kind: 'SPECIAL', state: 'NOT_APPLICABLE' }])],
+          [carrying(small), carrying(large, otherId)],
+        ),
+      ).toBe(true);
+      // A value no listed Variant carries would tell of a hidden one; so would a count or a gap.
+      expect(yield* described([value(small), value(hidden)], [carrying(small)])).toBe(false);
+      // A Variant must state its value on every axis, and only a value the axis names.
+      expect(yield* described([value(small)], [carrying(small), { variantId: otherId }])).toBe(false);
+      expect(yield* described([value(small)], [carrying(hidden)])).toBe(false);
+      expect(yield* described([value(small), value(small)], [carrying(small)])).toBe(false);
+      expect(yield* described([value(small)], [])).toBe(false);
+      // Axis values without axes, a text's words, a borrowed label and a raw value set are all refused.
+      expect(yield* acceptsDetail({ ...translated, variants: [carrying(small)] })).toBe(false);
+      expect(yield* described([value(small, [{ kind: 'TEXT', text: 'matte' }])], [carrying(small)])).toBe(false);
+      expect(
+        yield* described(
+          [value(small, [{ kind: 'CONTROLLED', label: 'S', locale: 'en', valueId }])],
+          [carrying(small)],
+        ),
+      ).toBe(false);
+      expect(yield* described([value(small, [])], [carrying(small)])).toBe(false);
+      expect(yield* described([value('not-a-key')], [carrying('not-a-key')])).toBe(false);
+      expect(
+        yield* described([value(small, [{ amount: '1e3', kind: 'MEASUREMENT', unit: 'mm' }])], [carrying(small)]),
+      ).toBe(false);
+      expect(yield* acceptsDetail({ ...translated, variantAxes: [], variants: [{ variantId }] })).toBe(false);
+    }),
+  );
 });

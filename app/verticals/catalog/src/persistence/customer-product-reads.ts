@@ -1,29 +1,48 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
+  CustomerAttributeValueIdSchema,
   CustomerProductIdSchema,
   CustomerUnitIdSchema,
+  CustomerVariantAxisIdSchema,
   CustomerVariantIdSchema,
 } from '@app/catalog-customer-product-contracts/customer-product';
 import type {
+  CustomerAttributeValueId,
   CustomerProductId,
   CustomerUnitId,
+  CustomerVariantAxisId,
   CustomerVariantId,
 } from '@app/catalog-customer-product-contracts/customer-product';
-import { CUSTOMER_PRODUCT_VARIANT_MAXIMUM } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import {
+  CUSTOMER_PRODUCT_VARIANT_MAXIMUM,
+  CustomerVariantAxisValueItemSchema,
+  CustomerVariantAxisValueKeySchema,
+} from '@app/catalog-customer-product-contracts/customer-product-detail';
+import type {
+  CustomerVariantAxisValueItem,
+  CustomerVariantAxisValueKey,
+} from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
-import { and, asc, eq, gt, inArray } from 'drizzle-orm';
-import { Effect, Exit, Schema } from 'effect';
+import { and, asc, eq, exists, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { Effect, Exit, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
+import { DISCOVERY_SCOPE } from '../../shared/domain/discovery-field-use.ts';
 import { catalogReadiness } from '../../shared/domain/product.ts';
 import {
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
   productLocalizedFacts,
   productUnits,
   products,
   productVariants,
   variantUnitDivisibility,
 } from '../database/schema.ts';
+import type { attributeValueItems } from '../database/schema.ts';
 import { getVariants, toVariant } from './catalog-persistence.ts';
 import type { CatalogRows } from './catalog-rows.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
@@ -34,7 +53,8 @@ import type {
 import { loadCatalogSummaryRows, loadCatalogValueRows } from './catalog-selection-rows-load.ts';
 import { CatalogPersistenceUnavailable, CustomerProductAssessmentBudgetSpent } from './errors.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
-import { variantAxisPersistenceForScope } from './variant-axis-persistence.ts';
+import { recordedVariantCombinationKey, variantAxisPersistenceForScope } from './variant-axis-persistence.ts';
+import type { CurrentVariantAxisValue } from './variant-axis-persistence.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 /** UNVERIFIED: no Variant proved the Product ready and at least one source was unreadable or changing. */
@@ -53,6 +73,30 @@ const BUDGETS_PER_REQUEST_MAXIMUM = 5;
 /** The Variants of one Product assessed together once its first one did not prove it ready. */
 const VARIANTS_ASSESSED_TOGETHER = 5;
 
+/** An axis value item as Catalog stored it, before any label is attached. */
+export type CustomerRecordedAxisItem =
+  | { readonly kind: 'CONTROLLED'; readonly valueId: CustomerAttributeValueId }
+  | Exclude<CustomerVariantAxisValueItem, { readonly kind: 'CONTROLLED' }>;
+
+/** One Variant's value on one Current Variant Axis; `key` is the value's canonical identity on that axis. */
+export interface CustomerRecordedAxisValue {
+  readonly axisId: CustomerVariantAxisId;
+  readonly items: readonly CustomerRecordedAxisItem[];
+  readonly key: CustomerVariantAxisValueKey;
+}
+
+/** An ACTIVE Variant whose recorded combination is Current, with its value on every Current axis in axis order. */
+export interface CustomerRecordedVariant {
+  readonly axisValues: readonly CustomerRecordedAxisValue[];
+  readonly variantId: CustomerVariantId;
+}
+
+/** Labels approved and granted for display in exactly one locale, by the resource they label. */
+export interface CustomerAxisLabels {
+  readonly axes: ReadonlyMap<string, string>;
+  readonly values: ReadonlyMap<string, string>;
+}
+
 /** The Catalog facts behind the customer-safe Product reads. Every method fails when it cannot decide its answer. */
 export interface CustomerProductReads {
   /** ACTIVE Product ids after the keyset position, ascending, at most `take`. */
@@ -60,6 +104,15 @@ export interface CustomerProductReads {
     after: CustomerProductId | undefined,
     take: number,
   ) => Effect.Effect<readonly CustomerProductId[], CatalogPersistenceUnavailable>;
+  /**
+   * The labels of these axes and Controlled Attribute Values in exactly this locale that Catalog approved and grants for
+   * Guest display; one without both has none.
+   */
+  readonly axisLabels: (
+    locale: string,
+    axisIds: readonly CustomerVariantAxisId[],
+    valueIds: readonly CustomerAttributeValueId[],
+  ) => Effect.Effect<CustomerAxisLabels, CatalogPersistenceUnavailable>;
   /** False for an absent, not ACTIVE or not Catalog-ready Product. */
   readonly isCatalogReady: (
     productId: CustomerProductId,
@@ -76,10 +129,10 @@ export interface CustomerProductReads {
     productIds: readonly CustomerProductId[],
     locale: string,
   ) => Effect.Effect<void, CatalogPersistenceUnavailable, SecureRandom.SecureRandom>;
-  /** ACTIVE Variants whose Current values still reproduce their recorded combination. */
-  readonly recordedVariantIds: (
+  /** ACTIVE Variants whose Current values still reproduce their recorded combination, with those values. */
+  readonly recordedVariants: (
     productId: CustomerProductId,
-  ) => Effect.Effect<readonly CustomerVariantId[], CatalogPersistenceUnavailable>;
+  ) => Effect.Effect<readonly CustomerRecordedVariant[], CatalogPersistenceUnavailable>;
   /** The Catalog name and description in exactly the requested locale, or an explicit missing translation. */
   readonly summary: (
     productId: CustomerProductId,
@@ -299,6 +352,99 @@ const selectionRequest = ({
   selection: { productRef, variantRef },
 });
 
+const isAxisItem = Schema.is(CustomerVariantAxisValueItemSchema);
+
+/** The fields of a stored item that its kind gives the customer, before they are checked. */
+const axisItemFields = (item: typeof attributeValueItems.$inferSelect) => {
+  if (item.valueKind === 'CONTROLLED') {
+    return { kind: item.valueKind, valueId: item.controlledAttributeValueId };
+  }
+  if (item.valueKind === 'MEASUREMENT') {
+    return { amount: item.numericValue, kind: item.valueKind, unit: item.unit };
+  }
+  if (item.valueKind === 'SPECIAL') {
+    return { kind: item.valueKind, state: item.specialState };
+  }
+  return { kind: item.valueKind };
+};
+
+/** A stored item in its customer form; a row no owner write produces has none, and the read is unavailable. */
+const axisItemOf = (item: typeof attributeValueItems.$inferSelect): Option.Option<CustomerRecordedAxisItem> => {
+  const candidate = axisItemFields(item);
+  if (!isAxisItem(candidate)) {
+    return Option.none();
+  }
+  return Option.some(
+    candidate.kind === 'CONTROLLED'
+      ? { kind: candidate.kind, valueId: CustomerAttributeValueIdSchema.make(candidate.valueId) }
+      : candidate,
+  );
+};
+
+/** One Variant's value on one axis in its customer form, keyed by its canonical identity on that axis. */
+const axisValueOf = (value: CurrentVariantAxisValue, tenantId: string): Option.Option<CustomerRecordedAxisValue> =>
+  Option.all(value.items.toSorted((left, right) => left.ordinal - right.ordinal).map(axisItemOf)).pipe(
+    Option.filter((items) => items.length > 0),
+    Option.map((items) => ({
+      axisId: CustomerVariantAxisIdSchema.make(value.attributeDefinitionId),
+      items,
+      key: CustomerVariantAxisValueKeySchema.make(recordedVariantCombinationKey([value], tenantId)),
+    })),
+  );
+
+const attributeDefinitionType = 'commerce.catalog.attribute-definition';
+const controlledValueType = 'commerce.catalog.controlled-attribute-value';
+
+/**
+ * A current GRANTED decision, inside its validity now, to display the label of the labelled resource in its own
+ * language to Guests: the same authority Search publishes the label by.
+ */
+const displayGranted = (transaction: ScopedTransaction, field: 'ATTRIBUTE_LABEL' | 'CONTROLLED_VALUE_LABEL') =>
+  exists(
+    transaction
+      .select({ grantId: discoveryFieldGrants.grantId })
+      .from(discoveryFieldGrants)
+      .innerJoin(
+        discoveryFieldGrantRevisions,
+        and(
+          eq(discoveryFieldGrantRevisions.tenantId, discoveryFieldGrants.tenantId),
+          eq(discoveryFieldGrantRevisions.grantId, discoveryFieldGrants.grantId),
+          eq(discoveryFieldGrantRevisions.revision, discoveryFieldGrants.currentRevision),
+        ),
+      )
+      .where(
+        and(
+          eq(discoveryFieldGrants.tenantId, discoveryLocalizedLabels.tenantId),
+          eq(discoveryFieldGrants.scope, DISCOVERY_SCOPE),
+          eq(discoveryFieldGrants.field, field),
+          eq(discoveryFieldGrants.resourceType, discoveryLocalizedLabels.resourceType),
+          eq(discoveryFieldGrants.resourceId, discoveryLocalizedLabels.resourceId),
+          isNull(discoveryFieldGrants.attributeDefinitionId),
+          isNull(discoveryFieldGrants.memberVariantId),
+          eq(discoveryFieldGrants.use, 'DISPLAY'),
+          eq(discoveryFieldGrants.language, discoveryLocalizedLabels.locale),
+          eq(discoveryFieldGrantRevisions.state, 'GRANTED'),
+          lte(discoveryFieldGrantRevisions.effectiveFrom, sql`now()`),
+          or(
+            isNull(discoveryFieldGrantRevisions.effectiveTo),
+            gt(discoveryFieldGrantRevisions.effectiveTo, sql`now()`),
+          ),
+        ),
+      ),
+  );
+
+/** The labels of these resources of one type, when Catalog grants them for display. */
+const labelledResources = (type: string, ids: readonly string[], granted: SQL | undefined): SQL[] =>
+  ids.length === 0
+    ? []
+    : [
+        and(
+          eq(discoveryLocalizedLabels.resourceType, type),
+          inArray(discoveryLocalizedLabels.resourceId, [...ids]),
+          granted,
+        ) ?? sql`false`,
+      ];
+
 /** Private owner service. Core has already installed and verified tenant scope on this transaction. */
 export const customerProductReadsForScope = (
   transaction: ScopedTransaction,
@@ -381,27 +527,91 @@ export const customerProductReadsForScope = (
     },
   );
 
-  const recordedVariantIds: CustomerProductReads['recordedVariantIds'] = Effect.fn(
-    'CustomerProductReads.recordedVariantIds',
-  )(function* recordedVariantIds(productId) {
-    const productRef = productRefOf(productId);
-    const axes = variantAxisPersistenceForScope(transaction, scope);
-    const [current, variants] = yield* Effect.all(
-      [axes.readCurrent(productRef).pipe(Effect.mapError(unavailable)), getVariants(transaction, tenantId, productId)],
-      { concurrency: 1 },
-    );
-    const { length } = variants.filter((row) => row.lifecycleState === 'ACTIVE');
-    const recorded = yield* withinVariantMaximum(
-      length,
-      loadCatalogValueRows(transaction, scope, productId).pipe(
-        Effect.flatMap((rows) =>
-          variantAxisPersistenceForScope(transaction, scope, rows).readRecordedVariants(productRef, current),
+  const recordedVariants: CustomerProductReads['recordedVariants'] = Effect.fn('CustomerProductReads.recordedVariants')(
+    function* recordedVariants(productId) {
+      const productRef = productRefOf(productId);
+      const axes = variantAxisPersistenceForScope(transaction, scope);
+      const [current, variants] = yield* Effect.all(
+        [
+          axes.readCurrent(productRef).pipe(Effect.mapError(unavailable)),
+          getVariants(transaction, tenantId, productId),
+        ],
+        { concurrency: 1 },
+      );
+      const { length } = variants.filter((row) => row.lifecycleState === 'ACTIVE');
+      const recorded = yield* withinVariantMaximum(
+        length,
+        loadCatalogValueRows(transaction, scope, productId).pipe(
+          Effect.flatMap((rows) =>
+            variantAxisPersistenceForScope(transaction, scope, rows).readRecordedVariants(productRef, current),
+          ),
+          Effect.mapError(unavailable),
         ),
-        Effect.mapError(unavailable),
-      ),
-    );
-    return recorded.map(({ variantId }) => CustomerVariantIdSchema.make(variantId));
-  });
+      );
+      const ordinals = new Map(
+        current.axes.map(({ attributeDefinitionId, ordinal }) => [attributeDefinitionId, ordinal]),
+      );
+      const ordinalOf = ({ attributeDefinitionId }: CurrentVariantAxisValue) =>
+        ordinals.get(attributeDefinitionId) ?? Number.POSITIVE_INFINITY;
+      const customerVariant = ({ values, variantId }: (typeof recorded)[number]) =>
+        Option.all(
+          values
+            .toSorted((left, right) => ordinalOf(left) - ordinalOf(right))
+            .map((value) => axisValueOf(value, tenantId)),
+        ).pipe(
+          Option.filter((axisValues) => axisValues.length === current.axes.length),
+          Option.map((axisValues): CustomerRecordedVariant => ({
+            axisValues,
+            variantId: CustomerVariantIdSchema.make(variantId),
+          })),
+        );
+      return yield* Option.all(recorded.map(customerVariant)).pipe(
+        Option.match({
+          onNone: () => Effect.fail(unavailable('A recorded Variant value has no customer form')),
+          onSome: (listed) => Effect.succeed(listed),
+        }),
+      );
+    },
+  );
+
+  const axisLabels: CustomerProductReads['axisLabels'] = Effect.fn('CustomerProductReads.axisLabels')(
+    function* axisLabels(locale, axisIds, valueIds) {
+      const resources = [
+        ...labelledResources(attributeDefinitionType, axisIds, displayGranted(transaction, 'ATTRIBUTE_LABEL')),
+        ...labelledResources(controlledValueType, valueIds, displayGranted(transaction, 'CONTROLLED_VALUE_LABEL')),
+      ];
+      if (resources.length === 0) {
+        return { axes: new Map(), values: new Map() };
+      }
+      const rows = yield* transaction
+        .select({
+          label: discoveryLocalizedLabelRevisions.label,
+          resourceId: discoveryLocalizedLabels.resourceId,
+          resourceType: discoveryLocalizedLabels.resourceType,
+        })
+        .from(discoveryLocalizedLabels)
+        .innerJoin(
+          discoveryLocalizedLabelRevisions,
+          and(
+            eq(discoveryLocalizedLabelRevisions.tenantId, discoveryLocalizedLabels.tenantId),
+            eq(discoveryLocalizedLabelRevisions.labelId, discoveryLocalizedLabels.labelId),
+            eq(discoveryLocalizedLabelRevisions.revision, discoveryLocalizedLabels.currentRevision),
+          ),
+        )
+        .where(
+          and(
+            eq(discoveryLocalizedLabels.tenantId, tenantId),
+            eq(discoveryLocalizedLabels.locale, locale),
+            eq(discoveryLocalizedLabelRevisions.state, 'APPROVED'),
+            or(...resources),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable));
+      const of = (type: string) =>
+        new Map(rows.flatMap((row) => (row.resourceType === type ? [[row.resourceId, row.label] as const] : [])));
+      return { axes: of(attributeDefinitionType), values: of(controlledValueType) };
+    },
+  );
 
   const summary: CustomerProductReads['summary'] = Effect.fn('CustomerProductReads.summary')(
     function* summary(productId, locale) {
@@ -474,5 +684,14 @@ export const customerProductReadsForScope = (
     },
   );
 
-  return { activeProductIds, isCatalogReady, prepare, recordedVariantIds, summary, variantFacts, variantUnits };
+  return {
+    activeProductIds,
+    axisLabels,
+    isCatalogReady,
+    prepare,
+    recordedVariants,
+    summary,
+    variantFacts,
+    variantUnits,
+  };
 };

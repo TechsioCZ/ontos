@@ -1,11 +1,18 @@
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import {
+  CustomerAttributeValueIdSchema,
   CustomerProductIdSchema,
   CustomerUnitIdSchema,
+  CustomerVariantAxisIdSchema,
   CustomerVariantIdSchema,
 } from '@app/catalog-customer-product-contracts/customer-product';
-import type { CustomerProductId, CustomerVariantId } from '@app/catalog-customer-product-contracts/customer-product';
-import { CUSTOMER_PRODUCT_VARIANT_MAXIMUM } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
+import {
+  CUSTOMER_PRODUCT_VARIANT_MAXIMUM,
+  CustomerProductDetailResponseSchema,
+  CustomerVariantAxisValueKeySchema,
+  variantAxesDescribeVariants,
+} from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { NodeCrypto } from '@effect/platform-node';
 import {
@@ -24,7 +31,11 @@ import {
   customerProductReadiness,
   withinVariantMaximum,
 } from '../../src/persistence/customer-product-reads.ts';
-import type { CustomerProductReads } from '../../src/persistence/customer-product-reads.ts';
+import type {
+  CustomerProductReads,
+  CustomerRecordedAxisValue,
+  CustomerRecordedVariant,
+} from '../../src/persistence/customer-product-reads.ts';
 import { catalogSelectionEvidenceFromCurrentReader } from '../../src/persistence/catalog-selection-evidence-service.ts';
 import { ProductVariantSchema } from '../../shared/domain/product.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
@@ -46,6 +57,25 @@ const summariesOf = (locale: string, productIds: readonly [CustomerProductId, ..
 const smallVariant = CustomerVariantIdSchema.make(uuid(5));
 const largeVariant = CustomerVariantIdSchema.make(uuid(6));
 const unit = CustomerUnitIdSchema.make(uuid(7));
+const sizeAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000011');
+const finishAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000012');
+const smallValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000013');
+const largeValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000014');
+const keyOf = (digit: string) => CustomerVariantAxisValueKeySchema.make(digit.repeat(64));
+const sizeOf = (valueId: typeof smallValue): CustomerRecordedAxisValue => ({
+  axisId: sizeAxis,
+  items: [{ kind: 'CONTROLLED', valueId }],
+  key: keyOf(valueId === smallValue ? 'a' : 'b'),
+});
+const matte: CustomerRecordedAxisValue = { axisId: finishAxis, items: [{ kind: 'TEXT' }], key: keyOf('c') };
+const gloss: CustomerRecordedAxisValue = { axisId: finishAxis, items: [{ kind: 'TEXT' }], key: keyOf('d') };
+const retiredVariant = CustomerVariantIdSchema.make(uuid(8));
+/** Two listed Variants told apart by a size and a finish, and one that only a hidden Variant would carry. */
+const axisVariants = (withRetired: boolean): readonly CustomerRecordedVariant[] => [
+  { axisValues: [sizeOf(largeValue), matte], variantId: largeVariant },
+  { axisValues: [sizeOf(smallValue), matte], variantId: smallVariant },
+  ...(withRetired ? [{ axisValues: [sizeOf(smallValue), gloss], variantId: retiredVariant }] : []),
+];
 
 const outage = new CatalogPersistenceUnavailable({
   code: 'catalog_persistence_unavailable',
@@ -56,12 +86,20 @@ const catalog = (options: {
   readonly notReady?: readonly CustomerProductId[];
   readonly products: readonly CustomerProductId[];
   readonly unverifiable?: readonly CustomerProductId[];
-  readonly variants?: Effect.Effect<readonly CustomerVariantId[], CatalogPersistenceUnavailable>;
+  readonly variants?: Effect.Effect<readonly CustomerRecordedVariant[], CatalogPersistenceUnavailable>;
 }) => {
   const examined: CustomerProductId[] = [];
+  const labelsAsked: (readonly [string, readonly string[], readonly string[]])[] = [];
   const services: CustomerProductReads = {
     activeProductIds: (after, take) =>
       Effect.succeed(options.products.filter((id) => after === undefined || id > after).slice(0, take)),
+    axisLabels: (locale, axisIds, valueIds) =>
+      Effect.sync(() => {
+        labelsAsked.push([locale, axisIds, valueIds]);
+        return locale === 'cs'
+          ? { axes: new Map([[sizeAxis, 'Velikost']]), values: new Map([[smallValue, 'S']]) }
+          : { axes: new Map(), values: new Map() };
+      }),
     isCatalogReady: (productId) =>
       Effect.suspend(() => {
         examined.push(productId);
@@ -71,7 +109,12 @@ const catalog = (options: {
         return Effect.succeed(options.products.includes(productId) && options.notReady?.includes(productId) !== true);
       }),
     prepare: () => Effect.void,
-    recordedVariantIds: () => options.variants ?? Effect.succeed([largeVariant, smallVariant]),
+    recordedVariants: () =>
+      options.variants ??
+      Effect.succeed([
+        { axisValues: [], variantId: largeVariant },
+        { axisValues: [], variantId: smallVariant },
+      ]),
     summary: (productId, locale) =>
       Effect.succeed<CustomerProductSummary>(
         locale === 'cs'
@@ -82,7 +125,7 @@ const catalog = (options: {
       Effect.succeed(locale === 'cs' ? new Map([[smallVariant, { name: 'Malá' }]]) : new Map()),
     variantUnits: () => Effect.succeed(new Map([[smallVariant, { label: 'ks', unitId: unit }]])),
   };
-  return { examined, services };
+  return { examined, labelsAsked, services };
 };
 
 describe('customer Product page', () => {
@@ -159,6 +202,89 @@ describe('customer Product detail', () => {
       expect(yield* readCustomerProductDetail({ locale: 'en', productId: first }, services)).toMatchObject({
         variants: [{ unitLabel: 'ks', variantId: smallVariant }, { variantId: largeVariant }],
       });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('carries the Variant Axes the listed Variants are told apart by, labelled only in exactly the locale', () =>
+    Effect.gen(function* axesOfListedVariants() {
+      const { labelsAsked, services } = catalog({
+        products: [first],
+        variants: Effect.succeed(axisVariants(false)),
+      });
+      const czech = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
+      expect(czech.variantAxes).toEqual([
+        {
+          axisId: sizeAxis,
+          label: 'Velikost',
+          values: [
+            { items: [{ kind: 'CONTROLLED', label: 'S', valueId: smallValue }], key: keyOf('a') },
+            { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
+          ],
+        },
+        { axisId: finishAxis, values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }] },
+      ]);
+      expect(czech.variants.map(({ axisValues, variantId }) => ({ axisValues, variantId }))).toEqual([
+        {
+          axisValues: [
+            { axisId: sizeAxis, key: keyOf('a') },
+            { axisId: finishAxis, key: keyOf('c') },
+          ],
+          variantId: smallVariant,
+        },
+        {
+          axisValues: [
+            { axisId: sizeAxis, key: keyOf('b') },
+            { axisId: finishAxis, key: keyOf('c') },
+          ],
+          variantId: largeVariant,
+        },
+      ]);
+      expect(variantAxesDescribeVariants(czech)).toBe(true);
+      expect(Schema.is(CustomerProductDetailResponseSchema)(czech)).toBe(true);
+      // Labels are asked only for the axes and the controlled values the listed Variants carry.
+      expect(labelsAsked).toEqual([['cs', [sizeAxis, finishAxis], [smallValue, largeValue]]]);
+      // No approved and granted label in the locale asked: the label is absent, never another language's.
+      const english = yield* readCustomerProductDetail({ locale: 'en', productId: first }, services);
+      expect(english.variantAxes).toEqual([
+        {
+          axisId: sizeAxis,
+          values: [
+            { items: [{ kind: 'CONTROLLED', valueId: smallValue }], key: keyOf('a') },
+            { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
+          ],
+        },
+        { axisId: finishAxis, values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }] },
+      ]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('names no axis value, count or gap of a Variant it does not list', () =>
+    Effect.gen(function* hiddenVariantValues() {
+      const listedThree = yield* readCustomerProductDetail(
+        { locale: 'cs', productId: first },
+        catalog({ products: [first], variants: Effect.succeed(axisVariants(true)) }).services,
+      );
+      expect(listedThree.variantAxes?.[1]?.values.map(({ key }) => key)).toEqual([keyOf('c'), keyOf('d')]);
+      // The same Product once that Variant is no longer recorded ACTIVE: its finish is gone, nothing marks the place.
+      const { labelsAsked, services } = catalog({ products: [first], variants: Effect.succeed(axisVariants(false)) });
+      const listedTwo = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
+      expect(listedTwo.variantAxes?.[1]).toEqual({
+        axisId: finishAxis,
+        values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }],
+      });
+      expect(JSON.stringify(listedTwo)).not.toContain(keyOf('d'));
+      expect(JSON.stringify(listedTwo)).not.toContain(retiredVariant);
+      expect(labelsAsked.flatMap((asked) => asked[2])).toEqual([smallValue, largeValue]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('states no axes for a Product without a Current Variant Axis, and reads no label', () =>
+    Effect.gen(function* noAxes() {
+      const { labelsAsked, services } = catalog({ products: [first] });
+      const detail = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
+      expect('variantAxes' in detail).toBe(false);
+      expect(detail.variants.every((variant) => !('axisValues' in variant))).toBe(true);
+      expect(labelsAsked).toEqual([]);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
