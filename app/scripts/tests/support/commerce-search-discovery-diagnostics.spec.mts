@@ -55,6 +55,7 @@ const statusFixture = (now: DateTime.Utc, input: DiagnosticsBinding) => {
     storefrontAppId: input.tenants.first.storefrontAppId,
   });
   const status = {
+    groupUnits: [],
     nextReconciliationAt: DateTime.formatIso(DateTime.add(now, { minutes: 15 })),
     reconciliationIntervalMs: 900_000,
     runnerHeartbeatAt: instant,

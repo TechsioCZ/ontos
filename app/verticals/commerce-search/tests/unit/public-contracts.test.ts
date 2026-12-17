@@ -480,6 +480,7 @@ describe('Commerce Search public contracts', () => {
       state: 'ACTIVE',
     };
     const status = {
+      groupUnits: [],
       nextReconciliationAt: next,
       reconciliationIntervalMs: 900_000,
       runnerHeartbeatAt: instant,

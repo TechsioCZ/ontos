@@ -43,6 +43,7 @@ const fixture = (
     return recovered ? { ...common, lastVerifiedAt: at(0), servingLaneId: next } : common;
   };
   const status = {
+    groupUnits: [],
     nextReconciliationAt: DateTime.formatIso(DateTime.add(now, { minutes: 15 })),
     reconciliationIntervalMs: 900_000,
     runnerHeartbeatAt: at(0),
