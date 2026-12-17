@@ -41,6 +41,14 @@ intake for both identities, ends (with reason `akros-symmy-privacy-authority:sup
 integration the intake but omits the receiver and records the complete one, and refuses an operator's authorization that
 does not grant the intake at all; a boot that cannot record it fails the release (`app-boot-stages.sh verify`).
 
+A customer group's membership batch (`POST /customer-groups/{code}/customers/batch`) reads each member's current
+customer profile, person or organization, under the same customers-route authorization: Commerce's
+`customer-profile-source.read` (and Party's `EVIDENCE_READ` under it), signed as the native Privacy receiver for the
+integration. The bootstrap therefore grants those reads on the customers route and records a second authorization for
+the membership source (`erp-membership-v1:akros-erp`: the intake and Commerce's `customer-group-membership.write` and
+`.recover`). Both list the integration (`api_key`), the native Privacy receiver and the Commerce source writer
+(`system`); an authorization without the receiver refuses every member `403 GatewayForbiddenProblem`.
+
 The same boot stage ends with a self-check through the runtime's own rules: every documented customer kind is enrolled
 on the customers route, every owner call of the job worker selects exactly one executor the way the gateway does (a
 system principal, or the company's canonical service principal where the receiver enrolls it for admission), and the

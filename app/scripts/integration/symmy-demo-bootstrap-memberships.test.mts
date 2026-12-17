@@ -9,8 +9,10 @@
  *   of the customers route's Privacy authorization) and a group whose membership route the database materialized in
  *   the internal form, which refuses Symmy's documented membership body until the bootstrap ran.
  *
- * In both, the customers batch admits persons and the group membership batch admits them as members of a group whose
- * route the bootstrap upgraded or the database materialized; every job completes all of its items.
+ * In both, the customers batch admits persons and an organization, and the group membership batch admits a person and
+ * the organization as members of a group whose route the bootstrap upgraded or the database materialized; every job
+ * completes all of its items. A member is read under the customers route's Privacy authorization, signed as the native
+ * Privacy receiver for the integration: the authorization the bootstrap records lists both.
  */
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -116,6 +118,7 @@ const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
 const person = { customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' } as const;
 const otherPerson = { customerId: 'ABRA-PERSON-2', firstName: 'Petr', kind: 'PERSON', lastName: 'Dvořák' } as const;
+const organization = { businessName: 'Stavebniny Novák s.r.o.', customerId: 'ABRA-ORG-1', kind: 'ORGANIZATION' } as const;
 const group = (code: string, businessCode: string, name: string) => ({
   businessCode,
   code,
@@ -137,7 +140,9 @@ interface SymmyPublicBody {
   readonly customerGroups?: readonly (typeof retailGroup)[];
   readonly customers?: readonly object[];
 }
-const membersBody = (customerId: string): SymmyPublicBody => ({ customers: [{ customerId }] });
+const membersBody = (...customerIds: readonly string[]): SymmyPublicBody => ({
+  customers: customerIds.map((customerId) => ({ customerId })),
+});
 const JobSchema = Schema.Struct({ status: Schema.String });
 const terminal: ReadonlySet<string> = new Set([
   'completed_all',
@@ -204,13 +209,14 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     (tenant_id,legal_entity_id,route_id,route_revision,issuer,source_namespace,principal_id,active,allow_complete)
     values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},${issuer},${namespace},
       ${executorId},true,false)`;
-  // The first generation of the customers route's Privacy authorization: the integration's customer intake alone.
+  // The first generation of the customers route's Privacy authorization: the integration's customer intake alone,
+  // listing the integration's key and no native receiver.
   const input = {
-    commerceReaderPrincipalId: commerceReaderId,
     commerceWriterPrincipalId: executorId,
     governancePrincipalId: governanceId,
     integrationPrincipalId: integrationId,
     legalEntityId,
+    privacyReceiverPrincipalId: commerceReaderId,
     tenantId,
   };
   const spec = symmyDemoCustomerPrivacyAuthority({ ...input, issuer, namespace, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE });
@@ -218,8 +224,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     input,
     {
       ...spec,
-      earlierGenerations: [],
-      generation: spec.earlierGenerations[0] ?? '',
+      generation: 'customers-v1',
       grants: [symmyDemoIntakeGrant],
       principals: [{ authMethod: 'api_key', principalId: integrationId }],
     },
@@ -527,7 +532,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   // The release's boot stage: the real bootstrap, twice (a second boot only verifies).
   const first = yield* bootstrap;
   expect(first.membershipPrivacyAuthority.outcome).toBe('created');
-  expect(first.privacyAuthority.outcome).toBe(history === 'stable' ? 'upgraded' : 'created');
+  expect(first.privacyAuthority.outcome).toBe(history === 'stable' ? 'superseded' : 'created');
   const second = yield* bootstrap;
   expect(second.privacyAuthority.outcome).toBe('verified');
   expect(second.membershipPrivacyAuthority.outcome).toBe('verified');
@@ -553,20 +558,35 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     ]);
   }
 
-  // Symmy's documented customers. An organization's job stops at its Party name update in this world (the Party
-  // organization facts read of the organization business proof is refused), so the members here are persons.
-  yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, otherPerson] });
+  // The customers route's authorization lists every identity the member read runs as: the integration's key and the
+  // native Privacy receiver, which Privacy requires both of on one grant.
+  const [privacyReceiver] = yield* admin<{ principalId: string }>`select b.principal_id as "principalId"
+    from core.access_workload_bindings b where b.tenant_id=${tenantId}
+      and b.workload_key='privacy.core.source-processing-check' and b.status='active'`;
+  assert.isDefined(privacyReceiver);
+  const [customersAuthorization] = yield* admin<{ principals: readonly unknown[] }>`select
+      authorization_record->'principals' as principals from privacy.source_processing_authorizations
+    where tenant_id=${tenantId} and lifecycle='ACTIVE' and source_route_ref=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+  expect(customersAuthorization?.principals).toEqual(
+    expect.arrayContaining([
+      { authMethod: 'api_key', principalId: integration.principalId },
+      { authMethod: 'system', principalId: privacyReceiver.principalId },
+    ]),
+  );
+
+  // Symmy's documented customers: persons and an organization.
+  yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, otherPerson, organization] });
   // The groups Symmy sends now get the ERP membership route at once.
   yield* createGroups('GROUPS_AFTER_BOOT', history === 'stable' ? [wholesaleGroup] : [retailGroup, wholesaleGroup]);
   for (const code of [retailGroup.code, wholesaleGroup.code]) {
     const [route] = yield* membershipRoute(code);
     expect(route).toMatchObject({ fixtureIds: ['ERP_MEMBERSHIP_V1'], namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE });
   }
-  // Symmy's documented membership body: one member per group.
+  // Symmy's documented membership body: a person and an organization in one batch, and one more member.
   yield* completeJob(
     'RETAIL_MEMBERS',
     `/customer-groups/${retailGroup.code}/customers/batch`,
-    membersBody(person.customerId),
+    membersBody(person.customerId, organization.customerId),
   );
   yield* completeJob(
     'WHOLESALE_MEMBERS',
@@ -581,8 +601,9 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
         on p.tenant_id=m.tenant_id and p.customer_profile_id=m.customer_profile_id
       join commerce_customer_context.customer_group_definition_source_bindings b
         on b.tenant_id=m.tenant_id and b.customer_group_id=m.customer_group_id
-      where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' order by b.source_code`,
+      where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' order by b.source_code, p.profile_kind`,
   ).toEqual([
+    { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'COUNTERPARTY' },
     { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
     { code: wholesaleGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
   ]);
@@ -591,13 +612,13 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
 });
 
 it.live(
-  'after the real bootstrap on a fresh database Symmy imports customers, groups and group memberships',
+  'after the real bootstrap on a fresh database Symmy puts persons and organizations into customer groups',
   () => runWorld('fresh').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
   600_000,
 );
 
 it.live(
-  'after the real bootstrap on a STABLE-shaped database Symmy imports customers, groups and memberships',
+  'after the real bootstrap on a STABLE-shaped database Symmy puts persons and organizations into customer groups',
   () => runWorld('stable').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
   600_000,
 );
