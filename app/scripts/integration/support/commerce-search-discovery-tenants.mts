@@ -303,11 +303,12 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
       yield* ask('second', request, other);
     }
 
+    // B switched Content off with its title field (fieldset activation): a disabled group, never an empty one.
     const { answer: full } = yield* exchange('searches', 'second', relevanceRequest, 200);
     if (
       !isDeepStrictEqual(full, {
         categories: { items: [], state: 'ready' },
-        content: { items: [], state: 'ready' },
+        content: { state: 'disabled' },
         products: { items, total: 2 },
         state: 'results',
       })
@@ -320,7 +321,6 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
         groups: [
           { group: 'PRODUCTS', items },
           { group: 'CATEGORIES', items: [] },
-          { group: 'CONTENT', items: [] },
         ],
         state: 'suggestions',
       })

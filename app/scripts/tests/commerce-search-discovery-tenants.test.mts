@@ -198,14 +198,14 @@ describe('D24 tenant isolation across storefront activation', () => {
       }
     }),
   );
-  it.effect('rejects disabled groups, incorrect totals and truncated or reordered tenant B suggestions', () =>
+  it.effect('rejects a wrong group state, incorrect totals and truncated or reordered tenant B suggestions', () =>
     Effect.gen(function* groups() {
       const input = yield* fixture;
       const amber = { ...title, name: 'Kameninová sada jantarová - hrnek', productId: second.productIds[0] };
       const copper = { ...title, name: 'Kameninová sada měděná', productId: second.productIds[1] };
       for (const patch of [
         { categories: { state: 'disabled' } },
-        { content: { state: 'disabled' } },
+        { content: { items: [], state: 'ready' } },
         { products: { items: [amber, copper], total: 1 } },
         { products: { items: [copper, amber], total: 2 } },
         { products: { items: [copper, copper], total: 2 } },
@@ -218,10 +218,10 @@ describe('D24 tenant isolation across storefront activation', () => {
       const products = { group: 'PRODUCTS', items: [amber, copper] };
       for (const changedGroups of [
         [products],
-        [products, content, categories],
-        [products, categories, content, content],
-        [{ ...products, items: [copper] }, categories, content],
-        [{ ...products, items: [copper, amber] }, categories, content],
+        [products, categories, content],
+        [categories, products],
+        [{ ...products, items: [copper] }, categories],
+        [{ ...products, items: [copper, amber] }, categories],
       ]) {
         yield* reject(input, 49, (reply) => ({ ...reply, body: { ...reply.body, groups: changedGroups } }));
       }

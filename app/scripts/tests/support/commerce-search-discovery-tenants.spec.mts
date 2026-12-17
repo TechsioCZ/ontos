@@ -86,7 +86,7 @@ const groups = [
   {
     body: {
       categories: { items: [], state: 'ready' },
-      content: { items: [], state: 'ready' },
+      content: { state: 'disabled' },
       products: { items, total: 2 },
       state: 'results',
     },
@@ -97,7 +97,6 @@ const groups = [
       groups: [
         { group: 'PRODUCTS', items },
         { group: 'CATEGORIES', items: [] },
-        { group: 'CONTENT', items: [] },
       ],
       state: 'suggestions',
     },
