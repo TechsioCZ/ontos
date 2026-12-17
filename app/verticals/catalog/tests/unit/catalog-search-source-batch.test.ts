@@ -477,7 +477,9 @@ const factFamilies = [
   'values.conversions',
   'values.rules',
   'values.sets',
+  'values.standardConversions',
   'values.units',
+  'values.unitSymbols',
   'values.variants',
 ];
 const wireBytes = (response: CatalogSearchSourceResponse) =>
@@ -946,6 +948,7 @@ describe('catalog search source batch reader', () => {
         'values.conversions',
         'values.rules',
         'values.sets',
+        'values.unitSymbols',
         'values.units',
       ];
       const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));

@@ -1487,11 +1487,14 @@ const factFamilies = [
   'members.values',
   'members.variants',
   'codes.skus',
-  // The Tenant's Unit revisions: one fixed statement per page, not per Product.
+  // The Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol facts: one fixed
+  // statement each per page, not per Product.
   'values.conversions',
   'values.rules',
   'values.sets',
+  'values.standardConversions',
   'values.units',
+  'values.unitSymbols',
   'values.variants',
 ];
 const explainedFamilies = [
@@ -2468,6 +2471,308 @@ it.live(
         inOrder,
       );
       expect(yield* owned).toEqual([ledger, epochs]);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Catalog hands Search each measured value with its exact amounts in the Units it converts to.
+
+/** A FACET-granted length attribute of one titled Product, recorded at Product level in its canonical mm. */
+const seedMeasuredValue = Effect.fn('CatalogSearchSourcePostgres.seedMeasuredValue')(function* seedMeasuredValue(
+  admin: Client,
+  tenant: string,
+  product: string,
+  amount: string,
+) {
+  const [definition, type, set] = [yield* uuid, yield* uuid, yield* uuid];
+  const reason = 'Measured Search hand-over';
+  const unit = 'mm';
+  yield* admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.attribute_definitions
+          (tenant_id, attribute_definition_id, name, meaning, value_kind, multiplicity, applicable_levels,
+           measured_quantity, canonical_unit, decimal_places, created_by_action_invocation_id, created_by_principal_id)
+          values ($1, $2, 'Length', 'Outer length', 'MEASUREMENT', 'SINGLE', array['PRODUCT'], 'length', $3, 2,
+           gen_random_uuid(), gen_random_uuid())`,
+          [tenant, definition, unit],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_definition_revisions
+          (tenant_id, attribute_definition_id, revision, name, meaning, value_kind, controlled_value_kind, multiplicity,
+           applicable_levels, measured_quantity, canonical_unit, minimum_value, maximum_value, decimal_places,
+           allows_unknown, allows_none, allows_not_applicable, effective_at, reason, evidence_refs, action_invocation_id,
+           acting_principal_id)
+          select tenant_id, attribute_definition_id, current_revision, name, meaning, value_kind, controlled_value_kind,
+           multiplicity, applicable_levels, measured_quantity, canonical_unit, minimum_value, maximum_value,
+           decimal_places, allows_unknown, allows_none, allows_not_applicable, $3::timestamptz, $4, array[]::text[],
+           gen_random_uuid(), gen_random_uuid()
+          from catalog.attribute_definitions where (tenant_id, attribute_definition_id) = ($1, $2)`,
+          [tenant, definition, pastInstant, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_types
+          (tenant_id, product_type_id, name, created_by_action_invocation_id, created_by_principal_id)
+          values ($1, $2, 'Measured', gen_random_uuid(), gen_random_uuid())`,
+          [tenant, type],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_revisions
+          (tenant_id, product_type_id, revision, effective_at, reason, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, $3::timestamptz, $4, gen_random_uuid(), gen_random_uuid())`,
+          [tenant, type, pastInstant, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_revision_attributes
+          (tenant_id, product_type_id, revision, attribute_definition_id, level, requirement)
+          values ($1, $2, 1, $3, 'PRODUCT', 'OPTIONAL')`,
+          [tenant, type, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_assignments
+          (tenant_id, product_id, product_type_id, assigned_by_action_invocation_id, assigned_by_principal_id)
+          values ($1, $2, $3, gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, type],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_assignment_events
+          (tenant_id, product_id, assignment_revision, previous_product_type_id, next_product_type_id,
+           reason, action_invocation_id, acting_principal_id)
+          select tenant_id, product_id, 1, null, product_type_id,
+           $3, assigned_by_action_invocation_id, assigned_by_principal_id
+          from catalog.product_type_assignments where (tenant_id, product_id) = ($1, $2)`,
+          [tenant, product, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_attribute_applicability
+          (tenant_id, product_id, attribute_definition_id, current_revision, product_level, variant_level)
+          values ($1, $2, $3, 1, true, false)`,
+          [tenant, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_attribute_applicability_revisions
+          (tenant_id, product_id, attribute_definition_id, revision, product_level, variant_level,
+           reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, $3, 1, true, false, $4, array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, definition, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_sets
+          (tenant_id, attribute_value_set_id, product_id, attribute_definition_id, variant_id)
+          values ($1, $2, $3, $4, null)`,
+          [tenant, set, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_items
+          (tenant_id, attribute_value_set_id, attribute_definition_id, ordinal, value_kind, numeric_value, unit)
+          values ($1, $2, $3, 0, 'MEASUREMENT', $4::numeric, $5)`,
+          [tenant, set, definition, amount, unit],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_revisions
+          (tenant_id, attribute_value_set_id, revision, change_kind, value_snapshot,
+           reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, 'SET', jsonb_build_object('attributeDefinitionRevision', 1,
+           'productTypeId', $3::text, 'productTypeRevision', 1, 'sourceProductValueRevision', null,
+           'values', jsonb_build_array(jsonb_build_object('amount', $4::numeric, 'kind', 'MEASUREMENT', 'unit', $5::text))),
+           $6, array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, set, type, amount, unit, reason],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+  yield* addGrant(admin, tenant, {
+    attributeDefinitionId: definition,
+    field: 'ATTRIBUTE_VALUE',
+    memberVariantId: null,
+    resourceId: product,
+    resourceType: productType,
+    use: 'FACET',
+  });
+  return definition;
+});
+
+interface UnitRevisionFixture {
+  readonly base?: { readonly numerator: string; readonly unitId: string };
+  readonly effectiveFrom: string;
+}
+
+/** A merchant's own length Unit with its recorded revisions. */
+const addLengthUnit = (
+  admin: Client,
+  tenant: string,
+  unit: string,
+  code: string,
+  revisions: readonly UnitRevisionFixture[],
+) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe('insert into catalog.configuration_units (tenant_id, unit_id, code) values ($1, $2, $3)', [
+          tenant,
+          unit,
+          code,
+        ]),
+        ...revisions.map(({ base, effectiveFrom }, index) =>
+          admin.unsafe(
+            `insert into catalog.configuration_unit_revisions
+            (tenant_id, unit_id, revision, meaning, dimension, lifecycle_state, effective_from, reason, evidence_refs,
+             base_unit_id, base_unit_revision, base_numerator, base_denominator, action_invocation_id, acting_principal_id)
+            values ($1, $2, $3, $4, 'length', 'ACTIVE', $5::timestamptz, 'Merchant unit', array['merchant:unit'],
+             $6, $7, $8, $9, gen_random_uuid(), gen_random_uuid())`,
+            [
+              tenant,
+              unit,
+              index + 1,
+              `Merchant unit ${code}`,
+              effectiveFrom,
+              base?.unitId ?? null,
+              base === undefined ? null : 1,
+              base?.numerator ?? null,
+              base === undefined ? null : '1',
+            ],
+          ),
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+interface BindingDecision {
+  readonly state: 'BOUND' | 'RETIRED';
+  readonly unitRevision: number;
+}
+
+/** One more decision of a binding, and its head advanced to it, as the head guards require. */
+const appendBindingDecision = (
+  admin: Client,
+  tenant: string,
+  binding: string,
+  unit: string,
+  revision: number,
+  { state, unitRevision }: BindingDecision,
+) =>
+  Effect.all(
+    [
+      admin.unsafe(
+        `insert into catalog.discovery_unit_binding_revisions
+        (tenant_id, binding_id, revision, unit_id, unit_revision, state, reason, action_invocation_id, acting_principal_id)
+        values ($1, $2, $3, $4, $5, $6, 'Merchant binding', gen_random_uuid(), gen_random_uuid())`,
+        [tenant, binding, revision, unit, unitRevision, state],
+      ),
+      admin.unsafe(
+        'update catalog.discovery_unit_bindings set current_revision = $3 where tenant_id = $1 and binding_id = $2',
+        [tenant, binding, revision],
+      ),
+    ],
+    inOrder,
+  );
+
+/** A symbol binding and its decisions, each naming the Unit revision the merchant approved. */
+const addUnitBinding = Effect.fn('CatalogSearchSourcePostgres.addUnitBinding')(function* addUnitBinding(
+  admin: Client,
+  tenant: string,
+  definition: string,
+  symbol: string,
+  unit: string,
+  decisions: readonly BindingDecision[],
+) {
+  const binding = yield* uuid;
+  yield* admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.discovery_unit_bindings
+          (tenant_id, binding_id, attribute_definition_id, unit_symbol, current_revision) values ($1, $2, $3, $4, 1)`,
+          [tenant, binding, definition, symbol],
+        ),
+        ...decisions.map((decision, index) => appendBindingDecision(admin, tenant, binding, unit, index + 1, decision)),
+      ],
+      inOrder,
+    ),
+  );
+  return binding;
+});
+
+const unitRefOf = (tenantId: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.unit',
+  tenantId,
+});
+
+it.live(
+  'hands Search each measured value in the Units Catalog converts it to, through the bindings that publish it',
+  () =>
+    Effect.gen(function* measuredHandOver() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      const [measured, moved, left] = [yield* uuid, yield* uuid, yield* uuid];
+      yield* addTitledProduct(admin, tenant, measured, 'Measured product');
+      yield* addTitledProduct(admin, tenant, moved, 'Revised Unit, binding moved');
+      yield* addTitledProduct(admin, tenant, left, 'Revised Unit, binding left');
+      const scope = scopeFor(tenant, principalId);
+      const valuesOf = (product: string) =>
+        inTenant(runtime, scope, (transaction) =>
+          source(transaction, { _tag: 'BY_REFS', locale, productRefs: [refOf(tenant, product)] }),
+        ).pipe(Effect.map((response) => candidateOf(refsOf(response)[0]).productValues.map(({ value }) => value)));
+      const inUnit = (unit: string, revision = 1) => ({ revision, unitRef: unitRefOf(tenant, unit) });
+
+      // The Tenant's own base-less mm and cm Units, both BOUND on the attribute: Catalog's
+      // standard fact hands Search the cm amount of each mm value, and nothing else.
+      const [millimetre, centimetre, metre, revised] = [yield* uuid, yield* uuid, yield* uuid, yield* uuid];
+      yield* addLengthUnit(admin, tenant, millimetre, 'mm', [{ effectiveFrom: pastInstant }]);
+      yield* addLengthUnit(admin, tenant, centimetre, 'cm', [{ effectiveFrom: pastInstant }]);
+      const length = yield* seedMeasuredValue(admin, tenant, measured, '80');
+      yield* addUnitBinding(admin, tenant, length, 'mm', millimetre, [{ state: 'BOUND', unitRevision: 1 }]);
+      const centimetres = yield* addUnitBinding(admin, tenant, length, 'cm', centimetre, [
+        { state: 'BOUND', unitRevision: 1 },
+      ]);
+      expect(yield* valuesOf(measured)).toEqual([
+        {
+          amount: '80',
+          dimension: 'length',
+          equivalents: [{ amount: '8', dimension: 'length', unit: inUnit(centimetre) }],
+          kind: 'MEASUREMENT',
+          unit: inUnit(millimetre),
+        },
+      ]);
+      // A RETIRED cm binding is withdrawn from Search: the mm value carries no cm amount.
+      yield* admin.withTransaction(
+        appendBindingDecision(admin, tenant, centimetres, centimetre, 2, { state: 'RETIRED', unitRevision: 1 }),
+      );
+      expect(yield* valuesOf(measured)).toEqual([
+        { amount: '80', dimension: 'length', kind: 'MEASUREMENT', unit: inUnit(millimetre) },
+      ]);
+
+      // A published Unit revised to add a base: the binding moved to the new revision keeps
+      // publishing, the binding left on the superseded revision publishes nothing.
+      yield* addLengthUnit(admin, tenant, metre, 'm', [{ effectiveFrom: pastInstant }]);
+      yield* addLengthUnit(admin, tenant, revised, 'revised', [
+        { effectiveFrom: pastInstant },
+        { base: { numerator: '0.001', unitId: metre }, effectiveFrom: '2026-01-02T00:00:00Z' },
+      ]);
+      const movedLength = yield* seedMeasuredValue(admin, tenant, moved, '80');
+      const leftLength = yield* seedMeasuredValue(admin, tenant, left, '80');
+      yield* addUnitBinding(admin, tenant, movedLength, 'mm', revised, [
+        { state: 'BOUND', unitRevision: 1 },
+        { state: 'BOUND', unitRevision: 2 },
+      ]);
+      yield* addUnitBinding(admin, tenant, leftLength, 'mm', revised, [{ state: 'BOUND', unitRevision: 1 }]);
+      expect(yield* valuesOf(moved)).toEqual([
+        {
+          amount: '80',
+          dimension: 'length',
+          equivalents: [{ amount: '0.08', dimension: 'length', unit: inUnit(metre) }],
+          kind: 'MEASUREMENT',
+          unit: inUnit(revised, 2),
+        },
+      ]);
+      expect(yield* valuesOf(left)).toEqual([]);
     }).pipe(Effect.provide(services)),
   heavy,
 );

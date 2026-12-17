@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Schema } from 'effect';
-import { expect, it, rs } from 'effect-rstest';
+import { describe, expect, it, rs } from 'effect-rstest';
 
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 
@@ -104,7 +104,9 @@ const rows: CatalogSearchValueRows = {
   conversions: [],
   rules: [rule],
   sets: [productSet, removal],
+  standardConversions: [],
   units: [],
+  unitSymbols: [],
   variants: [firstVariant, secondVariant].map((variantId) => ({ productId, tenantId, variantId })),
 };
 const grant = {
@@ -243,13 +245,21 @@ it('uses the same statements and parameter counts for empty, single and multi-Pr
   const single = render([productId]);
   const statements = catalogSearchValueStatements(page);
   const conversionsSql = dialect.sqlToQuery(statements.conversions).sql;
-  // Every family but the Tenant's Unit conversions is bounded by the page's Products.
-  expect(single.filter(({ sql }) => sql !== conversionsSql).length).toBe(single.length - 1);
-  expect(single.every(({ sql }) => sql === conversionsSql || /unnest[\s\S]*cross join lateral/iu.test(sql))).toBe(true);
+  const { params: symbolParams, sql: unitSymbolsSql } = dialect.sqlToQuery(statements.unitSymbols);
+  const standardSql = dialect.sqlToQuery(statements.standardConversions).sql;
+  // Every family but the Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol
+  // facts is bounded by the page's Products; those three are one fixed statement each.
+  const tenantWide = new Set([conversionsSql, unitSymbolsSql, standardSql]);
+  expect(single.filter(({ sql }) => !tenantWide.has(sql)).length).toBe(single.length - 3);
+  expect(single.every(({ sql }) => tenantWide.has(sql) || /unnest[\s\S]*cross join lateral/iu.test(sql))).toBe(true);
   // The Current revision is the latest one started at the instant, still active and not ended.
   expect(conversionsSql.replaceAll(/\s+/gu, ' ')).toMatch(
     /later\.revision > u\.revision and later\.effective_from <= \$\d+::timestamptz/u,
   );
+  const boundState = /r\.state = \$(?<state>\d+)/u.exec(unitSymbolsSql)?.groups?.['state'];
+  expect(symbolParams[Number(boundState) - 1]).toBe('BOUND');
+  expect(unitSymbolsSql).toContain('d.measured_quantity as "measuredQuantity"');
+  expect(standardSql).toContain('"catalog"."standard_symbol_conversions"');
   const rulesSql = dialect.sqlToQuery(statements.rules).sql;
   expect(rulesSql).toContain('dr.revision as "verifiedDefinitionRevision"');
   expect(rulesSql.replaceAll(/\s+/gu, ' ')).toContain(
@@ -266,6 +276,12 @@ it('uses the same statements and parameter counts for empty, single and multi-Pr
   expect(unitsSql).toMatch(/left join "catalog"\."discovery_unit_binding_revisions"/u);
   expect(unitsSql).toContain("to_char((u.effective_to + interval '999 microseconds') at time zone 'UTC',");
   expect(unitsSql).toMatch(/u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u);
+  // A binding publishes while its revision is in force: until a later revision has started, the
+  // same rule the Unit conversions and the Unit reads apply. An earlier open revision competes with nothing.
+  expect(unitsSql.replaceAll(/\s+/gu, ' ')).toMatch(
+    /later\.revision > u\.revision and later\.effective_from <= \$\d+::timestamptz\)\) as eligible/u,
+  );
+  expect(unitsSql).not.toContain('competing');
   expect(unitsSql).toContain('i.unit = b.unit_symbol');
   expect(unitsSql).toContain('p.attribute_definition_id = b.attribute_definition_id');
   const { params: setsParams, sql: setsSql } = dialect.sqlToQuery(statements.sets);
@@ -486,7 +502,9 @@ it.effect('assembles each Product family the same with or without its page neigh
       conversions: [],
       rules: [multiple, { ...multiple, productId: otherId }],
       sets: [...children, ...children.map((row) => ({ ...row, productId: otherId, setId: removal.setId }))],
+      standardConversions: [],
       units: [unit, { ...unit, productId: otherId }],
+      unitSymbols: [],
       variants: [],
     };
     const together = yield* assembleCatalogSearchValues(both, input, authority);
@@ -792,7 +810,9 @@ it.effect('allows a cleared type with a removed declaration but rejects a missin
       conversions: [],
       rules: [rule, untyped],
       sets: [productSet, productTombstone, variantTombstone],
+      standardConversions: [],
       units: [],
+      unitSymbols: [],
       variants: [{ productId: typeId, tenantId, variantId: firstVariant }],
     };
     const complete = yield* assembleCatalogSearchValues(both, input, authority);
@@ -851,3 +871,113 @@ it.effect('withholds a type revision that is future at SQL precision', () =>
     expect(facts.productValues.size).toBe(0);
   }),
 );
+
+type UnitSymbolRow = CatalogSearchValueRows['unitSymbols'][number];
+const standardMillimetre = 'c0a80101-0000-4000-8000-0000000000d1';
+const standardMetre = 'c0a80101-0000-4000-8000-0000000000d2';
+const noBase = { baseDenominator: null, baseNumerator: null, baseUnitId: null, baseUnitRevision: null };
+const revisionOf = (unitId: string, revision: number, dimension = 'length') => ({
+  ...noBase,
+  current: true,
+  dimension,
+  revision,
+  unitId,
+});
+const symbolOf = (
+  unitSymbol: string,
+  unitId: string,
+  unitRevision: number,
+  decision: Partial<Pick<UnitSymbolRow, 'dimension' | 'eligible'>> = {},
+): UnitSymbolRow => ({
+  attributeDefinitionId,
+  dimension: decision.dimension ?? 'length',
+  eligible: decision.eligible ?? true,
+  measuredQuantity: 'length',
+  revision: 1,
+  unitId,
+  unitRevision,
+  unitSymbol,
+});
+const publishedValues = (input: CatalogSearchValueRows) =>
+  Effect.gen(function* published() {
+    const facts = yield* assembleCatalogSearchValues(page, input, yield* profile);
+    return facts.productValues.get(productId)?.map(({ value }) => value);
+  });
+const measuredInCentimetres = { amount: '1.00', dimension: 'length', kind: 'MEASUREMENT' };
+const measuredUnit = { revision: unit.unitRevision, unitRef: unitRef(unit.unitId) };
+
+describe("Catalog's standard symbol equivalents", () => {
+  const standardConversions = [
+    { denominator: '1', fromSymbol: 'cm', measuredQuantity: 'length', numerator: '10', toSymbol: 'mm' },
+    { denominator: '10', fromSymbol: 'mm', measuredQuantity: 'length', numerator: '1', toSymbol: 'cm' },
+  ];
+  const centimetreBinding = symbolOf('cm', unit.unitId, unit.unitRevision);
+  const base: CatalogSearchValueRows = {
+    ...rows,
+    conversions: [revisionOf(unit.unitId, unit.unitRevision), revisionOf(standardMillimetre, 1)],
+    sets: measurementRows(1),
+    standardConversions,
+    units: [unit],
+    unitSymbols: [centimetreBinding, symbolOf('mm', standardMillimetre, 1)],
+  };
+  const inMillimetres = {
+    amount: '10',
+    dimension: 'length',
+    unit: { revision: 1, unitRef: unitRef(standardMillimetre) },
+  };
+  const bare = { ...measuredInCentimetres, unit: measuredUnit };
+  const measured = (equivalents: readonly object[]) => ({ ...bare, equivalents });
+
+  it.effect("hands over cm = 10 mm through the attribute's own eligible mm binding", () =>
+    Effect.gen(function* standardEquivalent() {
+      expect(yield* publishedValues(base)).toEqual([measured([inMillimetres])]);
+      // A withheld (ineligible) binding or a Unit that measures something else carries nothing.
+      const withheld = [centimetreBinding, symbolOf('mm', standardMillimetre, 1, { eligible: false })];
+      expect(yield* publishedValues({ ...base, unitSymbols: withheld })).toEqual([bare]);
+      const minutes = [centimetreBinding, symbolOf('mm', standardMillimetre, 1, { dimension: 'time' })];
+      const timed = { ...base, conversions: [revisionOf(unit.unitId, 2), revisionOf(standardMillimetre, 1, 'time')] };
+      expect(yield* publishedValues({ ...timed, unitSymbols: minutes })).toEqual([bare]);
+      // Without Catalog's recorded fact there is no symbol authority at all.
+      expect(yield* publishedValues({ ...base, standardConversions: [] })).toEqual([bare]);
+    }),
+  );
+
+  it.effect('collapses a merchant chain and a standard fact that name the same Unit into one entry', () =>
+    Effect.gen(function* collapsed() {
+      const chained = {
+        ...revisionOf(standardMillimetre, 1),
+        baseDenominator: '10',
+        baseNumerator: '1',
+        baseUnitId: unit.unitId,
+        baseUnitRevision: unit.unitRevision,
+      };
+      const input = { ...base, conversions: [revisionOf(unit.unitId, unit.unitRevision), chained] };
+      expect(yield* publishedValues(input)).toEqual([measured([inMillimetres])]);
+    }),
+  );
+
+  it.effect('still publishes a value in a dropped canonical Unit, with no equivalents', () =>
+    Effect.gen(function* dropped() {
+      const centimetre = {
+        ...revisionOf(unit.unitId, unit.unitRevision),
+        baseDenominator: '100',
+        baseNumerator: '1',
+        baseUnitId: standardMetre,
+        baseUnitRevision: 1,
+      };
+      const input = {
+        ...base,
+        conversions: [revisionOf(standardMetre, 1), centimetre, revisionOf(standardMillimetre, 1)],
+      };
+      expect(yield* publishedValues(input)).toEqual([
+        measured([
+          inMillimetres,
+          { amount: '0.01', dimension: 'length', unit: { revision: 1, unitRef: unitRef(standardMetre) } },
+        ]),
+      ]);
+      // The same Unit bound to both cm and mm means two things: it converts nothing, it still publishes.
+      const twoSymbols = [centimetreBinding, symbolOf('mm', unit.unitId, unit.unitRevision)];
+      expect(yield* publishedValues({ ...input, unitSymbols: twoSymbols })).toEqual([bare]);
+    }),
+  );
+});
