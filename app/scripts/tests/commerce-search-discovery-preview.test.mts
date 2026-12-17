@@ -26,14 +26,15 @@ const input = {
   storefrontAppId: 'czech-mugs',
   tenantId: randomUUID(),
 };
-const { comparison, side, visible } = previewResults(input);
+const { comparison, explained, side, unseen, visible } = previewResults(input);
 const exercise = (
   answer: Schema.JsonObject = comparison,
   mode = 'normal',
   visibility = visible,
   pause?: Deferred.Deferred<() => void>,
+  explanations?: NonNullable<Parameters<typeof previewFixture>[1]>['explanations'],
 ) => {
-  const { calls, preview, respond } = previewFixture(input, { answer, mode, visibility });
+  const { calls, preview, respond } = previewFixture(input, { answer, explanations, mode, visibility });
   const run = runDiscoveryPreview({ ...input, ...preview }).pipe(
     Effect.provide(SecureRandom.layerWebCrypto),
     Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
@@ -83,10 +84,28 @@ describe('private discovery draft preview', () => {
         staffBearer,
         null,
         'Bearer guest-10',
+        staffBearer,
+        null,
+        'Bearer guest-13',
+        staffBearer,
+        null,
+        'Bearer guest-16',
+        staffBearer,
+        null,
+        'Bearer guest-19',
       ]);
       expect(calls.map((c) => c.headers.get('x-api-key'))).toEqual([
         null,
         'module',
+        null,
+        'module',
+        null,
+        null,
+        'module',
+        null,
+        null,
+        'module',
+        null,
         null,
         'module',
         null,
@@ -103,6 +122,16 @@ describe('private discovery draft preview', () => {
       expect(mug.body['intent']).toMatchObject({ query: 'Horní hrnek' });
       expect(positive.body).toEqual({ proof: 'proof-6', request: again.body });
       expect(mugGuest.body).toEqual({ proof: 'proof-9', request: mug.body });
+      const explains = [calls[11], calls[14], calls[17]].map((c) => c?.body['explain']);
+      expect(explains.slice(0, 2)).toMatchObject([
+        { resourceId: input.rankingProductIds[4], tenantId: input.tenantId },
+        { resourceId: input.hiddenProductId, tenantId: input.tenantId },
+      ]);
+      expect(explains[2]).toMatchObject({ tenantId: input.tenantId });
+      for (const known of [...input.rankingProductIds, input.productId, input.hiddenProductId]) {
+        expect(explains[2]).not.toMatchObject({ resourceId: known });
+      }
+      expect(calls[13]?.body).toEqual({ proof: 'proof-12', request: calls[11]?.body });
       expect(new Set([staff, again, mug].map((c) => c.body['executionNonce'])).size).toBe(3);
       expect(new Set([staff, again, mug].map((c) => c.headers.get(correlationHeader))).size).toBe(3);
       expect(calls.slice(0, 5).every((c) => c.headers.get(correlationHeader) === correlation)).toBe(true);
@@ -171,6 +200,22 @@ describe('private discovery draft preview', () => {
       const { calls, run } = exercise(comparison, 'secondDenied');
       expect(Result.isFailure(yield* Effect.result(run))).toBe(true);
       expect(calls).toHaveLength(6);
+    }),
+  );
+  it.effect('requires the synonym Product explained only on the draft and unseen Products never explained', () =>
+    Effect.gen(function* explain() {
+      const shown = explained.proposed;
+      for (const [bad, failsAt] of [
+        [[{ ...explained, live: shown }, unseen, unseen], 14],
+        [[{ ...explained, proposed: { ...shown, position: 6 } }, unseen, unseen], 14],
+        [[{ ...explained, proposed: { ...shown, matches: shown.matches.slice(1) } }, unseen, unseen], 14],
+        [[explained, { ...unseen, live: shown }, unseen], 17],
+        [[explained, unseen, { ...unseen, proposed: shown }], 20],
+      ] as const) {
+        const { calls, run } = exercise(comparison, 'normal', visible, undefined, bad);
+        expect(Result.isFailure(yield* Effect.result(run))).toBe(true);
+        expect(calls).toHaveLength(failsAt);
+      }
     }),
   );
   it.effect('sanitizes credential-bearing signer defects', () =>

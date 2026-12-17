@@ -66,6 +66,7 @@ export const isDiscoveryPreviewProof = (proof: typeof Schema.Unknown.Type, scope
 const id = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const ids = Schema.Tuple([id, id, id, id, id, id]);
 const failure = () => new Error('Discovery preview: governed comparison or replay refusal unavailable');
+const title = (mechanism: string) => ({ field: 'PRODUCT_TITLE', kind: 'text', mechanism });
 
 /** After the products-only lexicon edit, before activation: only the draft expands stolu to desky. */
 export const runDiscoveryPreview = Effect.fnUntraced(
@@ -90,43 +91,34 @@ export const runDiscoveryPreview = Effect.fnUntraced(
     }
     const [exact, a, b, morphology, synonym, typo] = rankingProductIds;
     const common = [exact, ...[a, b].toSorted(), morphology];
-    const side = (ordered: readonly string[]) => ({
-      productRefs: ordered.map((resourceId) => ({
-        moduleId: 'commerce.catalog',
-        resourceId,
-        resourceType: 'commerce.catalog.product',
-        tenantId,
-      })),
-      total: ordered.length,
+    const ref = (resourceId: string) => ({
+      moduleId: 'commerce.catalog',
+      resourceId,
+      resourceType: 'commerce.catalog.product',
+      tenantId,
     });
+    const side = (ordered: readonly string[]) => ({ productRefs: ordered.map(ref), total: ordered.length });
     const random = yield* SecureRandom.SecureRandom;
     const proofs = MutableHashSet.empty<Redacted.Redacted>();
     const credentials = MutableHashSet.empty<Redacted.Redacted>();
     let target: string | undefined;
-    const compare = Effect.fnUntraced(function* compare(
+    const exchange = Effect.fnUntraced(function* exchange(
       query: string,
-      live: readonly string[],
-      proposed: readonly string[],
+      expected: typeof Schema.Unknown.Type,
       replayRequired: boolean,
+      explain?: string,
     ) {
-      const expectedResult = yield* Schema.decodeUnknownEffect(GuestPreviewResponseSchema)({
-        kind: 'comparison',
-        live: side(live),
-        proposed: side(proposed),
-      });
+      const expectedResult = yield* Schema.decodeUnknownEffect(GuestPreviewResponseSchema)(expected);
       const correlation = yield* random.uuidV4();
-      const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+      const fields = {
         executionNonce: yield* random.uuidV4(),
-        intent: {
-          kind: 'full_search',
-          languageTag: 'cs-CZ',
-          pageSize: 24,
-          purpose: 'text',
-          query,
-        },
+        intent: { kind: 'full_search', languageTag: 'cs-CZ', pageSize: 24, purpose: 'text', query },
         revisionId,
         storefrontAppId,
-      });
+      };
+      const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(
+        explain === undefined ? fields : { ...fields, explain: ref(explain) },
+      );
       const staff = yield* input.signPreviewStaff(correlation);
       const start = yield* DateTime.now;
       const proof = yield* executeStaffPreviewAuthorizeWithAuthorization(request, Redacted.value(staff), correlation, {
@@ -192,11 +184,37 @@ export const runDiscoveryPreview = Effect.fnUntraced(
       }
       return yield* Effect.void;
     });
+    const compare = (query: string, live: readonly string[], proposed: readonly string[], replay: boolean) =>
+      exchange(query, { kind: 'comparison', live: side(live), proposed: side(proposed) }, replay);
     const ranking = (replay: boolean) =>
       compare(discoveryRankingCorpus.query, [...common, typo], [...common, synonym, typo], replay);
     yield* ranking(true);
     yield* ranking(false);
     yield* compare('Horní hrnek', [productId], [productId], false);
+    // Explain reads the same two pages: only the draft's synonym admits this Product, after the four common hits.
+    const absent = { kind: 'not_in_answer' };
+    yield* exchange(
+      discoveryRankingCorpus.query,
+      {
+        kind: 'explanation',
+        live: absent,
+        proposed: {
+          kind: 'in_answer',
+          matches: [
+            { queryTerms: ['Potah'], reason: title('direct') },
+            { queryTerms: ['stolu'], reason: title('synonym') },
+          ],
+          pinned: false,
+          position: common.length + 1,
+        },
+      },
+      false,
+      synonym,
+    );
+    // A hidden Product and an unknown one are explained identically: neither is in the Guest's answer.
+    for (const unseen of [hiddenProductId, yield* random.uuidV4()]) {
+      yield* exchange('Horní hrnek', { kind: 'explanation', live: absent, proposed: absent }, false, unseen);
+    }
     const receipt = Proof.make(Object.freeze({}));
     receipts.set(receipt, scope);
     return receipt;

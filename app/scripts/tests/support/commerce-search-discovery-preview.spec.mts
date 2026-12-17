@@ -1,6 +1,7 @@
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 import type { DiscoveryPreviewAccess } from '../../integration/support/commerce-search-discovery-preview.mts';
 
+const title = (mechanism: string) => ({ field: 'PRODUCT_TITLE', kind: 'text', mechanism });
 type Input = Pick<
   DiscoveryPreviewAccess,
   'tenantId' | 'compositionRevision' | 'storefrontAppId' | 'rankingProductIds' | 'productId' | 'hiddenProductId'
@@ -19,7 +20,22 @@ export const previewResults = (input: Input) => {
   const ties = first === input.rankingProductIds[1] && second === input.rankingProductIds[2] ? [1, 2] : [2, 1];
   const comparison = { kind: 'comparison', live: side(0, ...ties, 3, 5), proposed: side(0, ...ties, 3, 4, 5) };
   const visible = { kind: 'comparison', live: side(7), proposed: side(7) };
-  return { comparison, side, visible };
+  const absent = { kind: 'not_in_answer' };
+  const explained = {
+    kind: 'explanation',
+    live: absent,
+    proposed: {
+      kind: 'in_answer',
+      matches: [
+        { queryTerms: ['Potah'], reason: title('direct') },
+        { queryTerms: ['stolu'], reason: title('synonym') },
+      ],
+      pinned: false,
+      position: 5,
+    },
+  };
+  const unseen = { kind: 'explanation', live: absent, proposed: absent };
+  return { comparison, explained, side, unseen, visible };
 };
 const denied = (operation: string) =>
   Response.json(
@@ -30,12 +46,14 @@ export const previewFixture = (
   input: Input,
   options: {
     readonly answer?: Schema.JsonObject;
+    readonly explanations?: readonly [Schema.JsonObject, Schema.JsonObject, Schema.JsonObject] | undefined;
     readonly mode?: string;
     readonly visibility?: Schema.JsonObject;
   } = {},
 ) => {
   const { mode } = options;
-  const { comparison, visible } = previewResults(input);
+  const { comparison, explained, unseen, visible } = previewResults(input);
+  const explanations = options.explanations ?? [explained, unseen, unseen];
   const preview = {
     bearer: Redacted.make('source'),
     hiddenProductId: input.hiddenProductId,
@@ -56,10 +74,23 @@ export const previewFixture = (
           : DateTime.toEpochSeconds(DateTime.addDuration(DateTime.nowUnsafe(), '5 minutes')),
       token: mode === 'reuse' ? 'same' : `guest-${index}`,
     });
-  const respond = (request: Request, text: string) => {
-    const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text);
-    calls.push({ body, headers: request.headers, path: new URL(request.url).pathname });
-    switch (calls.length) {
+  // Three Explain exchanges follow the eleven comparison calls: staff proof, delegation, Guest answer.
+  const explainExchange = (call: number) => {
+    const step = (call - 12) % 3;
+    const answer = explanations[Math.floor((call - 12) / 3)];
+    if (step === 0) {
+      return Response.json(`proof-${call}`);
+    }
+    if (step === 1) {
+      return delegation(call);
+    }
+    if (answer === undefined) {
+      throw new Error('Unexpected request');
+    }
+    return Response.json(answer);
+  };
+  const reply = (call: number) => {
+    switch (call) {
       case 1: {
         return mode === 'denied' ? denied('StaffPreviewAuthorize') : Response.json('proof');
       }
@@ -67,13 +98,13 @@ export const previewFixture = (
       case 9: {
         return mode === 'secondDenied'
           ? denied('StaffPreviewAuthorize')
-          : Response.json(mode === 'sameProof' ? 'proof' : `proof-${calls.length}`);
+          : Response.json(mode === 'sameProof' ? 'proof' : `proof-${call}`);
       }
       case 7:
       case 10:
       case 2:
       case 4: {
-        return delegation(calls.length);
+        return delegation(call);
       }
       case 3: {
         return Response.json(options.answer ?? comparison);
@@ -94,6 +125,11 @@ export const previewFixture = (
         throw new Error('Unexpected request');
       }
     }
+  };
+  const respond = (request: Request, text: string) => {
+    const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text);
+    calls.push({ body, headers: request.headers, path: new URL(request.url).pathname });
+    return calls.length > 11 ? explainExchange(calls.length) : reply(calls.length);
   };
   return { calls, preview, respond };
 };
