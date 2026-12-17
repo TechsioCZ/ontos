@@ -1021,6 +1021,7 @@
           "active": "Active",
           "disabled": "Disabled"
         },
+        "created": "Issued {{date}}",
         "noExpiry": "No expiry reported by the credential provider",
         "expires": "Expires: {{date}}",
         "rotate": "Rotate key",
@@ -1293,6 +1294,7 @@
           "active": "Active",
           "disabled": "Disabled"
         },
+        "created": "Issued {{date}}",
         "noExpiry": "No expiry reported by the credential provider",
         "expires": "Expires: {{date}}",
         "rotate": "Rotate key",

@@ -29,8 +29,10 @@ const unavailable = (cause: unknown) =>
   );
 
 /**
- * Whether the principal is bound (actively or not) to a workload the platform registers in this tenant: a principal
- * someone bound to a module's internal workload by hand. It gets no key of a person's making.
+ * Whether the principal actively holds a workload an active platform workload principal actively holds in this tenant:
+ * a principal someone bound to a module's internal workload by hand. It gets no key of a person's making. This is the
+ * same reading the Shell's workload key admission makes on every request, so a key is refused here exactly when the
+ * gateway would refuse it; a binding revoked long ago (a retired bootstrap alias) no longer blocks the principal's keys.
  */
 const boundToPlatformWorkload = (
   transaction: Pick<ScopedTransactionExecutor, 'select'>,
@@ -46,6 +48,7 @@ const boundToPlatformWorkload = (
       and(
         eq(registered.tenantId, accessWorkloadBindings.tenantId),
         eq(registered.workloadKey, accessWorkloadBindings.workloadKey),
+        eq(registered.status, 'active'),
       ),
     )
     .innerJoin(
@@ -54,12 +57,14 @@ const boundToPlatformWorkload = (
         eq(platformPrincipals.tenantId, registered.tenantId),
         eq(platformPrincipals.principalId, registered.principalId),
         eq(platformPrincipals.platformRole, 'internal_workload'),
+        eq(platformPrincipals.status, 'active'),
       ),
     )
     .where(
       and(
         eq(accessWorkloadBindings.tenantId, input.tenantId),
         eq(accessWorkloadBindings.principalId, input.principalId),
+        eq(accessWorkloadBindings.status, 'active'),
       ),
     )
     .limit(1)

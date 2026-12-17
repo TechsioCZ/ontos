@@ -993,6 +993,27 @@ it.live(
         expect(Exit.isFailure(yield* keyTarget(principalOf(tenantOne, companyA), false))).toBe(true);
         expect(Exit.isFailure(yield* keyTarget(foreignPrincipal, true))).toBe(true);
         expect(Exit.isSuccess(yield* keyTarget(foreignPrincipal, false))).toBe(true);
+        // A principal whose hand-made binding of the workload was revoked (a retired bootstrap alias) holds nothing the
+        // platform holds: the gateway admits its keys, so it gets as many keys as its administrator issues.
+        const retiredAlias = crypto.randomUUID();
+        yield* adminDatabase.insert(principals).values({
+          displayName: 'Symmy integration with a retired alias',
+          kind: 'integration',
+          principalId: retiredAlias,
+          status: 'active',
+          tenantId: tenantOne,
+        });
+        yield* adminDatabase.insert(accessWorkloadBindings).values({
+          bindingId: crypto.randomUUID(),
+          createdAt: now,
+          incarnation: crypto.randomUUID(),
+          principalId: retiredAlias,
+          revokedAt: now,
+          status: 'revoked',
+          tenantId: tenantOne,
+          workloadKey: INTAKE_WORKLOAD,
+        });
+        expect(Exit.isSuccess(yield* keyTarget(retiredAlias, true))).toBe(true);
 
         // Re-running changes nothing.
         const again = yield* register('run-2');

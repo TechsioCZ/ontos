@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -92,6 +92,21 @@ const bindAuth = (
 ) =>
   admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values(${randomUUID()},${principal.tenantId},${principal.principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth',${subjectType},${providerSubjectId},'active')`;
+
+/** One more provider key of the principal, stored as the provider stores it: only its SHA-256 lookup hash. */
+const addProviderKey = Effect.fn('SymmyC14RouteEnrollment.addProviderKey')(function* addProviderKey(
+  admin: PgClient.PgClient,
+  principal: { readonly principalId: string; readonly tenantId: string },
+  providerUserId: string,
+) {
+  const providerKeyId = randomUUID();
+  const secret = `ontos_${randomBytes(32).toString('base64url')}`;
+  const hash = createHash('sha256').update(secret).digest('base64url');
+  yield* admin`insert into auth.apikey(id,name,reference_id,key,enabled,created_at,updated_at)
+    values(${providerKeyId},'INTERNAL_C14 second key',${providerUserId},${hash},true,now(),now())`;
+  yield* bindAuth(admin, principal, 'api_key', providerKeyId);
+  return { providerKeyId, secret };
+});
 
 /**
  * Enables one route as `integration.symmy.manage-symmy-routes` does: in the administrator's Tenant scope under the
@@ -456,6 +471,45 @@ it.live(
         expect(products.products.map(({ sourceRecordId }) => sourceRecordId)).toEqual([
           productRecordId(internalProductSource.productIdentifier),
         ]);
+
+        // A second key of the same integration (its E2E key, a rotation overlap): stored only hashed, bound to the same
+        // principal, and acting with exactly the first key's authority. The job and idempotency key are the principal's.
+        const secondKey = yield* addProviderKey(admin, integration, shell.providerUserId);
+        const secondHeaders = { 'x-api-key': secondKey.secret };
+        const readJobWith = (keyHeaders: Record<string, string>, jobId: string) =>
+          client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${jobId}`, { headers: keyHeaders });
+        const jobBySecondKey = yield* readJobWith(secondHeaders, accepted.jobId);
+        expect(jobBySecondKey.status).toBe(200);
+        expect(yield* jobBySecondKey.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(JobSchema)))).toEqual(job);
+        const replayedBySecondKey = yield* client.post(`${shell.baseUrl}/api/symmy/v1/products/batch`, {
+          body: yield* HttpBody.json(makeInternalC14ReplayBody()),
+          headers: { ...secondHeaders, 'idempotency-key': 'INTERNAL_C14_ENROLLED_PRODUCT' },
+        });
+        expect(replayedBySecondKey.status).toBe(202);
+        expect(
+          yield* replayedBySecondKey.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(AcceptedSchema))),
+        ).toEqual(accepted);
+        const exportedBySecondKey = yield* client.get(`${shell.baseUrl}/api/symmy/v1/admin/products`, {
+          headers: secondHeaders,
+        });
+        expect(exportedBySecondKey.status).toBe(200);
+        expect(
+          yield* exportedBySecondKey.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProductsSchema))),
+        ).toEqual(products);
+
+        // Revoking the first key refuses it on the next request; the second key keeps working.
+        yield* admin`update core.principal_auth_bindings set status='revoked', revoked_at=now(), updated_at=now(),
+            binding_revision=binding_revision+1
+          where tenant_id=${tenantId} and principal_id=${integration.principalId} and provider_subject_id=${key.providerKeyId}`;
+        expect((yield* readJobWith(headers, accepted.jobId)).status).toBe(401);
+        expect((yield* readJobWith(secondHeaders, accepted.jobId)).status).toBe(200);
+
+        // A key of another integration of the same Tenant, holding the same connector workloads, never reads this
+        // integration's job: jobs belong to the principal, not to whoever holds a workload.
+        const otherIntegration = yield* seedPrincipal(admin, tenantId, 'integration');
+        yield* bindWorkloads(otherIntegration, ['integration.symmy-admit', 'integration.symmy-poll']);
+        const otherKey = yield* addProviderKey(admin, otherIntegration, shell.providerUserId);
+        expect((yield* readJobWith({ 'x-api-key': otherKey.secret }, accepted.jobId)).status).toBe(404);
       }),
     ).pipe(Effect.provide(services)),
   360_000,
