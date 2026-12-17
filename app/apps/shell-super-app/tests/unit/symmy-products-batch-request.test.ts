@@ -16,7 +16,10 @@ const catalogRef = (type: string, suffix: string) => ({
   tenantId,
 });
 const variant = { identifier: { type: 'sku', value: 'SKU-1-A' } };
-const product = { name: 'Product', variants: [variant] };
+const product = { identifier: { type: 'erpId', value: 'erp-1' }, name: 'Product', variants: [variant] };
+/** Products of one request name distinct identifiers, so a fixture of many derives each from its position. */
+const products = (count: number, template: Readonly<Record<string, Json>> = product) =>
+  Array.from({ length: count }, (_, index) => ({ ...template, identifier: { type: 'erpId', value: `erp-${index}` } }));
 const withProduct = (extra: Readonly<Record<string, Json>>) => ({ products: [{ ...product, ...extra }] });
 const withVariant = (extra: Readonly<Record<string, Json>>) => withProduct({ variants: [{ ...variant, ...extra }] });
 const price = { amount: '10.5', currencyCode: 'CZK' };
@@ -45,16 +48,16 @@ describe('Symmy products batch request: products', () => {
   });
 
   it('limits the request to one to sixteen products', () => {
-    expect(accepts({ products: Array.from({ length: 16 }, () => product) })).toBe(true);
-    expect(accepts({ products: Array.from({ length: 17 }, () => product) })).toBe(false);
+    expect(accepts({ products: products(16) })).toBe(true);
+    expect(accepts({ products: products(17) })).toBe(false);
     expect(accepts({ products: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });
 
   it('requires a name and at least one variant', () => {
-    expect(accepts({ products: [{ variants: [variant] }] })).toBe(false);
-    expect(accepts({ products: [{ name: 'P' }] })).toBe(false);
-    expect(accepts({ products: [{ name: 'P', variants: [] }] })).toBe(false);
+    expect(accepts({ products: [{ identifier: product.identifier, variants: [variant] }] })).toBe(false);
+    expect(accepts({ products: [{ identifier: product.identifier, name: 'P' }] })).toBe(false);
+    expect(accepts({ products: [{ identifier: product.identifier, name: 'P', variants: [] }] })).toBe(false);
     expect(accepts(withProduct({ name: '' }))).toBe(false);
     expect(accepts(withProduct({ name: 'n'.repeat(241) }))).toBe(false);
     expect(accepts(withProduct({ name: 'n'.repeat(240) }))).toBe(true);
@@ -72,9 +75,19 @@ describe('Symmy products batch request: products', () => {
   it('limits a product to thirty-two owner effects and a request to sixteen plan items', () => {
     expect(accepts(withVariant({ localized: texts(31) }))).toBe(true);
     expect(accepts(withVariant({ localized: texts(32) }))).toBe(false);
-    const priced = { name: 'P', variants: [{ prices: [price] }] };
-    expect(accepts({ products: Array.from({ length: 8 }, () => priced) })).toBe(true);
-    expect(accepts({ products: Array.from({ length: 9 }, () => priced) })).toBe(false);
+    const priced = { name: 'P', variants: [{ ...variant, prices: [price] }] };
+    expect(accepts({ products: products(8, priced) })).toBe(true);
+    expect(accepts({ products: products(9, priced) })).toBe(false);
+  });
+
+  it('requires an identifier on every product and variant, each named once', () => {
+    const { identifier: _product, ...unnamedProduct } = product;
+    expect(accepts({ products: [unnamedProduct] })).toBe(false);
+    expect(accepts(withProduct({ variants: [{ sku: 'SKU-1-A' }] }))).toBe(false);
+    expect(accepts(withProduct({ variants: [variant, { identifier: { type: 'sku', value: 'SKU-1-B' } }] }))).toBe(true);
+    expect(accepts(withProduct({ variants: [variant, variant] }))).toBe(false);
+    expect(accepts({ products: [product, product] })).toBe(false);
+    expect(accepts({ products: [product, { ...product, identifier: { type: 'sku', value: 'erp-1' } }] })).toBe(true);
   });
 
   it('checks the identifier, lifecycle and localized texts', () => {

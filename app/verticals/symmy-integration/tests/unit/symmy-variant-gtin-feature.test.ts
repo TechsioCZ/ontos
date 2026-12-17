@@ -369,12 +369,13 @@ describe('append-only native GTIN feature preparation', () => {
         const prepared = yield* prepare();
         const candidateJson = yield* encodeSymmyGtinCandidate('4006381333931');
         const rows = (gtin: boolean) => {
-          const variant = { localized: [], prices: [] };
+          const variant = { identifier: { type: 'variantId', value: 'SYNTHETIC-V1' }, localized: [], prices: [] };
           if (gtin) {
             Object.assign(variant, { gtin: { candidateJson, effectiveAt: '2026-01-01T00:00:00.000Z' } });
           }
           return Schema.decodeUnknownSync(SymmyProductRowsSchema)([
             {
+              identifier: { type: 'erpId', value: 'SYNTHETIC-1' },
               lifecycle: 'ACTIVE',
               name: 'Synthetic product',
               unsupported: [],
