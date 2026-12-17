@@ -13,11 +13,13 @@ import { AddressStep } from "@/features/checkout/address-step";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { ReviewStep } from "@/features/checkout/review-step";
+import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
+import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 
-// Shipping methods expire 9.75 s after their request started; refreshes run every 7 s and are
-// skipped while the tab is hidden. happy-dom offers no visibility control, so a hidden tab is
-// covered by its observable effect: the virtual clock passes expiry without a fresh list landing.
+// Shipping and payment options are read on entry, when the shopper returns to the tab (focus), on retry and again
+// right before an order is sent. A shown list stays until a newer answer replaces it: STABLE answers in 0.3–4.2 s, and
+// the old 9.75 s list lifetime (refreshed every 7 s) emptied step 2 into "loading" whenever a refresh took > 2.75 s.
 const ppl = { id: "PPL", priceMinor: 12_900, title: "PPL" };
 const dpd = { id: "DPD", priceMinor: 9900, title: "DPD" };
 const billing = {
@@ -31,6 +33,7 @@ const billing = {
 };
 const steps = {
   address: { page: <AddressStep />, path: "/cs/kosik/dodaci-udaje" },
+  delivery: { page: <DeliveryPaymentStep />, path: "/cs/kosik/doprava-platba" },
   summary: { page: <ReviewStep />, path: "/cs/kosik/shrnuti" },
 };
 
@@ -103,7 +106,8 @@ beforeEach(async () => {
       return await shipping.serve();
     }
     if (pathname === "/api/ontos/cart") {
-      return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+      const { cart }: { cart: unknown } = await request.json();
+      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
     }
     if (pathname === "/api/ontos/orders") {
       return Response.json({
@@ -131,7 +135,13 @@ const openCheckout = async (step: keyof typeof steps) => {
       <NextRouter>
         <CartProvider>
           <CheckoutProvider>
-            <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
+            {step === "delivery" ? (
+              <CartQuoteProvider>
+                <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
+              </CartQuoteProvider>
+            ) : (
+              <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
+            )}
           </CheckoutProvider>
         </CartProvider>
       </NextRouter>,
@@ -158,6 +168,10 @@ const methodsPage = (shippingMethods: (typeof ppl)[]) =>
 const submitButton = () => screen.getByRole("button", { name: cs.checkout.review.submit });
 /** Refreshes the way a returning customer does: the window regains focus. */
 const refocus = () => act(async () => window.dispatchEvent(new Event("focus")));
+const { delivery: methodsCopy } = cs.checkout;
+const continueButton = () =>
+  screen.getAllByRole<HTMLButtonElement>("button", { name: methodsCopy.next }).at(-1);
+const carrier = () => screen.queryByRole("radio", { name: /PPL/u });
 /** Virtual time only; real HTTP keeps running between timer advances. */
 const passExpiry = () => {
   const elapsed = Promise.withResolvers<undefined>();
@@ -190,36 +204,30 @@ describe("checkout shipping-method expiry", () => {
     },
   );
 
-  it("refuses to place an order with an expired list and accepts it once a fresh list confirms the method", async () => {
+  it("checks the options with OntOS again when the order is sent, refusing while OntOS cannot answer", async () => {
     shipping.call(0).reply.resolve(methodsPage([ppl]));
     await openCheckout("summary");
     await network.idle();
-    await withRetryClock(async () => {
-      await passExpiry();
-      shipping.call(1).reply.resolve(new Response(null, { status: 503 }));
-      await refocus();
-      await network.idle();
-      await act(async () => submitButton().click());
-      await network.idle();
-      expect(screen.getByRole("alert").textContent).toBe(cs.checkout.errors.methodsUnavailable);
-      expect(orderCalls()).toEqual([]);
-      expect(sessionStorage.getItem("akros-ontos-pending:default")).toBeNull();
-      expect(route()).toBe(steps.summary.path);
+    shipping.call(1).reply.resolve(new Response(null, { status: 503 }));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(screen.getByRole("alert").textContent).toBe(cs.checkout.errors.methodsUnavailable);
+    expect(orderCalls()).toEqual([]);
+    expect(sessionStorage.getItem("akros-ontos-pending:default")).toBeNull();
+    expect(route()).toBe(steps.summary.path);
 
-      shipping.call(2).reply.resolve(methodsPage([ppl]));
-      await refocus();
-      await network.idle();
-      await act(async () => submitButton().click());
-      await network.idle();
-      expect(orderCalls()).toEqual(["/api/ontos/cart", "/api/ontos/orders"]);
-      const order = network.requests.find(
-        (request) => new URL(request.url).pathname === "/api/ontos/orders",
-      );
-      if (order === undefined) {
-        throw new Error("Expected an order request after confirming the shipping method");
-      }
-      expect(JSON.parse(await order.text()).draft.deliveryId).toBe("PPL");
-    });
+    shipping.call(2).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(pathsOf((pathname) => pathname === "/api/ontos/checkout")).toHaveLength(3);
+    expect(orderCalls()).toEqual(["/api/ontos/cart", "/api/ontos/orders"]);
+    const order = network.requests.find(
+      (request) => new URL(request.url).pathname === "/api/ontos/orders",
+    );
+    if (order === undefined) {
+      throw new Error("Expected an order request after confirming the shipping method");
+    }
+    expect(JSON.parse(await order.text()).draft.deliveryId).toBe("PPL");
     await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
   });
 
@@ -251,5 +259,63 @@ describe("checkout shipping-method expiry", () => {
     expect(stepHeading("summary")).not.toBeNull();
     expect(route()).toBe(steps.summary.path);
     expect(navigations()).toEqual([]);
+  });
+});
+
+describe("step 2 shipping and payment options", () => {
+  it("names what each section loads, then keeps the options through a refresh slower than the old lifetime", async () => {
+    await openCheckout("delivery");
+    await shipping.call(0).arrived.promise;
+    await waitFor(() => expect(screen.getByText(methodsCopy.loading)).not.toBeNull());
+    expect(screen.getByText(methodsCopy.paymentLoading)).not.toBeNull();
+    expect(continueButton()?.disabled).toBe(true);
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await network.idle();
+    await waitFor(() => expect(continueButton()?.disabled).toBe(false));
+    expect(screen.queryByText(methodsCopy.loading)).toBeNull();
+    expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
+
+    await withRetryClock(async () => {
+      await passExpiry();
+      await refocus();
+      await shipping.call(1).arrived.promise;
+      // The refresh has not answered 10 s after the list arrived: the shown options stay usable.
+      expect(carrier()).not.toBeNull();
+      expect(screen.queryByText(methodsCopy.loading)).toBeNull();
+      expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
+      expect(continueButton()?.disabled).toBe(false);
+      shipping.call(1).reply.resolve(new Response(null, { status: 503 }));
+      await network.idle();
+    });
+    // A failed refresh says so and offers a retry, without taking the options away.
+    expect(carrier()).not.toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(cs.checkout.errors.methodsUnavailable);
+    shipping.call(2).reply.resolve(methodsPage([ppl]));
+    await act(async () => screen.getByRole("button", { name: methodsCopy.retry }).click());
+    await network.idle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(carrier()).not.toBeNull();
+  });
+
+  it("shows a failed first load as a failure with a working retry, and an empty offer as empty", async () => {
+    shipping.call(0).reply.resolve(new Response(null, { status: 503 }));
+    await openCheckout("delivery");
+    await network.idle();
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        cs.checkout.errors.methodsUnavailable,
+      ),
+    );
+    expect(screen.queryByText(methodsCopy.loading)).toBeNull();
+    expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
+    expect(continueButton()?.disabled).toBe(true);
+
+    shipping.call(1).reply.resolve(methodsPage([]));
+    await act(async () => screen.getByRole("button", { name: methodsCopy.retry }).click());
+    await network.idle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(methodsCopy.empty)).not.toBeNull();
+    expect(screen.getByRole("radio", { name: /hotovosti/u })).not.toBeNull();
+    expect(continueButton()?.disabled).toBe(true);
   });
 });

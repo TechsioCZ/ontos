@@ -364,9 +364,10 @@ describe("checkout cart composition", () => {
     sessionStorage.setItem("sf-checkout-guest", "true");
     browserAt(`${network.origin}/cs/kosik/doprava-platba`);
     await renderCart(true, <DeliveryPaymentStep />);
-    await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
+    await waitFor(() => expect(getSummary().textContent).toContain("30 Kč"));
     const originalSummary = getSummary();
-    expect(originalSummary.textContent).toContain("30 Kč");
+    // Continue stays disabled until a carrier from the list is chosen.
+    expect(addressActions().every((button) => button.disabled)).toBe(true);
     const release = holdQuote();
     const carrier = screen.getByRole<HTMLInputElement>("radio", { name: /PPL/u });
     await userEvent.click(carrier);

@@ -217,16 +217,16 @@ const reachableCheckoutStep = (
   step: number,
   cart: ReturnType<typeof useCart>["cart"],
   draft: ReturnType<typeof useCheckout>["draft"],
-  methods: ReturnType<typeof useCheckout>["navigationMethods"],
-  paymentMethods: ReturnType<typeof useCheckout>["navigationPaymentMethods"],
+  methods: ReturnType<typeof useCheckout>["methods"] | null,
+  paymentMethods: ReturnType<typeof useCheckout>["paymentMethods"],
 ): number | null => {
   if (!canCheckout || cart.lines.length === 0) {
     return 0;
   }
-  if ((methods === null || paymentMethods === null) && step > 1) {
+  if (methods === null && step > 1) {
     return null;
   }
-  return getReachableStep(step, cart, draft, methods ?? [], paymentMethods ?? []);
+  return getReachableStep(step, cart, draft, methods ?? [], paymentMethods);
 };
 
 export const CheckoutLayout = ({
@@ -251,8 +251,9 @@ export const CheckoutLayout = ({
     draft,
     guestCheckout,
     hasUnconfirmedOrder,
-    navigationMethods,
-    navigationPaymentMethods,
+    methods,
+    methodsLoaded,
+    paymentMethods,
     ready,
     storageError,
     submitted,
@@ -263,15 +264,13 @@ export const CheckoutLayout = ({
     0,
     checkoutSteps.findIndex((item) => item.href === pathname),
   );
-  const navigable = navigationMethods ?? [];
-  const navigablePayments = navigationPaymentMethods ?? [];
   const reachable = reachableCheckoutStep(
     canCheckout,
     step,
     cart,
     draft,
-    navigationMethods,
-    navigationPaymentMethods,
+    methodsLoaded ? methods : null,
+    paymentMethods,
   );
   const steps = useSteps({
     count: 4,
@@ -282,7 +281,7 @@ export const CheckoutLayout = ({
       router.push(
         storeHref(
           checkoutSteps[
-            canCheckout ? getReachableStep(next, cart, draft, navigable, navigablePayments) : 0
+            canCheckout ? getReachableStep(next, cart, draft, methods, paymentMethods) : 0
           ].href,
         ),
       );
@@ -320,7 +319,7 @@ export const CheckoutLayout = ({
                       !ready ||
                       (!canCheckout && index > 0) ||
                       (index > step && !canAdvance) ||
-                      getReachableStep(index, cart, draft, navigable, navigablePayments) !== index
+                      getReachableStep(index, cart, draft, methods, paymentMethods) !== index
                     }
                   >
                     <Steps.Indicator>
