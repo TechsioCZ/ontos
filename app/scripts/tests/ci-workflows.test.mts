@@ -2467,11 +2467,13 @@ it('covers every integration file exactly once across the owner rows', () => {
 });
 
 it('isolates the two long acceptance proofs and distributes the storefront price partitions', () => {
-  const rows = integrationRows();
+  const taskGroups = integrationRows().map((row) => row.tasks ?? []);
   for (const task of ['whole:storefront-acceptance', 'whole:core-media']) {
-    expect(rows.find((row) => row.tasks?.includes(task))?.tasks).toEqual([task]);
+    expect(taskGroups.find((tasks) => tasks.includes(task))).toEqual([task]);
   }
-  expect(rows.filter((row) => row.tasks?.some((task) => task.startsWith('whole:storefront-price-')))).toHaveLength(3);
+  expect(taskGroups.filter((tasks) => tasks.some((task) => task.startsWith('whole:storefront-price-')))).toHaveLength(
+    3,
+  );
 });
 
 it('names every package integration suite and keeps native proofs one per runner', () => {
