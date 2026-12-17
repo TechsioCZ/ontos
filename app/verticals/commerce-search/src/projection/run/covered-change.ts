@@ -97,11 +97,17 @@ type Impact = Extract<
   Schema.Schema.Type<typeof CatalogSearchSourceResponseSchema>,
   { _tag: 'IMPACTS' }
 >['impacts'][number];
+/** The Products an entry names: its own Product, or every Product under a keyed shared entity (possibly none). */
+const namedRefs = (impact: Impact): readonly CatalogSearchProductRef[] => {
+  if (Predicate.isTagged(impact, 'PRODUCT')) {
+    return [impact.productRef];
+  }
+  return Predicate.isTagged(impact, 'SHARED_KEYED') ? impact.productRefs : [];
+};
+
 const collectImpactRefs = (impacts: readonly Impact[], refs: Map<string, CatalogSearchProductRef>) => {
-  for (const impact of impacts) {
-    if (Predicate.isTagged(impact, 'PRODUCT')) {
-      refs.set(impact.productRef.resourceId, impact.productRef);
-    }
+  for (const ref of impacts.flatMap(namedRefs)) {
+    refs.set(ref.resourceId, ref);
   }
 };
 
@@ -110,6 +116,7 @@ export const readDiscoveryImpactSet = Effect.fn('CommerceSearch.readDiscoveryImp
   catalog: Owners['catalog'],
 ) {
   const refs = new Map<string, CatalogSearchProductRef>();
+  const seen = { entries: 0 };
   const read = Effect.fn('CommerceSearch.readDiscoveryImpactPart')(function* readImpactPart(
     afterImpactSeq: string,
   ): Effect.fn.Return<ImpactSet | typeof rebuild, Unavailable | DiscoveryReadStopped> {
@@ -119,13 +126,15 @@ export const readDiscoveryImpactSet = Effect.fn('CommerceSearch.readDiscoveryImp
       return yield* discoveryCatchUpUnavailable('Catalog impact ledger unavailable');
     }
     collectImpactRefs(response.impacts, refs);
+    seen.entries += response.impacts.length;
     if (refs.size > setLimit || response.impacts.some((impact) => Predicate.isTagged(impact, 'SHARED_FAMILY'))) {
       return rebuild;
     }
     if (Predicate.isTagged(response.position, 'MORE')) {
       return yield* read(response.throughImpactSeq);
     }
-    if (refs.size === 0 && !sameCatalogSearchBasis(basis, response.basis)) {
+    // A moved basis that no entry explains cannot be patched; a keyed entry naming no Product explains its own move.
+    if (seen.entries === 0 && !sameCatalogSearchBasis(basis, response.basis)) {
       return rebuild;
     }
     const productRefs = [...refs.keys()].toSorted().flatMap((key) => {

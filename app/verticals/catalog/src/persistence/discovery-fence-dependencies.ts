@@ -31,6 +31,11 @@ export type CatalogDiscoveryFenceParent =
  * BRAND the Products assigned to the Brand, ATTRIBUTE the Products with values of the Attribute Definition.
  * CLASSIFICATION (no column) marks the tenant-wide classification counters: they move only in the same
  * transaction as a keyed Category change or a Product's own assignment change, so the marker drops nothing.
+ *
+ * Search's projection catch-up (IMPACT_SINCE) receives a CATEGORY marker as the Products of its subtree. The
+ * CLASSIFICATION marker stays unbounded there: every Search document and every Guest coverage seal is stamped with
+ * these counters, so any Category rename, move, retirement or assignment still rebuilds the whole lane until that
+ * stamp is per Product.
  */
 export type CatalogDiscoveryFenceSharedKey =
   | { readonly column: string; readonly kind: 'ATTRIBUTE' | 'BRAND' | 'CATEGORY' }

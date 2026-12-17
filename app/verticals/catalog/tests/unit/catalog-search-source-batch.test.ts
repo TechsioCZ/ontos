@@ -1675,6 +1675,8 @@ interface LedgerRow {
   readonly kind: 'PRODUCT' | 'SHARED_FAMILY';
   readonly productId?: string;
   readonly seq: number;
+  /** The Products the statement finds under a Category marker's subtree; absent for any other marker. */
+  readonly subtreeProductIds?: readonly string[];
 }
 interface LedgerScript {
   readonly fail?: boolean;
@@ -1706,12 +1708,11 @@ const ledgerAnswer = (text: string, params: readonly unknown[], script: LedgerSc
     .filter(({ epoch, seq }) => epoch !== null && epoch > startEpoch && seq > afterSeq)
     .toSorted((left, right) => left.seq - right.seq)
     .slice(0, limit)
-    .map(({ epoch, kind, productId, seq }) => ({
-      epoch: String(epoch),
-      impactSeq: String(seq),
-      kind,
-      productId: productId ?? null,
-    }));
+    .map(({ epoch, kind, productId, seq, subtreeProductIds }) => {
+      const row = { epoch: String(epoch), impactSeq: String(seq), kind, productId: productId ?? null };
+      // The statement adds the subtree key to shared markers only.
+      return kind === 'PRODUCT' ? row : { ...row, subtreeProductIds: subtreeProductIds ?? null };
+    });
   const at = Number(bound(params, position, 'position'));
   const settled = at === 0 || ledger.some(({ epoch, seq }) => seq === at && epoch !== null);
   const edge = bound(params, crossedEdge.exec(text), 'edge');
@@ -1766,12 +1767,18 @@ const receiptOf = (response: CatalogSearchSourceResponse) =>
 const impactOf = (impact: CatalogSearchImpact) =>
   Match.value(impact).pipe(
     Match.tag('PRODUCT', ({ impactSeq, productRef: ref, sourceEpoch }) => [impactSeq, sourceEpoch, ref.resourceId]),
+    Match.tag('SHARED_KEYED', ({ impactSeq, productRefs, sourceEpoch }) => [
+      impactSeq,
+      sourceEpoch,
+      productRefs.map(({ resourceId }) => resourceId),
+    ]),
     Match.tag('SHARED_FAMILY', ({ impactSeq, sourceEpoch }) => [impactSeq, sourceEpoch, 'shared family']),
     Match.exhaustive,
   );
 const impactRef = (impact: CatalogSearchImpact) =>
   Match.value(impact).pipe(
     Match.tag('PRODUCT', ({ productRef: ref }) => ref),
+    Match.tag('SHARED_KEYED', ({ productRefs }) => productRefs),
     Match.tag('SHARED_FAMILY', () => {}),
     Match.exhaustive,
   );
@@ -1782,6 +1789,8 @@ const receiptPosition = (position: CatalogSearchImpactPosition) =>
     Match.exhaustive,
   );
 const startBasis = (sourceEpoch: string) => basisOf({ ...ownerRow, sourceEpoch });
+const productRange = (from: number, count: number) =>
+  Array.from({ length: count }, (_, index) => product(from + index));
 
 describe('catalog search impact reader', () => {
   it.effect('reads the current basis and the settled ledger in one statement at the truncated instant', () =>
@@ -1887,6 +1896,44 @@ describe('catalog search impact reader', () => {
         yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
       );
       expect(receipt.impacts.map(impactOf)).toEqual([['4', '41', 'shared family']]);
+    }),
+  );
+
+  it.effect('names the Products under a Category marker and keeps unkeyed markers unbounded', () =>
+    Effect.gen(function* keyed() {
+      const ledger: readonly LedgerRow[] = [
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 4, subtreeProductIds: [product(1), product(2)] },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 5 },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 6, subtreeProductIds: [] },
+      ];
+      const receipt = receiptOf(
+        yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
+      );
+      expect(receipt.impacts.map(impactOf)).toEqual([
+        ['4', '41', [product(1), product(2)]],
+        ['5', '41', 'shared family'],
+        ['6', '41', []],
+      ]);
+      expect(receipt.impacts.map(impactRef)[0]).toEqual([productRef(product(1)), productRef(product(2))]);
+    }),
+  );
+
+  it.effect('keeps a Category marker unbounded once its Products exceed the keyed budget of the receipt', () =>
+    Effect.gen(function* overBudget() {
+      const ledger: readonly LedgerRow[] = [
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 4, subtreeProductIds: productRange(1, 1001) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 5, subtreeProductIds: productRange(1, 600) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 6, subtreeProductIds: productRange(1, 401) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 7, subtreeProductIds: productRange(1, 400) },
+      ];
+      const receipt = receiptOf(
+        yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
+      );
+      const named = receipt.impacts.map((entry) => {
+        const ids = impactOf(entry).at(-1);
+        return Array.isArray(ids) ? ids.length : ids;
+      });
+      expect(named).toEqual(['shared family', 600, 'shared family', 400]);
     }),
   );
 

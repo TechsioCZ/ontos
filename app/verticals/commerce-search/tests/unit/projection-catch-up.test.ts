@@ -173,6 +173,79 @@ describe('discovery impact traversal', () => {
       expect(isDiscoveryRebuild(set)).toBe(true);
     }),
   );
+  it.effect('patches the Products a keyed shared entry names, joined with the Products named on their own', () =>
+    Effect.gen(function* keyedShared() {
+      const moved = basisAt(2);
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: moved,
+          impacts: [
+            { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(1), product(3)], sourceEpoch: '1' },
+            impact('4', '2', 2),
+            { _tag: 'SHARED_KEYED', impactSeq: '5', productRefs: [product(3)], sourceEpoch: '2' },
+          ],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '5',
+        }),
+      );
+      expect(set).toEqual({ fromBasis: basis, productRefs: [product(1), product(2), product(3)], toBasis: moved });
+    }),
+  );
+  it.effect('accepts a moved basis that only keyed entries naming no Product explain', () =>
+    Effect.gen(function* emptyKeyed() {
+      const moved = basisAt(1);
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: moved,
+          impacts: [{ _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [], sourceEpoch: '1' }],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '3',
+        }),
+      );
+      expect(set).toEqual({ fromBasis: basis, productRefs: [], toBasis: moved });
+    }),
+  );
+  it.effect('requires a rebuild when a keyed entry arrives beside an unbounded shared family', () =>
+    Effect.gen(function* keyedWithShared() {
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: basisAt(1),
+          impacts: [
+            { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(1)], sourceEpoch: '1' },
+            { _tag: 'SHARED_FAMILY', impactSeq: '4', sourceEpoch: '1' },
+          ],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '4',
+        }),
+      );
+      expect(isDiscoveryRebuild(set)).toBe(true);
+    }),
+  );
+  it.effect('rejects a keyed entry that names a Product twice or out of order as an uncorrelated receipt', () =>
+    Effect.gen(function* unorderedKeyed() {
+      const failure = yield* Effect.flip(
+        readDiscoveryImpactSet(basis, () =>
+          Effect.succeed({
+            _tag: 'IMPACTS',
+            afterImpactSeq: '0',
+            basis: basisAt(1),
+            impacts: [
+              { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(2), product(1)], sourceEpoch: '1' },
+            ],
+            position: { _tag: 'WATERMARK_REACHED' },
+            throughImpactSeq: '3',
+          }),
+        ),
+      );
+      expect(failure).toMatchObject({ reason: 'Uncorrelated Catalog impact receipt' });
+    }),
+  );
   it.effect('dispatches RESTART only after its shape and request correlation are proven', () =>
     Effect.gen(function* correlatedRestart() {
       const foreign = { ...basis, tenantId: legalEntityId };

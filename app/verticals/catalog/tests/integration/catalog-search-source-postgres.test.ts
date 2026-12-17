@@ -579,6 +579,7 @@ const impactNamesOf = (response: CatalogSearchSourceResponse) => {
     impacts: receipt.impacts.map((impact) =>
       Match.value(impact).pipe(
         Match.tag('PRODUCT', ({ productRef }) => productRef.resourceId),
+        Match.tag('SHARED_KEYED', ({ productRefs }) => productRefs.map(({ resourceId }) => resourceId).join(' ')),
         Match.tag('SHARED_FAMILY', () => 'shared family'),
         Match.exhaustive,
       ),
@@ -814,6 +815,72 @@ it.live(
       const beforeEdge = yield* basis;
       yield* addGrant(admin, tenant, { ...categoryGrant(child), use: 'FACET' }, subMillisecondEdge);
       expect(yield* dropsSince(beforeEdge)).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'Search catch-up names the Products under a changed Category and keeps the shared counters unbounded',
+  () =>
+    Effect.gen(function* keyedCategoryImpacts() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const [parent, child, sibling] = [yield* uuid, yield* uuid, yield* uuid];
+      const [direct, descendant, other] = [yield* uuid, yield* uuid, yield* uuid];
+      yield* addClassificationFence(admin, tenant);
+      yield* addCategory(admin, tenant, parent, null);
+      yield* addCategory(admin, tenant, child, parent);
+      yield* addCategory(admin, tenant, sibling, null);
+      yield* Effect.forEach(
+        [direct, descendant, other],
+        (id) => addTitledProduct(admin, tenant, id, 'Product'),
+        inOrder,
+      );
+      yield* assignCategory(admin, tenant, direct, parent);
+      yield* assignCategory(admin, tenant, descendant, child);
+      yield* assignCategory(admin, tenant, other, sibling);
+
+      const basis = inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
+      // Each distinct entry name once: a grant or label writes its head and its revision as two markers.
+      const namesSince = (before: CatalogSearchBasis) =>
+        inTenant(runtime, scope, (tx) => impactsSince(tx, before)).pipe(
+          Effect.map((response) => {
+            const { impacts, position } = impactNamesOf(response);
+            expect(position).toBe('watermark');
+            return [...new Set(impacts)].toSorted();
+          }),
+        );
+      const subtree = [direct, descendant].toSorted().join(' ');
+
+      // A public authority change of a Category names exactly the Products assigned in its subtree.
+      const beforeGrant = yield* basis;
+      yield* addGrant(admin, tenant, categoryGrant(parent));
+      expect(yield* namesSince(beforeGrant)).toEqual([subtree]);
+      const beforeLabel = yield* basis;
+      yield* addCategoryLabel(admin, tenant, child, [['Public', 'APPROVED']]);
+      expect(yield* namesSince(beforeLabel)).toEqual([descendant]);
+      // A Category without Products names none, and says so.
+      const empty = yield* uuid;
+      yield* addCategory(admin, tenant, empty, null);
+      const beforeEmpty = yield* basis;
+      yield* addGrant(admin, tenant, categoryGrant(empty));
+      expect(yield* namesSince(beforeEmpty)).toEqual(['']);
+
+      // A rename also moves the tenant classification counters stamped on every Product: that stays unbounded.
+      const bumpHierarchy = admin.unsafe(
+        `update catalog.product_category_hierarchy_revisions set hierarchy_revision = hierarchy_revision + 1
+        where tenant_id = $1`,
+        [tenant],
+      );
+      const rename = admin.unsafe(
+        `update catalog.product_categories set name = 'Renamed', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, child],
+      );
+      const beforeRename = yield* basis;
+      yield* admin.withTransaction(Effect.all([rename, bumpHierarchy], inOrder));
+      expect(yield* namesSince(beforeRename)).toEqual([descendant, 'shared family'].toSorted());
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );
