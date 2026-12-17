@@ -208,13 +208,14 @@ it.effect(
       const admin = yield* openDatabase(connections.admin.connectionString);
       const fs = yield* FileSystem.FileSystem;
       const migrationRoot = new URL('../../drizzle/', import.meta.url).pathname;
-      const upgrade = '20261127230734_membership-source-orders';
       const migrationsFolder = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-membership-upgrade-' });
-      for (const directory of yield* fs.readDirectory(migrationRoot)) {
-        if (directory !== upgrade) {
-          yield* fs.copy(`${migrationRoot}${directory}`, `${migrationsFolder}/${directory}`);
-        }
-      }
+      // Seed the actual pre-upgrade schema. Later migrations replace the claim routine this upgrade creates.
+      const migrations = (yield* fs.readDirectory(migrationRoot)).toSorted();
+      const upgradeIndex = migrations.indexOf('20261127230734_membership-source-orders');
+      expect(upgradeIndex).toBeGreaterThan(0);
+      const stageMigration = (directory: string) =>
+        fs.copy(`${migrationRoot}${directory}`, `${migrationsFolder}/${directory}`);
+      yield* Effect.forEach(migrations.slice(0, upgradeIndex), stageMigration, { discard: true });
       // Use the deployment's drizzle-kit runner: historical Symmy migrations contain SQL batches that its pg
       // driver accepts, while the Effect driver's prepared statements intentionally reject multiple commands.
       const migrationConfig = `${migrationsFolder}/drizzle.config.ts`;
@@ -603,7 +604,7 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       const beforeJobs = yield* retainedJobs;
       const beforeUpgrade = yield* retainedRows;
       expect(beforeUpgrade).toHaveLength(5);
-      yield* fs.copy(`${migrationRoot}${upgrade}`, `${migrationsFolder}/${upgrade}`);
+      yield* Effect.forEach(migrations.slice(upgradeIndex), stageMigration, { discard: true });
       yield* migrateOwner();
       expect(yield* retainedRows).toEqual(beforeUpgrade);
       expect(yield* admin.select().from(symmyMembershipSourceOrders)).toEqual([]);
