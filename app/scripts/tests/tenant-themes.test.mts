@@ -86,7 +86,7 @@ const firstArgument = (value: string, from: number, end: number) => {
 const resolve = (brand: BrandDefinition, value: string, seen: readonly string[] = []): string => {
   const call = /(?:var|light-dark)\(/u.exec(value);
   if (call === null) {
-    return value.trim() === 'oklch(0 0 none / 0)' ? 'transparent' : value.trim();
+    return /^oklch\(0 0 none ?\/ ?0\)$/u.test(value.trim()) ? 'transparent' : value.trim();
   }
   const open = call.index + call[0].length;
   const close = closingParenthesis(value, open);

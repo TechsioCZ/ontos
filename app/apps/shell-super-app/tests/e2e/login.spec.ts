@@ -346,8 +346,8 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await expect(dashboardSidebar).toBeVisible();
   const [sidebarBox, mainBox] = await Promise.all([dashboardSidebar.boundingBox(), page.locator('main').boundingBox()]);
-  expect(sidebarBox?.width).toBe(256);
-  expect(mainBox?.x).toBe(256);
+  expect(sidebarBox?.width).toBe(272);
+  expect(mainBox?.x).toBe(272);
   expect(
     pageErrors.filter((message) => message.includes('FederatedI18nBoundary must be used within ModernI18nProvider')),
   ).toEqual([]);

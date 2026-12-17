@@ -2,6 +2,7 @@ import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { Effect, Schema } from 'effect';
 
+import { appNavigation, appSwitch, showApp } from '../support/shell-frame-page.ts';
 import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 
@@ -123,8 +124,9 @@ const test = base.extend<object, { authentication: AuthenticationFixture }>({
 for (const language of languages) {
   test(`shows the access administration navigation to the person (${language})`, async ({ authentication, page }) => {
     await signIn(page, language, authentication.credentials);
-    // The administration surface is tenant work: it is offered before any company is selected (O28).
-    const navigation = page.getByRole('navigation', { name: copy[language].navigation });
+    // The administration surface is tenant work: its app is offered before any company is selected (O28).
+    await showApp(page, copy[language].navigation, language);
+    const navigation = appNavigation(page, language);
     await expect(navigation).toBeVisible();
     await Promise.all(
       Object.values(copy[language].pages).map((name) => expect(navigation.getByRole('link', { name })).toHaveCount(1)),
@@ -141,7 +143,7 @@ for (const language of languages) {
       await signIn(page, language, authentication.credentials);
       await page.goto(`/${language}${administrationPages[pageKey]}`);
       await expect(page.getByRole('heading', { name: copy[language].pages[pageKey] })).toBeVisible();
-      await expect(page.getByRole('region', { name: copy[language].navigation })).toBeVisible();
+      await expect(appSwitch(page, language)).toContainText(copy[language].navigation);
     });
   }
 }
