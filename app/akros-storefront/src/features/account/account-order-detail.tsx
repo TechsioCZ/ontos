@@ -9,6 +9,7 @@ import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { AccountHeading, AccountPanel } from "./account-content";
+import { OrderErpFollowUp } from "./order-erp-follow-up";
 import { ReorderAction } from "./reorder-action";
 import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
@@ -193,6 +194,7 @@ export const AccountOrderDetail = ({
           </p>
         </AccountPanel>
       </div>
+      <OrderErpFollowUp copy={text} locale={locale} money={money} order={order} />
       {repeatable && hasCutReorders && (
         <div className="mb-(--dimension-24)">
           <AccountPanel title={text.cutReorderTitle}>

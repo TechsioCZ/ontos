@@ -51,6 +51,17 @@ export const en: Dictionary = {
       cutReorderAction: "Set up the same cut",
       cutReorderHint: "You can check the price and availability before adding them to the cart.",
       cutReorderTitle: "Cut profiles",
+      erpDocumentDue: (date: string) => `due ${date}`,
+      erpDocumentIssued: (date: string) => `issued ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Credit note",
+        DELIVERY_NOTE: "Delivery note",
+        DEPOSIT_INVOICE: "Advance invoice",
+        INVOICE: "Invoice",
+      },
+      erpDocumentPaid: (amount: string) => `paid ${amount}`,
+      erpDocuments: "Documents",
+      erpDocumentVariableSymbol: (symbol: string) => `Payment reference ${symbol}`,
       lineCount: "Number of items",
       lines: "Ordered items",
       lineTotal: "Total",
@@ -61,6 +72,10 @@ export const en: Dictionary = {
       quantity: "Quantity",
       savedAmounts:
         "Amounts are saved when you order. Payment shows the selected method and current payment status.",
+      shipmentNumber: (trackingNumber: string) => `Tracking number ${trackingNumber}`,
+      shipments: "Shipments",
+      shipmentShipped: (date: string) => `shipped ${date}`,
+      shipmentTrack: "Track with the carrier",
       status: "Status",
       summary: orderSummary,
       title: (orderNumber: string) => `Order ${orderNumber}`,
@@ -866,7 +881,7 @@ export const en: Dictionary = {
   footer: {
     bankTransfer: "Bank transfer",
     carriers: "Carriers",
-    cash: "Cash payment",
+    cash: "Cash on delivery",
     claims: "Complaints policy",
     contact: "Contact",
     cookies: "Cookies",
@@ -1263,6 +1278,7 @@ export const en: Dictionary = {
       invalid: "Invalid payment request.",
       notDue: "This order can no longer be paid online: it is paid or cancelled.",
       notFound: "The order was not found.",
+      unavailable: "Card payment is not available in this shop.",
     },
     productVariants: { invalid: "Invalid product.", notFound: "The product was not found." },
     profile: {
@@ -1296,7 +1312,7 @@ export const en: Dictionary = {
     details: orderDetailTitle,
     historyHeading: "Order history in OntOS",
     historyNote:
-      "OntOS does not provide carrier tracking, courier location or delivery estimates. Below are the actual saved changes to the order status.",
+      "The tracking number and the carrier's tracking link appear once our ERP reports the shipment. OntOS does not provide courier location or delivery estimates. Below are the actual saved changes to the order status.",
     noHistory: "No change history is saved for this order.",
     noOrders: "You have no orders yet.",
     statuses: {

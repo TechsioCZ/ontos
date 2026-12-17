@@ -67,6 +67,7 @@ beforeEach(async () => {
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 
 afterEach(async () => {
@@ -137,6 +138,13 @@ describe("mock hosted payment", () => {
       submit(signMockPaymentToken(session), "REFUNDED"),
     ]);
     expect(responses.map((response) => response.status)).toEqual([400, 400]);
+    expect(orderRequests).toEqual([]);
+  });
+
+  it("records no payment where the demo gateway is switched off, even with a validly signed session", async () => {
+    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "false");
+    const response = await submit(signMockPaymentToken(session), "PAID");
+    expect(response.status).toBe(404);
     expect(orderRequests).toEqual([]);
   });
 

@@ -49,6 +49,17 @@ export const cs = {
       cutReorderAction: "Nastavit stejný řez",
       cutReorderHint: "Cenu a dostupnost uvidíte před přidáním do košíku.",
       cutReorderTitle: "Nařezané profily",
+      erpDocumentDue: (date: string) => `splatnost ${date}`,
+      erpDocumentIssued: (date: string) => `vystaveno ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Dobropis",
+        DELIVERY_NOTE: "Dodací list",
+        DEPOSIT_INVOICE: "Zálohová faktura",
+        INVOICE: "Faktura",
+      },
+      erpDocumentPaid: (amount: string) => `uhrazeno ${amount}`,
+      erpDocuments: "Doklady",
+      erpDocumentVariableSymbol: (symbol: string) => `VS ${symbol}`,
       lineCount: "Počet položek",
       lines: "Objednané položky",
       lineTotal: "Celkem",
@@ -59,6 +70,10 @@ export const cs = {
       quantity: "Množství",
       savedAmounts:
         "Částky jsou uložené při objednání. Platba ukazuje zvolený způsob a aktuální stav úhrady.",
+      shipmentNumber: (trackingNumber: string) => `Číslo zásilky ${trackingNumber}`,
+      shipments: "Zásilky",
+      shipmentShipped: (date: string) => `odesláno ${date}`,
+      shipmentTrack: "Sledovat u dopravce",
       status: "Stav",
       summary: "Přehled objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -864,7 +879,7 @@ export const cs = {
   footer: {
     bankTransfer: "Bankovní převod",
     carriers: "Dopravci",
-    cash: "Platba v hotovosti",
+    cash: "Dobírka",
     claims: "Reklamační řád",
     contact: "Kontakt",
     cookies: "Cookies",
@@ -1255,6 +1270,7 @@ export const cs = {
       invalid: "Neplatný požadavek na platbu.",
       notDue: "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná.",
       notFound: "Objednávka nebyla nalezena.",
+      unavailable: "Platba kartou není v tomto obchodě dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebyl nalezen." },
     profile: {
@@ -1286,7 +1302,7 @@ export const cs = {
     details: orderDetailTitle,
     historyHeading: "Historie objednávky v OntOS",
     historyNote:
-      "OntOS neposkytuje sledování dopravce, polohu kurýra ani odhad doručení. Níže jsou skutečné uložené změny stavu objednávky.",
+      "Číslo zásilky a odkaz na sledování u dopravce se zobrazí, jakmile zásilku nahlásí náš systém ERP. Polohu kurýra ani odhad doručení OntOS neposkytuje. Níže jsou skutečné uložené změny stavu objednávky.",
     noHistory: "Historie změn není u této objednávky uložená.",
     noOrders: "Zatím nemáte žádnou objednávku.",
     statuses: {

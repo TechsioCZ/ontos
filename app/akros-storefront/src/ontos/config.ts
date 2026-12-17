@@ -37,6 +37,11 @@ export const getConfig = () => {
       (legalEntityId === AKROS_PLAYGROUND_LEGAL_ENTITY_ID ||
         (legalEntityId === DEFAULT_LEGAL_ENTITY_ID && environment === "development") ||
         legalEntityId === process.env.ONTOS_AKROS_CUT_TO_LENGTH_LEGAL_ENTITY_ID?.trim()),
+    /**
+     * The demo card gateway (`ONTOS_DEMO_CARD_GATEWAY=true`, the DEV demo only): its pages, its routes and the pay
+     * button exist only then. The merchandise owner reads the same switch and offers card payment only then.
+     */
+    demoCardGateway: process.env.ONTOS_DEMO_CARD_GATEWAY === "true",
     shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/(?<!\/)\/+$/u, ""),
     /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
     appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),

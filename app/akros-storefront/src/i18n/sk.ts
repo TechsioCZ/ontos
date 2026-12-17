@@ -51,6 +51,17 @@ export const sk: Dictionary = {
       cutReorderAction: "Nastaviť rovnaký rez",
       cutReorderHint: "Cenu a dostupnosť uvidíte pred pridaním do košíka.",
       cutReorderTitle: "Narezané profily",
+      erpDocumentDue: (date: string) => `splatnosť ${date}`,
+      erpDocumentIssued: (date: string) => `vystavené ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Dobropis",
+        DELIVERY_NOTE: "Dodací list",
+        DEPOSIT_INVOICE: "Zálohová faktúra",
+        INVOICE: "Faktúra",
+      },
+      erpDocumentPaid: (amount: string) => `uhradené ${amount}`,
+      erpDocuments: "Doklady",
+      erpDocumentVariableSymbol: (symbol: string) => `VS ${symbol}`,
       lineCount: "Počet položiek",
       lines: "Objednané položky",
       lineTotal: "Spolu",
@@ -61,6 +72,10 @@ export const sk: Dictionary = {
       quantity: "Množstvo",
       savedAmounts:
         "Sumy sú uložené pri objednaní. Platba ukazuje zvolený spôsob a aktuálny stav úhrady.",
+      shipmentNumber: (trackingNumber: string) => `Číslo zásielky ${trackingNumber}`,
+      shipments: "Zásielky",
+      shipmentShipped: (date: string) => `odoslané ${date}`,
+      shipmentTrack: "Sledovať u dopravcu",
       status: "Stav",
       summary: "Prehľad objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -866,7 +881,7 @@ export const sk: Dictionary = {
   footer: {
     bankTransfer: "Bankový prevod",
     carriers: "Dopravcovia",
-    cash: "Platba v hotovosti",
+    cash: "Dobierka",
     claims: "Reklamačný poriadok",
     contact: "Kontakt",
     cookies: "Cookies",
@@ -1257,6 +1272,7 @@ export const sk: Dictionary = {
       invalid: "Neplatná požiadavka na platbu.",
       notDue: "Túto objednávku už nie je možné zaplatiť online: je zaplatená alebo stornovaná.",
       notFound: "Objednávka nebola nájdená.",
+      unavailable: "Platba kartou nie je v tomto obchode dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebol nájdený." },
     profile: {
@@ -1289,7 +1305,7 @@ export const sk: Dictionary = {
     details: orderDetailTitle,
     historyHeading: "História objednávky v OntOS",
     historyNote:
-      "OntOS neposkytuje sledovanie zásielky u dopravcu, polohu kuriéra ani odhad doručenia. Nižšie sú skutočné uložené zmeny stavu objednávky.",
+      "Číslo zásielky a odkaz na sledovanie u dopravcu sa zobrazia, keď zásielku nahlási náš systém ERP. Polohu kuriéra ani odhad doručenia OntOS neposkytuje. Nižšie sú skutočné uložené zmeny stavu objednávky.",
     noHistory: "História zmien nie je pri tejto objednávke uložená.",
     noOrders: "Zatiaľ nemáte žiadnu objednávku.",
     statuses: {
