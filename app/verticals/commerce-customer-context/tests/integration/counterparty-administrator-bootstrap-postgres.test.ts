@@ -13,6 +13,7 @@ import { createActionCollector } from '../../../../packages/core-runtime/src/act
 import { PrincipalEligibility } from '../../../../packages/core-runtime/src/permissions/principal-ref.ts';
 import type { PrincipalEligibilityService } from '../../../../packages/core-runtime/src/permissions/principal-ref.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
+import type { CounterpartyAccessGrant } from '../../shared/domain/access-contract.ts';
 import { bootstrapCounterpartyAccessAdministratorAction } from '../../src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { counterpartyAccessPortForOwnerTransaction } from '../../src/persistence/access-persistence.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from '../../src/persistence/access-persistence.ts';
@@ -91,7 +92,7 @@ const portOn = (realm: CounterpartyInvitationRealm, transaction: CounterpartyAcc
 const bootstrap = (realm: CounterpartyInvitationRealm, recipient: string) =>
   Effect.gen(function* runBootstrap() {
     const owner = yield* counterpartyAccessOwnerRun(realm);
-    return yield* owner.run((transaction) =>
+    const answer = yield* owner.run((transaction) =>
       Effect.gen(function* inTransaction() {
         const port = yield* portOn(realm, transaction).pipe(Effect.orDie);
         const collector = createActionCollector(
@@ -120,6 +121,11 @@ const bootstrap = (realm: CounterpartyInvitationRealm, recipient: string) =>
         ).pipe(Effect.provide(ownerServices), Effect.orDie);
       }),
     );
+    // The bootstrap answers or fails; it never commits and then rejects.
+    if (!('outcome' in answer)) {
+      return yield* Effect.die('The bootstrap committed and then rejected');
+    }
+    return answer;
   });
 
 /** The Counterparty's grant rows as the owner stores them. */
@@ -143,6 +149,16 @@ const holdings = (rows: readonly GrantRow[]) =>
     principal,
   }));
 
+/**
+ * What a bootstrap answered, and which grant answered it: on CONFLICT the routine names the active administrator's manage
+ * grant, so a failing comparison shows who already administers the Counterparty.
+ */
+const answerOf = ({ grant, outcome }: { readonly grant: CounterpartyAccessGrant; readonly outcome: string }) => ({
+  outcome,
+  permission: grant.permission,
+  principal: grant.recipient.principalId,
+});
+
 const administratorOf = (principal: string) => [
   { lifecycle: 'ACTIVE', permission: 'counterparty.access.manage', principal },
   { lifecycle: 'ACTIVE', permission: 'counterparty.access.read', principal },
@@ -151,7 +167,8 @@ const administratorOf = (principal: string) => [
 const world = Effect.fnUntraced(function* world() {
   const revision = yield* enrollmentApplicationCompositionRevision;
   const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, revision);
-  return { fixture, realm: () => makeCounterpartyInvitationRealm(fixture) };
+  // A Counterparty without an access administrator: the state its first administrator's bootstrap starts from.
+  return { fixture, realm: () => makeCounterpartyInvitationRealm(fixture, undefined, false) };
 });
 
 describe('the Counterparty access-administrator bootstrap in the owner database', () => {
@@ -163,12 +180,20 @@ describe('the Counterparty access-administrator bootstrap in the owner database'
           const { fixture, realm: makeRealm } = yield* world();
           const realm = yield* makeRealm();
           const first = randomUUID();
-          expect(yield* bootstrap(realm, first)).toMatchObject({ outcome: 'APPLIED' });
+          expect(answerOf(yield* bootstrap(realm, first))).toStrictEqual({
+            outcome: 'APPLIED',
+            permission: 'counterparty.access.manage',
+            principal: first,
+          });
           const written = yield* grantRows(fixture, realm);
           expect(holdings(written)).toStrictEqual(administratorOf(first));
 
           const second = randomUUID();
-          expect(yield* bootstrap(realm, second)).toMatchObject({ outcome: 'CONFLICT' });
+          expect(answerOf(yield* bootstrap(realm, second))).toStrictEqual({
+            outcome: 'CONFLICT',
+            permission: 'counterparty.access.manage',
+            principal: first,
+          });
           expect(yield* grantRows(fixture, realm)).toStrictEqual(written);
         }),
       ),
@@ -185,7 +210,7 @@ describe('the Counterparty access-administrator bootstrap in the owner database'
           const legacy = randomUUID();
           // An administrator bootstrapped before the group: the same routine, manage alone.
           const owner = yield* counterpartyAccessOwnerRun(realm);
-          yield* owner.run((transaction) =>
+          const legacyAnswer = yield* owner.run((transaction) =>
             portOn(realm, transaction).pipe(
               Effect.flatMap((port) =>
                 port.bootstrapAdministrator({
@@ -200,21 +225,34 @@ describe('the Counterparty access-administrator bootstrap in the owner database'
               Effect.orDie,
             ),
           );
-          const [manage] = yield* grantRows(fixture, realm);
-          expect(manage).toMatchObject({
-            lifecycle: 'ACTIVE',
-            permission_code: 'counterparty.access.manage',
-            revision: 1,
+          expect(answerOf(legacyAnswer)).toStrictEqual({
+            outcome: 'APPLIED',
+            permission: 'counterparty.access.manage',
+            principal: legacy,
           });
+          const legacyRows = yield* grantRows(fixture, realm);
+          expect(holdings(legacyRows)).toStrictEqual([
+            { lifecycle: 'ACTIVE', permission: 'counterparty.access.manage', principal: legacy },
+          ]);
+          const [manage] = legacyRows;
+          expect(manage).toMatchObject({ revision: 1 });
 
-          expect(yield* bootstrap(realm, legacy)).toMatchObject({ outcome: 'APPLIED' });
+          expect(answerOf(yield* bootstrap(realm, legacy))).toStrictEqual({
+            outcome: 'APPLIED',
+            permission: 'counterparty.access.manage',
+            principal: legacy,
+          });
           const completed = yield* grantRows(fixture, realm);
           expect(holdings(completed)).toStrictEqual(administratorOf(legacy));
           expect(completed.find(({ permission_code: code }) => code === 'counterparty.access.manage')).toStrictEqual(
             manage,
           );
 
-          expect(yield* bootstrap(realm, randomUUID())).toMatchObject({ outcome: 'CONFLICT' });
+          expect(answerOf(yield* bootstrap(realm, randomUUID()))).toStrictEqual({
+            outcome: 'CONFLICT',
+            permission: 'counterparty.access.manage',
+            principal: legacy,
+          });
           expect(yield* grantRows(fixture, realm)).toStrictEqual(completed);
         }),
       ),
@@ -229,14 +267,18 @@ describe('the Counterparty access-administrator bootstrap in the owner database'
           const { fixture, realm: makeRealm } = yield* world();
           const realm = yield* makeRealm();
           const [left, right] = [randomUUID(), randomUUID()];
-          const outcomes = yield* Effect.all([bootstrap(realm, left), bootstrap(realm, right)], { concurrency: 2 });
-          expect(
-            outcomes.map((answer) => ('outcome' in answer ? answer.outcome : 'REJECTED')).toSorted(),
-          ).toStrictEqual(['APPLIED', 'CONFLICT']);
+          const answers = (yield* Effect.all([bootstrap(realm, left), bootstrap(realm, right)], {
+            concurrency: 2,
+          })).map(answerOf);
           const rows = holdings(yield* grantRows(fixture, realm));
           const winner = rows[0]?.principal ?? '';
           expect([left, right]).toContain(winner);
           expect(rows).toStrictEqual(administratorOf(winner));
+          // The winner's own answer and the loser's both name the winner's manage grant.
+          expect(answers.toSorted((one, other) => one.outcome.localeCompare(other.outcome))).toStrictEqual([
+            { outcome: 'APPLIED', permission: 'counterparty.access.manage', principal: winner },
+            { outcome: 'CONFLICT', permission: 'counterparty.access.manage', principal: winner },
+          ]);
         }),
       ),
     120_000,
