@@ -10,7 +10,13 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
-import { outboxDeliveries, outboxDeliveryResolutions, outboxMessages } from '../db/schema.ts';
+import {
+  applicationCompositionAuthority,
+  applicationCompositionDurableWork,
+  outboxDeliveries,
+  outboxDeliveryResolutions,
+  outboxMessages,
+} from '../db/schema.ts';
 import type { OutboxDeliveryTerms } from '../modules/manifest.ts';
 import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
 import type { OutboxConsumerKey } from './consumer-eligibility.ts';
@@ -27,14 +33,21 @@ import type { OutboxConsumerKey } from './consumer-eligibility.ts';
  * meets: **every Outbox handler is idempotent under redelivery** (docs/architecture/OUTBOX_WORKERS.md, "Worker
  * execution is at-least-once"); a delivery whose lease expires is re-run by whichever host claims it next.
  *
+ * Completion debt (`completion_original_revision`, the durable work a message enrolled for its declared consumer)
+ * crosses with its deliveries, never without them: only debt of the retiring revision, and only for a subscription
+ * (producer, topic, consumer) whose worker keys are exactly the same in both releases and all carry their tried work
+ * over. Then the next release settles it exactly as the retiring one would have: the same subscriptions must each
+ * acknowledge the message. The promotion moves the debt to the next revision in the same transaction
+ * (`core.carry_over_outbox_completion_debt`), so no release ever holds debt it cannot settle.
+ *
  * What never carries over, because the retiring release owns it: a claimed or processing delivery (in flight: it
  * drains), a dead one (only an operator moves it), an unmatched message (only the retiring authority's subscriptions
- * decide its deliveries), a message carrying completion debt (`completion_original_revision`), and a delivery with no
- * live consumer (its module is not background-eligible in its tenant, or its tenant is not active): nobody would run
- * it in the next release either, so the pre-flight still refuses it by name.
+ * decide its deliveries), completion debt of another revision or under a subscription the next release changes, and a
+ * delivery with no live consumer (its module is not background-eligible in its tenant, or its tenant is not active):
+ * nobody would run it in the next release either, so the pre-flight still refuses it by name.
  */
 export const releaseCarryOverInvariant =
-  'Tried Outbox work crosses a release only under an identical descriptor and identical delivery terms (payload schema fingerprint and attempt budget), with a live consumer; every Outbox handler is idempotent under redelivery.';
+  'Tried Outbox work crosses a release only under an identical descriptor and identical delivery terms (payload schema fingerprint and attempt budget), with a live consumer, and its completion debt only under an identical subscription set; every Outbox handler is idempotent under redelivery.';
 
 /**
  * Delivery terms proven for retiring authorities written before releases published them (every release before
@@ -71,10 +84,23 @@ export const PRE_TERMS_DELIVERY_PROOFS: readonly (OutboxDeliveryTerms & {
  */
 export const isVersionedOutboxTopic = (topic: string): boolean => /\.v\d+$/u.test(topic);
 
+/** One subscription's identity as completion debt names it: the message's producer and topic, and its consumer. */
+export interface CompletionSubscription {
+  readonly consumerModuleKey: string;
+  readonly producerModuleKey: string;
+  readonly topic: string;
+}
+
 /** The worker keys whose descriptor the retiring authority approved exactly as the next release ships it. */
 export interface ReleaseCarryOverKeys {
   /** Core-system keys with an identical descriptor: their untouched work carries over, due or not. */
   readonly carriedOverWorkerKeys: readonly string[];
+  /**
+   * The subscriptions whose completion debt crosses with their deliveries: every worker key the retiring authority
+   * approved for that producer, topic and consumer is an idle-carried-over key, and the next release approves exactly
+   * those keys for it (an added or removed worker would change what settles the debt).
+   */
+  readonly completionCarryingSubscriptions: readonly CompletionSubscription[];
   /**
    * Keys with an identical descriptor, identical proven delivery terms and a versioned topic: their tried or
    * scheduled work carries over. Core's own keys publish no delivery terms, so they are never among these.
@@ -82,6 +108,11 @@ export interface ReleaseCarryOverKeys {
   readonly idleCarriedOverWorkerKeys: readonly string[];
   /** Core-system consumers of the next release, for the live-consumer term (see `backgroundEligibleConsumer`). */
   readonly liveCoreSystemConsumers: readonly OutboxConsumerKey[];
+  /**
+   * The one condition that keeps a worker key's tried work from crossing (`undefined` when the key itself qualifies
+   * and only the row can still deny it): a refusal names it per delivery, never a bare "no".
+   */
+  readonly workerKeyDenial: (workerKey: string) => string | undefined;
 }
 
 const keyList = (workerKeys: readonly string[]) =>
@@ -90,16 +121,38 @@ const keyList = (workerKeys: readonly string[]) =>
     sql`, `,
   );
 
+/** The revision of the authority row that is handing over: the retiring release, while it holds the row. */
+const retiringRevision = sql`(select ${applicationCompositionAuthority.revision} from ${applicationCompositionAuthority} where ${applicationCompositionAuthority.authorityKey} = 'active')`;
+
+/**
+ * Whether the message's completion debt may cross: it is debt of the retiring revision, under a subscription whose
+ * worker set is identical and carried over in both releases. Asked on `outbox_messages` in scope.
+ */
+const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
+  keys.completionCarryingSubscriptions.length === 0
+    ? sql`false`
+    : sql`(
+        ${outboxMessages.completionOriginalRevision} = ${retiringRevision}
+        and (${outboxMessages.producerModuleKey}, ${outboxMessages.topic}, ${outboxMessages.completionConsumerModuleKey}) in (${sql.join(
+          keys.completionCarryingSubscriptions.map(
+            ({ consumerModuleKey, producerModuleKey, topic }) =>
+              sql`(${producerModuleKey}, ${topic}, ${consumerModuleKey})`,
+          ),
+          sql`, `,
+        )})
+      )`;
+
 /**
  * Work the retiring revision hands to the next one. Common to both kinds: the delivery is `pending` and unclaimed,
- * and its message is matched and carries no completion debt of the retiring revision. Then either:
+ * and its message is matched. Then either:
  *
- * - **Untouched core-system work**: a carried-over core-system key, zero attempts, and no
+ * - **Untouched core-system work**: a carried-over core-system key, zero attempts, no completion debt, and no
  *   `core.outbox_delivery_resolutions` row (a redriven delivery is also pending with zero attempts and no claim, but
  *   an operator chose to run it on *this* release, so this release drains it). Core's handler is a whole-tenant
  *   reconcile that ignores its payload, so the next release reaching the same state does not depend on it.
  * - **Tried or scheduled work**: an idle-carried-over key, a live consumer (its module background-eligible in an
- *   active tenant, the claim's own terms), and the delivery has already been tried (a retry backing off, **due or
+ *   active tenant, the claim's own terms), no completion debt or debt that carries with it
+ *   ({@link releaseCarryOverInvariant}), and the delivery has already been tried (a retry backing off, **due or
  *   not**) or waits for a future wake (an owner's deferral, a scheduled message). It is unclaimed, so nothing of the
  *   retiring release is running it; the next release's host claims it at `available_at` and runs its next attempt
  *   under the same attempt count and budget. Whether it is due does not matter, so the answer cannot change while a
@@ -107,8 +160,8 @@ const keyList = (workerKeys: readonly string[]) =>
  *   ends. Only an untouched, due tenant-module row (ordinary traffic) is left to the retiring release's drain.
  *
  * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
- * still owes deliveries; completion debt belongs to its revision; a row without a live consumer would be parked with
- * nobody to run it, so it stays refused by name.
+ * still owes deliveries; debt the next release could not settle belongs to its revision; a row without a live
+ * consumer would be parked with nobody to run it, so it stays refused by name.
  */
 export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | undefined => {
   const untouched =
@@ -117,6 +170,11 @@ export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | unde
       : sql`(
         ${outboxDeliveries.attemptsCount} = 0
         and ${outboxDeliveries.workerKey} in (${keyList(keys.carriedOverWorkerKeys)})
+        and exists (
+          select 1 from ${outboxMessages}
+          where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+            and ${outboxMessages.completionOriginalRevision} is null
+        )
         and not exists (
           select 1 from ${outboxDeliveryResolutions}
           where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
@@ -131,6 +189,7 @@ export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | unde
         and exists (
           select 1 from ${outboxMessages}
           where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+            and (${outboxMessages.completionOriginalRevision} is null or ${completionDebtCarries(keys)})
             and (${backgroundEligibleConsumer(keys.liveCoreSystemConsumers)})
             and (${activeMessageTenant})
         )
@@ -148,8 +207,56 @@ export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | unde
       select 1 from ${outboxMessages}
       where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.matchedAt} is not null
-        and ${outboxMessages.completionOriginalRevision} is null
     )
     and ${either}
   )`;
 };
+
+/**
+ * Durable work that crosses with its deliveries, as a condition on a `core.application_composition_durable_work` row:
+ * the completion debt a message enrolled (`outbox:<message>:<consumer>`, under its producer and revision) whose debt
+ * carries ({@link releaseCarryOverInvariant}), when at least one of its consumer's deliveries carries over and every
+ * other unfinished one does too. Any other durable work still blocks the drain.
+ */
+export const carriedOverCompletionDebt = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+  const carriesOver = carriesOverToNextRelease(keys);
+  if (carriesOver === undefined || keys.completionCarryingSubscriptions.length === 0) {
+    return undefined;
+  }
+  const completionDelivery = sql`${outboxDeliveries.outboxMessageId} = ${outboxMessages.outboxMessageId}
+    and ${outboxDeliveries.consumerModuleKey} = ${outboxMessages.completionConsumerModuleKey}`;
+  return sql`exists (
+    select 1 from ${outboxMessages}
+    where ${outboxMessages.completionOriginalRevision} = ${applicationCompositionDurableWork.originalRevision}
+      and ${outboxMessages.producerModuleKey} = ${applicationCompositionDurableWork.ownerModuleKey}
+      and ${applicationCompositionDurableWork.workId} = 'outbox:' || ${outboxMessages.outboxMessageId}::text || ':' || ${outboxMessages.completionConsumerModuleKey}
+      and ${completionDebtCarries(keys)}
+      and exists (select 1 from ${outboxDeliveries} where ${completionDelivery} and ${carriesOver})
+      and not exists (
+        select 1 from ${outboxDeliveries}
+        where ${completionDelivery}
+          and ${outboxDeliveries.status} not in ('done', 'released')
+          and not ${carriesOver}
+      )
+  )`;
+};
+
+/**
+ * The one condition that keeps this delivery row from crossing once its worker key qualifies, as SQL text (null when
+ * nothing on the row denies it). Asked on `outbox_deliveries` joined to its `outbox_messages`.
+ */
+export const carryOverRowDenial = (keys: ReleaseCarryOverKeys) => sql<string | null>`case
+    when ${outboxDeliveries.status} <> 'pending' then 'the delivery is ' || ${outboxDeliveries.status}
+    when ${outboxDeliveries.claimedBy} is not null then 'claimed by ' || ${outboxDeliveries.claimedBy} || ' of the retiring release'
+    when ${outboxMessages.matchedAt} is null then 'its message is not matched yet'
+    when ${outboxMessages.completionOriginalRevision} is not null
+      and ${outboxMessages.completionOriginalRevision} is distinct from ${retiringRevision}
+      then 'completion debt of revision ' || ${outboxMessages.completionOriginalRevision} || ', not of the retiring revision'
+    when ${outboxMessages.completionOriginalRevision} is not null and not ${completionDebtCarries(keys)}
+      then 'completion debt of revision ' || ${outboxMessages.completionOriginalRevision} || ' for consumer ' || ${outboxMessages.completionConsumerModuleKey} || ' under a subscription whose worker keys the next release changes or does not carry over'
+    when not (${backgroundEligibleConsumer(keys.liveCoreSystemConsumers)})
+      then 'consumer ' || ${outboxDeliveries.consumerModuleKey} || ' is not background-eligible for tenant ' || ${outboxMessages.tenantId}::text
+    when not (${activeMessageTenant}) then 'tenant ' || ${outboxMessages.tenantId}::text || ' is not active'
+    when ${outboxDeliveries.attemptsCount} = 0 and ${outboxDeliveries.availableAt} <= clock_timestamp()
+      then 'untouched due work: the retiring release drains it'
+    else null end`;

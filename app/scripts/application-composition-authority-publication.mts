@@ -58,6 +58,7 @@ import type {
 } from '../packages/core-runtime/src/outbox/undrainable-work.ts';
 import type { StoredOutboxSubscription } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import type { OutboxConsumerKey } from '../packages/core-runtime/src/outbox/consumer-eligibility.ts';
+import type { ReleaseCarryOverKeys } from '../packages/core-runtime/src/outbox/carry-over.ts';
 import {
   abandonApplicationCompositionDrain,
   ApplicationCompositionAuthorityError,
@@ -554,11 +555,8 @@ export const drainWindow = (input: {
 export const remainingInDrainWindow = (window: DrainWindow, nowMs: number) => Math.max(0, window.deadlineMs - nowMs);
 
 /** What crosses the release boundary and which core-system keys a drain may count on, from `releaseCarryOverSets`. */
-export interface DrainConsumerSets {
-  readonly carriedOverWorkerKeys: readonly string[];
+export interface DrainConsumerSets extends ReleaseCarryOverKeys {
   readonly coreSystemConsumers: readonly OutboxConsumerKey[];
-  readonly idleCarriedOverWorkerKeys: readonly string[];
-  readonly liveCoreSystemConsumers: readonly OutboxConsumerKey[];
 }
 
 /**
@@ -578,10 +576,12 @@ export const undrainableCheckInput = (
 ): UndrainableOutboxWorkInput => ({
   budgetMs: window.stalledAfterMs,
   carriedOverWorkerKeys: check.sets.carriedOverWorkerKeys,
+  completionCarryingSubscriptions: check.sets.completionCarryingSubscriptions,
   coreSystemConsumers: check.running ? check.sets.coreSystemConsumers : check.sets.liveCoreSystemConsumers,
   idleCarriedOverWorkerKeys: check.sets.idleCarriedOverWorkerKeys,
   liveCoreSystemConsumers: check.sets.liveCoreSystemConsumers,
   remainingMs: remainingInDrainWindow(window, check.nowMs),
+  workerKeyDenial: check.sets.workerKeyDenial,
 });
 
 /**
@@ -775,7 +775,7 @@ const enterDrainingIfDrainable = Effect.fn('ApplicationCompositionAuthority.ente
         `${DRAIN_NOT_STARTED}: ${String(assessment.unmatched)} ${UNMATCHED_AT_FENCE}, so their deliveries could not be checked.`,
       );
     }
-    return yield* drainApplicationCompositionAuthority(transaction, revision);
+    return yield* drainApplicationCompositionAuthority(transaction, revision, successor);
   },
 );
 
@@ -979,13 +979,17 @@ interface CurrentApplicationCompositionAuthority {
 }
 
 const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority.waitForDurableWork')(
-  function* waitForDurablePublicationWork(revision: string, reported: Ref.Ref<string>) {
+  function* waitForDurablePublicationWork(
+    revision: string,
+    reported: Ref.Ref<string>,
+    successor: readonly StoredOutboxSubscription[],
+  ) {
     const database = yield* CoreDatabase;
     while (
       !(yield* database.executor.transaction((transaction) =>
         // Settlement is confined to the lock-owning mutating path, never the diagnostic reader.
         settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
-          Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision)),
+          Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
         ),
       ))
     ) {
@@ -1167,7 +1171,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           progressState.phase = DURABLE_DRAIN;
           yield* withApplicationCompositionPublicationProgress(
             'drain durable workflows',
-            waitForDurablePublicationWork(current.revision, reported),
+            waitForDurablePublicationWork(current.revision, reported, successor),
             logApplicationCompositionDrainBlockers,
           );
           progressState.phase = 'enter-draining';

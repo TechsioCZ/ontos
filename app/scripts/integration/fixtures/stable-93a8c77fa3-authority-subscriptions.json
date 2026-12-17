@@ -1,0 +1,1138 @@
+[
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.execute-privacy-measure-worker",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.measure.dispatched",
+    "workerKey": "party.registry.execute-privacy-measure-worker"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-contact-point-added-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.contact-point-added.v1",
+    "workerKey": "party.registry.project-contact-point-added-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-contact-point-ended-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.contact-point-ended.v1",
+    "workerKey": "party.registry.project-contact-point-ended-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-contact-point-updated-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.contact-point-updated.v1",
+    "workerKey": "party.registry.project-contact-point-updated-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-counterparty-created-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.counterparty-created.v1",
+    "workerKey": "party.registry.project-counterparty-created-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-counterparty-role-added-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.counterparty-role-added.v1",
+    "workerKey": "party.registry.project-counterparty-role-added-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-counterparty-role-ended-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.counterparty-role-ended.v1",
+    "workerKey": "party.registry.project-counterparty-role-ended-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-official-identifier-added-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.official-identifier-added.v1",
+    "workerKey": "party.registry.project-official-identifier-added-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-official-identifier-ended-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.official-identifier-ended.v1",
+    "workerKey": "party.registry.project-official-identifier-ended-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-official-identifier-updated-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.official-identifier-updated.v1",
+    "workerKey": "party.registry.project-official-identifier-updated-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-party-archived-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-archived.v1",
+    "workerKey": "party.registry.project-party-archived-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-party-created-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-created.v1",
+    "workerKey": "party.registry.project-party-created-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-party-fact-corrected-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-fact-corrected.v1",
+    "workerKey": "party.registry.project-party-fact-corrected-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-party-unarchived-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-unarchived.v1",
+    "workerKey": "party.registry.project-party-unarchived-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.project-party-updated-to-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-updated.v1",
+    "workerKey": "party.registry.project-party-updated-to-search"
+  },
+  {
+    "consumerModuleKey": "party.registry",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "party.registry.rebuild-search",
+      "moduleKey": "party.registry",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.search-rebuild-requested.v1",
+    "workerKey": "party.registry.rebuild-search"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.execute-privacy-measure-worker",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.measure.dispatched",
+    "workerKey": "commerce.customer-context.execute-privacy-measure-worker"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.observe-counterparty-invitation-communication-outcome",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.customer-context",
+    "topic": "commerce.customer-context.counterparty-invitation-communication-observation-requested.v1",
+    "workerKey": "commerce.customer-context.observe-counterparty-invitation-communication-outcome"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.reconcile-party-merge",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "party.registry",
+    "topic": "party.registry.party-merged.v1",
+    "workerKey": "commerce.customer-context.reconcile-party-merge"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.request-counterparty-invitation-communication",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.customer-context",
+    "topic": "commerce.customer-context.counterparty-invitation-delivery-requested.v1",
+    "workerKey": "commerce.customer-context.request-counterparty-invitation-communication"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.submit-counterparty-invitation-communication-request",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.customer-context",
+    "topic": "commerce.customer-context.counterparty-invitation-communication-requested.v1",
+    "workerKey": "commerce.customer-context.submit-counterparty-invitation-communication-request"
+  },
+  {
+    "consumerModuleKey": "commerce.customer-context",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.customer-context.submit-portal-auth-communication-request",
+      "moduleKey": "commerce.customer-context",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.customer-context",
+    "topic": "commerce.customer-context.portal-auth-communication-requested.v1",
+    "workerKey": "commerce.customer-context.submit-portal-auth-communication-request"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-commitment-protection-establishment",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.commitment-protection-establishment-requested.v1",
+    "workerKey": "commerce.inventory.execute-commitment-protection-establishment"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-inventory-reservation-create",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.inventory-reservation-create-requested.v1",
+    "workerKey": "commerce.inventory.execute-inventory-reservation-create"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-inventory-reservation-release",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.inventory-reservation-release-requested.v1",
+    "workerKey": "commerce.inventory.execute-inventory-reservation-release"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-reservation-confirmation-issuance",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.reservation-confirmation-issuance-requested.v1",
+    "workerKey": "commerce.inventory.execute-reservation-confirmation-issuance"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-stock-issue",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.stock-issue-requested.v1",
+    "workerKey": "commerce.inventory.execute-stock-issue"
+  },
+  {
+    "consumerModuleKey": "commerce.inventory",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.inventory.execute-stock-receipt",
+      "moduleKey": "commerce.inventory",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.inventory",
+    "topic": "commerce.inventory.stock-receipt-requested.v1",
+    "workerKey": "commerce.inventory.execute-stock-receipt"
+  },
+  {
+    "consumerModuleKey": "privacy.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "privacy.core.privacy-measure-dispatch",
+      "moduleKey": "privacy.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.measure.dispatched",
+    "workerKey": "privacy.core.privacy-measure-dispatch"
+  },
+  {
+    "consumerModuleKey": "privacy.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "privacy.core.retention-evaluation",
+      "moduleKey": "privacy.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.retention.evaluation.requested",
+    "workerKey": "privacy.core.retention-evaluation"
+  },
+  {
+    "consumerModuleKey": "finance.billing",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "finance.billing.draft-invoice-from-won-opportunity",
+      "moduleKey": "finance.billing",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "demo.sales-pipeline",
+    "topic": "sales.pipeline.opportunity-stage-changed.v1",
+    "workerKey": "finance.billing.draft-invoice-from-won-opportunity"
+  },
+  {
+    "consumerModuleKey": "projects.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "projects.core.rebuild-search",
+      "moduleKey": "projects.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "projects.core",
+    "topic": "projects.core.search-rebuild-requested.v1",
+    "workerKey": "projects.core.rebuild-search"
+  },
+  {
+    "consumerModuleKey": "projects.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "projects.core.refresh-search",
+      "moduleKey": "projects.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "projects.core",
+    "topic": "projects.core.search-refresh-requested.v1",
+    "workerKey": "projects.core.refresh-search"
+  },
+  {
+    "consumerModuleKey": "commerce.order",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.order.finalize-order-work",
+      "moduleKey": "commerce.order",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.order",
+    "topic": "commerce.order.finalization-work",
+    "workerKey": "commerce.order.finalize-order-work"
+  },
+  {
+    "consumerModuleKey": "payment.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "payment.core.execute-gateway-operation",
+      "moduleKey": "payment.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "payment.core",
+    "topic": "payment.core.operation-requested.v1",
+    "workerKey": "payment.core.execute-gateway-operation"
+  },
+  {
+    "consumerModuleKey": "payment.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "payment.core.process-provider-notification",
+      "moduleKey": "payment.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "payment.core",
+    "topic": "payment.core.provider-notification-captured.v1",
+    "workerKey": "payment.core.process-provider-notification"
+  },
+  {
+    "consumerModuleKey": "payment.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "payment.core.recover-gateway-operation",
+      "moduleKey": "payment.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "payment.core",
+    "topic": "payment.core.operation-recovery-requested.v1",
+    "workerKey": "payment.core.recover-gateway-operation"
+  },
+  {
+    "consumerModuleKey": "integration.symmy",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "integration.symmy.execute-symmy-job",
+      "moduleKey": "integration.symmy",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "integration.symmy",
+    "topic": "integration.symmy.job-admitted.v1",
+    "workerKey": "integration.symmy.execute-symmy-job"
+  },
+  {
+    "consumerModuleKey": "integration.symmy",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "integration.symmy.symmy-job-privacy-dispatch",
+      "moduleKey": "integration.symmy",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.measure.dispatched",
+    "workerKey": "integration.symmy.symmy-job-privacy-dispatch"
+  },
+  {
+    "consumerModuleKey": "communications.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "communications.core.prepare-message-handoff",
+      "moduleKey": "communications.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "communications.core",
+    "topic": "communications.core.message-handoff-requested.v1",
+    "workerKey": "communications.core.prepare-message-handoff"
+  },
+  {
+    "consumerModuleKey": "communications.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "communications.core.receive-privacy-measure",
+      "moduleKey": "communications.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "privacy.core",
+    "topic": "privacy.measure.dispatched",
+    "workerKey": "communications.core.receive-privacy-measure"
+  },
+  {
+    "consumerModuleKey": "communications.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "communications.core.reconcile-provider-evidence",
+      "moduleKey": "communications.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "communications.core",
+    "topic": "communications.core.provider-observation-recorded.v1",
+    "workerKey": "communications.core.reconcile-provider-evidence"
+  },
+  {
+    "consumerModuleKey": "communications.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "communications.core.report-privacy-owner-outcome",
+      "moduleKey": "communications.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "communications.core",
+    "topic": "communications.core.owner-execution-evidence-recorded.v1",
+    "workerKey": "communications.core.report-privacy-owner-outcome"
+  },
+  {
+    "consumerModuleKey": "communications.core",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "communications.core.request-message-handoff",
+      "moduleKey": "communications.core",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "communications.core",
+    "topic": "communications.core.message-intent-prepared.v1",
+    "workerKey": "communications.core.request-message-handoff"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-binding-created",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.binding-created.v1",
+    "workerKey": "commerce.search.observe-assortment-binding-created"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-binding-ended",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.binding-ended.v1",
+    "workerKey": "commerce.search.observe-assortment-binding-ended"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-binding-replaced",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.binding-replaced.v1",
+    "workerKey": "commerce.search.observe-assortment-binding-replaced"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-boundary-created",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.boundary-created.v1",
+    "workerKey": "commerce.search.observe-assortment-boundary-created"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-boundary-ended",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.boundary-ended.v1",
+    "workerKey": "commerce.search.observe-assortment-boundary-ended"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-boundary-replaced",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.boundary-replaced.v1",
+    "workerKey": "commerce.search.observe-assortment-boundary-replaced"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-rule-created",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.rule-created.v1",
+    "workerKey": "commerce.search.observe-assortment-rule-created"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-rule-retired",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.rule-retired.v1",
+    "workerKey": "commerce.search.observe-assortment-rule-retired"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-assortment-rule-revision-created",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.assortment",
+    "topic": "commerce.assortment.rule-revision-created.v1",
+    "workerKey": "commerce.search.observe-assortment-rule-revision-created"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-brand-descriptive-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.brand-descriptive-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-brand-descriptive-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-package-definition-revised",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.package-definition-revised.v1",
+    "workerKey": "commerce.search.observe-catalog-package-definition-revised"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-category-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-category-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-product-category-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-configuration-published",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-configuration-published.v1",
+    "workerKey": "commerce.search.observe-catalog-product-configuration-published"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-description-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-description-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-product-description-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-lifecycle-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-lifecycle-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-product-lifecycle-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-relationship-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-relationship-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-product-relationship-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-product-unit-revised",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.product-unit-revised.v1",
+    "workerKey": "commerce.search.observe-catalog-product-unit-revised"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-selection-source-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.selection-source-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-selection-source-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-set-composition-revised",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.set-composition-revised.v1",
+    "workerKey": "commerce.search.observe-catalog-set-composition-revised"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-catalog-variant-axes-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.catalog",
+    "topic": "commerce.catalog.variant-axes-changed.v1",
+    "workerKey": "commerce.search.observe-catalog-variant-axes-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.observe-customer-context-market-bootstrap-policy-changed",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.customer-context",
+    "topic": "commerce.customer-context.market-bootstrap-policy.changed",
+    "workerKey": "commerce.search.observe-customer-context-market-bootstrap-policy-changed"
+  },
+  {
+    "consumerModuleKey": "commerce.search",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "commerce.search.run-search-projection-work",
+      "moduleKey": "commerce.search",
+      "role": "worker",
+      "scope": "tenant"
+    },
+    "producerModuleKey": "commerce.search",
+    "topic": "commerce.search.projection-work-requested.v1",
+    "workerKey": "commerce.search.run-search-projection-work"
+  },
+  {
+    "consumerModuleKey": "core.identity",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "core.identity.project-people-lifecycle-search",
+      "moduleKey": "core.identity",
+      "role": "worker",
+      "scope": "system"
+    },
+    "producerModuleKey": "core.identity",
+    "topic": "core.identity.principal-lifecycle-changed.v1",
+    "workerKey": "core.identity.project-people-lifecycle-search"
+  },
+  {
+    "consumerModuleKey": "core.identity",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "core.identity.rebuild-people-search",
+      "moduleKey": "core.identity",
+      "role": "worker",
+      "scope": "system"
+    },
+    "producerModuleKey": "core.identity",
+    "topic": "core.identity.people-search-rebuild-requested.v1",
+    "workerKey": "core.identity.rebuild-people-search"
+  },
+  {
+    "consumerModuleKey": "core.authorization",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "core.authorization.reconcile-module-installation",
+      "moduleKey": "core.authorization",
+      "role": "worker",
+      "scope": "system"
+    },
+    "producerModuleKey": "core.modules",
+    "topic": "core.modules.tenant-module-state-changed.v1",
+    "workerKey": "core.authorization.reconcile-module-installation"
+  },
+  {
+    "consumerModuleKey": "core.authorization",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "core.authorization.reconcile-principal-binding",
+      "moduleKey": "core.authorization",
+      "role": "worker",
+      "scope": "system"
+    },
+    "producerModuleKey": "core.identity",
+    "topic": "core.identity.principal-binding-activated.v1",
+    "workerKey": "core.authorization.reconcile-principal-binding"
+  },
+  {
+    "consumerModuleKey": "core.authorization",
+    "entrypoint": {
+      "access": "background",
+      "authorization": {
+        "kind": "owner_local_background"
+      },
+      "entrypointKey": "core.authorization.reconcile-principal-lifecycle",
+      "moduleKey": "core.authorization",
+      "role": "worker",
+      "scope": "system"
+    },
+    "producerModuleKey": "core.identity",
+    "topic": "core.identity.principal-lifecycle-changed.v1",
+    "workerKey": "core.authorization.reconcile-principal-lifecycle"
+  }
+]
