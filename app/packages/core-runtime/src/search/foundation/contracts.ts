@@ -12,7 +12,11 @@ import { LEGAL_ENTITY_SCOPES } from '../../operations/legal-entity-scope.ts';
 import { tokenizeLexicalText } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
 import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
-import { STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE } from '../structured/build.ts';
+import {
+  STRUCTURED_LEXEME_EXACT_SURFACE,
+  STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE,
+  structuredIndexedTokens,
+} from '../structured/build.ts';
 import {
   compareCoreSearchText,
   CORE_SEARCH_WEIGHT_CLASSES,
@@ -44,7 +48,6 @@ import {
   STRUCTURED_LEXEME_SURFACE,
   STRUCTURED_MAX_LEXEME_POSITIONS,
   STRUCTURED_MAX_SCOPE_PREFIX_BYTES,
-  STRUCTURED_MAX_TOKEN_CODE_POINTS,
   STRUCTURED_MAX_VECTOR_BYTES,
   STRUCTURED_SEGMENT_FACET_VALUES,
   STRUCTURED_SEGMENT_OVERLAP_POSITIONS,
@@ -588,14 +591,12 @@ export interface CoreSearchValueSpan {
   readonly value: number;
 }
 
-const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
-
 /**
  * The logical position layout of the field values of one level, the one layout every builder
  * uses: positions start at 1 and are consumed in profile role order, the values of one role in
  * their order; a value starts `STRUCTURED_VALUE_POSITION_GAP` after the last position of the
- * previous value, so no phrase crosses values, fields or roles; a token longer than
- * `STRUCTURED_MAX_TOKEN_CODE_POINTS` keeps its position but is not indexed. The axis is not cut.
+ * previous value, so no phrase crosses values, fields or roles; a token with nothing to index at
+ * its position (`structuredIndexedTokens`) keeps its position but has none. The axis is not cut.
  * A value without an indexed token has no span.
  */
 export const layoutCoreSearchFieldValues = (
@@ -604,21 +605,21 @@ export const layoutCoreSearchFieldValues = (
 ): readonly CoreSearchValueSpan[] => {
   const spans: CoreSearchValueSpan[] = [];
   let last = 0;
-  for (const { key } of profile.roles) {
+  for (const role of profile.roles) {
     for (const [value, field] of fields.entries()) {
       let position = last === 0 ? 1 : last + STRUCTURED_VALUE_POSITION_GAP;
       let from = 0;
       let to = 0;
-      for (const token of field.role === key ? tokenizeLexicalText(field.text) : []) {
+      for (const token of field.role === role.key ? tokenizeLexicalText(field.text) : []) {
         last = position;
-        if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
+        if (structuredIndexedTokens(token, role).length > 0) {
           from = from === 0 ? position : from;
           to = position;
         }
         position += 1;
       }
       if (from > 0) {
-        spans.push({ from, role: key, to, value });
+        spans.push({ from, role: role.key, to, value });
       }
     }
   }

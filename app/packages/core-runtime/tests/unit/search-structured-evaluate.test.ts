@@ -28,6 +28,7 @@ import type {
 import { evaluateStructuredPage, structuredMemoryRowId } from '../../src/search/structured/evaluate.ts';
 import type { StructuredPageWindow } from '../../src/search/structured/evaluate.ts';
 import {
+  STRUCTURED_MAX_TOKEN_CODE_POINTS,
   STRUCTURED_VALUE_POSITION_GAP,
   structuredFacetUnitKey,
   structuredValueKey,
@@ -2123,6 +2124,27 @@ describe('connector words of a role', () => {
     }),
   );
 
+  it.effect('finds a joined label longer than the token bound by each of its words', () =>
+    Effect.gen(function* longJoinedLabel() {
+      const long = [
+        'Elektronika/počítače/notebooky/příslušenství/kabely/nabíječky/baterie/tašky/myši/klávesnice',
+        'monitory/tiskárny/reproduktory/sluchátka/mikrofony/skenery',
+      ].join('/');
+      // Every letter is one UTF-16 unit, so the length counts code points.
+      expect(long.length).toBeGreaterThan(STRUCTURED_MAX_TOKEN_CODE_POINTS);
+      const categories = builtSnapshotWithProfile(connectorProfile, long, 'Kabely do auta');
+      expect(hitIds(yield* lexicalHits(categories, 'notebooky', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'skenery monitory', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'kabely', exact)).toSorted()).toEqual(['d1', 'd2']);
+      // Its words own the joined token's position, so the title role's span covers it.
+      expect(categories.documents[0]?.roleSpans).toEqual(
+        builtSnapshotWithProfile(connectorProfile, 'Elektronika').documents[0]?.roleSpans,
+      );
+      // Without the flag the joined token is over the bound and nothing of it is indexed.
+      expect(hitIds(yield* lexicalHits(builtSnapshot(long), 'notebooky', exact))).toEqual([]);
+    }),
+  );
+
   it.effect('indexes connector tokens whole without the flag', () =>
     Effect.gen(function* withoutFlag() {
       const categories = builtSnapshot(...labels);
@@ -2186,6 +2208,16 @@ describe('leading title', () => {
       expect(hitIds(yield* lexicalHits(builtSnapshot('Kancelářské židle', 'Židle kancelářské'), 'zidle kanc'))).toEqual(
         ['d1', 'd2'],
       );
+    }),
+  );
+
+  it.effect('matches a one-letter last query word exactly, never by prefix, at every word it starts', () =>
+    Effect.gen(function* oneLetterWord() {
+      const office = builtSnapshotWithProfile(leadingProfile, 'Kancelářské židle', 'Kancelářské ž');
+      // Word prefix needs two code points, as for Products (design §7.5): the first keystroke of a word adds no
+      // prefix hit, while a one-letter title word still matches exactly.
+      expect(hitIds(yield* lexicalHits(office, 'kancelářské ž'))).toEqual(['d2']);
+      expect(hitIds(yield* lexicalHits(office, 'kancelářské ži'))).toEqual(['d1']);
     }),
   );
 

@@ -87,6 +87,20 @@ const invalid = (reason: string): CoreSearchProjectionInvalid =>
 const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
 
 /**
+ * What one token of a role is indexed as, at its own position: the token itself while it is within
+ * `STRUCTURED_MAX_TOKEN_CODE_POINTS`, and, under the role's `connectorWords`, each word of a
+ * connector-joined token that is within the bound, even when the joined token is not. Empty: the
+ * token keeps its position but nothing is indexed there. Every builder and layout asks this.
+ */
+export const structuredIndexedTokens = (
+  token: LexicalToken,
+  role: Pick<CoreSearchStructuredProfile['roles'][number], 'connectorWords'>,
+): readonly LexicalToken[] =>
+  [token, ...(role.connectorWords === true ? lexicalConnectorWords(token) : [])].filter(
+    ({ normalized }) => codePointLength(normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS,
+  );
+
+/**
  * Folded, token-joined form of a title or of a raw query: the tokens of `tokenizeLexicalText` in
  * their folded form, joined by one space. The exact-title tier compares the title key of a document
  * with this key of the query, and the name order sorts by it.
@@ -215,8 +229,9 @@ const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight)
  * no phrase crosses values, fields or roles. The axis is not cut: every position of every token is
  * indexed, and storage splits the vector into segments (`segmentCoreSearchVector`). A token longer
  * than the lexeme bound keeps its position (a phrase never closes over it) but is not indexed.
- * Under a role's `connectorWords`, each word of an indexed connector-joined token is indexed too, at
- * the joined token's position, so the layout and the role spans stay those of the joined token.
+ * Under a role's `connectorWords`, each word of a connector-joined token is indexed too, at the
+ * joined token's position, so the layout stays that of the joined token; a word within the bound
+ * is indexed even when the joined token is not, and its position then counts in the role span.
  */
 const indexFields = (
   fields: StructuredFields,
@@ -236,11 +251,11 @@ const indexFields = (
       let position = last === 0 ? 1 : last + STRUCTURED_VALUE_POSITION_GAP;
       for (const token of tokens) {
         last = position;
-        if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
+        const indexed = structuredIndexedTokens(token, role);
+        if (indexed.length > 0) {
           const entry: LexemePosition = { position, weight: role.weightClass };
-          const words = role.connectorWords === true ? lexicalConnectorWords(token) : [];
-          for (const indexed of [token, ...words]) {
-            indexToken(indexed, entry, { morphology, typo: role.typo, typoTerms, vector });
+          for (const each of indexed) {
+            indexToken(each, entry, { morphology, typo: role.typo, typoTerms, vector });
           }
           from = from === 0 ? position : from;
           to = position;
