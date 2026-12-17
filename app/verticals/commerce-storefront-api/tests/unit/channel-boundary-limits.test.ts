@@ -1,3 +1,6 @@
+import { STOREFRONT_RESPONSE_BYTES } from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
 import { StorefrontChannelRequest } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -40,10 +43,10 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import {
-  STOREFRONT_RESPONSE_BYTES,
   boundedOwnerFetch,
   callStorefrontOwner,
   markIdempotentReplay,
+  oversizedResponseCause,
   publicRead,
   storefrontChannelBoundaryLive,
 } from '../../api/ingress/channel-gateway.ts';
@@ -1552,8 +1555,8 @@ it.effect('refuses an oversized composed representation before publishing any su
       published: () => Effect.succeed({ value: 'x'.repeat(STOREFRONT_RESPONSE_BYTES) }),
     });
     const result = yield* edge.get(shopA);
-    expect(result.status).toBe(500);
-    expect(result.text).toContain('INTERNAL_ERROR');
+    expect(result.status).toBe(503);
+    expect(result.text).toContain('AUTHORIZATION_UNAVAILABLE');
     expect(result.text.length).toBeLessThan(1024);
     expect(result.text).not.toContain('xxxx');
   }),
@@ -1569,4 +1572,15 @@ it.effect('maps an oversized owner response to an existing typed refusal at the 
     expect(result.text.length).toBeLessThan(1024);
     expect(result.text).not.toContain('xxxx');
   }),
+);
+
+it.each(readStorefrontEndpoints(StorefrontApi).endpoints)(
+  'declares the operational response-limit failure of $operationId',
+  ({ annotations, operationId }) => {
+    const route = Struct.keys(channelRoutes).find((key) => key === operationId);
+    expect(route).toBeDefined();
+    if (route !== undefined) {
+      expect(annotations.errorCodes).toContain(oversizedResponseCause(route).code);
+    }
+  },
 );

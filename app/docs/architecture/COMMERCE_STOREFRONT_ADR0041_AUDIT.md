@@ -6,7 +6,8 @@ these operations. The audit preserves their methods, paths, request schemas, res
 statuses and headers. Verification is in progress.
 
 The checked-in OpenAPI has SHA-256 `b83abe0459beee0366ae6737e95a5256aa1a1f1c279d701713f93b2af58ea14f`.
-The strict contract-baseline assertion also rejects compatible additions during this alignment.
+The strict contract-baseline assertion rejects normalized success/request additions. The complete
+OpenAPI equality test and fixed SHA-256 assertion also protect headers, errors, security and schema constraints.
 No new discovery route or page route is introduced.
 
 ## Shared guarantees
@@ -31,9 +32,16 @@ The transport retains the configured route deadline and the caller's abort signa
 
 An oversized mandatory owner response follows its existing typed transport-failure mapping.
 Optional enrichment follows only its declared omission policy. An oversized composed representation
-is refused before success bytes are published. A change that cannot publish its committed answer
+is refused with the operation's existing unavailable-data outcome before success bytes are published. A change that cannot publish its committed answer
 returns the existing ACTION_COMMIT_UNCONFIRMED outcome. The owner still owns idempotent replay,
 transaction and outbox boundaries. No new public error code is added.
+
+## Open contract decision
+
+The UUID-and-locale product detail form without `host` still returns a flat product without
+canonical URL or language alternatives. ADR-0041 requires these for addressable product details.
+Adding the metadata preserves the existing flat product fields but extends the public response
+contract. This remains a compliance gap until that contract decision is resolved.
 
 ## Operation families
 
