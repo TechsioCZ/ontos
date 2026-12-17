@@ -23,7 +23,6 @@ import {
   filterPaths,
   integrationPhases,
   knownTask,
-  unitPhases,
   matchingPackages,
   planCiChecks,
   taskDirectory,
@@ -215,6 +214,22 @@ it('narrows a storefront application source to its own unit tests and never narr
     templates,
   });
   expect(unregistered.mode).toBe('full');
+});
+
+it('selects all storefront price partitions exactly when the Shell package runs', () => {
+  for (const changedPath of [
+    'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    PRICING_SOURCE,
+    'app/apps/storefront-reference/src/routes/page.tsx',
+  ]) {
+    const plan = planCiChecks({ changedPaths: [changedPath], packages: workspacePackages, templates });
+    const tasks = plan.integration.flatMap((entry) => entry.tasks ?? []);
+    expect(plan.mode, changedPath).toBe('affected');
+    expect(
+      tasks.filter((task) => task.startsWith('whole:storefront-price-')),
+      changedPath,
+    ).toHaveLength(tasks.some((task) => taskDirectory(task) === SHELL_DIRECTORY) ? 3 : 0);
+  }
 });
 
 it('preserves the authored worker budget when affected selection narrows package filters', () => {
@@ -752,12 +767,8 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
       for (const helper of [
         'source',
         'unit',
-        'unitAfterLint',
-        'unitAfterStatic',
-        'unitAfterTooling',
         'integration',
         'integrationBrowser',
-        'integrationBrowserAfterStatic',
         'lint',
         'integrationBuild',
         'integrationOwners',
@@ -1142,54 +1153,19 @@ it('plans with no installed dependencies using the same tested impact algorithm'
   }
 });
 
-it('promotes a lone affected deferred unit row instead of expanding an empty required matrix', () => {
-  const none = { afterLint: [], afterStatic: [], afterTooling: [] };
-  for (const deferred of templates.unit.filter((row) => row['after-check'] !== undefined)) {
-    expect(unitPhases([deferred], 'changed')).toEqual({ ...none, work: [deferred] });
-  }
-  const full = unitPhases(templates.unit, 'changed');
-  expect(full.work).toEqual(templates.unit.filter((row) => row['after-check'] === undefined));
-  expect([...full.work, ...full.afterLint, ...full.afterStatic, ...full.afterTooling]).toHaveLength(
-    templates.unit.length,
-  );
-  expect(unitPhases([], 'changed')).toEqual({ ...none, work: [] });
-});
-
-it('promotes only one deferred unit row so the others keep their bounded runner slots', () => {
-  const selected = templates.unit.filter((row) => row['after-check'] !== undefined);
-  expect(selected.length).toBeGreaterThan(1);
-  const phases = unitPhases(selected, 'changed');
-  expect(phases.work).toEqual(selected.slice(0, 1));
-  expect([...phases.afterLint, ...phases.afterStatic, ...phases.afterTooling]).toHaveLength(selected.length - 1);
-});
-
-it('gives both deferred unit rows the lint slots and the browser the static slot for a whole-tree sweep', () => {
-  const lint = templates.unit.filter((row) => row['after-check'] === 'lint');
-  expect(lint).toHaveLength(1);
-  const changed = unitPhases(templates.unit, 'changed');
-  const all = unitPhases(templates.unit, 'all');
-  expect(changed.afterLint).toEqual(lint);
-  expect(all.afterLint).toEqual(
-    templates.unit.filter((row) => changed.afterStatic.includes(row) || lint.includes(row)),
-  );
-  expect(all.afterStatic).toEqual([]);
-  expect(all.work).toEqual(changed.work);
-  expect(all.afterTooling).toEqual(changed.afterTooling);
-});
-
-it('emits two whole-tree lint rows and only one changed-file row without duplicating browser work', () => {
+it('splits a whole-tree lint in two without changing any other matrix', () => {
   const plan = planCiChecks({ changedPaths: [], forceFull: true, packages: [], templates });
   const changed = ciPlanOutputs(plan, 'changed');
-  const all = ciPlanOutputs(plan, 'all');
+  expect(changed.unit).toEqual(templates.unit);
+  expect(changed.integrationBrowser).toEqual(templates.integration.filter(({ suite }) => suite === 'browser'));
   expect(changed.lint).toEqual([{ row: 1, rows: 1 }]);
-  expect(all.lint).toEqual([
-    { row: 1, rows: 2 },
-    { row: 2, rows: 2 },
-  ]);
-  expect(changed.integrationBrowserAfterStatic).toEqual([]);
-  expect(all.integrationBrowser).toEqual([]);
-  expect(all.integrationBrowserAfterStatic).toEqual(changed.integrationBrowser);
-  expect(changed.integrationBrowser).toHaveLength(1);
+  expect(ciPlanOutputs(plan, 'all')).toEqual({
+    ...changed,
+    lint: [
+      { row: 1, rows: 2 },
+      { row: 2, rows: 2 },
+    ],
+  });
 });
 
 /** Every owner task a list of integration rows runs, sorted. */
@@ -1221,10 +1197,10 @@ it('gives each gate-id job at least one row for every single-owner change and ei
       // Every consumer of the Node artifacts needs the build shards, so every planned run builds all of them.
       expect(outputs.integrationBuild, `${owner.name} ${lintSweep}`).toHaveLength(templates.build.length);
       expect(plan.expected['node-artifact-build'], owner.name).toBe('success');
-      expect(
-        [...outputs.unit, ...outputs.unitAfterLint, ...outputs.unitAfterStatic, ...outputs.unitAfterTooling],
-        owner.name,
-      ).toHaveLength(plan.unit.length);
+      expect(outputs.unit, owner.name).toEqual(plan.unit);
+      expect(outputs.integrationBrowser, owner.name).toEqual(
+        plan.integration.filter(({ suite }) => suite === 'browser'),
+      );
       // Every selected owner task runs on an owner row.
       expect(ownerTasks(outputs.integrationOwners), owner.name).toEqual(ownerTasks(plan.integration));
     }

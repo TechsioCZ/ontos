@@ -16,7 +16,6 @@ import type { CiWorkspacePackage } from './ci-impact.mts';
 import { runQualityCli } from './quality-cli-lifecycle.mts';
 
 const CommandEntrySchema = Schema.Struct({
-  'after-check': Schema.optionalKey(Schema.Literals(['lint', 'static', 'tooling'])),
   commands: Schema.String,
   fetch_depth: Schema.optionalKey(Schema.Number),
   name: Schema.String,
@@ -83,7 +82,6 @@ export {
   filterPaths,
   integrationPhases,
   knownTask,
-  unitPhases,
   matchingPackages,
   planCiChecks,
   taskDirectory,

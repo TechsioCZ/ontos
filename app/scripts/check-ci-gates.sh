@@ -3,8 +3,7 @@ set -euo pipefail
 : "${NEEDS_JSON:?Actions job results are required}"
 
 # Compare every gate with the explicit plan. Neither missing outputs nor arbitrary skipped jobs pass.
-# A helper job that runs a planned list (unit rows behind a freed slot, owner rows, browser checks) must
-# match its gate when the list has rows and must be skipped when the plan left it empty.
+# Owner and browser jobs must pass when selected and be skipped only for an empty list.
 jq -e '
   . as $needs |
   .["queue-proof"] as $proof |
@@ -15,12 +14,8 @@ jq -e '
     "service-integration", "node-artifact-build"
   ] as $gates |
   [
-    ["workspace-unit-after-lint", "unitAfterLint", "workspace-unit"],
-    ["workspace-unit-after-static", "unitAfterStatic", "workspace-unit"],
-    ["workspace-unit-after-tooling", "unitAfterTooling", "workspace-unit"],
-    ["owner-integration", "integrationOwners", "service-integration"],
-    ["browser-integration", "integrationBrowser", "service-integration"],
-    ["browser-integration-after-static", "integrationBrowserAfterStatic", "service-integration"]
+    ["owner-integration", "integrationOwners"],
+    ["browser-integration", "integrationBrowser"]
   ] as $planned |
   ($proof.result == "success" or $proof.result == "skipped") and
   $plan.result == "success" and
@@ -28,10 +23,12 @@ jq -e '
   (($needs | keys | sort) == (["queue-proof", "ci-plan", "workspace-source-contracts", "node-topology-proof"] + [$planned[][0]] + $gates | sort)) and
   ($needs["workspace-source-contracts"].result == $expected["workspace-gate"]) and
   ($needs["node-topology-proof"].result == $expected["service-integration"]) and
-  all($planned[]; . as [$job, $output, $gate] |
+  all($planned[]; . as [$job, $output] |
     ($plan.outputs[$output] | fromjson) as $rows |
     ($rows | type) == "array" and
-    $needs[$job].result == (if ($rows | length) > 0 then $expected[$gate] else "skipped" end)) and
+    (if ($rows | length) > 0 then
+      $expected["service-integration"] == "success" and $needs[$job].result == "success"
+    else $needs[$job].result == "skipped" end)) and
   (all($expected[]; . == "success" or . == "skipped")) and
   (
     if $plan.outputs.mode == "proven" then
