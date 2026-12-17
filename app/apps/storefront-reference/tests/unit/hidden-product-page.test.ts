@@ -1,4 +1,4 @@
-import { Effect, Fiber } from 'effect';
+import { Clock, Deferred, Duration, Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -89,16 +89,40 @@ const maskedPaths = ['/cs/cs-p/nikdy', `/cs/cs-p/${hiddenSlug}`, '/cs/cs-p/hidde
 
 it.effect('holds missing, hidden and alias-to-hidden answers to the same floor and makes the same API reads', () =>
   Effect.gen(function* masked() {
+    const clock = yield* Clock.Clock;
     const fibers = [];
     for (const path of maskedPaths) {
-      fibers.push({ fiber: yield* Effect.forkChild(request({ floorMillis: 300 }, path)), path });
+      const sleeping = yield* Deferred.make<boolean>();
+      const synchronizedClock: Clock.Clock = {
+        currentTimeMillis: clock.currentTimeMillis,
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        sleep: (duration) =>
+          Duration.toMillis(duration) === 300
+            ? Deferred.succeed(sleeping, true).pipe(Effect.andThen(clock.sleep(duration)))
+            : clock.sleep(duration),
+      };
+      fibers.push({
+        fiber: yield* request({ floorMillis: 300 }, path).pipe(
+          Effect.provideService(Clock.Clock, synchronizedClock),
+          Effect.forkChild,
+        ),
+        path,
+        sleeping,
+      });
+    }
+    // HTTP decoding uses promises. Wait for every masking delay to start before moving time.
+    for (const { sleeping } of fibers) {
+      yield* Deferred.await(sleeping);
     }
     yield* TestClock.adjust('299 millis');
     for (const { fiber } of fibers) {
       expect(fiber.pollUnsafe()).toBeUndefined();
     }
-    // HTTP decoding can complete asynchronously during the first adjustment.
-    yield* TestClock.adjust('300 millis');
+    yield* TestClock.adjust('1 millis');
     const responses: Effect.Success<ReturnType<typeof bytesOf>>[] = [];
     for (const { fiber, path } of fibers) {
       const { decision, world } = yield* Fiber.join(fiber);

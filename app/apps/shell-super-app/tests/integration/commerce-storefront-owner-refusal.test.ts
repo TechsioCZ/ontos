@@ -141,7 +141,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 {
                   correlationId: yield* followedCorrelationId('refused-detail'),
                   failedOwner: 'assortment',
-                  ownerCapability: 'commerce.assortment.api.storefront-product-visibility',
+                  // Product detail declares multiple Assortment reads, so only the owner is unambiguous.
+                  ownerCapability: null,
                   ownersCalled: ['storefront-registry', 'assortment'],
                   path: `products/${productId}?locale=en`,
                   readKey: 'commerce.assortment.api.storefront-product-visibility',
@@ -175,10 +176,15 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 }
                 // The owner that was not asked wrote none, and the Registry, which accepted its call, served it.
                 expect(entriesOf(logOf(logs, registry), correlationId, READ_REFUSAL), registry).toStrictEqual([]);
-                // Contract item 2: the edge's record names the owner that refused and its capability.
+                // Contract item 2: the edge names the refusing owner and a capability only when unambiguous.
                 const records = recordsOf(edgeLog, correlationId);
                 expect(records, correlationId).toHaveLength(1);
-                expect(records[0], correlationId).toMatchObject({ failedOwner, ownerCapability });
+                expect(records[0], correlationId).toMatchObject({ failedOwner });
+                if (ownerCapability === null) {
+                  expect(records[0], correlationId).not.toHaveProperty('ownerCapability');
+                } else {
+                  expect(records[0]?.['ownerCapability'], correlationId).toBe(ownerCapability);
+                }
                 expectOwnersCalled(records[0], ownersCalled);
               }
 
