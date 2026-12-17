@@ -154,3 +154,19 @@ it('states no range without a provable minimum or across Units and currencies, a
   expect(retailPriceBounds({ cohorts: [...cohorts, cohort(p, pCheap)], prices })).toEqual({ kind: 'malformed' });
   expect(retailPriceBounds({ cohorts, prices: [...prices, price(pCheap, '50')] })).toEqual({ kind: 'malformed' });
 });
+
+it('bounds exactly the domain a range filters: the returned min to max keeps every Product with a price', () => {
+  // P's cohort holds both Variants, as under broad compatibility, so its minimum is 100 even where only 900 is shown.
+  const all = [...cohorts, cohort(r, rLoose, rBox), cohort(s, sOnly)];
+  const priced = [...prices, price(rLoose, '120'), price(rBox, '130')];
+  const bounds = retailPriceBounds({ cohorts: all, prices: priced });
+  expect(bounds).toEqual(bounded('100', '150'));
+  if (bounds.kind !== 'bounds') {
+    throw new Error('Expected bounds');
+  }
+  const range = { max: bounds.max, min: bounds.min };
+  // S has no price for this customer: no range holds it. Every other Product answers, in either order.
+  expect(order({ cohorts: all, prices: priced, range })).toEqual(ordered(p, q, r));
+  expect(order({ cohorts: all, prices: priced, range, sort: 'PRICE_ASC' })).toEqual(ordered(p, r, q));
+  expect(order({ cohorts: all, prices: priced, range, sort: 'PRICE_DESC' })).toEqual(ordered(q, r, p));
+});

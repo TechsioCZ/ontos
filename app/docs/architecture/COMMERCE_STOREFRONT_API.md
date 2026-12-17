@@ -1421,13 +1421,19 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   refused (`CUSTOMER_DATA_UNAVAILABLE`), never labelled as a price order. A range answers `facets: unavailable` and
   `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
   the member keys Core matched. The Price facet setting admits the range and never turns the storefront's other
-  facet counts off. With `facets: true` it also makes Search name the cohorts, and the edge adds to counted groups
-  one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode, unitId }` group (`retailPriceBounds`): the
-  lowest and highest Product minimum of the complete answer before any price range, in the one basis they share,
-  so a range control can be drawn. Unknown minima add nothing; no known minimum, or minima in more than one basis,
-  state no group, and the Products still answer. Under a range the groups stay `unavailable`: counts of other
-  values would need prices of Products outside the answer. A priced question with no match answers empty results without asking Pricing; one with more
-  matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
+  facet counts off. Search says per priced answer whether the Price facet is offered (`retailPricing.priceFacet`:
+  facets asked and the Price facet enabled, never merely a price sort) and then names the cohorts too; only then
+  does the edge add to counted groups one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode,
+  unitId }` group (`retailPriceBounds`), so a range control can be drawn. `min` and `max` are the lowest and
+  highest Product minimum of the complete answer before any price range, in the one basis they share, over the
+  Products that have a price for this customer; Products without one are left out. It is the minimum the range and
+  both orders compare, over the cohorts, not the prices an item shows: under broad Variant compatibility an exact
+  code hit shows only its exact price while its cohort holds every matched Variant, so `min` can be a sibling's
+  price. Choosing `min` to `max` as the range therefore keeps every Product that has a price. No Product with a
+  price, or minima in more than one basis, state no group, and the Products still answer. Under a range the groups
+  stay `unavailable`: counts of other values would need prices of Products outside the answer. A priced question
+  with no match answers empty results without asking Pricing; one with more matches than one priced page holds
+  answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.

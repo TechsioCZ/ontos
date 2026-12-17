@@ -196,9 +196,11 @@ export type RetailPriceBounds =
   | { readonly kind: 'none' };
 
 /**
- * The price range a range control may offer over one complete priced answer: the same Product minimum a range compares,
- * over every Product of the answer before any price range narrows it. A Product without a provable minimum adds
- * nothing, as it can never match a range; it never counts as zero.
+ * The price range a range control may offer over one complete priced answer, before any price range narrows it: the
+ * lowest and highest of the same Product minimum a range and both price orders compare, over the cohorts Search named,
+ * not over the prices an item shows. It is exactly the domain a range filters, so `min` to `max` as a range keeps every
+ * Product that has a price for this customer. A Product without one is left out, as no range can match it; it never
+ * counts as zero.
  */
 export const retailPriceBounds = ({
   cohorts,
