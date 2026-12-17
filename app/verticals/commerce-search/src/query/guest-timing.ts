@@ -4,9 +4,20 @@ import { storefrontEdgeRelay } from '../services/guest-admission.ts';
 
 const operationSchema = Schema.Literals(['listing', 'full', 'suggestions']);
 const correlationSchema = Schema.String.check(Schema.isUUID(4), Schema.isLowercased());
-const phases = ['admission', 'lane', 'memoWait', 'publication', 'page', 'release', 'links', 'recheck'] as const;
+const phases = [
+  'admission',
+  'generations',
+  'guestContext',
+  'lane',
+  'memoWait',
+  'publication',
+  'page',
+  'release',
+  'links',
+  'recheck',
+] as const;
 type Phase = (typeof phases)[number];
-const counters = ['pageCalls', 'releaseCalls'] as const;
+const counters = ['admissionCalls', 'pageCalls', 'releaseCalls'] as const;
 type Counter = (typeof counters)[number];
 type Timings = Partial<Record<Phase, bigint>> & Readonly<Record<Counter, number>>;
 const currentTiming = Context.Reference<Option.Option<Ref.Ref<Timings>>>('@app/commerce-search/query/guest-timing', {
@@ -21,14 +32,14 @@ const finishPhase = Effect.fnUntraced(function* finishPhase(timing: Ref.Ref<Timi
   });
 });
 
-/** Count each started page or release, even on a failed or interrupted attempt. Sum before rounding across restarts. */
+/** Count each started admission, page or release, even on a failed or interrupted attempt. Sum before rounding across restarts. */
 export const timeGuestPhase = (phase: Phase) =>
   Effect.fnUntraced(function* measure<A, E, R>(query: Effect.Effect<A, E, R>) {
     const timing = yield* currentTiming;
     if (Option.isNone(timing)) {
       return yield* query;
     }
-    if (phase === 'page' || phase === 'release') {
+    if (phase === 'admission' || phase === 'page' || phase === 'release') {
       const counter = `${phase}Calls` as const;
       yield* Ref.update(timing.value, (state) => ({ ...state, [counter]: state[counter] + 1 }));
     }
@@ -64,7 +75,7 @@ export const withGuestTiming = (scope: OperationalScope, operation: typeof opera
     ) {
       return yield* query;
     }
-    const timing = yield* Ref.make<Timings>({ pageCalls: 0, releaseCalls: 0 });
+    const timing = yield* Ref.make<Timings>({ admissionCalls: 0, pageCalls: 0, releaseCalls: 0 });
     const start = yield* Clock.monotonicTimeNanos;
     const record = Effect.gen(function* recordTiming() {
       const elapsed = (yield* Clock.monotonicTimeNanos) - start;
