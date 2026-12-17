@@ -75,11 +75,30 @@ export const typoBudget = (token: LexicalToken, policy: LexicalPolicy, exception
   return length < 9 ? policy.typo.medium : policy.typo.long;
 };
 
+/** The typo evidence of an original query token against an expandable candidate, within the token's budget. */
+const typoEvidence = Effect.fn('CoreSearch.lexical.typoEvidence')(function* typoEvidence(
+  prepared: PreparedLexicalQuery,
+  query: LexicalToken,
+  candidate: LexicalToken,
+  work: MatchWork,
+): Effect.fn.Return<LexicalTokenEvidence | undefined, LexicalTooComplex> {
+  const budget = typoBudget(query, prepared.request.policy, prepared.typoExceptions);
+  if (budget === 0 || prepared.typoExceptions.has(candidate.normalized)) {
+    return undefined;
+  }
+  yield* spend(work, (query.normalized.match(/./gsu)?.length ?? 0) * (2 * budget + 1));
+  const edits = boundedLexicalEditDistance(query.normalized, candidate.normalized, budget);
+  return edits === 1 || edits === 2
+    ? { edits, kind: 'typo', matched: candidate.surface, query: query.surface }
+    : undefined;
+});
+
 const matchToken = Effect.fn('CoreSearch.lexical.matchToken')(function* matchToken(
   prepared: PreparedLexicalQuery,
   query: LexicalToken,
   candidate: LexicalToken,
   via: LexicalEdge['via'],
+  field: TextField,
   work: MatchWork,
 ): Effect.fn.Return<LexicalTokenEvidence | undefined, LexicalTooComplex | LexicalAnalyzerUnavailable> {
   yield* spend(work);
@@ -115,17 +134,11 @@ const matchToken = Effect.fn('CoreSearch.lexical.matchToken')(function* matchTok
       }
     }
   }
-  // Only original tokens receive typo comparison. A synonym target is exact or attested morphology.
-  if (via.kind === 'synonym') {
-    return undefined;
-  }
-  const budget = typoBudget(query, policy, prepared.typoExceptions);
-  if (budget === 0 || prepared.typoExceptions.has(candidate.normalized)) {
-    return undefined;
-  }
-  yield* spend(work, (query.normalized.match(/./gsu)?.length ?? 0) * (2 * budget + 1));
-  const edits = boundedLexicalEditDistance(query.normalized, candidate.normalized, budget);
-  return edits === 1 || edits === 2 ? { kind: 'typo', ...basis, edits } : undefined;
+  // Only original tokens receive typo comparison, and only on a field that admits it. A synonym target is exact or
+  // attested morphology.
+  return via.kind === 'synonym' || field.typo === false
+    ? undefined
+    : yield* typoEvidence(prepared, query, candidate, work);
 });
 
 const mechanismRank = (kind: LexicalSlotEvidence['kind']): number =>
@@ -212,7 +225,7 @@ const matchWindow = (
         return Effect.succeed(Option.none<readonly LexicalTokenEvidence[]>());
       }
       const matched = tokens.value;
-      return matchToken(prepared, query, candidate, edge.via, work).pipe(
+      return matchToken(prepared, query, candidate, edge.via, source.field, work).pipe(
         Effect.map((evidence) => Option.map(Option.fromNullishOr(evidence), (value) => [...matched, value])),
       );
     },
