@@ -978,7 +978,8 @@ it.live('reserves against installed Cart and Order evidence and refuses it when 
       expect(reservation.lifecycle).toBe('RESERVED');
       expect(reservation.assessmentDigest).toBe(assessment.assessmentDigest);
       const stored = one(
-        yield* inOwnerScope(runtime, installedTenantId, installedLegalEntityId, (transaction) =>
+        // The runtime role reaches reservations only through the owner routines; the stored row is read as admin.
+        yield* admin.transaction((transaction) =>
           transaction.execute<ReservationRow>(
             sql`select assessment_digest, lifecycle, market_resource_id, market_revision, reservation_version,
                        source_evidence
