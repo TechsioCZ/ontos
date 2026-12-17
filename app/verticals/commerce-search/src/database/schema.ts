@@ -591,6 +591,11 @@ class DiscoverySliceTables {
       laneId: laneId(),
       policyEpoch: text('policy_epoch'),
       profileFingerprint: text('profile_fingerprint').notNull(),
+      /**
+       * The physical removal of a retired lane's Core unit: the reserved empty generation that replaces every row of
+       * the unit, then `EMPTY_ACTIVE` while the old generations are deleted in batches, then `RECLAIMED`.
+       */
+      reclamation: jsonb('reclamation'),
       releaseDeadline: instant('release_deadline'),
       sealRevision: counter('seal_revision'),
       sliceBasisKey: text('slice_basis_key'),
@@ -616,7 +621,17 @@ class DiscoverySliceTables {
         foreignColumns: [this.discoverySlices.tenantId, this.discoverySlices.sliceId],
         name: 'commerce_search_slice_lanes_slice_fk',
       }).onDelete('restrict'),
+      // A retired lane whose Core unit still holds rows: the runner's work list, small however many lanes retired.
+      index('commerce_search_slice_lanes_reclaim_idx')
+        .on(table.tenantId, table.sliceId)
+        .where(
+          sql`${table.state} = '${sql.raw(RETIRED)}' and (${table.reclamation} ->> 'state') is distinct from 'RECLAIMED'`,
+        ),
       check('commerce_search_slice_lanes_state_ck', isOneOf(table.state, ['REQUESTED', VERIFIED, SERVING, RETIRED])),
+      check(
+        'commerce_search_slice_lanes_reclamation_ck',
+        sql`${table.reclamation} is null or (${table.state} = '${sql.raw(RETIRED)}' and jsonb_typeof(${table.reclamation}) = 'object')`,
+      ),
       check('commerce_search_slice_lanes_revision_ck', sql`${table.sealRevision} >= 0`),
       check(
         'commerce_search_slice_lanes_serving_stamps_ck',

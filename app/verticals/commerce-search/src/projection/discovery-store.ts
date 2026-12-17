@@ -19,6 +19,7 @@ import { buildRequestedLanes } from './lane-build/build.ts';
 import { DiscoveryLaneStores, DiscoveryLaneStoresLive } from './lane-build/core-store.ts';
 import { deliveryLaneBuildPorts } from './lane-build/live.ts';
 import { catchUpStep, reconcileStep, recoverStep, retireStep } from './lane-build/maintenance.ts';
+import { reclaimRetiredLanes } from './lane-build/reclaim.ts';
 import { DiscoveryBuildSourcesLive, DiscoveryBuildSourcesService } from './owner-sources/clients.ts';
 import { CounterpartyDiscoverySourcesLive, CounterpartyDiscoverySourcesService } from './owner-sources/counterparty.ts';
 import type { CounterpartyDiscoverySources } from './owner-sources/counterparty.ts';
@@ -251,7 +252,7 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
       reconcile: reconcileStep(delivery, maintainCompanies(runState, companies, seller)),
       recover: (input) =>
         recoverStep(runState)(input).pipe(Effect.flatMap((product) => groupRecoverStep(input, product))),
-      retire: retireStep(runState, owners),
+      retire: retireStep(runState, owners, (input) => reclaimRetiredLanes({ context, runState, stores }, input)),
     };
   };
 });

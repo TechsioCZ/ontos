@@ -1,0 +1,195 @@
+import type { CoreSearchProjectionUnit, OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { Context, Effect, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+
+import { DiscoveryRetirementCoverageSchema } from '../run/activation-proof.ts';
+import { discoveryRetirementRegistration } from '../run/registration.ts';
+import type { RunState } from '../run/run-state.ts';
+import type { RunStateService } from '../run/run-state-service.ts';
+import { allocateDiscoveryProjectionVersion } from '../run/versions.ts';
+import { retireDiscoveryLanes } from '../runner/retirement.ts';
+import type { DiscoveryRetirementLane, DiscoveryRetirementPorts } from '../runner/retirement.ts';
+import type { RunnerSteps } from '../runner/run.ts';
+
+import { laneUnavailable } from './build.ts';
+import type { DiscoveryLaneStores } from './core-store.ts';
+
+type StepInput = Parameters<RunnerSteps<never>['retire']>[0];
+type LeaseScope = Parameters<Parameters<StepInput['withLease']>[0]>[0];
+type Intent = Parameters<DiscoveryRetirementPorts['confirmEmpty']>[1];
+
+const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
+/** The retired lanes one pass reads; the routine returns at most this many, so a full batch has more behind it. */
+const reclamationBatch = 64;
+
+const { expectedActiveRevision, expectedInvalidationRevision, generationKey, rebuildVersion } =
+  DiscoveryRetirementCoverageSchema.fields;
+/**
+ * A retired lane's reclamation as `slice_lanes.reclamation` stores it: the reserved empty generation with the Core
+ * fences it begins under, `EMPTY_ACTIVE` once Core serves it (only then may the unit's other generations be deleted),
+ * `RECLAIMED` once no other generation holds a row.
+ */
+const ReclamationSchema = Schema.Struct({
+  expectedActiveRevision,
+  expectedInvalidationRevision,
+  generationKey,
+  rebuildVersion,
+  state: Schema.Literals(['RESERVED', 'EMPTY_ACTIVE', 'RECLAIMED']),
+});
+type Reclamation = typeof ReclamationSchema.Encoded;
+const decodeReclamation = Schema.decodeUnknownEffect(Schema.OptionFromNullOr(ReclamationSchema), {
+  onExcessProperty: 'error',
+});
+
+/** The owning slice one empty activation names: bound only around that Core call, after the leased check. */
+const CurrentRetirement = Context.Reference<Option.Option<{ readonly laneId: string; readonly sliceId: string }>>(
+  'CommerceSearch.CurrentRetirement',
+  { defaultValue: () => Option.none() },
+);
+
+const bindRetirement = (lane: DiscoveryRetirementLane) => (current: Context.Context<never>) =>
+  Context.add(current, CurrentRetirement, Option.some({ laneId: lane.laneId, sliceId: lane.sliceId }));
+
+const readBoundSlice = Effect.fn('CommerceSearch.readRetiredLaneSlice')(function* readBoundSlice(
+  unit: CoreSearchProjectionUnit,
+  context: OutboxWorkerHandlerContext,
+  delivery: OutboxWorkerHandlerContext,
+) {
+  const bound = yield* CurrentRetirement;
+  return bound.pipe(
+    Option.filter(({ laneId }) => context === delivery && laneId === unit.projection.sliceKey),
+    Option.map(({ laneId, sliceId }) => ({ laneId, sliceId, state: 'RETIRED' as const })),
+  );
+});
+
+export interface ReclamationDelivery {
+  readonly context: OutboxWorkerHandlerContext;
+  readonly runState: RunStateService['Service'];
+  readonly stores: DiscoveryLaneStores['Service'];
+}
+
+const reserved = (intent: Intent): Reclamation => ({ ...intent, state: 'RESERVED' });
+const intentOf = (reclamation: Reclamation): Intent => ({
+  expectedActiveRevision: reclamation.expectedActiveRevision,
+  expectedInvalidationRevision: reclamation.expectedInvalidationRevision,
+  generationKey: reclamation.generationKey,
+  rebuildVersion: reclamation.rebuildVersion,
+});
+
+/**
+ * Physically remove the Core rows of the seller's retired lanes (#1703): a retired company's or Guest slice's index
+ * must not outlive it. Each lane's unit gets an empty generation under a retirement proof, which Core accepts only for
+ * the lane's retired owning slice, then every other generation of the unit is deleted in bounded batches. The empty
+ * generation stays: its Core fences refuse any late build of the lane (an older version, an older active revision).
+ * Every step is a compare-and-set on the lane's reclamation under the seller lease, so a crash at any point is
+ * finished by the next pass. Returns whether the seller's reclamation is complete.
+ */
+export const reclaimRetiredLanes = Effect.fn('CommerceSearch.reclaimRetiredLanes')(function* reclaimRetiredLanes(
+  delivery: ReclamationDelivery,
+  { deadlineMs, runnerId, withLease }: Pick<StepInput, 'deadlineMs' | 'runnerId' | 'withLease'>,
+) {
+  const { context, runState, stores } = delivery;
+  const lease = <A, E>(reason: string, work: (state: RunState, scope: LeaseScope) => Effect.Effect<A, E>) =>
+    withLease((scope) => work(runState.forScope(scope.routineInvoker, { runnerId }), scope)).pipe(
+      Effect.mapError((cause) => laneUnavailable(reason, cause)),
+    );
+  const core = yield* stores.forRetirement(
+    discoveryRetirementRegistration({ readLaneSlice: (unit, worker) => readBoundSlice(unit, worker, context) }),
+  );
+  /** The reclamation each lane of this pass holds now, as read and as this pass moved it. */
+  const held = new Map<string, Reclamation | null>();
+  let batchFull = false;
+  /** One compare-and-set of the lane's reclamation from what it holds; the map follows only an applied write. */
+  const write = Effect.fn('CommerceSearch.writeLaneReclamation')(function* write(
+    laneId: string,
+    value: Reclamation,
+    reason: string,
+    expected: Reclamation | null = held.get(laneId) ?? null,
+  ) {
+    const applied = yield* lease(reason, (state) => state.writeLaneReclamation({ expected, laneId, value }));
+    if (applied) {
+      held.set(laneId, value);
+    }
+    return applied;
+  });
+  const ports: DiscoveryRetirementPorts = {
+    confirmEmpty: (lane, intent) =>
+      write(
+        lane.laneId,
+        { ...intent, state: 'EMPTY_ACTIVE' },
+        'The empty generation could not be confirmed',
+        reserved(intent),
+      ),
+    core: {
+      readGenerationForWorker: core.projection.readGenerationForWorker,
+      rebuildGeneration: core.projection.rebuildGeneration,
+      retireGenerations: core.structured.retireGenerations,
+    },
+    finish: Effect.fn('CommerceSearch.finishLaneReclamation')(function* finish(lane: DiscoveryRetirementLane) {
+      const current = held.get(lane.laneId);
+      const done =
+        current?.state === 'EMPTY_ACTIVE' &&
+        (yield* write(lane.laneId, { ...current, state: 'RECLAIMED' }, 'The reclamation could not be finished'));
+      return done ? yield* Effect.void : yield* laneUnavailable('The retired lane moved before its reclamation ended');
+    }),
+    prepareEmpty: Effect.fn('CommerceSearch.reserveEmptyGeneration')(function* prepareEmpty(
+      lane: DiscoveryRetirementLane,
+      unit: CoreSearchProjectionUnit,
+    ) {
+      const current = yield* core.projection.readGenerationForWorker(unit, context);
+      const stored = held.get(lane.laneId);
+      // Replay the reserved generation while Core still accepts it: begun or active under its own fences.
+      if (
+        stored?.state === 'RESERVED' &&
+        (current.activeGenerationKey === stored.generationKey ||
+          (current.activeRevision === stored.expectedActiveRevision &&
+            current.invalidationRevision === stored.expectedInvalidationRevision))
+      ) {
+        return intentOf(stored);
+      }
+      // Otherwise reserve a new one at Core's current fences, above every version the slice ever allocated.
+      const next: Reclamation = {
+        expectedActiveRevision: current.activeRevision,
+        expectedInvalidationRevision: current.invalidationRevision,
+        generationKey: yield* crypto.uuidV4(),
+        rebuildVersion: yield* lease('The empty generation could not be reserved', (_state, scope) =>
+          allocateDiscoveryProjectionVersion(scope.routineInvoker, { sliceId: lane.sliceId }),
+        ),
+        state: 'RESERVED',
+      };
+      const applied = yield* write(lane.laneId, next, 'The empty generation could not be reserved');
+      return applied
+        ? intentOf(next)
+        : yield* laneUnavailable('The retired lane moved before its reclamation was reserved');
+    }),
+    readLanes: Effect.fn('CommerceSearch.readRetiredLanes')(function* readLanes() {
+      const rows = yield* lease('The retired lanes are unavailable', (state) => state.readRetiredLanes());
+      batchFull = rows.length >= reclamationBatch;
+      return yield* Effect.forEach(
+        rows,
+        ({ laneId, reclamation, sliceId }) =>
+          decodeReclamation(reclamation).pipe(
+            Effect.mapError((cause) => laneUnavailable('A stored lane reclamation is malformed', cause)),
+            Effect.map((decoded): DiscoveryRetirementLane => {
+              const stored = Option.getOrNull(decoded);
+              held.set(laneId, stored);
+              return { laneId, sliceId, state: stored?.state === 'EMPTY_ACTIVE' ? 'EMPTY_ACTIVE' : 'RETIRED' };
+            }),
+          ),
+        { concurrency: 1 },
+      );
+    }),
+    // The replayed write proves, under the lease, that this exact reservation is still the lane's and its slice is
+    // still retired; Core then reads that slice from the bound evidence only.
+    withRetirementIntent: (worker, unit, lane, intent, work) =>
+      write(lane.laneId, reserved(intent), 'The reclamation could not be checked', reserved(intent)).pipe(
+        Effect.flatMap((current) =>
+          current && worker === context && unit.projection.sliceKey === lane.laneId
+            ? work.pipe(Effect.updateContext(bindRetirement(lane)))
+            : Effect.succeed(false),
+        ),
+      ),
+  };
+  const { pending } = yield* retireDiscoveryLanes({ context, deadlineMs }, ports);
+  return !pending && !batchFull;
+});

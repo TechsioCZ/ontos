@@ -969,6 +969,43 @@ export const runRoutines = {
     `${leaseInput}
     IF $4 IS NULL OR jsonb_typeof($4) <> 'object' OR $5 IS NULL OR $6 IS NULL OR $6 < 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
   ),
+  // The retired lanes of the seller's retired slices whose Core unit is not reclaimed yet, a bounded batch under the
+  // live lease. A revived slice keeps its retired lanes out of the batch until it retires again.
+  readRetiredLanes: routine(
+    'read_retired_lanes',
+    [text],
+    '"laneId" uuid, "sliceId" uuid, reclamation jsonb',
+    `
+    SELECT l.lane_id, l.slice_id, l.reclamation
+    FROM commerce_search.slice_lanes l
+    JOIN commerce_search.discovery_slices s ON s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id
+    WHERE l.tenant_id = $1 AND l.state = 'RETIRED' AND (l.reclamation ->> 'state') IS DISTINCT FROM 'RECLAIMED'
+      AND ${sliceScope} AND s.state = 'RETIRED'
+    ORDER BY l.lane_id
+    LIMIT 64`,
+    groupLease,
+  ),
+  // A compare-and-set of one retired lane's reclamation under the live lease, only while its slice is retired.
+  // Writing the stored value again is an exact replay, which also proves the slice is still retired.
+  writeLaneReclamation: routine(
+    'write_lane_reclamation',
+    [text, uuid, { ...json, nullable: true }, json],
+    applied,
+    `
+    UPDATE commerce_search.slice_lanes l
+    SET reclamation = $6
+    FROM commerce_search.discovery_slices s
+    WHERE l.tenant_id = $1 AND l.lane_id = $4 AND l.state = 'RETIRED'
+      AND ${sliceScope} AND s.slice_id = l.slice_id AND s.state = 'RETIRED'
+      AND (l.reclamation IS NOT DISTINCT FROM $5 OR l.reclamation = $6)
+    RETURNING true`,
+    `${leaseInput}
+    IF $4 IS NULL OR $6 IS NULL OR jsonb_typeof($6) <> 'object' THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}
+    PERFORM 1 FROM commerce_search.slice_lanes l
+    WHERE ${laneScope} AND l.lane_id = $4
+    FOR UPDATE OF l;
+    IF NOT FOUND THEN RETURN; END IF;`,
+  ),
   // Typed write-ahead records of one run in slice_runs.owner_cursor: a compare-and-set of one section
   // under the seller lease and the section's fence. Writing the stored value again is an exact replay.
   writeRunRecord: routine(
@@ -1079,3 +1116,8 @@ export const GROUP_POINTER_GENERATION_SQL = [
   'DROP FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb);',
   renderRoutine(runRoutines.attachGroupUnits),
 ].join(statementBreakpoint);
+
+/** The reclamation of retired lanes' Core units (#1703): the end of the migration that adds the reclamation column. */
+export const LANE_RECLAMATION_ROUTINE_SQL = [runRoutines.readRetiredLanes, runRoutines.writeLaneReclamation]
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);
