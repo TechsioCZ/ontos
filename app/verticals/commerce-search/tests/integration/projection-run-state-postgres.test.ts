@@ -2182,8 +2182,12 @@ it.live('applies Category edge changes, a change after RECOVER and a withdrawal 
           operational,
         )
         .pipe(Effect.map((page) => page.total));
+    // Each change read answers a later instant: the edges it covers end there.
+    let reads = 0;
     const catchUp = (categoryIds: readonly string[], epoch: string) => {
-      answers.push(changesAnswer({ categoryIds: [...categoryIds], sourceEpoch: epoch, watermark: epoch }));
+      reads += 1;
+      const edgesAt = `2026-12-17T11:${String(reads).padStart(2, '0')}:00.000000Z`;
+      answers.push(changesAnswer({ categoryIds: [...categoryIds], edgesAt, sourceEpoch: epoch, watermark: epoch }));
       return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
     };
     const rebuildVersion = () =>

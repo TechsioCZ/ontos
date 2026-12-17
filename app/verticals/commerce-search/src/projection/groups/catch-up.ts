@@ -10,7 +10,7 @@ import type {
 } from '@app/core-runtime';
 import { CoreSearchCoveredChangeSchema } from '@app/core-runtime/search/catch-up/contracts';
 import type { CoreSearchCatchUpStoreService } from '@app/core-runtime/search/catch-up/contracts';
-import { Array as EffectArray, Clock, DateTime, Duration, Effect, Option, Order, Schema } from 'effect';
+import { Array as EffectArray, Clock, DateTime, Duration, Effect, Option, Order, Ref, Schema } from 'effect';
 
 import { groupNextVersion, groupRowOutcome, logSkipped } from './build.ts';
 import type { GroupLease, GroupOwnerRow } from './build.ts';
@@ -53,6 +53,8 @@ export interface GroupCatchUpPorts {
 /** The owner answer one catch-up applies to the units it names. */
 interface OwnerChange {
   readonly coveredAtMs: number;
+  /** Whether keys can change at an unchanged position (Catalog's effective edges): then the instant also counts. */
+  readonly edgeKeys: boolean;
   /** Changed owner keys per language tag; Catalog's keys hold for every language. */
   readonly keysOf: (languageTag: string) => readonly string[];
   readonly nextEdgeMs: Option.Option<number>;
@@ -80,6 +82,8 @@ export const groupUnitWithinBound = (
 
 const position = (row: GroupUnitRow) => BigInt(Option.getOrElse(row.coveredPosition, () => '0'));
 const coveredAt = (row: GroupUnitRow) => Number(Option.getOrElse(row.coveredAtMs, () => '0'));
+/** The unit furthest behind first, so a turn the budget cuts short resumes with the units it did not reach. */
+const behind = Order.combine(Order.mapInput(Order.BigInt, position), Order.mapInput(Order.Number, coveredAt));
 /** The least value `of` takes over the units. */
 const oldest = <Value>(rows: Units, of: (row: GroupUnitRow) => Value, order: Order.Order<Value>): Value =>
   rows.map(of).toSorted(order)[0] ?? of(rows[0]);
@@ -109,7 +113,9 @@ const applyUnitChange = Effect.fn('CommerceSearch.applyGroupUnitChange')(functio
   if (BigInt(change.position) < from) {
     return yield* Effect.void;
   }
-  const keys = change.keysOf(row.languageTag);
+  // A unit that already covers the answer applies no key again; it only covers the newer instant.
+  const covered = BigInt(change.position) === from && (!change.edgeKeys || coveredAt(row) >= change.coveredAtMs);
+  const keys = covered ? [] : change.keysOf(row.languageTag);
   const coverage = {
     coreActiveRevision: Option.getOrElse(row.coreActiveRevision, () => '0'),
     coreInvalidationRevision: Option.getOrElse(row.coreInvalidationRevision, () => '0'),
@@ -160,7 +166,22 @@ const applyUnitChange = Effect.fn('CommerceSearch.applyGroupUnitChange')(functio
   return yield* ports.leased(({ state: units }) => units.recordCatchUp(row.unitId, applied, skipped));
 });
 
-/** A unit's covered change; one Core refuses rebuilds that unit alone. */
+/** A failed unit or group pass is logged and left as it is; the next turn retries it from what it covers. */
+const failedCatchUp = (scope: { readonly group: string; readonly unitId?: string }) => (error: GroupFailure) =>
+  Effect.logWarning('commerce-search.group-catch-up-failed').pipe(
+    Effect.annotateLogs({ ...scope, kind: error._tag, reason: error.reason }),
+  );
+
+/** A failure of a group's catch-up, never owner text. */
+interface GroupFailure {
+  readonly _tag: string;
+  readonly reason: string;
+}
+
+/**
+ * A unit's covered change. One Core refuses rebuilds that unit alone; any other failure of one unit is logged and
+ * leaves the other units of the pass to go on.
+ */
 const applyOrRebuild = (
   ports: GroupCatchUpPorts,
   row: GroupUnitRow,
@@ -171,42 +192,78 @@ const applyOrRebuild = (
     Effect.catchTag('CoreSearchProjectionInvalid', (failure: CoreSearchProjectionInvalid) =>
       rebuild(ports, [row], failure.reason),
     ),
+    Effect.matchEffect({
+      onFailure: failedCatchUp({ group: row.groupKind, unitId: row.unitId }),
+      onSuccess: () => Effect.void,
+    }),
   );
 
-/** The units of one language: one keyed owner read of the changed keys, then each unit's covered change. */
+/** Whether the group budget of the turn is spent; once spent it stays spent for the rest of the pass. */
+const spent = Effect.fnUntraced(function* spent(cut: Ref.Ref<boolean>, deadlineMs: number) {
+  const over = (yield* Ref.get(cut)) || (yield* Clock.currentTimeMillis) >= deadlineMs;
+  yield* Ref.set(cut, over);
+  return over;
+});
+
+interface Pass {
+  readonly change: OwnerChange;
+  readonly cut: Ref.Ref<boolean>;
+  readonly deadlineMs: number;
+  readonly readKeyed: KeyedRead;
+}
+
+/** The units of one language: one keyed owner read of the changed keys, then each unit's covered change in budget. */
 const applyLanguage = Effect.fnUntraced(function* applyLanguage(
   ports: GroupCatchUpPorts,
+  pass: Pass,
   units: readonly GroupUnitRow[],
-  change: OwnerChange,
-  readKeyed: KeyedRead,
-  languageTag: string,
 ) {
-  const keys = change.keysOf(languageTag);
-  const rows = keys.length === 0 ? [] : yield* readKeyed(languageTag, keys);
+  const [first] = units;
+  if (first === undefined || (yield* spent(pass.cut, pass.deadlineMs))) {
+    return;
+  }
+  const keys = pass.change.keysOf(first.languageTag);
+  const rows = keys.length === 0 ? [] : yield* pass.readKeyed(first.languageTag, keys);
   yield* Effect.forEach(
-    units.filter((row) => row.languageTag === languageTag),
-    (row) => applyOrRebuild(ports, row, change, rows),
+    units,
+    (row) =>
+      spent(pass.cut, pass.deadlineMs).pipe(
+        Effect.flatMap((over) => (over ? Effect.void : applyOrRebuild(ports, row, pass.change, rows))),
+      ),
     { concurrency: 1, discard: true },
   );
 });
 
-/** Apply one owner answer to its units, one language's keyed read at a time. */
-const applyChange = (
+/**
+ * Apply one owner answer to its units, one language's keyed read at a time, within the group budget: the language
+ * and the unit furthest behind first, and nothing more once the budget is spent. Answers whether it was cut short.
+ */
+const applyChange = Effect.fnUntraced(function* applyChange(
   ports: GroupCatchUpPorts,
+  pass: Omit<Pass, 'cut'>,
   units: readonly GroupUnitRow[],
-  change: OwnerChange,
-  readKeyed: KeyedRead,
-) =>
-  Effect.forEach(
-    [...new Set(units.map(({ languageTag }) => languageTag))],
-    (languageTag) => applyLanguage(ports, units, change, readKeyed, languageTag),
+) {
+  const cut = yield* Ref.make(false);
+  const ordered = units.toSorted(behind);
+  const languages = [...new Set(ordered.map(({ languageTag }) => languageTag))];
+  yield* Effect.forEach(
+    languages,
+    (languageTag) =>
+      applyLanguage(
+        ports,
+        { ...pass, cut },
+        ordered.filter((row) => row.languageTag === languageTag),
+      ),
     { concurrency: 1, discard: true },
   );
+  return yield* Ref.get(cut);
+});
 
 /** The Category units from the oldest covered epoch and edge instant: one change read, one keyed read per language. */
 const catchUpCategories = Effect.fn('CommerceSearch.catchUpCategoryUnits')(function* catchUpCategories(
   ports: GroupCatchUpPorts,
   units: Units,
+  deadlineMs: number,
 ) {
   const from = oldest(units, position, Order.BigInt);
   const edgesAfterMs = oldest(units, coveredAt, Order.Number);
@@ -234,24 +291,29 @@ const catchUpCategories = Effect.fn('CommerceSearch.catchUpCategoryUnits')(funct
         PUBLIC_CATEGORY_DOCUMENT_KEY_LIMIT,
       ),
     );
-  yield* applyChange(
+  const cut = yield* applyChange(
     ports,
-    units.filter((row) => !moved.has(row.unitId)),
     {
-      coveredAtMs: DateTime.toEpochMillis(changes.edgesAt),
-      keysOf: () => changes.categoryIds,
-      nextEdgeMs,
-      position: changes.watermark,
+      change: {
+        coveredAtMs: DateTime.toEpochMillis(changes.edgesAt),
+        edgeKeys: true,
+        keysOf: () => changes.categoryIds,
+        nextEdgeMs,
+        position: changes.watermark,
+      },
+      deadlineMs,
+      readKeyed,
     },
-    readKeyed,
+    units.filter((row) => !moved.has(row.unitId)),
   );
-  return { more: changes.more, nextEdgeMs };
+  return { more: changes.more || cut, nextEdgeMs };
 });
 
 /** The Content units from the oldest covered change position: one change read, one keyed read per language. */
 const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function* catchUpContent(
   ports: GroupCatchUpPorts,
   units: Units,
+  deadlineMs: number,
 ) {
   const from = oldest(units, position, Order.BigInt);
   // Taken before the owner read: the instant a unit covers is never later than the answer it applies.
@@ -281,19 +343,51 @@ const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function*
         PUBLISHED_SEARCH_KEY_LIMIT,
       ),
     );
-  yield* applyChange(
+  const cut = yield* applyChange(
     ports,
+    {
+      change: { coveredAtMs, edgeKeys: false, keysOf, nextEdgeMs: Option.none(), position: changes.watermark },
+      deadlineMs,
+      readKeyed,
+    },
     units.filter((row) => !crowded.has(row.unitId)),
-    { coveredAtMs, keysOf, nextEdgeMs: Option.none(), position: changes.watermark },
-    readKeyed,
   );
-  return { more: changes.more };
+  return { more: changes.more || cut };
+});
+
+/** The outcome of one group's pass: more is due soon, and the next Catalog edge to wake for. */
+interface PassOutcome {
+  readonly more: boolean;
+  readonly nextEdgeMs: Option.Option<number>;
+}
+const idle: PassOutcome = { more: false, nextEdgeMs: Option.none() };
+
+/** One group's pass within the budget; a failure of it is logged and leaves the other group to go on. */
+const groupPass = Effect.fn('CommerceSearch.groupCatchUpPass')(function* groupPass(
+  pass: {
+    readonly deadlineMs: number;
+    readonly group: string;
+    readonly run: (nonEmpty: Units) => Effect.Effect<PassOutcome, GroupFailure>;
+  },
+  units: readonly GroupUnitRow[],
+) {
+  if (!EffectArray.isReadonlyArrayNonEmpty(units)) {
+    return idle;
+  }
+  if ((yield* Clock.currentTimeMillis) >= pass.deadlineMs) {
+    return { ...idle, more: true };
+  }
+  return yield* pass
+    .run(units)
+    .pipe(Effect.catch((error) => failedCatchUp({ group: pass.group })(error).pipe(Effect.as(idle))));
 });
 
 /**
- * One catch-up turn of the seller's serving group units, Categories then Content, until the slot's deadline. `pending`
- * when an owner has more history than one read covered, or the deadline came first; `wakeAtMs` is the next Catalog
- * effective edge, so the runner applies it at the turn after it.
+ * One catch-up turn of the seller's serving group units within the group budget (`deadlineMs`, before the slot's
+ * own): the group whose oldest unit is further behind first, each unit furthest behind first, so a turn the budget
+ * cuts short resumes where it stopped. Categories and Content fail apart: an owner or Core outage of one group leaves
+ * the other to go on. `pending` when an owner has more history than one read covered or the budget ran out first;
+ * `wakeAtMs` is the next Catalog effective edge, so the runner applies it at the turn after it.
  */
 export const catchUpGroupUnits = Effect.fn('CommerceSearch.catchUpGroupUnits')(function* catchUpGroupUnits(
   ports: GroupCatchUpPorts,
@@ -304,17 +398,25 @@ export const catchUpGroupUnits = Effect.fn('CommerceSearch.catchUpGroupUnits')(f
   );
   const categories = serving.filter(({ groupKind }) => isCategoryGroup(groupKind));
   const content = serving.filter(({ groupKind }) => !isCategoryGroup(groupKind));
-  const category = EffectArray.isReadonlyArrayNonEmpty(categories)
-    ? yield* catchUpCategories(ports, categories)
-    : { more: false, nextEdgeMs: Option.none<number>() };
-  const late = (yield* Clock.currentTimeMillis) >= input.deadlineMs;
-  const pages =
-    EffectArray.isReadonlyArrayNonEmpty(content) && !late
-      ? yield* catchUpContent(ports, content)
-      : { more: late && content.length > 0 };
-  const pending = category.more || pages.more;
-  return Option.match(category.nextEdgeMs, {
-    onNone: () => ({ pending }),
-    onSome: (wakeAtMs) => ({ pending, wakeAtMs }),
-  });
+  const passOf = (
+    units: readonly GroupUnitRow[],
+    group: string,
+    run: (nonEmpty: Units) => Effect.Effect<PassOutcome, GroupFailure>,
+  ) => groupPass({ deadlineMs: input.deadlineMs, group, run }, units);
+  const passes = [
+    {
+      oldestAtMs: Math.min(...categories.map(coveredAt)),
+      run: passOf(categories, 'CATEGORIES', (units) => catchUpCategories(ports, units, input.deadlineMs)),
+    },
+    {
+      oldestAtMs: Math.min(...content.map(coveredAt)),
+      run: passOf(content, 'CONTENT', (units) =>
+        catchUpContent(ports, units, input.deadlineMs).pipe(Effect.map(({ more }) => ({ ...idle, more }))),
+      ),
+    },
+  ].toSorted((left, right) => left.oldestAtMs - right.oldestAtMs);
+  const outcomes = yield* Effect.forEach(passes, ({ run }) => run, { concurrency: 1 });
+  const pending = outcomes.some(({ more }) => more);
+  const [wakeAtMs] = outcomes.flatMap(({ nextEdgeMs }) => Option.toArray(nextEdgeMs)).toSorted((a, b) => a - b);
+  return wakeAtMs === undefined ? { pending } : { pending, wakeAtMs };
 });

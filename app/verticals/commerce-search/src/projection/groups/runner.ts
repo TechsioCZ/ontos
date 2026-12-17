@@ -111,8 +111,19 @@ const portsOf = (delivery: GroupRunnerDelivery, input: StepInput): GroupBuildPor
   storeFor: (row) => storeOf(delivery, row),
 });
 
-/** How soon a group build or catch-up that the slot's deadline cut short continues. */
+/** How soon a group build or catch-up that its budget cut short continues. */
 const GROUP_FOLLOW_UP_MS = 1000;
+
+/**
+ * Group work ends this long before its slot does: the runner's turn interrupts a slot at its deadline, and an
+ * interrupted slot loses its Product result and a covered change between its Core and unit-row commits. Group work
+ * checks its budget between units, languages and build steps, and one such step (a 1,000-mutation covered change, or
+ * two owner pages and one 1,000-document stage) fits in this margin.
+ */
+const GROUP_SLOT_MARGIN_MS = 5000;
+
+/** The group budget of a slot: its deadline less the margin. */
+const groupDeadline = (input: Pick<StepInput, 'deadlineMs'>) => input.deadlineMs - GROUP_SLOT_MARGIN_MS;
 
 /** The group work of a slot as the turn sees it: whether more is due soon, and a wake it asks for. */
 interface GroupTurn {
@@ -178,13 +189,13 @@ export const groupBuildStep =
   (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
     after(
       product,
-      input.deadlineMs,
+      groupDeadline(input),
       readLaneWork(delivery, input).pipe(
         Effect.flatMap((work) =>
           desiredGroupUnits(delivery.capabilities, { tenantId: delivery.seller.tenantId, work }),
         ),
         Effect.flatMap((desired) =>
-          buildGroupUnits(portsOf(delivery, input), { deadlineMs: input.deadlineMs, desired }),
+          buildGroupUnits(portsOf(delivery, input), { deadlineMs: groupDeadline(input), desired }),
         ),
       ),
     );
@@ -193,7 +204,11 @@ export const groupBuildStep =
 export const groupCatchUpStep =
   (delivery: GroupRunnerDelivery) =>
   (input: StepInput, product: RunnerStepResult): Effect.Effect<RunnerStepResult> =>
-    after(product, input.deadlineMs, catchUpGroupUnits(portsOf(delivery, input), { deadlineMs: input.deadlineMs }));
+    after(
+      product,
+      groupDeadline(input),
+      catchUpGroupUnits(portsOf(delivery, input), { deadlineMs: groupDeadline(input) }),
+    );
 
 /** A RECOVER whose group units are not marked yet stays pending: its next turn replays the fence and marks again. */
 const recoverHeld = (product: RunnerStepResult, failure: GroupFailure) =>
@@ -217,7 +232,7 @@ const markForRecovery = Effect.fnUntraced(function* markForRecovery(input: StepI
   if (product.recoveryFenceCommitted !== true) {
     return product;
   }
-  if ((yield* Clock.currentTimeMillis) >= input.deadlineMs) {
+  if ((yield* Clock.currentTimeMillis) >= groupDeadline(input)) {
     return yield* recoverHeld(product, {
       _tag: 'GroupDeadline',
       reason: 'The slot ended before the units were marked',

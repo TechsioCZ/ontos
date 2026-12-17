@@ -7,12 +7,13 @@ import {
   resolveCoreSearchStructuredProfile,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
-import type { OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
+import type { CoreSearchGenerationState, OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { CORE_SEARCH_TIER_MECHANISMS } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { Duration, Effect, Layer, Option, Result, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -30,10 +31,16 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import { desiredGroupUnits, groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
+import {
+  desiredGroupUnits,
+  GroupUnitIdSchema,
+  groupRegistration,
+  GroupUnitRowSchema,
+} from '../../src/projection/groups/units.ts';
 import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
-import type { GroupOwnerReads } from '../../src/projection/groups/units.ts';
+import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
+import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
 import { catalogOf, categoryIdOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
@@ -270,8 +277,12 @@ describe('Category group unit', () => {
       };
       const total = (query: string) =>
         core.structuredStore.queryPage(titleSearch(unit, binding, query), scope).pipe(Effect.map((page) => page.total));
+      // Each change read answers a later instant: the edges it covers end there.
+      let reads = 0;
       const catchUp = (categoryIds: readonly string[], epoch: string) => {
-        answers.push(changesAnswer({ categoryIds: [...categoryIds], sourceEpoch: epoch, watermark: epoch }));
+        reads += 1;
+        const edgesAt = `2026-12-17T11:${String(reads).padStart(2, '0')}:00.000000Z`;
+        answers.push(changesAnswer({ categoryIds: [...categoryIds], edgesAt, sourceEpoch: epoch, watermark: epoch }));
         return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
       };
       yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
@@ -515,5 +526,138 @@ describe('group units of an owner the host does not install', () => {
           yield* groupsWith({ ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } }),
         ).toEqual(['CATEGORIES']);
       }),
+  );
+});
+
+const unexpected = () => Effect.die('Only catch-up writes here');
+const idOf = (suffix: string) => Schema.decodeSync(GroupUnitIdSchema)(`40000000-0000-4000-8000-0000000000${suffix}`);
+
+/** Several serving units of one seller, each kept as the runner routines keep it. */
+const servingUnits = (rows: readonly GroupUnitRow[]) => {
+  const units = new Map<string, GroupUnitRow>(rows.map((unit) => [unit.unitId, unit]));
+  const state: GroupUnitState = {
+    attachUnits: unexpected,
+    readUnits: () => Effect.sync(() => [...units.values()]),
+    rebuildUnits: unexpected,
+    recordBuild: unexpected,
+    recordCatchUp: (target, coverage) =>
+      Effect.sync(() => {
+        const unit = units.get(target);
+        if (unit !== undefined) {
+          units.set(target, {
+            ...unit,
+            coveredAtMs: Option.some(String(coverage.coveredAtMs)),
+            coveredPosition: Option.some(coverage.coveredPosition),
+          });
+        }
+      }),
+    requestUnit: unexpected,
+    retireUnits: unexpected,
+    serveUnit: unexpected,
+  };
+  return { state, units };
+};
+
+const generation: CoreSearchGenerationState = {
+  activeGenerationKey: '50000000-0000-4000-8000-000000000099',
+  activeRevision: '1',
+  coverageVerified: true,
+  coveredInvalidationRevision: '1',
+  invalidationRevision: '1',
+  latestProjectionVersion: '1',
+  rebuildVersion: '1',
+};
+
+describe('group catch-up within its budget', () => {
+  it.effect('applies the units furthest behind first, stops when the budget is spent and resumes there', () =>
+    Effect.gen(function* budget() {
+      const { binding, row, unit } = yield* fixture;
+      const serving = (id: typeof GroupUnitIdSchema.Type, coveredAtMs: number): GroupUnitRow => ({
+        ...row,
+        build: Option.none(),
+        coveredAtMs: Option.some(String(coveredAtMs)),
+        coveredPosition: Option.some('5'),
+        incarnation: Option.some('60000000-0000-4000-8000-000000000001'),
+        state: 'SERVING',
+        unitId: id,
+      });
+      const [late, later, latest] = [idOf('41'), idOf('42'), idOf('43')];
+      const seller = servingUnits([serving(latest, 3000), serving(late, 1000), serving(later, 2000)]);
+      const applied: string[] = [];
+      const ports: GroupCatchUpPorts = {
+        context: worker,
+        leased: (work) =>
+          work({
+            owners: {
+              ...catalogOf(inventoryOf(1), []).owners,
+              categoryChanges: () =>
+                Effect.succeed(
+                  Schema.decodeUnknownSync(PublicCategoryChangesRowSchema)(
+                    changesAnswer({ categoryIds: [categoryIdOf(1)], sourceEpoch: '6', watermark: '6' }),
+                  ),
+                ),
+            },
+            state: seller.state,
+          }),
+        // Every covered change takes ten seconds.
+        storeFor: (target) =>
+          Effect.succeed({
+            binding,
+            catchUp: {
+              applyCoveredChange: () =>
+                TestClock.adjust(Duration.seconds(10)).pipe(
+                  Effect.andThen(Effect.sync(() => applied.push(target.unitId))),
+                  Effect.as(generation),
+                ),
+            },
+            projection: { readGenerationForWorker: () => Effect.succeed(generation) },
+            unit,
+          }),
+      };
+      expect(yield* catchUpGroupUnits(ports, { deadlineMs: 15_000 })).toEqual({ pending: true });
+      expect(applied).toEqual([late, later]);
+      expect(seller.units.get(latest)?.coveredPosition).toEqual(Option.some('5'));
+      // The next turn starts with the unit it did not reach; the others already cover the answer.
+      expect(yield* catchUpGroupUnits(ports, { deadlineMs: 35_000 })).toEqual({ pending: false });
+      expect(applied).toEqual([late, later, latest]);
+      expect([...seller.units.values()].map(({ coveredPosition }) => coveredPosition)).toEqual(
+        [1, 2, 3].map(() => Option.some('6')),
+      );
+    }),
+  );
+
+  it.effect('keeps catching up Content while Catalog is unavailable', () =>
+    Effect.gen(function* isolation() {
+      const { row } = yield* fixture;
+      const categories: GroupUnitRow = {
+        ...row,
+        build: Option.none(),
+        coveredPosition: Option.some('5'),
+        state: 'SERVING',
+      };
+      const content: GroupUnitRow = {
+        ...categories,
+        groupKind: 'CONTENT',
+        unitId: idOf('51'),
+      };
+      const seller = servingUnits([categories, content]);
+      const ports: GroupCatchUpPorts = {
+        context: worker,
+        leased: (work) =>
+          work({
+            owners: {
+              ...catalogOf(inventoryOf(1), []).owners,
+              categoryChanges: () => Effect.fail(outage),
+              contentChanges: () =>
+                Effect.succeed({ more: false, position: '7', restart: false, uses: [], watermark: '7' }),
+            },
+            state: seller.state,
+          }),
+        storeFor: () => Effect.die('No covered change is due'),
+      };
+      expect(yield* catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER })).toEqual({ pending: false });
+      expect(seller.units.get(content.unitId)?.coveredPosition).toEqual(Option.some('7'));
+      expect(seller.units.get(categories.unitId)?.coveredPosition).toEqual(Option.some('5'));
+    }),
   );
 });
