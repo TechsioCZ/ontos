@@ -65,8 +65,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    rebuilds, until the listing serves it again. Presence alone does not establish a new seal.
    With confirmed assignment and grant, a separate poll before timing uses the same freshness timeout and requires
    the full `storefront.filter` answer described below, using the original name if Catalog refused the Product rename.
-   Valid misses and 5xx can retry; malformed HTTP 200 answers and 4xx fail immediately. Token exchanges are not
-   Search attempts. Readiness is reported separately and never replaces, skips or retries a timing sample.
+   Valid misses, 5xx and attempts without any HTTP answer can retry; malformed HTTP 200 answers and 4xx fail
+   immediately. An attempt without an answer is also reported as its own FAIL, and the poll keeps searching to its
+   bound. Timed reads start only after a poll saw the state they search for; otherwise they are BLOCKED. Token
+   exchanges are not Search attempts. Readiness is reported separately and never replaces, skips or retries a timing sample.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this

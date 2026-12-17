@@ -156,7 +156,8 @@ export const runTimings = (input: TimingInput) =>
     if (assignedCategoryId === undefined) {
       yield* record(
         check('timing', 'storefront.filter', 'BLOCKED', {
-          expected: 'The run Category needs a confirmed Product assignment and a guest FACET grant.',
+          expected:
+            'The run Category needs a confirmed Product assignment, a guest FACET grant and a ready filtered listing.',
         }),
       );
       return;
