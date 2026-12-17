@@ -5,7 +5,9 @@ import { expect, it } from 'effect-rstest';
 
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import {
+  UNKNOWN_CATEGORY_ID,
   judgeCategoryFilterLeak,
+  judgeCategoryIndistinguishable,
   judgeFullLeak,
   judgeListingLeak,
   judgeSuggestionsLeak,
@@ -13,7 +15,7 @@ import {
 } from './leak.mts';
 import { judgeAddress, judgePage, runLinkChecks } from './links.mts';
 import type { LinkTarget } from './links.mts';
-import { Outcome, classifyAnswer, runOutcomeChecks } from './outcomes.mts';
+import { Outcome, classifyAnswer, isCatchingUp, newTally, readAnswered, runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
@@ -85,6 +87,11 @@ const fullVerdicts = (answer: Exchange) => {
   return [products.verdict, categories.verdict, content.verdict];
 };
 const suggestedVerdict = (answer: Exchange) => judgeSuggestionsLeak(answer, hidden).verdict;
+/** The run Category and an unknown Category asked once, or twice when the first pair disagreed. */
+const indistinguishable = (...pairs: (readonly [Exchange, Exchange])[]) => {
+  const [first, again] = pairs.map(([hiddenAnswer, unknown]) => ({ hidden: hiddenAnswer, unknown }));
+  return first === undefined ? undefined : judgeCategoryIndistinguishable(first, again);
+};
 const addressVerdict = (target: LinkTarget) => judgeAddress(target).verdict;
 const pageVerdict = (target: LinkTarget, answer: Exchange) => judgePage(target, answer).verdict;
 
@@ -188,7 +195,7 @@ it.effect('fails a fast empty page for a blank or invalid question and waits out
       [Outcome.NoResults, 'PASS'],
       [null, 'FAIL'],
     ]);
-    expect(checks[9]?.fields).toEqual({ lost: 0, unavailable: 1, undeclared: 1 });
+    expect(checks[9]?.fields).toEqual({ catchingUp: 0, lost: 0, unavailable: 1, undeclared: 1 });
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -225,6 +232,10 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     expect(filteredVerdict(listing([], { facets: categoryCount(1), total: 0 }))).toBe('FAIL');
     expect(filteredVerdict(listing([hit(productId)], { facets: categoryCount(1), total: 1 }))).toBe('FAIL');
     expect(filteredVerdict(listing([], { total: 0 }))).toBe('BLOCKED');
+    // Its only Product is hidden: any listed Product, a missing zero total or unavailability is no honest empty page.
+    expect(filteredVerdict(listing([hit(otherId)], { facets: categoryCount(1), total: 1 }))).toBe('FAIL');
+    expect(filteredVerdict(listing([], { facets: categoryCount(0) }))).toBe('FAIL');
+    expect(filteredVerdict(unavailable)).toBe('FAIL');
 
     expect(fullVerdicts(full([], { total: 0 }))).toEqual(['PASS', 'PASS', 'PASS']);
     expect(fullVerdicts(full([hit(productId)]))).toEqual(['FAIL', 'PASS', 'PASS']);
@@ -249,12 +260,74 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
   }),
 );
 
+it.effect('tells the run Category from an unknown one only by a byte difference, asking again once', () =>
+  Effect.sync(() => {
+    const empty = listing([], { facets: categoryCount(0, otherId), total: 0 });
+    const counted = listing([], { facets: categoryCount(1, otherId), total: 0 });
+    expect(indistinguishable([empty, empty])).toEqual({
+      fields: { firstAgreed: true, hiddenStatus: 200, sameBody: true, unknownStatus: 200 },
+      verdict: 'PASS',
+    });
+    // A lane moving between the two questions: the second pair decides, the first disagreement stays reported.
+    expect(indistinguishable([empty, counted], [counted, counted])).toMatchObject({
+      fields: { firstAgreed: false },
+      verdict: 'PASS',
+    });
+    expect(indistinguishable([empty, counted], [empty, counted])?.verdict).toBe('FAIL');
+    // The hidden member made the run Category unavailable while an unknown one is empty: that is the leak.
+    expect(indistinguishable([unavailable, empty], [unavailable, empty])?.verdict).toBe('FAIL');
+    // Two identical refusals are no answer to compare.
+    expect(indistinguishable([unavailable, unavailable])?.verdict).toBe('FAIL');
+  }),
+);
+
+it.effect('waits out a lane catching up like a declared 503 and judges the last answer at the bound', () =>
+  Effect.gen(function* catchingUp() {
+    const catchingUpListing = listing([hit(otherId)], { facets: { state: 'unavailable' } });
+    expect(isCatchingUp('listing', catchingUpListing)).toBe(true);
+    expect(isCatchingUp('listing', listing([hit(otherId)], { facets: { state: 'unavailable' }, total: 1 }))).toBe(true);
+    expect(isCatchingUp('listing', listing([hit(otherId)], { facets: categoryCount(1, otherId), total: 1 }))).toBe(
+      false,
+    );
+    expect(isCatchingUp('listing', listing([hit(otherId)], { total: 1 }))).toBe(false);
+    expect(isCatchingUp('full', full([hit(otherId)]))).toBe(true);
+    expect(isCatchingUp('full', full([hit(otherId)], { total: 1 }))).toBe(false);
+    expect(isCatchingUp('suggestions', suggestions([]))).toBe(false);
+    expect(isCatchingUp('listing', unavailable)).toBe(false);
+
+    const settled = listing([hit(otherId)], { facets: categoryCount(1, otherId), total: 1 });
+    const waited = scriptedReader([catchingUpListing, settled]);
+    const tally = newTally();
+    const fiber = yield* readAnswered(waited.read, 'listing', {}, Duration.seconds(30), tally).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(1));
+    expect((yield* Fiber.join(fiber)).answer).toBe(settled);
+    expect(tally).toEqual({ catchingUp: 1, lost: 0, unavailable: 0, undeclared: 0 });
+
+    // A lane that never settles within the bound is judged as it is: the check can still fail.
+    const stuck = scriptedReader(Array.from({ length: 5 }, () => catchingUpListing));
+    const stuckFiber = yield* readAnswered(stuck.read, 'listing', {}, Duration.seconds(5), newTally()).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(10));
+    const last = (yield* Fiber.join(stuckFiber)).answer;
+    expect(last).toBe(catchingUpListing);
+    expect(judgeListingLeak(last, hidden).hits.verdict).toBe('FAIL');
+  }),
+);
+
 it.effect('asks every Guest surface while the Product is hidden and waits out a lane catching up', () =>
   Effect.gen(function* leakSuite() {
+    const browse = listing([], { facets: categoryCount(1), total: 0 });
     const { asked, read } = scriptedReader([
       unavailable,
+      listing([], { facets: { state: 'unavailable' } }),
       listing([], { facets: categoryCount(0), total: 0 }),
-      listing([], { facets: categoryCount(1), total: 0 }),
+      browse,
+      browse,
       full([], { total: 0 }),
       suggestions([{ group: 'PRODUCTS', items: [] }]),
     ]);
@@ -262,12 +335,14 @@ it.effect('asks every Guest surface while the Product is hidden and waits out a 
       Effect.provideService(HttpClient.HttpClient, noHttp),
       Effect.forkChild,
     );
-    yield* TestClock.adjust(Duration.seconds(1));
+    yield* TestClock.adjust(Duration.seconds(2));
     yield* Fiber.join(fiber);
     expect(asked.map(({ body, route }) => [route, body])).toEqual([
       ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
       ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
+      ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
       ['listing', { facets: true, filters: { categoryIds: [categoryId] }, limit: 24, locale: 'cs' }],
+      ['listing', { facets: true, filters: { categoryIds: [UNKNOWN_CATEGORY_ID] }, limit: 24, locale: 'cs' }],
       ['full', { limit: 24, locale: 'cs', query: marker }],
       ['suggestions', { locale: 'cs', query: marker.slice(0, -1) }],
     ]);
@@ -276,6 +351,7 @@ it.effect('asks every Guest surface while the Product is hidden and waits out a 
       ['hidden Product: listing hits and total', 'PASS'],
       ['hidden Product: listing facet counts', 'PASS'],
       ['hidden Product: run Category filter counts', 'FAIL'],
+      ['hidden Product: its Category answers like one that does not exist', 'PASS'],
       ['hidden Product: full search products and total', 'PASS'],
       ['hidden Product: Category results', 'PASS'],
       ['hidden Product: Content results', 'PASS'],
