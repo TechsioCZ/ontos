@@ -2,7 +2,8 @@ import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-se
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryMemberKey } from '../../src/projection/document/evidence.ts';
-import { retailPriceCohorts } from '../../src/query/listing.ts';
+import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { retailPriceCohorts, retailPriceQuestion } from '../../src/query/listing.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = (type: string, digit: string) => ({
@@ -62,5 +63,49 @@ describe('Retail price cohorts (E-PRICE-BASIS/A, I4-PRICE)', () => {
     expect(cohorts('PRODUCT_LEVEL', 'STRICT_COMPATIBILITY', [red, blue], exactRed)).toEqual([[redVariant]]);
     expect(cohorts('MATCHING_SELECTIONS', 'BROAD_PRODUCT', [red], exactBox)).toEqual([[redVariant, redBox]]);
     expect(cohorts('MATCHING_SELECTIONS', 'STRICT_COMPATIBILITY', [red])).toEqual([[redVariant, redBox]]);
+  });
+});
+
+describe('What a priced listing tells the edge about prices (#1687)', () => {
+  const { facetSelections } = discoveryDefaultsV1.options;
+  const offering = (enabled: boolean) => ({
+    facetSelections: facetSelections.map((selection) =>
+      selection.key.kind === 'PRICE' ? { ...selection, enabled } : selection,
+    ),
+  });
+  const offered = offering(true);
+  const withheld = offering(false);
+  const range = { price: { max: '500', min: '150' } };
+
+  it('offers the Price facet only where facets are asked and the storefront enables it, with the cohorts it bounds', () => {
+    for (const sort of [undefined, 'RELEVANCE', 'PRICE_ASC'] as const) {
+      expect(retailPriceQuestion({ facets: 'include', sort }, offered)).toEqual({ cohorts: true, priceFacet: true });
+    }
+  });
+
+  it('never offers it where the storefront does not, even beside a price order that needs the cohorts', () => {
+    expect(retailPriceQuestion({ facets: 'include' }, withheld)).toEqual({ cohorts: false, priceFacet: false });
+    for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
+      expect(retailPriceQuestion({ facets: 'include', sort }, withheld)).toEqual({
+        cohorts: true,
+        priceFacet: false,
+      });
+    }
+    // The shipped defaults keep the Price facet off.
+    expect(retailPriceQuestion({ facets: 'include', sort: 'PRICE_ASC' }, discoveryDefaultsV1.options)).toEqual({
+      cohorts: true,
+      priceFacet: false,
+    });
+  });
+
+  it('sends nothing new where facets are not asked', () => {
+    for (const facets of [undefined, 'omit'] as const) {
+      expect(retailPriceQuestion({ facets }, offered)).toEqual({ cohorts: false, priceFacet: false });
+      expect(retailPriceQuestion({ facets, sort: 'PRICE_DESC' }, offered)).toEqual({
+        cohorts: true,
+        priceFacet: false,
+      });
+      expect(retailPriceQuestion({ facets, filters: range }, offered)).toEqual({ cohorts: true, priceFacet: false });
+    }
   });
 });

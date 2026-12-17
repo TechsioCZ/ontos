@@ -94,11 +94,17 @@ export const RetailListingPricingSchema = Schema.Struct({
   catalog: CatalogRetailSearchPricingResponseSchema.members[0],
   context: SignedInStorefrontDiscoveryContextSchema,
   /**
-   * Present exactly when the listing asked for a price range or price order, or for facets where the storefront offers
-   * the Price facet: per roster Product, in roster order, the selections whose prices make its metric under the
-   * effective policies. The edge orders and bounds only after Pricing answers.
+   * Present exactly when the answer's correctness needs prices: the listing asked for a price range or price order, or
+   * `priceFacet` is set. Per roster Product, in roster order, the selections whose prices make its metric under the
+   * effective policies. The edge orders, narrows and bounds only after Pricing answers.
    */
   priceCohorts: Schema.optionalKey(Schema.Array(RetailPriceCohortSchema)),
+  /**
+   * `true` exactly when the listing asked for facets and this storefront offers the Price facet. Only then does the
+   * edge state the Price facet range of the answer; absent, it states none, whatever the price question. Implies
+   * `priceCohorts`, which the range is computed from.
+   */
+  priceFacet: Schema.optionalKey(Schema.Literal(true)),
   publication: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
   validUntil: Schema.DateTimeUtcFromString,
 })
@@ -108,6 +114,10 @@ export const RetailListingPricingSchema = Schema.Struct({
         priceCohorts === undefined ||
         cohortsMatchRoster(priceCohorts, catalog.selections.products) ||
         'Expected one price cohort per roster Product, naming only its own Catalog selections',
+    ),
+    Schema.makeFilter(
+      ({ priceCohorts, priceFacet }) =>
+        priceFacet === undefined || priceCohorts !== undefined || 'The Price facet is bounded by the price cohorts',
     ),
   )
   .check(
@@ -140,9 +150,12 @@ const results = StorefrontListingResultsSchema.mapFields((fields) => ({
   ...fields,
   retailPricing: Schema.optionalKey(RetailListingPricingSchema),
 })).check(
-  Schema.makeFilter(({ products: { hits, next, total }, retailPricing }) => {
+  Schema.makeFilter(({ facets, products: { hits, next, total }, retailPricing }) => {
     if (retailPricing === undefined) {
       return true;
+    }
+    if (retailPricing.priceFacet === true && facets === undefined) {
+      return 'Expected facets where the Price facet is offered';
     }
     const roster = retailPricing.catalog.selections.products;
     const ids = new Set(roster.map(({ productRef }) => productRef.resourceId));

@@ -855,8 +855,8 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     );
     const projected = yield* projectProductSearchAnswer(listing, channel);
     const attached = projected.state === 'results' ? attachRetailPrices(projected, pairs) : undefined;
-    const cohorts = listing.state === 'results' ? listing.retailPricing?.priceCohorts : undefined;
-    const priced = attached === undefined ? undefined : orderRetailPrices(attached, cohorts, pairs, payload);
+    const pricing = (listing.state === 'results' ? listing.retailPricing : undefined) ?? {};
+    const priced = attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, payload);
     if (priced === undefined) {
       return yield* unavailable();
     }

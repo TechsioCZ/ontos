@@ -579,6 +579,21 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
   });
 };
 
+/**
+ * What a priced listing tells the edge about prices. `priceFacet` exactly when facets were asked and this storefront
+ * offers the Price facet: the only case in which the edge states the Price facet range, as a price order alone never
+ * needs the facet. `cohorts` exactly when the answer's correctness needs prices: a price range, a price order or that
+ * range, all of which compare the same Product metric.
+ */
+export const retailPriceQuestion = (
+  intent: Parameters<typeof asksForPrice>[0] & { readonly facets?: 'include' | 'omit' | undefined },
+  { facetSelections }: Pick<SearchOptions, 'facetSelections'>,
+) => {
+  const priceFacet =
+    intent.facets === 'include' && facetSelection(facetSelections, { kind: 'PRICE' })?.enabled === true;
+  return { cohorts: priceFacet || asksForPrice(intent), priceFacet };
+};
+
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
   options: PagedProductOptions<E, R>,
@@ -618,11 +633,8 @@ export const runProductListing: <E, R>(
       if (retailPricing === undefined || response.state !== 'results') {
         return response;
       }
-      // The Price facet states the range of the same metric a price range compares, so it needs the same cohorts.
-      const pricedFacet =
-        intent.facets === 'include' &&
-        facetSelection(binding.configuration.options.facetSelections, { kind: 'PRICE' })?.enabled === true;
-      return asksForPrice(intent) || pricedFacet
+      const { cohorts, priceFacet } = retailPriceQuestion(intent, binding.configuration.options);
+      return cohorts
         ? {
             ...response,
             retailPricing: {
@@ -633,6 +645,7 @@ export const runProductListing: <E, R>(
                 hits,
                 retailPricing.catalog.selections.products,
               ),
+              ...(priceFacet ? ({ priceFacet } as const) : undefined),
             },
           }
         : { ...response, retailPricing };

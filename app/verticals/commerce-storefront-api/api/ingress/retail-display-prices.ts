@@ -1,5 +1,6 @@
 import { orderRetailListingByPrice, retailPriceBounds } from '@app/commerce-search-contracts/domain/retail-price-order';
 import type { RetailPriceCohort } from '@app/commerce-search-contracts/domain/retail-price-order';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type {
   StorefrontProductSearchRequest,
@@ -130,16 +131,18 @@ const releasedPrices = (pairs: readonly ReleasedPrice[]) => {
 };
 
 /**
- * The Price facet of a complete priced answer whose facet groups Search counted: the range of the Product minima, in
- * the one basis they share. No group when no single range can be stated; `undefined` for a malformed price input.
+ * The Price facet of a complete priced answer whose facet groups Search counted, where Search says the storefront
+ * offers it: the range of the Product minima, in the one basis they share. No group when no single range can be
+ * stated; `undefined` for a malformed price input.
  */
 const withPriceBounds = (
   answer: StorefrontProductSearchResults,
   cohorts: readonly RetailPriceCohort[],
   prices: NonNullable<ReturnType<typeof releasedPrices>>,
+  priceFacet: RetailListingPricing['priceFacet'],
 ): StorefrontProductSearchResults | undefined => {
   const { facets } = answer;
-  if (facets?.state !== 'ready') {
+  if (priceFacet === undefined || facets?.state !== 'ready') {
     return answer;
   }
   const bounds = retailPriceBounds({ cohorts, prices });
@@ -168,13 +171,14 @@ const coversAnswer = (
  * A price range, price order or Price facet of a priced Retail answer, applied once Pricing released every price of
  * the complete answer (E-PRICE-BASIS/A). Search named each Product's relevant selections, and names them only when the
  * question needs a price; the order compares only those released prices and states none of its own. A range keeps the
- * facet groups from counting Products it removed, so they answer `unavailable`; otherwise the Price facet states the
- * range of the Product minima before any range narrows them. `undefined` when the answer cannot be ordered or bounded
- * in one price basis: never a partial or guessed order.
+ * facet groups from counting Products it removed, so they answer `unavailable`. Only where Search says the storefront
+ * offers the Price facet (`priceFacet`) does a counted answer state its range: that of the Product minima before any
+ * range narrows them. `undefined` when the answer cannot be ordered or bounded in one price basis: never a partial or
+ * guessed order.
  */
 export const orderRetailPrices = (
   results: StorefrontProductSearchResults,
-  cohorts: readonly RetailPriceCohort[] | undefined,
+  { priceCohorts: cohorts, priceFacet }: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'>,
   pairs: readonly ReleasedPrice[],
   { filters, sort }: Pick<StorefrontProductSearchRequest, 'filters' | 'sort'>,
 ): StorefrontProductSearchResults | undefined => {
@@ -182,7 +186,7 @@ export const orderRetailPrices = (
   const priceSort = sort === 'PRICE_ASC' || sort === 'PRICE_DESC' ? sort : undefined;
   const asked = range !== undefined || priceSort !== undefined;
   // A verified answer without Products has nothing to price; its order, range and bounds are trivially its own.
-  if ((!asked && cohorts === undefined) || (results.items.length === 0 && results.total === 0)) {
+  if ((!asked && priceFacet === undefined) || (results.items.length === 0 && results.total === 0)) {
     return results;
   }
   if (cohorts === undefined || results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
@@ -197,7 +201,7 @@ export const orderRetailPrices = (
     return undefined;
   }
   if (!asked) {
-    return withPriceBounds(results, cohorts, prices);
+    return withPriceBounds(results, cohorts, prices, priceFacet);
   }
   const order = orderRetailListingByPrice({ cohorts, prices, range, sort: priceSort });
   if (order.kind !== 'ordered') {
@@ -214,5 +218,5 @@ export const orderRetailPrices = (
   if (range !== undefined) {
     return { ...answer, facets: { state: 'unavailable' } };
   }
-  return withPriceBounds(answer, cohorts, prices);
+  return withPriceBounds(answer, cohorts, prices, priceFacet);
 };

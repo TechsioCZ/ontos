@@ -68,6 +68,7 @@ export const sameRetailListing = (original: Listing, renewed: Listing): boolean 
     sameSelections(before.catalog.selections, after.catalog.selections) &&
     // The renewed observation must name the same relevant selections the prices were asked for.
     sameCohorts(before.priceCohorts, after.priceCohorts) &&
+    before.priceFacet === after.priceFacet &&
     left.length === right.length &&
     issued.size === left.length + right.length &&
     left.every((item, index) => {

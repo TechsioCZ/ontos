@@ -1240,10 +1240,12 @@ const expectRetailHops = (
 };
 
 describe('Retail public Product listing', () => {
-  it.effect.each(['fresh', 'replayed'] as const)(
+  it.effect.each(['fresh', 'replayed', 'faceted'] as const)(
     'spends eight attempts on signed one-unit pricing with %s renewal',
     (renewal) =>
       Effect.gen(function* pricedListing() {
+        // `faceted`: a fresh renewal of a question with facets on a storefront that offers the Price facet.
+        const faceted = renewal === 'faceted';
         const edge = yield* makeEdge(Effect.void, 8);
         const { answers, calls } = edge.owners;
         const operationTime = new Date(frozenMillis).toISOString();
@@ -1271,6 +1273,7 @@ describe('Retail public Product listing', () => {
         };
         const page = (seed: number) => ({
           appliedSort: 'RELEVANCE',
+          ...(faceted ? { facets: { groups: [], state: 'ready' } } : undefined),
           products: {
             hits: [{ ...productHit, identity: { kind: 'product', productRef: wire.productRef } }],
             total: { kind: 'exact', value: 1 },
@@ -1303,6 +1306,14 @@ describe('Retail public Product listing', () => {
               tenantId,
               visibility: 'PUBLIC',
             },
+            ...(faceted
+              ? {
+                  priceCohorts: [
+                    { productRef: group.productRef, selections: group.selections.map(({ selection }) => selection) },
+                  ],
+                  priceFacet: true,
+                }
+              : undefined),
             publication: 'b'.repeat(64),
             validUntil,
           },
@@ -1327,7 +1338,7 @@ describe('Retail public Product listing', () => {
           },
         };
         const original = page(20);
-        const renewed = page(renewal === 'fresh' ? 30 : 20);
+        const renewed = page(renewal === 'replayed' ? 20 : 30);
         const { handoffs } = original.retailPricing.catalog.pricing;
         const purchases = handoffs.map((catalog) => ({
           decision: {
@@ -1372,7 +1383,12 @@ describe('Retail public Product listing', () => {
           renewed,
         ];
         const answer = yield* edge.send('search.list', {
-          body: { locale, query: canary, retail: { marketId, pricing: 'one_unit', retailProfileId: profileId } },
+          body: {
+            ...(faceted ? { facets: true } : undefined),
+            locale,
+            query: canary,
+            retail: { marketId, pricing: 'one_unit', retailProfileId: profileId },
+          },
           headers: signedHeaders,
         });
         const proof = [customerAudience, 'issue-storefront-discovery-proof', 'customer'] as const;
@@ -1401,6 +1417,7 @@ describe('Retail public Product listing', () => {
           tenantId,
         };
         const question = (proofValue: string) => ({
+          ...(faceted ? { facets: 'include' } : undefined),
           languageTag: locale,
           query: canary,
           retail: { discoveryProof: proofValue, marketId, pricing: 'one_unit' },
@@ -1482,7 +1499,17 @@ describe('Retail public Product listing', () => {
           variantId: wire.variantRef.resourceId,
         };
         expect(answer.status).toBe(200);
+        // The Price facet ranges over the Product's minimum, 12.50: its package at 25.75 is not its price.
+        const priceFacet = {
+          currencyCode: 'CZK',
+          key: { kind: 'price' },
+          kind: 'range',
+          max: '12.50',
+          min: '12.50',
+          unitId: wire.unitRef.resourceId,
+        };
         expect(JSON.parse(answer.text)).toStrictEqual({
+          ...(faceted ? { facets: { items: [priceFacet], state: 'ready' } } : undefined),
           items: [
             {
               ...publicProduct,
@@ -1574,6 +1601,47 @@ describe('Retail public Product listing', () => {
         expect(kindsOf(calls)).toEqual(['search']);
         expect(JSON.parse(calls[0]?.body ?? '{}')).toEqual(ownerQuestionOf('search.list', canary));
       }),
+  );
+
+  it.effect('answers a Guest and an unpriced customer the facets Search counted and never a Price facet', () =>
+    Effect.gen(function* unpricedFacets() {
+      const edge = yield* makeEdge();
+      const brandRef = catalogRef('brand', brandId);
+      edge.owners.answers.search = searchAnswer({
+        appliedSort: 'RELEVANCE',
+        facets: {
+          groups: [
+            { key: { kind: 'brand' }, kind: 'values', values: [{ count: 1, value: { brandRef, kind: 'brand' } }] },
+          ],
+          state: 'ready',
+        },
+        products: { hits: [productHit], total: { kind: 'exact', value: 1 } },
+        state: 'results',
+      });
+      const guest = yield* edge.send('search.list', { body: questionOf('search.list', canary) });
+      const customer = yield* edge.send('search.list', retailRequest);
+      for (const answer of [guest, customer]) {
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toStrictEqual({
+          facets: {
+            items: [
+              { key: { kind: 'brand' }, kind: 'values', values: [{ count: 1, value: { brandId, kind: 'brand' } }] },
+            ],
+            state: 'ready',
+          },
+          items: [publicProduct],
+          sort: 'RELEVANCE',
+          state: 'results',
+          total: 1,
+        });
+      }
+      const asked = edge.owners.calls.filter(({ kind }) => kind === 'search').map(({ body }) => JSON.parse(body));
+      expect(asked).toHaveLength(2);
+      // Neither question asks Search for prices, so no cohorts and no Price facet can come back.
+      for (const question of asked) {
+        expect(question.retail?.pricing).toBeUndefined();
+      }
+    }),
   );
 
   it.effect('refuses a malformed or oversized stream before sharing or delegating', () =>

@@ -489,3 +489,29 @@ it('names only roster selections of each roster Product as its price cohort, in 
     expect(Option.isNone(withCohorts(cohorts)), JSON.stringify(cohorts)).toBe(true);
   }
 });
+
+it('offers the Price facet only with the price cohorts it is bounded by and the facets it is stated in', () => {
+  const { response, result, retailPricing } = pricedPage();
+  const decode = strict(storefrontProductSearchOperation.response);
+  const [group] = response.products;
+  if (group === undefined) {
+    throw new Error('Expected the fixture roster of one Product');
+  }
+  const priceCohorts = [{ productRef: group.productRef, selections: [] }];
+  const facets = { groups: [], state: 'ready' };
+  interface Offer {
+    readonly priceCohorts?: typeof priceCohorts;
+    readonly priceFacet?: boolean;
+  }
+  const offered = (pricing: Offer, counted = true) =>
+    decode({ ...result, ...(counted ? { facets } : undefined), retailPricing: { ...retailPricing, ...pricing } });
+  expect(Option.isSome(offered({ priceCohorts, priceFacet: true }))).toBe(true);
+  expect(Option.isSome(offered({ priceCohorts }))).toBe(true);
+  for (const refused of [
+    offered({ priceFacet: true }),
+    offered({ priceCohorts, priceFacet: true }, false),
+    offered({ priceCohorts, priceFacet: false }),
+  ]) {
+    expect(Option.isNone(refused)).toBe(true);
+  }
+});
