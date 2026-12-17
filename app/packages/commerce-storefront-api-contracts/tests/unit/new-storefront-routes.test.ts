@@ -128,9 +128,10 @@ describe('Addressable storefront resources', () => {
       }),
     ).toBe(false);
     for (const response of [HomepageResponseSchema, LocalizedArticleResponseSchema, LocalizedProductResponseSchema]) {
-      const unknown = { ...envelope, page: { _tag: 'UNKNOWN' } };
+      const unknown = { ...envelope, _tag: 'UNKNOWN' };
       const decode = Schema.decodeUnknownOption(response, { onExcessProperty: 'error' });
       expect(Option.isSome(decode(unknown))).toBe(true);
+      expect(Option.isSome(decode({ ...envelope, page: { _tag: 'UNKNOWN' } }))).toBe(false);
       expect(Option.isSome(decode({ ...unknown, binding: { hosts: [] } }))).toBe(false);
     }
   });

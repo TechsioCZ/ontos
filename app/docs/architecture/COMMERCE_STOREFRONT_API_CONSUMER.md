@@ -69,24 +69,24 @@ The examples are fictional and are not evidence that a route works in a deployme
     For the content collection at the site root send `GET /storefront/v1/contents?host=obchod.example.cz&path=%2F`.
     An unknown result ends the lookup. Never probe other routes.
     Authenticate with the storefront's Client Credentials token. Supply an explicit Market and seller together
-    when needed. Use `context.status` to distinguish a required choice from a resolved Market. The `page` contains the localized product or content and the
-    canonical destination. No preliminary Market, host, language or identity request is required.
+    when needed. Use `context.status` to distinguish a required choice from a resolved Market. A localized `FOUND` response includes `canonicalUrl` and `alternates` alongside the requested
+    `product`, `content` or collection `entries`. No preliminary Market, host, language or identity request is required.
     For required homepage texts, filter the collection with `uses=TENANT:about-us,STOREFRONT:notice`.
     The edge accepts up to 14 distinct homepage scope and use pairs. It derives the channel and application
     from the authenticated request. Missing mandatory text hides the homepage. If verifying the
     primary and all translations would exceed 15 text reads, only the primary is returned with
     `LIMIT_REACHED`. The first 16 distinct product references share a link batch across texts.
-    For item reads, supply the breadcrumb requirements in `homepageUses` and request `includeHomepage=true` to receive `page.homepage` for a breadcrumb. Use its host and
+    For item reads, supply the breadcrumb requirements in `homepageUses` and request `includeHomepage=true` to receive `homepage` for a breadcrumb. Use its host and
     path only when present. The edge checks the required homepage texts in the same language
     and drops the link if the routing revision differs or the destination cannot be verified.
     For optional product notes, include up to eight distinct pairs in `productUses` using the same syntax.
     The reference storefront requests the first eight distinct configured pairs. Render only entries
-    in `page.texts` matching the requested scope, use, language and subject. A missing or unverifiable
+    in `texts` matching the requested scope, use, language and subject. A missing or unverifiable
     optional note is omitted. Do not fetch it separately or infer that it was withdrawn.
     For a known resource use `host` and `language` with the product UUID or use key in the path.
     For a known content use also supply `contentId` and `contentScope`. Without `host`, product UUID
     reads with `locale`, content reads with `language` and paginated collection reads keep their original response schemas.
-    Render verified `page.alternates.entries` only for `COMPLETE` at the page revision. For
+    Render verified `alternates.entries` only for `COMPLETE` at the page revision. For
     `LIMIT_REACHED` or `UNAVAILABLE` keep the primary and omit alternate links.
     Product list items may carry a verified `url`. Use the `destinations` of scoped content to render
     product links. Leave a missing link as plain text.
@@ -106,7 +106,7 @@ The examples are fictional and are not evidence that a route works in a deployme
     call cannot establish either of those states.
 
     For the public purchase decision send `quantity` with the exact `variantId`. Render
-    `page.purchase.price` and `page.purchase.availability` independently, respecting notices.
+    `purchase.price` and `purchase.availability` independently, respecting notices.
     A variant without a known unit has no purchase. A hint alone never requests a purchase.
     Use the returned `catalogLocale` for the selected language. Only the admitted `hostRevision`
     and public rendering settings accompany the result. No routing inventory is exposed.
