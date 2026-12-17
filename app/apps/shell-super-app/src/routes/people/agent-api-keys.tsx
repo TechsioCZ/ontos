@@ -377,6 +377,8 @@ const ManagedKeyRow = ({
         {item.start !== null && <code className="text-fg-secondary text-xs">{item.start}…</code>}
       </div>
       <p className="text-fg-secondary text-xs">
+        {t(`${copyKey}.created`, { date: formatDateTime(DateTime.formatIso(item.createdAt)) })}
+        {' · '}
         {item.expiresAt === null
           ? t(`${copyKey}.noExpiry`)
           : t(`${copyKey}.expires`, { date: formatDateTime(DateTime.formatIso(item.expiresAt)) })}

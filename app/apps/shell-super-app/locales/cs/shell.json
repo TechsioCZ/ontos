@@ -1031,6 +1031,7 @@
           "active": "Aktivní",
           "disabled": "Pozastavený"
         },
+        "created": "Vydán {{date}}",
         "noExpiry": "Poskytovatel přihlašovacích údajů neuvádí konec platnosti",
         "expires": "Platnost do: {{date}}",
         "rotate": "Obměnit klíč",
@@ -1307,6 +1308,7 @@
           "active": "Aktivní",
           "disabled": "Pozastavený"
         },
+        "created": "Vydán {{date}}",
         "noExpiry": "Poskytovatel přihlašovacích údajů neuvádí konec platnosti",
         "expires": "Platnost do: {{date}}",
         "rotate": "Obměnit klíč",
