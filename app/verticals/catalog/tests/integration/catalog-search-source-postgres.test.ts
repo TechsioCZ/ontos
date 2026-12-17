@@ -803,6 +803,16 @@ it.live(
       yield* admin.withTransaction(Effect.all([detach, bumpHierarchy], inOrder));
       expect(yield* dropsSince(beforeRevocation)).toEqual(subtree);
 
+      // Retiring a Category that classifies a Product names exactly the Products under it.
+      const beforeRetirement = yield* basis;
+      const retireChild = admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 3
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, child],
+      );
+      yield* admin.withTransaction(Effect.all([retireChild, bumpHierarchy], inOrder));
+      expect(yield* dropsSince(beforeRetirement)).toEqual([descendant]);
+
       // One unrelated authority marker defeats the entire suffix, even alongside a keyed revocation.
       yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display));
       expect(yield* dropsSince(beforeRevocation)).toBeUndefined();
