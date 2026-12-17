@@ -21,6 +21,11 @@ echo 'build and deploy process test-process'
 sleep "\${PUSH_SECONDS:-0}"
 [ "\${FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ]
 `;
+/** Answers the Zerops service read: the app service in APP_STATUS (default ACTIVE) on APP_VERSION (default HEAD). */
+const fakeCurl = `#!/usr/bin/env bash
+printf 'curl %s\\n' "\${!#}" >>"$RUNNER_TEMP/calls"
+printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}]}' "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$GITHUB_SHA}"
+`;
 /** Answers `git ls-remote` with REMOTE_HEAD, as the stage branch head. */
 const fakeGit = `#!/usr/bin/env bash
 [ -n "\${REMOTE_HEAD:-}" ] || exit 128
@@ -38,11 +43,17 @@ const fixture = Effect.gen(function* stagePushFixture() {
   yield* fs.writeFileString(path.join(scripts, 'push-service.sh'), fakePush);
   yield* fs.writeFileString(path.join(bin, 'git'), fakeGit);
   yield* fs.chmod(path.join(bin, 'git'), 0o700);
+  yield* fs.writeFileString(path.join(bin, 'curl'), fakeCurl);
+  yield* fs.chmod(path.join(bin, 'curl'), 0o700);
   for (const setup of ['storefront', 'n1']) {
     yield* fs.makeDirectory(path.join(directory, 'storefront-push', setup), { recursive: true });
   }
+  const summaryFile = path.join(directory, 'summary.md');
   const env = {
+    APP_LIVE_POLL_SECONDS: '0',
+    APP_LIVE_SECONDS: '0',
     GITHUB_SHA: HEAD,
+    GITHUB_STEP_SUMMARY: summaryFile,
     PATH: `${bin}:${yield* Config.String('PATH')}`,
     REMOTE_HEAD: HEAD,
     RUNNER_TEMP: directory,
@@ -50,6 +61,7 @@ const fixture = Effect.gen(function* stagePushFixture() {
     ZEROPS_N1_STOREFRONT_SERVICE_ID: 'n1-id',
     ZEROPS_SHOP_STOREFRONT_SERVICE_ID: 'shop-id',
     ZEROPS_STOREFRONT_SERVICE_ID: 'storefront-id',
+    ZEROPS_TOKEN: 'token',
   };
   const stagePush = (args: readonly string[], extra: Readonly<Record<string, string>> = {}) =>
     collectToolingProcess(
@@ -63,22 +75,36 @@ const fixture = Effect.gen(function* stagePushFixture() {
     const file = path.join(directory, 'calls');
     return (yield* fs.exists(file)) ? (yield* fs.readFileString(file)).trim().split('\n') : [];
   });
-  return { calls, directory, stagePush };
+  const summary = Effect.gen(function* readSummary() {
+    return (yield* fs.exists(summaryFile)) ? yield* fs.readFileString(summaryFile) : '';
+  });
+  return { calls, directory, stagePush, summary };
 });
 
-it.effect('pushes each service with its own setup, the storefronts from their staged runner builds', () =>
+it.effect('pushes the app first and each storefront only once the app is ACTIVE on this commit', () =>
   Effect.gen(function* everyService() {
     const { calls, directory, stagePush } = yield* fixture;
-    for (const service of ['app', 'storefront', 'shop', 'n1']) {
+    const app = yield* stagePush(['start', 'app']);
+    expect(app.status, app.stderr).toBe(0);
+    expect(app.stdout).toContain('build and deploy process');
+    // Providers precede consumers: no storefront push starts while the app push of this job is not live.
+    const early = yield* stagePush(['start', 'storefront']);
+    expect(early.status).not.toBe(0);
+    expect(early.stdout).toContain('the storefront push starts only after the app is live');
+    expect((yield* stagePush(['wait', 'app'])).status).toBe(0);
+    const live = yield* stagePush(['live-app']);
+    expect(live.status, live.stdout).toBe(0);
+    for (const service of ['storefront', 'shop', 'n1']) {
       const started = yield* stagePush(['start', service]);
       expect(started.status, started.stderr).toBe(0);
       expect(started.stdout).toContain('build and deploy process');
     }
-    const waited = yield* stagePush(['wait', 'app', 'storefront', 'shop', 'n1']);
+    const waited = yield* stagePush(['wait', 'storefront', 'shop', 'n1']);
     expect(waited.status, waited.stderr).toBe(0);
     expect(waited.stdout).toContain(SHOP_GROUP);
     expect(yield* calls).toEqual([
       `app|app-id|app|${HEAD}|${directory}`,
+      'curl https://api.app-prg1.zerops.io/api/rest/public/service-stack/app-id',
       `storefront|storefront-id|storefront|${HEAD}|${path.join(directory, 'storefront-push/storefront')}`,
       `shop|shop-id|storefront|${HEAD}|${path.join(directory, 'storefront-push/storefront')}`,
       `n1|n1-id|n1|${HEAD}|${path.join(directory, 'storefront-push/n1')}`,
@@ -119,22 +145,25 @@ it.effect('refuses a missing service ID before any push', () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect('fails a push that ends before Zerops builds, and a wait that collects a failed deploy', () =>
+it.effect('fails a push that ends before Zerops builds, and names a failed storefront deploy in the summary', () =>
   Effect.gen(function* failures() {
     const early = yield* fixture;
     const refused = yield* early.stagePush(['start', 'n1'], { EARLY_FAIL_SERVICE: 'n1' });
     expect(refused.status).not.toBe(0);
     expect(refused.stdout).toContain('upload refused');
+    // A storefront-only delivery: no app push in this job, so the storefronts need no live app of this job.
     const late = yield* fixture;
-    expect((yield* late.stagePush(['start', 'app'], { FAIL_SERVICE: 'app' })).status).toBe(0);
-    expect((yield* late.stagePush(['start', 'shop'])).status).toBe(0);
-    const waited = yield* late.stagePush(['wait', 'app', 'shop']);
+    expect((yield* late.stagePush(['start', 'shop'], { FAIL_SERVICE: 'shop' })).status).toBe(0);
+    expect((yield* late.stagePush(['start', 'storefront'])).status).toBe(0);
+    const waited = yield* late.stagePush(['wait', 'shop', 'storefront']);
     expect(waited.status).not.toBe(0);
-    expect(waited.stdout).toContain('::error::the app push failed');
+    expect(waited.stdout).toContain('::error::the shop push failed');
     expect(waited.stdout).toContain(SHOP_GROUP);
+    expect(yield* late.summary).toContain(`**The shop push of ${HEAD} failed.**`);
+    expect(yield* late.summary).not.toContain('The storefront push');
     // After a failed step, every push the job started is still waited for.
     const all = yield* late.stagePush(['wait-started']);
-    expect(all.stdout).toContain('::group::push app');
+    expect(all.stdout).toContain('::group::push storefront');
     expect(all.stdout).toContain(SHOP_GROUP);
     // A service whose push never started cannot be waited for.
     expect((yield* late.stagePush(['wait', 'n1'])).status).not.toBe(0);
@@ -149,5 +178,67 @@ it.effect('says when a newer push follows, and goes on to the origin check whate
     const moved = yield* stagePush(['superseded'], { REMOTE_HEAD: 'c'.repeat(40) });
     expect(moved.status).toBe(0);
     expect(moved.stdout).toContain('the stage branch moved on');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const REFUSAL =
+  '[app-host] composition publication failed: ApplicationCompositionAuthorityError: The pre-flight refused. What to do: redrive the delivery.';
+
+it.effect('touches no storefront after a failed app deploy and says why the app refused in the summary', () =>
+  Effect.gen(function* failedApp() {
+    const fs = yield* FileSystem.FileSystem;
+    const { calls, directory, stagePush, summary } = yield* fixture;
+    expect((yield* stagePush(['start', 'app'], { FAIL_SERVICE: 'app' })).status).toBe(0);
+    const waited = yield* stagePush(['wait', 'app']);
+    expect(waited.status).not.toBe(0);
+    expect(waited.stdout).toContain('::error::the app push failed');
+    // The failed app is never live, so no storefront can start.
+    expect((yield* stagePush(['live-app'])).status).not.toBe(0);
+    for (const service of ['storefront', 'shop', 'n1']) {
+      expect((yield* stagePush(['start', service])).status, service).not.toBe(0);
+    }
+    expect((yield* calls).filter((call) => !call.startsWith('app|'))).toEqual([]);
+    // The runtime log repeats the refusal on every retry; the summary carries it once, without the log prefix.
+    const runtime = path.join(directory, 'runtime.log');
+    yield* fs.writeFileString(
+      runtime,
+      ['2026-12-17T10:00:00Z app booting', `2026-12-17T10:00:01Z ${REFUSAL}`, `2026-12-17T10:00:11Z ${REFUSAL}`].join(
+        '\n',
+      ),
+    );
+    const reported = yield* stagePush(['refusal', runtime]);
+    expect(reported.status).toBe(0);
+    const written = yield* summary;
+    expect(written).toContain(`The app did not go live on ${HEAD}`);
+    expect(written).toContain('No storefront was deployed');
+    expect(written.split(REFUSAL)).toHaveLength(2);
+    expect(written).not.toContain('app booting');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('keeps the storefronts back while the app service is not ACTIVE on this commit', () =>
+  Effect.gen(function* notLive() {
+    for (const live of [{ APP_STATUS: 'UPGRADING' }, { APP_VERSION: 'c'.repeat(40) }]) {
+      const { calls, stagePush, summary } = yield* fixture;
+      expect((yield* stagePush(['start', 'app'])).status).toBe(0);
+      expect((yield* stagePush(['wait', 'app'])).status).toBe(0);
+      const refused = yield* stagePush(['live-app'], live);
+      expect(refused.status).not.toBe(0);
+      expect(refused.stdout).toContain(`not ACTIVE on ${HEAD}`);
+      expect(yield* summary).toContain('No storefront was deployed');
+      expect((yield* stagePush(['start', 'n1'])).status).not.toBe(0);
+      expect((yield* calls).some((call) => call.startsWith('n1|'))).toBe(false);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('writes no refusal when the app went live', () =>
+  Effect.gen(function* liveApp() {
+    const { directory, stagePush, summary } = yield* fixture;
+    expect((yield* stagePush(['start', 'app'])).status).toBe(0);
+    expect((yield* stagePush(['wait', 'app'])).status).toBe(0);
+    expect((yield* stagePush(['live-app'])).status).toBe(0);
+    expect((yield* stagePush(['refusal', path.join(directory, 'missing.log')])).status).toBe(0);
+    expect(yield* summary).not.toContain('did not go live');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

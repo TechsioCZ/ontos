@@ -1,11 +1,12 @@
 name: Deliver and verify stage
 description: >-
-  Every stage mutation of a run and every proof after it, on one runner (.github/workflows/zerops-stage.yml): the
-  secrets of every selected service before the first push, the app push first, the storefront builds and pushes while
-  Zerops builds the app, then every service's verification once the app is live, and the warm-up and MCP OAuth proofs.
-  Run from the repository root after the caller's own "Mark the actual deployment attempt" step. Every step up to the
-  app upload runs only bash, curl, jq, tar, zstd and git, so a caller that installed nothing pushes right after its
-  checkout; the toolchain and the whole workspace install after the upload, while Zerops builds the app.
+  Every stage mutation of a run and every proof after it, on one runner (.github/workflows/zerops-stage.yml): the app
+  secrets and the app push first, the storefront builds on this runner while Zerops builds the app, then, only once the
+  app is ACTIVE on this commit, the storefront secrets and pushes, and the origin check. A failed app deploy touches no
+  storefront and puts the app's own refusal in the job summary. Run from the repository root after the caller's own
+  "Mark the actual deployment attempt" step. Every step up to the app upload runs only bash, curl, jq, tar, zstd and
+  git, so a caller that installed nothing pushes right after its checkout; the toolchain and the whole workspace
+  install after the upload, while Zerops builds the app.
 
 inputs:
   toolchain:
@@ -38,7 +39,7 @@ inputs:
   build-units:
     description: >-
       The units the app push leaves to the Zerops build (space-separated ids). With keep-units, they build on this
-      runner too while Zerops builds the app, so zerops-units-0 holds every unit of this commit.
+      runner too after the deployments, so zerops-units-0 holds every unit of this commit.
     default: ''
   upload-warmup:
     description: Share one warmed connection with the first upload of each service ('true' or 'false').
@@ -74,13 +75,13 @@ inputs:
 runs:
   using: composite
   steps:
-    # Every secret of every selected service, before the first push: a missing secret fails the delivery while stage is
-    # untouched. The owner secret bundle is the one GitHub copy of every owner's runtime secrets; the app host hands
-    # each owner only its own entries. Stage mail uses the Cloudflare Email Service API (zerops.yaml maps SMTP_PASSWORD
-    # to CLOUDFLARE_EMAIL_API_TOKEN). ŠroubShop runs as its own storefront application `sroubshop-storefront` with its
-    # own managed key (app/scripts/demo/pseudonymize-akros-demo.md). The N1 key is a stage-edge secret written once by
-    # the operator. Each takes effect with its service's push below.
-    - name: Sync every selected service's secrets before any push
+    # The app's secrets before its push, and every selected storefront secret proven present before any mutation: a
+    # missing secret fails the delivery while stage is untouched. The storefront secrets are written only after the app
+    # is live (below), so a failed app deploy leaves every storefront service as it was. The owner secret bundle is the
+    # one GitHub copy of every owner's runtime secrets; the app host hands each owner only its own entries. Stage mail
+    # uses the Cloudflare Email Service API (zerops.yaml maps SMTP_PASSWORD to CLOUDFLARE_EMAIL_API_TOKEN). Each takes
+    # effect with its service's push below.
+    - name: Sync the app's secrets and check the storefront secrets before any push
       shell: bash
       env:
         PUSH_APP: ${{ inputs.app }}
@@ -89,7 +90,6 @@ runs:
         OWNER_SECRETS: ${{ inputs.owner-secrets }}
         SMTP_PASSWORD: ${{ inputs.smtp-password }}
         SHOP_STOREFRONT_API_KEY: ${{ inputs.shop-storefront-api-key }}
-        SHOP_STOREFRONT_APP_ID: sroubshop-storefront
         ONTOS_N1_STOREFRONT_API_KEY: ${{ inputs.n1-storefront-api-key }}
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
         TOOLCHAIN: ${{ inputs.toolchain }}
@@ -102,17 +102,12 @@ runs:
             exit 1
             ;;
         esac
-        sync=app/scripts/zerops/sync-service-secret.sh
+        if [ "$PUSH_SHOP" = true ]; then : "${SHOP_STOREFRONT_API_KEY:?the shop push needs SHOP_STOREFRONT_API_KEY}"; fi
+        if [ "$PUSH_N1" = true ]; then : "${ONTOS_N1_STOREFRONT_API_KEY:?the n1 push needs ONTOS_N1_STOREFRONT_API_KEY}"; fi
         if [ "$PUSH_APP" = true ]; then
+          sync=app/scripts/zerops/sync-service-secret.sh
           bash "$sync" "$ZEROPS_APP_SERVICE_ID" ONTOS_OWNER_SECRETS_JSON OWNER_SECRETS
           bash "$sync" "$ZEROPS_APP_SERVICE_ID" SMTP_PASSWORD SMTP_PASSWORD
-        fi
-        if [ "$PUSH_SHOP" = true ]; then
-          bash "$sync" "$ZEROPS_SHOP_STOREFRONT_SERVICE_ID" ONTOS_AKROS_STOREFRONT_API_KEY SHOP_STOREFRONT_API_KEY
-          bash "$sync" "$ZEROPS_SHOP_STOREFRONT_SERVICE_ID" ONTOS_STOREFRONT_APP_ID SHOP_STOREFRONT_APP_ID
-        fi
-        if [ "$PUSH_N1" = true ]; then
-          bash "$sync" "$ZEROPS_N1_STOREFRONT_SERVICE_ID" ONTOS_N1_STOREFRONT_API_KEY ONTOS_N1_STOREFRONT_API_KEY
         fi
 
     # The units travel as one zstd archive inside the push (pack-prebuilt-units.sh: a long window over the units'
@@ -133,7 +128,7 @@ runs:
           exit 1
         fi
 
-    # The app's Zerops process is the longest, so it starts first; every later step runs while Zerops builds it.
+    # The app goes first and alone: the storefronts it serves deploy only once it is live on this commit.
     - name: Push the app
       id: push-app
       if: inputs.app == 'true'
@@ -205,18 +200,6 @@ runs:
         path: app/akros-storefront/.next/cache
         key: ${{ steps.akros-next-cache.outputs.cache-primary-key }}
 
-    - name: Push the AKROS storefront and the shop
-      if: inputs.storefront == 'true' || inputs.shop == 'true'
-      shell: bash
-      env:
-        PUSH_STOREFRONT: ${{ inputs.storefront }}
-        PUSH_SHOP: ${{ inputs.shop }}
-        ONTOS_PUSH_UPLOAD_WARMUP: ${{ inputs.upload-warmup }}
-        ZEROPS_TOKEN: ${{ inputs.zerops-token }}
-      run: |
-        if [ "$PUSH_STOREFRONT" = true ]; then bash app/scripts/zerops/stage-push.sh start storefront; fi
-        if [ "$PUSH_SHOP" = true ]; then bash app/scripts/zerops/stage-push.sh start shop; fi
-
     - name: Restore the N1 storefront's Next compiler cache
       id: n1-next-cache
       if: inputs.n1 == 'true'
@@ -240,6 +223,54 @@ runs:
       with:
         path: app/n1-storefront/.next/cache
         key: ${{ steps.n1-next-cache.outputs.cache-primary-key }}
+
+    # The storefronts are built; nothing has touched a storefront service yet. A failed app deploy ends the delivery
+    # here: every later step but the failure reports is skipped, so stage keeps the storefronts that match its app.
+    - name: Wait for the app deployment
+      if: inputs.app == 'true'
+      shell: bash
+      run: bash app/scripts/zerops/stage-push.sh wait app
+
+    - name: Wait until the app is live on this commit
+      if: inputs.app == 'true'
+      shell: bash
+      env:
+        ZEROPS_TOKEN: ${{ inputs.zerops-token }}
+      run: bash app/scripts/zerops/stage-push.sh live-app
+
+    # ŠroubShop runs as its own storefront application `sroubshop-storefront` with its own managed key
+    # (app/scripts/demo/pseudonymize-akros-demo.md). The N1 key is a stage-edge secret written once by the operator.
+    - name: Sync the storefront secrets
+      if: inputs.shop == 'true' || inputs.n1 == 'true'
+      shell: bash
+      env:
+        PUSH_SHOP: ${{ inputs.shop }}
+        PUSH_N1: ${{ inputs.n1 }}
+        SHOP_STOREFRONT_API_KEY: ${{ inputs.shop-storefront-api-key }}
+        SHOP_STOREFRONT_APP_ID: sroubshop-storefront
+        ONTOS_N1_STOREFRONT_API_KEY: ${{ inputs.n1-storefront-api-key }}
+        ZEROPS_TOKEN: ${{ inputs.zerops-token }}
+      run: |
+        sync=app/scripts/zerops/sync-service-secret.sh
+        if [ "$PUSH_SHOP" = true ]; then
+          bash "$sync" "$ZEROPS_SHOP_STOREFRONT_SERVICE_ID" ONTOS_AKROS_STOREFRONT_API_KEY SHOP_STOREFRONT_API_KEY
+          bash "$sync" "$ZEROPS_SHOP_STOREFRONT_SERVICE_ID" ONTOS_STOREFRONT_APP_ID SHOP_STOREFRONT_APP_ID
+        fi
+        if [ "$PUSH_N1" = true ]; then
+          bash "$sync" "$ZEROPS_N1_STOREFRONT_SERVICE_ID" ONTOS_N1_STOREFRONT_API_KEY ONTOS_N1_STOREFRONT_API_KEY
+        fi
+
+    - name: Push the AKROS storefront and the shop
+      if: inputs.storefront == 'true' || inputs.shop == 'true'
+      shell: bash
+      env:
+        PUSH_STOREFRONT: ${{ inputs.storefront }}
+        PUSH_SHOP: ${{ inputs.shop }}
+        ONTOS_PUSH_UPLOAD_WARMUP: ${{ inputs.upload-warmup }}
+        ZEROPS_TOKEN: ${{ inputs.zerops-token }}
+      run: |
+        if [ "$PUSH_STOREFRONT" = true ]; then bash app/scripts/zerops/stage-push.sh start storefront; fi
+        if [ "$PUSH_SHOP" = true ]; then bash app/scripts/zerops/stage-push.sh start shop; fi
 
     - name: Push the N1 storefront
       if: inputs.n1 == 'true'
@@ -277,17 +308,12 @@ runs:
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: bash app/scripts/zerops/route-stage-domains.sh ontos-stage-n1.web-revolution.cz "$ZEROPS_N1_STOREFRONT_SERVICE_ID" 3071
 
-    - name: Wait for the app deployment
-      if: inputs.app == 'true'
-      shell: bash
-      run: bash app/scripts/zerops/stage-push.sh wait app
-
     # The next push lends every unit it has not changed from this run's zerops-units-0 (reuse-shard-units.sh
-    # take-units). The units this push left to the Zerops build exist only there, so they build here as well, while
-    # Zerops builds the app: without them the next push counts them as missing again, and they pile up push after push
-    # until a one-module change goes through the build matrix. Before the storefront builds, on a clean checkout (an
-    # untracked file makes every release identity `workspace`), with the identity step's declared build environment;
-    # each build must carry the identity this commit gives its unit, or the run fails here.
+    # take-units). The units this push left to the Zerops build exist only there, so they build here as well: without
+    # them the next push counts them as missing again, and they pile up push after push until a one-module change goes
+    # through the build matrix. On a clean checkout (an untracked file makes every release identity `workspace`), with
+    # the identity step's declared build environment; each build must carry the identity this commit gives its unit,
+    # or the run fails here.
     # Hotfix: after the deployments, off the path to live; a failure here only costs the next push a rebuild.
     - name: Build the units the Zerops build builds, for the next push
       if: inputs.app == 'true' && inputs.keep-units == 'true' && inputs.build-units != ''
@@ -345,18 +371,23 @@ runs:
       shell: bash
       run: bash app/scripts/zerops/stage-push.sh wait-started
 
+    # The operator reads why the app refused in the job summary (the composition publication refusal names its
+    # reasons and what to do), without opening Zerops; the full logs stay in this step's log.
     - name: Show app runtime and build logs after a failed deploy
       if: failure() && steps.push-app.outcome != 'skipped'
       shell: bash
       env:
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: |
+        runtime="$RUNNER_TEMP/app-runtime.log"
         # v1.1.0 ignores --show-build-logs; v1.1.3 fixes its flag lookup.
         npm install --global @zerops/zcli@1.1.3 >/dev/null
         zcli login "$ZEROPS_TOKEN" >/dev/null
-        zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" --limit 300 || true
+        zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" --limit 300 >"$runtime" 2>&1 || true
+        cat "$runtime"
         # The CLI selects the latest appVersion; correlate it with the failed push process.
         zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" --show-build-logs --limit 300 || true
+        bash app/scripts/zerops/stage-push.sh refusal "$runtime"
 
     # Every deployment of this run has finished on Zerops. A newer push replaces this release, and its own run
     # redeploys whatever this run changed and verifies stage.
