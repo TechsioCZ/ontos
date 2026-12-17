@@ -381,18 +381,23 @@ const CategoryEditor = ({
         Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
         český název. Prázdnou adresu odvodíme z názvu.
       </p>
-      <categoryForm.nameEn id="category-name-en" label="Název (angličtina)" maxLength={200} name="nameEn" />
+      <categoryForm.nameEn
+        id="category-name-en"
+        label={t('merchandise.ui.nameEnglish')}
+        maxLength={200}
+        name="nameEn"
+      />
       <categoryForm.slugEn
         id="category-slug-en"
-        label="Adresa v e-shopu (angličtina)"
+        label={t('merchandise.ui.slugEnglish')}
         maxLength={120}
         name="slugEn"
         {...fieldVerdict(errors.slugEn !== undefined, SLUG_RULE)}
       />
-      <categoryForm.nameSk id="category-name-sk" label="Název (slovenština)" maxLength={200} name="nameSk" />
+      <categoryForm.nameSk id="category-name-sk" label={t('merchandise.ui.nameSlovak')} maxLength={200} name="nameSk" />
       <categoryForm.slugSk
         id="category-slug-sk"
-        label="Adresa v e-shopu (slovenština)"
+        label={t('merchandise.ui.slugSlovak')}
         maxLength={120}
         name="slugSk"
         {...fieldVerdict(errors.slugSk !== undefined, SLUG_RULE)}

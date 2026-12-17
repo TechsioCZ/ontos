@@ -55,19 +55,29 @@ export const PublicationSection = ({ canWrite, slug, slugEn, slugSk, takenSlug }
           Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
           český název. Prázdnou adresu odvodíme z názvu.
         </p>
-        <eshopFields.nameEn disabled={!canWrite} id="eshop-name-en" label="Název (angličtina)" name="nameEn" />
+        <eshopFields.nameEn
+          disabled={!canWrite}
+          id="eshop-name-en"
+          label={t('merchandise.ui.nameEnglish')}
+          name="nameEn"
+        />
         <eshopFields.slugEn
           disabled={!canWrite}
           id="eshop-slug-en"
-          label="Adresa v e-shopu (angličtina)"
+          label={t('merchandise.ui.slugEnglish')}
           name="slugEn"
           {...slugVerdict(slugInvalidOf(slugEn), takenSlug !== null && takenSlug === slugEn.trim())}
         />
-        <eshopFields.nameSk disabled={!canWrite} id="eshop-name-sk" label="Název (slovenština)" name="nameSk" />
+        <eshopFields.nameSk
+          disabled={!canWrite}
+          id="eshop-name-sk"
+          label={t('merchandise.ui.nameSlovak')}
+          name="nameSk"
+        />
         <eshopFields.slugSk
           disabled={!canWrite}
           id="eshop-slug-sk"
-          label="Adresa v e-shopu (slovenština)"
+          label={t('merchandise.ui.slugSlovak')}
           name="slugSk"
           {...slugVerdict(slugInvalidOf(slugSk), takenSlug !== null && takenSlug === slugSk.trim())}
         />
