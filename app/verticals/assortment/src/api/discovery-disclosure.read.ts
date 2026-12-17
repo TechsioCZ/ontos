@@ -211,6 +211,10 @@ const admitDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.admit')(func
     return yield* denied();
   }
   const admitted = ownerAdmission.value.context;
+  // Assortment discloses to a Guest or a Retail subject only; a Counterparty admission discloses nothing here yet.
+  if (admitted.channel === 'B2B') {
+    return yield* discoveryDisclosureUnavailable();
+  }
   const now = yield* DateTime.now;
   if (
     DateTime.Order(now, admitted.evaluatedAt) < 0 ||

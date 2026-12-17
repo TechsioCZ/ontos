@@ -32,23 +32,40 @@ import { CommercePortalAuthTrustedScope } from './communications/trusted-scope.t
 
 const uuid = Schema.String.check(Schema.isUUID());
 const positiveRevision = Schema.Int.check(Schema.isGreaterThan(0));
+const sealedPerson = {
+  authBindingId: Schema.toEncoded(AuthBindingIdSchema),
+  expiresAt: Schema.Int,
+  issuedAt: Schema.Int,
+  principalId: Schema.toEncoded(PrincipalIdSchema),
+  profileRevision: Schema.NonEmptyString,
+  providerSubjectId: Schema.toEncoded(ProviderSubjectIdSchema),
+  sessionRef: CommerceSessionReferenceSchema,
+};
 const Proof = Schema.fromJsonString(
-  Schema.Struct({
-    authBindingId: Schema.toEncoded(AuthBindingIdSchema),
-    bindingId: Schema.toEncoded(uuid.pipe(Schema.brand('RetailPortalBindingId'))),
-    bindingRevision: positiveRevision,
-    expiresAt: Schema.Int,
-    grantRevision: positiveRevision,
-    issuedAt: Schema.Int,
-    principalId: Schema.toEncoded(PrincipalIdSchema),
-    profileRevision: Schema.NonEmptyString,
-    providerSubjectId: Schema.toEncoded(ProviderSubjectIdSchema),
-    retailProfileId: Schema.toEncoded(uuid.pipe(Schema.brand('RetailCustomerProfileId'))),
-    sessionRef: CommerceSessionReferenceSchema,
-  }),
+  Schema.Union([
+    Schema.Struct({
+      ...sealedPerson,
+      bindingId: Schema.toEncoded(uuid.pipe(Schema.brand('RetailPortalBindingId'))),
+      bindingRevision: positiveRevision,
+      grantRevision: positiveRevision,
+      kind: Schema.Literal('RETAIL'),
+      retailProfileId: Schema.toEncoded(uuid.pipe(Schema.brand('RetailCustomerProfileId'))),
+    }),
+    // The grant revision names every Current grant the decision rested on, so a revoke and regrant ends the proof.
+    Schema.Struct({
+      ...sealedPerson,
+      counterpartyId: Schema.toEncoded(uuid.pipe(Schema.brand('CounterpartyId'))),
+      grantRevision: Schema.NonEmptyString,
+      kind: Schema.Literal('COUNTERPARTY'),
+      profileId: Schema.toEncoded(uuid.pipe(Schema.brand('CounterpartyPurchasingProfileId'))),
+    }),
+  ]),
 );
 export type DiscoveryProof = typeof Proof.Type;
-type DiscoveryTuple = Omit<IssueStorefrontDiscoveryProofRequest, 'retailProfileId'>;
+type DiscoveryTuple = Pick<
+  IssueStorefrontDiscoveryProofRequest,
+  'channel' | 'languageTag' | 'marketId' | 'storefrontAppId' | 'tenantId'
+>;
 export type DiscoveryScope = DiscoveryTuple &
   Pick<OperationalScope, 'correlationId'> & {
     readonly compositionRevision: string;
@@ -64,7 +81,6 @@ export const discoveryScopeOf = (
   const { correlationId, legalEntityId } = scope;
   const compositionRevision = readVerifiedGatewayCompositionRevision(scope);
   if (
-    channel !== 'B2C' ||
     tenantId !== scope.tenantId ||
     storefrontAppId !== scope.trustedStorefrontId ||
     legalEntityId === undefined ||
@@ -90,7 +106,7 @@ export const discoveryScopeOf = (
 
 // One in-flight storefront request, not a credential retained by a browser, a cursor or a projection.
 export const discoveryLifetimeMillis = 30_000;
-const purpose = 'commerce.customer-context/storefront-discovery/retail-public/v1';
+const purpose = 'commerce.customer-context/storefront-discovery/subject/v2';
 const prefix = 'ccc:discovery:v1:';
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const encodeScope = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));

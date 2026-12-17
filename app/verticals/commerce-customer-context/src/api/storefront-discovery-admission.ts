@@ -86,7 +86,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
     // The Registry relays the managed client and its seller; it answers for the bound application only.
     const request = Schema.decodeUnknownOption(CurrentStorefrontApplicationRequestSchema)({
       effectiveAt,
-      requestedChannel: discoveryChannel,
+      requestedChannel: input.channel,
       storefrontAppId: input.storefrontAppId,
       tenantId: input.tenantId,
     });
@@ -113,7 +113,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
           if (
             fact.tenantId !== input.tenantId ||
             fact.storefrontAppId !== input.storefrontAppId ||
-            fact.requestedChannel !== discoveryChannel ||
+            fact.requestedChannel !== input.channel ||
             fact.effectiveAt !== effectiveAt
           ) {
             return deniedRegistry;
@@ -126,7 +126,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
           }
           // A current application without its own identity is unverifiable, never a guessed one.
           const { storefrontApplicationId } = fact;
-          return storefrontApplicationId === undefined || !fact.allowedChannels.includes(discoveryChannel)
+          return storefrontApplicationId === undefined || !fact.allowedChannels.includes(input.channel)
             ? applicationUnverifiable
             : ({ fact, kind: 'CURRENT', storefrontApplicationId: storefrontApplicationId.toLowerCase() } as const);
         },
@@ -251,15 +251,16 @@ const noRestriction = 'none';
 
 export const marketSnapshotsAgree = (
   { eligible, market }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
-  { storefrontAppId, tenantId }: DiscoveryRequest,
+  { channel, storefrontAppId, tenantId }: DiscoveryRequest,
   sellerId: string,
   effectiveAt: DateTime.Utc,
 ) => {
+  // Market certifies only the subject-free predicate of the asked Channel; the person's own restrictions are CCC's.
   const expectedPredicate = [
     'market-eligibility:v1',
     tenantId,
     storefrontAppId,
-    'B2C',
+    channel,
     DateTime.formatIso(effectiveAt),
     sellerId,
     'guest-or-unrestricted',

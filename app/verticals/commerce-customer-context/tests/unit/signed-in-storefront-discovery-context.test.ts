@@ -34,6 +34,7 @@ import {
   readDiscoverySession,
   readDiscoveryBinding,
 } from '../../src/portal-auth/storefront-discovery-proof.ts';
+import { counterpartyDiscoveryServices } from '../../src/services/counterparty-discovery-subject.ts';
 import { retailDiscoveryServices } from '../../src/services/retail-discovery-subject.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -207,7 +208,10 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
         return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([row]);
       }),
   };
-  const owner = retailDiscoveryServices(transaction, { legalEntityId, tenantId });
+  const owner = {
+    ...retailDiscoveryServices(transaction, { legalEntityId, tenantId }),
+    ...counterpartyDiscoveryServices(transaction, { legalEntityId, tenantId }),
+  };
   const cipher = yield* makeDiscoveryCipher(Redacted.make('offline unit cipher material only')).pipe(
     Effect.provide(SecureRandom.layerWebCrypto),
   );
@@ -407,7 +411,6 @@ it.effect('issues only for the original channel portal person and never accepts 
     const decode = Schema.decodeUnknownOption(SignedInStorefrontDiscoveryContextRequestSchema);
     for (const attempt of [
       { ...issueInput, discoveryProof: token },
-      { ...requested, channel: 'B2B', discoveryProof: token },
       { ...requested, discoveryProof: 'pricing-reference' },
     ]) {
       expect(Option.isNone(decode(attempt))).toBe(true);
@@ -479,6 +482,7 @@ it.effect(
         expect(yield* verify(token, scope)).toEqual({ outcome: 'DENIED' });
       }
       for (const changed of [
+        { channel: 'B2B' as const },
         { marketId: tenantId },
         { languageTag: 'en' },
         { storefrontAppId: 'other' },

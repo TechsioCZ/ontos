@@ -8,6 +8,7 @@ import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/
 import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import {
+  counterpartyDiscoveryEvidenceType,
   SignedInStorefrontDiscoveryContextRequestSchema,
   SignedInStorefrontDiscoveryContextResponseSchema,
   signedInDiscoveryEvidenceType,
@@ -20,8 +21,8 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market-bootstrap-resolution.ts';
 import { discoveryScopeOf, StorefrontDiscoveryAuth } from '../portal-auth/storefront-discovery-proof.ts';
 import type { DiscoveryScope, DiscoveryProof } from '../portal-auth/storefront-discovery-proof.ts';
-import { retailDiscoveryServices } from '../services/retail-discovery-subject.ts';
-import type { RetailDiscoveryServices } from '../services/retail-discovery-subject.ts';
+import { discoverySubjectServicesForTransaction } from './issue-storefront-discovery-proof.read.ts';
+import type { DiscoverySubjectServices } from './issue-storefront-discovery-proof.read.ts';
 import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
 import {
   admitScope,
@@ -50,7 +51,7 @@ export const signedInStorefrontDiscoveryContextCalls = {
     'commerce.customer-context.requirement.signed-in-market-resolve',
   ),
 } as const;
-export type SignedInStorefrontDiscoveryContextServices = RetailDiscoveryServices & StorefrontDiscoveryServices;
+export type SignedInStorefrontDiscoveryContextServices = DiscoverySubjectServices & StorefrontDiscoveryServices;
 export type SignedInStorefrontDiscoveryContextRunContext = ReadRunContext<
   SignedInStorefrontDiscoveryContextServices,
   typeof signedInStorefrontDiscoveryContextCalls,
@@ -60,8 +61,10 @@ const signedInStorefrontDiscoveryContextServicesForTransaction = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
 ) =>
-  storefrontDiscoveryServicesForTransaction(transaction, scope).pipe(
-    Effect.map((market) => ({ ...market, ...retailDiscoveryServices(transaction, scope) })),
+  Effect.zipWith(
+    storefrontDiscoveryServicesForTransaction(transaction, scope),
+    discoverySubjectServicesForTransaction(transaction, scope),
+    (market, subjects) => ({ ...market, ...subjects }),
   );
 
 const answer = (result: SignedInStorefrontDiscoveryContextResponse) => readAnswer(result, { resultCount: 1 });
@@ -93,6 +96,47 @@ const marketRequest = ({ channel, marketId, sellingLegalEntityId, storefrontAppI
   });
 };
 
+/** A proof names exactly the kind of subject of the Channel it was sealed for, and that subject again, Current. */
+const identifyProofSubject = Effect.fn('SignedInStorefrontDiscoveryContext.identifyProofSubject')(function* identify(
+  services: DiscoverySubjectServices,
+  scope: DiscoveryScope,
+  proof: DiscoveryProof,
+) {
+  const { languageTag, marketId, storefrontAppId, tenantId } = scope;
+  const tuple = { languageTag, marketId, storefrontAppId, tenantId };
+  if (proof.kind === 'RETAIL' && scope.channel === 'B2C') {
+    return yield* services.identify(
+      { ...tuple, channel: 'B2C', retailProfileId: proof.retailProfileId },
+      proof.principalId,
+    );
+  }
+  if (proof.kind === 'COUNTERPARTY' && scope.channel === 'B2B') {
+    return yield* services.identifyCounterparty(
+      { ...tuple, channel: 'B2B', counterpartyId: proof.counterpartyId },
+      proof.principalId,
+    );
+  }
+  return { outcome: 'DENIED' } as const;
+});
+
+type IdentifiedSubject = Extract<
+  Effect.Success<ReturnType<typeof identifyProofSubject>>,
+  { readonly outcome: 'IDENTIFIED' }
+>['subject'];
+const sameSubject = (proof: DiscoveryProof, subject: IdentifiedSubject) =>
+  proof.kind === 'RETAIL'
+    ? subject.kind === 'RETAIL' &&
+      proof.bindingId === subject.bindingId &&
+      proof.retailProfileId === subject.retailProfileId &&
+      proof.bindingRevision === subject.bindingRevision &&
+      proof.grantRevision === subject.grantRevision &&
+      proof.profileRevision === subject.profileRevision
+    : subject.kind === 'COUNTERPARTY' &&
+      proof.counterpartyId === subject.counterpartyId &&
+      proof.profileId === subject.profileId &&
+      proof.grantRevision === subject.grantRevision &&
+      proof.profileRevision === subject.profileRevision;
+
 const checkCurrentSubject = Effect.fn('SignedInStorefrontDiscoveryContext.checkCurrentSubject')(function* check(
   scope: DiscoveryScope,
   proof: DiscoveryProof,
@@ -110,26 +154,20 @@ const checkCurrentSubject = Effect.fn('SignedInStorefrontDiscoveryContext.checkC
   if (binding.outcome !== 'CURRENT') {
     return binding;
   }
-  const identified = yield* transaction(({ identify, storefrontClientAdmission }) => {
+  const identified = yield* transaction((services) => {
+    const { storefrontClientAdmission } = services;
     if (Option.isNone(storefrontClientAdmission)) {
       return Effect.succeed({ outcome: 'UNAVAILABLE' } as const);
     }
     if (!storefrontClientAdmission.value) {
       return Effect.succeed({ outcome: 'DENIED' } as const);
     }
-    return identify({ ...scope, retailProfileId: proof.retailProfileId }, proof.principalId);
+    return identifyProofSubject(services, scope, proof);
   });
   if (identified.outcome !== 'IDENTIFIED') {
     return identified;
   }
-  const { subject } = identified;
-  if (
-    proof.bindingId !== subject.bindingId ||
-    proof.retailProfileId !== subject.retailProfileId ||
-    proof.bindingRevision !== subject.bindingRevision ||
-    proof.grantRevision !== subject.grantRevision ||
-    proof.profileRevision !== subject.profileRevision
-  ) {
+  if (!sameSubject(proof, identified.subject)) {
     return { outcome: 'DENIED' } as const;
   }
   return {
@@ -240,9 +278,7 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
       ownerBoundary === undefined ? subject.expiresAt : DateTime.toEpochMillis(ownerBoundary),
     ),
   );
-  // Stable across both relays and fresh observations, but changes with the actual subject, session or an owner revision.
-  const evidenceRef = yield* versionedDigest([
-    signedInDiscoveryEvidenceType,
+  const person = [
     compositionRevision,
     input.tenantId,
     sellerId,
@@ -254,11 +290,27 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
     proof.authBindingId,
     proof.sessionRef,
     subject.revision,
-    proof.retailProfileId,
-    proof.bindingId,
-    proof.bindingRevision,
-    proof.grantRevision,
-    proof.profileRevision,
+  ];
+  // Stable across both relays and fresh observations, but changes with the actual subject, session or an owner revision.
+  const evidenceRef = yield* versionedDigest([
+    ...(proof.kind === 'RETAIL'
+      ? [
+          signedInDiscoveryEvidenceType,
+          ...person,
+          proof.retailProfileId,
+          proof.bindingId,
+          proof.bindingRevision,
+          proof.grantRevision,
+          proof.profileRevision,
+        ]
+      : [
+          counterpartyDiscoveryEvidenceType,
+          ...person,
+          proof.counterpartyId,
+          proof.profileId,
+          proof.grantRevision,
+          proof.profileRevision,
+        ]),
     storefront.storefrontApplicationId,
     storefront.fact.ownerRevision,
     storefront.fact.effectiveInterval.effectiveFrom,
@@ -271,23 +323,33 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
   if (DateTime.Order(yield* DateTime.now, nextApplicabilityBoundary) >= 0) {
     return denied();
   }
+  const admitted = {
+    evaluatedAt,
+    evidenceRef,
+    languageTag,
+    marketId: input.marketId,
+    nextApplicabilityBoundary,
+    principalId: proof.principalId,
+    sellingLegalEntityId: sellerId,
+    storefrontAppId: input.storefrontAppId,
+    storefrontApplicationId: storefront.storefrontApplicationId,
+    tenantId: input.tenantId,
+  };
   return answer({
-    context: {
-      channel: input.channel,
-      evaluatedAt,
-      evidenceRef,
-      languageTag,
-      marketId: input.marketId,
-      nextApplicabilityBoundary,
-      principalId: proof.principalId,
-      retailProfileId: proof.retailProfileId,
-      sellingLegalEntityId: sellerId,
-      storefrontAppId: input.storefrontAppId,
-      storefrontApplicationId: storefront.storefrontApplicationId,
-      subject: { bindingId: proof.bindingId, kind: 'RETAIL', profileId: proof.retailProfileId },
-      tenantId: input.tenantId,
-      visibility: 'PUBLIC',
-    },
+    context:
+      proof.kind === 'RETAIL'
+        ? {
+            ...admitted,
+            channel: 'B2C',
+            retailProfileId: proof.retailProfileId,
+            subject: { bindingId: proof.bindingId, kind: 'RETAIL', profileId: proof.retailProfileId },
+            visibility: 'PUBLIC',
+          }
+        : {
+            ...admitted,
+            channel: 'B2B',
+            subject: { counterpartyId: proof.counterpartyId, kind: 'COUNTERPARTY', profileId: proof.profileId },
+          },
     outcome: 'ADMITTED',
   });
 });
@@ -303,7 +365,8 @@ export const signedInStorefrontDiscoveryContextRead = defineRead(
   {
     accessActor: {
       callers: ['assortment', 'commerce-search'],
-      reason: 'Recheck a signed-in Retail subject for PUBLIC discovery through the enrolled storefront client only.',
+      reason:
+        'Recheck a signed-in Retail subject, or a person acting for one Counterparty, through the enrolled storefront client only.',
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },

@@ -1,5 +1,5 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import type { OperationalScope } from '@app/core-runtime';
+import type { RetailDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { Effect, Option } from 'effect';
 import { restrictionsAdmitMarket } from '../api/customer-purchasing-context.read.ts';
 import { readCurrentMarketSubjectRestrictionsFromServices } from '../api/market-subject-restrictions-current.read.ts';
@@ -33,7 +33,7 @@ const currentProfileGrant = (
 const currentSubject = Effect.fn('RetailDiscovery.currentSubject')(function* currentSubject(
   transaction: ProfileScopedRoutineInvoker,
   scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>,
-  { channel, marketId, retailProfileId, tenantId }: IssueStorefrontDiscoveryProofRequest,
+  { channel, marketId, retailProfileId, tenantId }: RetailDiscoveryProofRequest,
   principalId: string,
 ) {
   const { legalEntityId } = scope;
@@ -91,6 +91,7 @@ const currentSubject = Effect.fn('RetailDiscovery.currentSubject')(function* cur
       bindingId,
       bindingRevision: states.bindingRevision,
       grantRevision,
+      kind: 'RETAIL',
       profileRevision: restrictions.ownerRevision,
       retailProfileId,
     },
@@ -101,7 +102,7 @@ export const retailDiscoveryServices = (
   transaction: ProfileScopedRoutineInvoker,
   scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>,
 ) => ({
-  identify: (input: IssueStorefrontDiscoveryProofRequest, principalId: string) =>
+  identify: (input: RetailDiscoveryProofRequest, principalId: string) =>
     currentSubject(transaction, scope, input, principalId).pipe(
       Effect.catchTags({
         ReadHandlerNotFound: () => Effect.succeed(denied),
@@ -110,7 +111,3 @@ export const retailDiscoveryServices = (
     ),
 });
 export type RetailDiscoveryServices = ReturnType<typeof retailDiscoveryServices>;
-export const retailDiscoveryServicesForTransaction = (
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-) => Effect.succeed(retailDiscoveryServices(transaction, scope));
