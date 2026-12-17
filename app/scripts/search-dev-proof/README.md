@@ -63,6 +63,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner
    rebuilds, until the listing serves it again. Presence alone does not establish a new seal.
+   With confirmed assignment and grant, a separate poll before timing uses the same freshness timeout and requires
+   the full `storefront.filter` answer described below, using the original name if Catalog refused the Product rename.
+   Valid misses and 5xx can retry; malformed HTTP 200 answers and 4xx fail immediately. Token exchanges are not
+   Search attempts. Readiness is reported separately and never replaces, skips or retries a timing sample.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this

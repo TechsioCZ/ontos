@@ -1,5 +1,6 @@
-import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
+import { Duration, Effect, Fiber, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -18,7 +19,7 @@ import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts
 import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import type { ProofRecord } from './seed.mts';
-import { judgeStorefrontAnswer } from './storefront.mts';
+import { judgeStorefrontAnswer, pollFilteredListing } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
 const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
@@ -135,20 +136,78 @@ it.effect('proves old-name absence only from a complete, answered listing and by
   }),
 );
 
+const token = (accessToken: string) =>
+  ok(
+    Schema.decodeUnknownSync(StorefrontClientTokenResponseSchema)({
+      access_token: accessToken,
+      expires_in: GATEWAY_ASSERTION_TTL_SECONDS,
+      token_type: 'Bearer',
+    }),
+  );
+
+const storefrontFixture = () => {
+  const client = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
+    clientId: '4ace6e93-22c5-48ef-bae2-d57096f883df',
+    marketId: '6062b373-37a2-4c50-a1fa-db60087590e6',
+    secret: 'unused',
+    sellingLegalEntityId: '8ecba3b9-7ea2-4840-a58c-05a36dfac693',
+    storefrontAppId: 'shop',
+    storefrontApplicationId: '14d14c1b-cd49-43c0-9c4a-c7f2558bd688',
+  });
+  const query = 'orchid';
+  const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
+  const productName = 'orchid Bílá orchidej';
+  const product = { matches: [], name: productName, productId };
+  const assignedCategoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+  const category = (count: number, categoryId = assignedCategoryId) => ({
+    count,
+    value: { categoryId, kind: 'category' },
+  });
+  const ready = (...values: ReturnType<typeof category>[]) => ({
+    items: [{ key: { kind: 'category' }, kind: 'values', values }],
+    state: 'ready',
+  });
+  const filtered = Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema);
+  const credentials = btoa(`${client.clientId}:unused`);
+  const issue = {
+    authorization: `Basic ${credentials}`,
+    body: { grant_type: 'client_credentials', legal_entity_id: client.sellingLegalEntityId },
+    method: 'POST',
+    url: `${config.shellOrigin}/shell-super-app-api/auth/oauth2/token`,
+  };
+  const seeded = { client, productId, productName, query };
+  return { assignedCategoryId, category, filtered, issue, product, ready, seeded };
+};
+
+const scriptedHttp = (replies: { readonly body: JsonBody; readonly status: number }[], latency = Duration.zero) => {
+  const calls: unknown[] = [];
+  const http = HttpClient.make((request, url) => {
+    const body = Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '';
+    calls.push({
+      authorization: request.headers['authorization'],
+      body:
+        url.origin === config.shellOrigin
+          ? Object.fromEntries(new URLSearchParams(body))
+          : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(body),
+      method: request.method,
+      url: url.href,
+    });
+    const reply = replies.shift();
+    if (!reply) {
+      return Effect.die('Unexpected storefront request');
+    }
+    const response = HttpClientResponse.fromWeb(request, Response.json(reply.body, { status: reply.status }));
+    return url.origin === config.storefrontApi && Duration.isPositive(latency)
+      ? Effect.sleep(latency).pipe(Effect.as(response))
+      : Effect.succeed(response);
+  });
+  return { calls, http };
+};
+
 const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | 'token failure') =>
   Effect.gen(function* storefrontTimings() {
-    const client = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
-      clientId: '4ace6e93-22c5-48ef-bae2-d57096f883df',
-      marketId: '6062b373-37a2-4c50-a1fa-db60087590e6',
-      secret: 'unused',
-      sellingLegalEntityId: '8ecba3b9-7ea2-4840-a58c-05a36dfac693',
-      storefrontAppId: 'shop',
-      storefrontApplicationId: '14d14c1b-cd49-43c0-9c4a-c7f2558bd688',
-    });
-    const query = 'orchid';
-    const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
-    const productName = 'orchid Bílá orchidej';
-    const product = { matches: [], name: productName, productId };
+    const { assignedCategoryId, category, filtered, issue, product, ready, seeded } = storefrontFixture();
+    const { productId, productName, query } = seeded;
     const other = { ...product, productId: '72bcd003-fcd5-4676-b1c8-8354cb322ad1' };
     const stale = { ...product, name: `${productName} původní` };
     const listing = (...items: (typeof product)[]) =>
@@ -169,24 +228,6 @@ const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | '
       state: 'suggestions',
     });
     const empty = { state: 'empty_query' };
-    const token = (accessToken: string) =>
-      ok(
-        Schema.decodeUnknownSync(StorefrontClientTokenResponseSchema)({
-          access_token: accessToken,
-          expires_in: GATEWAY_ASSERTION_TTL_SECONDS,
-          token_type: 'Bearer',
-        }),
-      );
-    const assignedCategoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
-    const category = (count: number, categoryId = assignedCategoryId) => ({
-      count,
-      value: { categoryId, kind: 'category' },
-    });
-    const ready = (...values: ReturnType<typeof category>[]) => ({
-      items: [{ key: { kind: 'category' }, kind: 'values', values }],
-      state: 'ready',
-    });
-    const filtered = Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema);
     const pageOfProducts = { ...listing(product), facets: ready(category(1)) };
     const complete = { ...pageOfProducts, total: 1 };
     const valid = ok(filtered(complete));
@@ -246,39 +287,14 @@ const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | '
     } else if (assigned) {
       replies.push(token('filter'), ...(scenario === 'facets' ? facetReplies : productReplies));
     }
-    const calls: unknown[] = [];
-    const http = HttpClient.make((request, url) => {
-      const body = Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '';
-      calls.push({
-        authorization: request.headers['authorization'],
-        body:
-          url.origin === config.shellOrigin
-            ? Object.fromEntries(new URLSearchParams(body))
-            : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(body),
-        method: request.method,
-        url: url.href,
-      });
-      const reply = replies.shift();
-      if (!reply) {
-        return Effect.die('Unexpected storefront request');
-      }
-      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(reply.body, { status: reply.status })));
-    });
+    const { calls, http } = scriptedHttp(replies);
     const samples = 8;
-    const seeded = { client, productId, productName, query };
     yield* runTimings({
       config,
       owner: Option.none(),
       samples,
       storefront: Option.some(assigned ? { ...seeded, assignedCategoryId } : seeded),
     }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-    const credentials = btoa(`${client.clientId}:unused`);
-    const issue = {
-      authorization: `Basic ${credentials}`,
-      body: { grant_type: 'client_credentials', legal_entity_id: client.sellingLegalEntityId },
-      method: 'POST',
-      url: `${config.shellOrigin}/shell-super-app-api/auth/oauth2/token`,
-    };
     const reads = (route: string, bearer: string, body: JsonBody) =>
       Array.from({ length: samples }, () => ({
         authorization: `Bearer ${bearer}`,
@@ -339,4 +355,94 @@ it.effect('blocks filter timing without an assignment and still measures the oth
 );
 it.effect('records one refused token, not eight synthetic listing samples', () =>
   storefrontTimingsFor('token failure'),
+);
+
+const pollFixture = () => {
+  const { assignedCategoryId, category, filtered, issue, product, ready, seeded } = storefrontFixture();
+  const page = { facets: ready(category(1)), items: [product], sort: 'RELEVANCE', state: 'results' };
+  const complete = filtered({ ...page, total: 1 });
+  const read = {
+    authorization: 'Bearer filter',
+    body: {
+      facets: true,
+      filters: { categoryIds: [assignedCategoryId] },
+      limit: 24,
+      locale: 'cs',
+      query: seeded.query,
+    },
+    method: 'POST',
+    url: `${config.storefrontApi}/storefront/v1/product-searches`,
+  };
+  const poll = pollFilteredListing(config, seeded, assignedCategoryId, Duration.seconds(4));
+  return { complete, credential: token('filter'), issue, page, poll, read };
+};
+
+it.effect('reuses one token through a 503, withheld total and unavailable facets until the filter is ready', () =>
+  Effect.gen(function* catchUp() {
+    const { complete, credential, issue, page, poll, read } = pollFixture();
+    const { calls, http } = scriptedHttp([
+      credential,
+      refused(complete),
+      ok(page),
+      ok({ ...page, facets: { state: 'unavailable' }, total: 1 }),
+      ok(complete),
+    ]);
+    const fiber = yield* poll.pipe(Effect.provideService(HttpClient.HttpClient, http), Effect.forkChild);
+    yield* TestClock.adjust(Duration.seconds(3));
+    expect(yield* Fiber.join(fiber)).toMatchObject({
+      answer: { status: 200 },
+      attempts: 4,
+      elapsedMs: 3000,
+      fields: { statuses: '200,503' },
+      non200: 1,
+      passes: true,
+    });
+    expect(calls).toEqual([issue, read, read, read, read]);
+  }),
+);
+
+it.effect('stops immediately on a malformed 200 or refusal and never counts a token as a listing', () =>
+  Effect.gen(function* deniedFilter() {
+    const { complete, credential, issue, poll, read } = pollFixture();
+    for (const reply of [ok({ state: 'invalid' }), { body: complete, status: 403 }]) {
+      const { calls, http } = scriptedHttp([credential, reply]);
+      const result = yield* poll.pipe(Effect.provideService(HttpClient.HttpClient, http));
+      expect(result).toMatchObject({
+        answer: { status: reply.status },
+        attempts: 1,
+        elapsedMs: 0,
+        non200: reply.status === 200 ? 0 : 1,
+        passes: false,
+      });
+      expect(calls).toEqual([issue, read]);
+    }
+    const { calls, http } = scriptedHttp([refused({})]);
+    const result = yield* poll.pipe(Effect.provideService(HttpClient.HttpClient, http));
+    expect(result).toMatchObject({
+      attempts: 0,
+      fields: { credentialStatus: 503, statuses: '' },
+      non200: 0,
+      passes: false,
+    });
+    expect(result.answer).toBeUndefined();
+    expect(calls).toEqual([issue]);
+  }),
+);
+
+it.effect('respects the filter deadline during a retry delay and a slow successful response', () =>
+  Effect.gen(function* deadline() {
+    const { complete, credential, issue, page, poll, read } = pollFixture();
+    for (const delay of [3500, 4100]) {
+      const { calls, http } = scriptedHttp([credential, ok(delay < 4000 ? page : complete)], Duration.millis(delay));
+      const fiber = yield* poll.pipe(Effect.provideService(HttpClient.HttpClient, http), Effect.forkChild);
+      yield* TestClock.adjust(Duration.seconds(5));
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        attempts: 1,
+        elapsedMs: 4000,
+        fields: { problem: 'freshness timeout', statuses: delay < 4000 ? '200' : '' },
+        passes: false,
+      });
+      expect(calls).toEqual([issue, read]);
+    }
+  }),
 );

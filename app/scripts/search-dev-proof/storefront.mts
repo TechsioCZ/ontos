@@ -26,7 +26,7 @@ import type { OwnerCallContext, StaffSession } from '../search-local/session.mts
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { STOREFRONT_CLIENT_NEED } from './config.mts';
-import { SHELL_API, decodeAnswer, exchange, problemOf, statusField } from './http.mts';
+import { SHELL_API, decodeAnswer, exchange, httpStatusField, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
@@ -125,39 +125,59 @@ type Listing = typeof StorefrontProductSearchResultsSchema.Type;
 // Catch-up can suppress both the cursor and the total even when more hits exist.
 const isCompleteListing = (page: Listing) => page.nextCursor === undefined && page.total === page.items.length;
 
+const matchesFilteredListing = (
+  page: Listing,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  categoryId: string,
+): boolean => {
+  if (
+    !isCompleteListing(page) ||
+    page.facets?.state !== 'ready' ||
+    page.items.length !== 1 ||
+    page.items[0]?.productId !== target.productId ||
+    page.items[0].name !== target.productName
+  ) {
+    return false;
+  }
+  const groups = page.facets.items.filter(({ key }) => key.kind === 'category');
+  const [group] = groups;
+  if (
+    groups.length !== 1 ||
+    group?.kind !== 'values' ||
+    page.facets.items.some(
+      (facet) =>
+        facet.kind === 'values' &&
+        facet.values.some(({ value }) => (value.kind === 'category') !== (facet.key.kind === 'category')),
+    )
+  ) {
+    return false;
+  }
+  // Prospective counts add the value to the filter. Adding the already selected Category leaves membership unchanged.
+  const selected = group.values.filter(({ value }) => value.kind === 'category' && value.categoryId === categoryId);
+  return selected.length === 1 && selected[0]?.count === page.total;
+};
+
+const listingFields = (page: Listing) => ({ items: page.items.length, state: page.state, total: page.total ?? null });
+
+const filteredReading = (
+  answer: Exchange,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  categoryId: string,
+) =>
+  answer.status === 200
+    ? listingAnswer(answer.body).pipe(
+        Option.map((page) => ({
+          fields: listingFields(page),
+          passes: matchesFilteredListing(page, target, categoryId),
+        })),
+      )
+    : Option.none();
+
 export const judgeFilteredAnswer = (
   answer: Exchange,
   target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
   categoryId: string,
-): boolean =>
-  answer.status === 200 &&
-  Option.exists(listingAnswer(answer.body), (page) => {
-    if (
-      !isCompleteListing(page) ||
-      page.facets?.state !== 'ready' ||
-      page.items.length !== 1 ||
-      page.items[0]?.productId !== target.productId ||
-      page.items[0].name !== target.productName
-    ) {
-      return false;
-    }
-    const groups = page.facets.items.filter(({ key }) => key.kind === 'category');
-    const [group] = groups;
-    if (
-      groups.length !== 1 ||
-      group?.kind !== 'values' ||
-      page.facets.items.some(
-        (facet) =>
-          facet.kind === 'values' &&
-          facet.values.some(({ value }) => (value.kind === 'category') !== (facet.key.kind === 'category')),
-      )
-    ) {
-      return false;
-    }
-    // Prospective counts add the value to the filter. Adding the already selected Category leaves membership unchanged.
-    const selected = group.values.filter(({ value }) => value.kind === 'category' && value.categoryId === categoryId);
-    return selected.length === 1 && selected[0]?.count === page.total;
-  });
+): boolean => Option.exists(filteredReading(answer, target, categoryId), (reading) => reading.passes);
 
 const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<ProductAnswer> => {
   if (answer.status !== 200) {
@@ -167,7 +187,7 @@ const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<Pro
     return listingAnswer(answer.body).pipe(
       Option.map((page) => ({
         completeListing: isCompleteListing(page),
-        fields: { items: page.items.length, state: page.state, total: page.total ?? null },
+        fields: listingFields(page),
         products: page.items,
       })),
     );
@@ -402,7 +422,7 @@ export const withOwnerApiKey = <A, E, R>(
 };
 
 interface PollOutcome {
-  readonly answer: Exchange;
+  readonly answer?: Exchange;
   readonly attempts: number;
   readonly elapsedMs: number;
   readonly fields: ProofFields;
@@ -418,70 +438,112 @@ const TOKEN_REUSE_MS = 240_000;
  * Asks one route until the condition holds or the timeout passes, one second apart. The token is issued outside the
  * request and renewed before it could expire, so a long wait never searches with an expired one.
  */
+const pollSearch = (
+  config: DevProofConfig,
+  target: StorefrontProofResult,
+  route: StorefrontRoute,
+  question: JsonBody,
+  judge: (answer: Exchange) => Option.Option<{ readonly fields: ProofFields; readonly passes: boolean }>,
+  timeout: Duration.Duration | 'once',
+) =>
+  Effect.gen(function* poll() {
+    const http = yield* HttpClient.HttpClient;
+    const started = yield* Clock.monotonicTimeNanos;
+    const elapsed = Clock.monotonicTimeNanos.pipe(Effect.map((now) => Number(now - started) / 1_000_000));
+    const statuses = new Set<string>();
+    let attempts = 0;
+    let non200 = 0;
+    const result = (elapsedMs: number, fields: ProofFields, passes: boolean, answer?: Exchange): PollOutcome => {
+      const outcome = {
+        attempts,
+        elapsedMs,
+        fields: { ...fields, statuses: [...statuses].toSorted().join(',') },
+        non200,
+        passes,
+      };
+      return answer === undefined ? outcome : { ...outcome, answer };
+    };
+    const read = Effect.gen(function* readUntilReady() {
+      let bearer: Redacted.Redacted | undefined;
+      let issuedAt = 0;
+      for (;;) {
+        const now = yield* elapsed;
+        if (bearer === undefined || now - issuedAt >= TOKEN_REUSE_MS) {
+          const issued = yield* issueToken(config, target.client);
+          if (Option.isNone(issued.token)) {
+            return result(yield* elapsed, { credentialStatus: issued.answer.status, problem: 'token refused' }, false);
+          }
+          issuedAt = now;
+          bearer = Redacted.make(issued.token.value.access_token);
+        }
+        attempts += 1;
+        const answer = yield* exchange(http, edgeRequest(config, route, bearer, question));
+        statuses.add(answer.status === null ? 'none' : String(answer.status));
+        if (answer.status !== 200) {
+          non200 += 1;
+        }
+        const judgement = judge(answer);
+        const passes = Option.exists(judgement, (reading) => reading.passes);
+        // Retry only valid misses and 5xx while the lane builds. Never wait out malformed answers.
+        const settled = answer.status === null || (answer.status < 500 && Option.isNone(judgement));
+        if (passes || settled || timeout === 'once') {
+          const fields = Option.match(judgement, {
+            onNone: () => ({ problem: answer.status === 200 ? `invalid ${route} answer` : problemOf(answer) }),
+            onSome: (reading) => reading.fields,
+          });
+          const elapsedMs = yield* elapsed;
+          return result(
+            elapsedMs,
+            fields,
+            passes && (timeout === 'once' || elapsedMs <= Duration.toMillis(timeout)),
+            answer,
+          );
+        }
+        yield* Effect.sleep(POLL_INTERVAL);
+      }
+    });
+    // Bound the entire poll, including credentials, sleeps and in-flight reads. Never invent a Search response.
+    return yield* timeout === 'once'
+      ? read
+      : read.pipe(
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () => elapsed.pipe(Effect.map((ms) => result(ms, { problem: 'freshness timeout' }, false))),
+          }),
+        );
+  });
+
 const pollRoute = (
   config: DevProofConfig,
   target: StorefrontProofResult,
   route: StorefrontRoute,
   query: string,
   expectation: StorefrontExpectation,
-  timeout: Duration.Duration,
+  timeout: Duration.Duration | 'once',
 ) =>
-  Effect.gen(function* poll() {
-    const http = yield* HttpClient.HttpClient;
-    const started = yield* Clock.currentTimeMillis;
-    let attempts = 0;
-    let non200 = 0;
-    const statuses = new Set<string>();
-    let bearer: Redacted.Redacted | undefined;
-    let issuedAt = 0;
-    for (;;) {
-      attempts += 1;
-      const now = yield* Clock.currentTimeMillis;
-      if (bearer === undefined || now - issuedAt >= TOKEN_REUSE_MS) {
-        const issued = yield* issueToken(config, target.client);
-        if (Option.isNone(issued.token)) {
-          return {
-            answer: issued.answer,
-            attempts,
-            elapsedMs: now - started,
-            fields: { problem: `token ${problemOf(issued.answer)}` },
-            non200,
-            passes: false,
-          } satisfies PollOutcome;
-        }
-        bearer = Redacted.make(issued.token.value.access_token);
-        issuedAt = now;
-      }
-      const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
-      const status = answer.status === null ? 'none' : String(answer.status);
-      statuses.add(status);
-      if (answer.status !== 200) {
-        non200 += 1;
-      }
-      const judgement = judgeStorefrontAnswer(route, answer, target, expectation);
-      const passes = Option.exists(judgement, (result) => result.passes);
-      const elapsedMs = (yield* Clock.currentTimeMillis) - started;
-      // An invalid response cannot prove freshness. Retry valid misses and 5xx while the lane builds.
-      const settled = answer.status === null || (answer.status < 500 && Option.isNone(judgement));
-      if (passes || settled || elapsedMs >= Duration.toMillis(timeout)) {
-        return {
-          answer,
-          attempts,
-          elapsedMs,
-          fields: {
-            ...Option.match(judgement, {
-              onNone: () => ({ problem: answer.status === 200 ? `invalid ${route} answer` : problemOf(answer) }),
-              onSome: ({ fields }) => fields,
-            }),
-            statuses: [...statuses].toSorted().join(','),
-          },
-          non200,
-          passes,
-        } satisfies PollOutcome;
-      }
-      yield* Effect.sleep(POLL_INTERVAL);
-    }
-  });
+  pollSearch(
+    config,
+    target,
+    route,
+    questionOf(route, query),
+    (answer) => judgeStorefrontAnswer(route, answer, target, expectation),
+    timeout,
+  );
+
+export const pollFilteredListing = (
+  config: DevProofConfig,
+  target: StorefrontProofResult,
+  categoryId: string,
+  timeout: Duration.Duration,
+): Effect.Effect<PollOutcome, never, HttpClient.HttpClient> =>
+  pollSearch(
+    config,
+    target,
+    'listing',
+    filteredQuestionOf(target.query, categoryId),
+    (answer) => filteredReading(answer, target, categoryId),
+    timeout,
+  );
 
 const recordPoll = (step: string, expected: string, query: string, outcome: PollOutcome) =>
   record(
@@ -494,7 +556,7 @@ const recordPoll = (step: string, expected: string, query: string, outcome: Poll
         non200: outcome.non200,
         query,
       },
-      ...statusField(outcome.answer),
+      ...httpStatusField(outcome.answer?.status ?? null),
     }),
   );
 
@@ -602,13 +664,13 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       fresh,
     );
     if (!fresh.passes) {
-      if (fresh.answer.status === 404 || fresh.answer.status === 302) {
+      const status = fresh.answer?.status;
+      if (status === 404 || status === 302) {
         yield* needOnDev(STOREFRONT_EDGE_NEED);
       }
       return Option.none<StorefrontProofResult>();
     }
-    const once = Duration.seconds(0);
-    const full = yield* pollRoute(config, initial, 'full', product.marker, 'present', once);
+    const full = yield* pollRoute(config, initial, 'full', product.marker, 'present', 'once');
     yield* recordPoll(
       `full search finds the run Product "${product.marker}"`,
       `${product.productId} among the products`,
@@ -616,7 +678,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       full,
     );
     const prefix = typedPrefix(product.marker);
-    const suggested = yield* pollRoute(config, initial, 'suggestions', prefix, 'present', once);
+    const suggested = yield* pollRoute(config, initial, 'suggestions', prefix, 'present', 'once');
     yield* recordPoll(
       `suggestions name the run Product for "${prefix}"`,
       `${product.productId} in the PRODUCTS group`,
@@ -653,8 +715,26 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }),
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
+    const finish = (served: StorefrontProofResult) =>
+      Effect.gen(function* readiness() {
+        if (served.assignedCategoryId !== undefined) {
+          const filtered = yield* pollFilteredListing(
+            config,
+            served,
+            served.assignedCategoryId,
+            input.freshnessTimeout,
+          );
+          yield* recordPoll(
+            'category-filtered listing is ready before timing',
+            `only ${served.productId} with its current name, explicit total one and ready selected Category count one`,
+            served.query,
+            filtered,
+          );
+        }
+        return Option.some(served);
+      });
     if (Option.isNone(renameDone)) {
-      return Option.some(initial);
+      return yield* finish(initial);
     }
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const current = target(renamed);
@@ -693,5 +773,5 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         );
       }
     }
-    return Option.some(current);
+    return yield* finish(current);
   });
