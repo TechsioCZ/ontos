@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { OrderHistoryEntrySchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { historyActorLabel } from '../../src/routes/[lang]/prodej/objednavky/order-eshop.ts';
+import { OrderErpImportSchema, OrderHistoryEntrySchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { historyActorLabel, isOrderEditable } from '../../src/routes/[lang]/prodej/objednavky/order-eshop.ts';
 
 /** Echoes the key and its parameters, so each test can read which message the label asked for. */
 const translate = (key: string | string[], ...args: unknown[]) => `${String(key)}:${JSON.stringify(args)}`;
@@ -45,4 +45,16 @@ it('falls back to the generic staff label, or to the plain you for the current u
   const entry = historyEntry({ actor: actor(unknownId) });
   expect(historyActorLabel(entry, undefined, translate)).toBe('merchandise.pages.orders.eshop.actor.unknown:[]');
   expect(historyActorLabel(entry, unknownId, translate)).toBe('merchandise.pages.orders.eshop.actor.you:[]');
+});
+
+const erpImport = Schema.decodeUnknownSync(OrderErpImportSchema);
+
+it('keeps an order the ERP imported out of editing, but lets staff fix one the ERP refused', () => {
+  const imported = erpImport({ _tag: 'Imported', documentNumber: 'OPP-47/2025', reportedAt: '2026-03-02T09:15:00Z' });
+  const rejected = erpImport({ _tag: 'Rejected', reason: 'Chybí IČO', rejectedSince: '2026-03-02T09:15:00Z' });
+  expect(isOrderEditable({ status: 'NEW' })).toBe(true);
+  expect(isOrderEditable({ erpImport: imported, status: 'NEW' })).toBe(false);
+  expect(isOrderEditable({ erpImport: imported, status: 'PACKING' })).toBe(false);
+  expect(isOrderEditable({ erpImport: rejected, status: 'CONFIRMED' })).toBe(true);
+  expect(isOrderEditable({ erpImport: rejected, status: 'SHIPPED' })).toBe(false);
 });

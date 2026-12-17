@@ -5,7 +5,11 @@ import type {
   OrderHistoryKind,
   OrderStatus,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { ShippingMethodSchema, shippingMethods } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  OrderErpImportedSchema,
+  ShippingMethodSchema,
+  shippingMethods,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Schema } from 'effect';
 import type { CustomerDirectory } from './customers-directory.ts';
 
@@ -20,9 +24,14 @@ export const orderCustomerName = (order: Order, customers: CustomerDirectory): s
 
 export const isStorefrontOrder = (order: Order): boolean => order.channel === 'STOREFRONT';
 
-/** Lines, prices, shipping and address can change until the staff-recorded carrier hand-over. */
-export const isOrderEditable = (order: Pick<Order, 'status'>): boolean =>
-  order.status === 'NEW' || order.status === 'CONFIRMED' || order.status === 'PACKING';
+/**
+ * Lines, prices, shipping and address can change until the staff-recorded carrier hand-over, and only while the ERP
+ * has not imported the order: the ERP document is then the order, and the server refuses the edit. A refused order
+ * stays editable so staff can fix what the ERP refused.
+ */
+export const isOrderEditable = (order: Pick<Order, 'erpImport' | 'status'>): boolean =>
+  (order.status === 'NEW' || order.status === 'CONFIRMED' || order.status === 'PACKING') &&
+  !Schema.is(OrderErpImportedSchema)(order.erpImport);
 
 /** The fixed e-shop workflow, in order. CANCELLED is the side exit. */
 export const workflowSteps: readonly { readonly labelKey: string; readonly status: OrderStatus }[] = [
