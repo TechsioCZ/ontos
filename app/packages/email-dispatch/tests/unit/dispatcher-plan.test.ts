@@ -18,6 +18,7 @@ const enabledSince = '2026-10-21T07:00:00.000Z';
 const planOptions = {
   enabledSince,
   legalEntityId: '71000000-0000-4000-8000-000000000024',
+  storefrontName: 'ŠroubShop' as const,
   storefrontUrl: 'http://localhost:3070',
   tenantId: '70000000-0000-4000-8000-000000000020',
 };
@@ -86,6 +87,7 @@ describe('AKROS order e-mail', () => {
       {
         enabledSince: '2026-10-01T00:00:00.000Z',
         legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
+        storefrontName: 'AKROS',
         storefrontUrl: 'https://akros.example.test',
         tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
       },
@@ -286,8 +288,12 @@ describe('reminders in the name of the issuing company', () => {
         expect(yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000024' }, 'AKROS', {})).toBe(
           'ŠroubShop e-shop <eshop@sroubarna.demo>',
         );
+        // The AKROS storefront's company is whatever the deployment configures.
         const customer = { legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7' };
-        const legacySender = { AKROS_EMAIL_FROM: 'ŠroubShop <shop@example.test>' };
+        const legacySender = {
+          AKROS_EMAIL_FROM: 'ŠroubShop <shop@example.test>',
+          ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
+        };
         expect(yield* senderFor(customer, 'AKROS', legacySender)).toBe('AKROS e-shop <eshop@akros.demo>');
         expect(
           yield* senderFor(customer, 'AKROS', {

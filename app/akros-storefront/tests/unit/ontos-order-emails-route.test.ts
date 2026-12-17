@@ -23,6 +23,7 @@ beforeEach(async () => {
           subjectId: "x",
         },
       ],
+      orderEmailsSince: "2026-10-01T00:00:00.000Z",
     });
   dispatcher = await serveHttp(() => dispatcherReply());
   dispatcherClosed = false;
@@ -81,6 +82,7 @@ describe("order e-mail status route", () => {
           status: "SENT",
         },
       ],
+      enabled: true,
     });
     expect(response.headers.get("cache-control")).toBe("no-store");
     await dispatcher.idle();
@@ -101,11 +103,13 @@ describe("order e-mail status route", () => {
             subjectId: "internal-id",
           },
         ],
+        orderEmailsSince: "2026-10-01T00:00:00.000Z",
       });
     const response = await get("OBJ-2026-0026", "guest@example.invalid");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       deliveries: [{ event: "ORDER_CREATED", eventLabel: null, sentAt: null, status: "SKIPPED" }],
+      enabled: true,
     });
   });
 
@@ -118,19 +122,41 @@ describe("order e-mail status route", () => {
           { event: "SHIPPED", status: "BOGUS" },
           { event: "SHIPPED", eventLabel: "x".repeat(81), sentAt: 123, status: "RETRY" },
         ],
+        orderEmailsSince: "2026-10-01T00:00:00.000Z",
       });
     const response = await get("OBJ-2026-0026");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       deliveries: [{ event: "SHIPPED", eventLabel: null, sentAt: null, status: "RETRY" }],
+      enabled: true,
     });
   });
 
-  it("treats a null dispatcher envelope as an outage, not an empty receipt list", async () => {
+  it("answers definitely when the shop's orders get no e-mails at all", async () => {
+    dispatcherReply = () => Response.json({ deliveries: [], orderEmailsSince: null });
+    const response = await get("OBJ-2026-0026");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deliveries: [], enabled: false });
+  });
+
+  it("treats a null dispatcher envelope as a defect, not an outage or an empty receipt list", async () => {
     dispatcherReply = () => Response.json(null);
     const response = await get("OBJ-2026-0026");
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ message: "Stav e-mailů se nepodařilo ověřit." });
+  });
+
+  it("does not report a refused request as a passing outage", async () => {
+    dispatcherReply = () => Response.json({ error: "invalid_query", status: 400 }, { status: 400 });
+    const response = await get("OBJ-2026-0026");
+    expect(response.status).toBe(502);
+  });
+
+  it("reports a dispatcher outage answer as an outage", async () => {
+    dispatcherReply = () =>
+      Response.json({ error: "email_unavailable", status: 503 }, { status: 503 });
+    const response = await get("OBJ-2026-0026");
+    expect(response.status).toBe(503);
   });
 
   it("rejects malformed order numbers without calling the dispatcher", async () => {

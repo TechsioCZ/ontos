@@ -61,6 +61,7 @@ export const useReminderEmailReceipts = (reminderIds: readonly string[]): Remind
                 createdAt: DateTime.formatIso(delivery.createdAt),
                 eventAt: DateTime.formatIso(delivery.eventAt),
                 eventLabel: Option.getOrNull(delivery.eventLabel),
+                reason: Option.getOrNull(delivery.reason),
                 sentAt: Option.getOrNull(delivery.sentAt.pipe(Option.map(DateTime.formatIso))),
               },
             ]),

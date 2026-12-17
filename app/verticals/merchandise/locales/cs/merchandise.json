@@ -220,7 +220,21 @@
           "conversion": {
             "converted": "Kontakt byl převeden na zákazníka"
           },
-          "navigationTimeout": "Otevření objednávky trvá příliš dlouho. Zkuste to znovu."
+          "navigationTimeout": "Otevření objednávky trvá příliš dlouho. Zkuste to znovu.",
+          "emails": {
+            "loading": "Zjišťuji odeslané e-maily…",
+            "unavailable": "Stav e-mailů není dostupný – e-mailová služba neběží.",
+            "noneYet": "K této objednávce zatím nebyl odeslán žádný e-mail. Potvrzení přijetí a změny stavu (Potvrzená, Předáno dopravci nebo Připraveno k vyzvednutí, Dokončená, Stornovaná) se zákazníkovi odesílají automaticky.",
+            "notSent": "Této firmě se e-maily k objednávkám z e-shopu neodesílají: odesílání e-mailů pro ni není zapnuté nebo není nastavená e-mailová služba.",
+            "beforeStart": "Objednávka vznikla před spuštěním e-mailů k objednávkám této firmy ({{since}}), proto se k ní e-maily neodesílají.",
+            "reason": {
+              "invalid_message": "E-mail nešlo sestavit – neplatná adresa odesílatele nebo příjemce.",
+              "outcome_unknown": "Odesílání se přerušilo, e-mail mohl, ale nemusel odejít.",
+              "provider_rejected": "E-mailová služba zprávu odmítla – nejčastěji kvůli nepovolené doméně odesílatele.",
+              "provider_unavailable": "E-mailová služba nebyla dostupná.",
+              "undeliverable_recipient": "Adresa zákazníka je testovací nebo nedoručitelná, e-mail se neposílá."
+            }
+          }
         },
         "filters": {
           "allStatuses": "Všechny stavy",

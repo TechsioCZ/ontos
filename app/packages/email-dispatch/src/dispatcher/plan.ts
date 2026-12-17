@@ -10,7 +10,6 @@ import type {
 import {
   AGENDA_MANDATORY_EMAIL_CATEGORIES,
   AGENDA_OPTIONAL_EMAIL_CATEGORIES,
-  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
   AKROS_LEGAL_ENTITY_ID,
 } from './contract.ts';
 import type { AkrosOrderEmailEvent } from './templates.ts';
@@ -84,6 +83,7 @@ export const planAkrosOrderEmails = (
   options: {
     readonly enabledSince: string;
     readonly legalEntityId: string;
+    readonly storefrontName: 'AKROS' | 'ŠroubShop';
     readonly storefrontUrl: string;
     readonly tenantId: string;
   },
@@ -99,7 +99,7 @@ export const planAkrosOrderEmails = (
   return orderEmailEvents(order).map((e) => {
     const rendered = akrosOrderEmail(order, e.event, {
       reason: e.reason,
-      storefrontName: options.legalEntityId === AKROS_CUSTOMER_LEGAL_ENTITY_ID ? 'AKROS' : 'ŠroubShop',
+      storefrontName: options.storefrontName,
       storefrontUrl: options.storefrontUrl,
     });
     return {

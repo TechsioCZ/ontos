@@ -547,6 +547,7 @@ export const cs = {
       },
       loading: "Ověřuji odeslání potvrzovacího e-mailu…",
       noReceipt: "Stav odeslání potvrzovacího e-mailu zatím není znám.",
+      notSent: "Tento e-shop potvrzovací e-maily k objednávkám neodesílá.",
       pickupReady: "Připraveno k vyzvednutí",
       recipient: (email: string) => `Kontaktní e-mail: ${email}`,
       statuses: {

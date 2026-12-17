@@ -6,6 +6,8 @@ import type { EmailProviderView } from './dispatcher/contract.ts';
 import type { EmailDeliveryService } from '@app/email-delivery/server';
 
 const orderEmailStorefrontUrl = Schema.Trim.check(Schema.isPattern(/^https?:\/\/[^\s]+$/u));
+/** A legal entity id as the platform writes it: a lowercase UUID. */
+const legalEntityId = Schema.Trim.check(Schema.isPattern(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u));
 
 /** Finite deployment settings shared by the dispatcher and its request adapters. */
 export const EmailEnvironmentSchema = Schema.Struct({
@@ -18,6 +20,8 @@ export const EmailEnvironmentSchema = Schema.Struct({
   EMAIL_TEST_SMTP_HOST: Schema.optional(Schema.String),
   EMAIL_TEST_SMTP_PORT: Schema.optional(Schema.String),
   OBCHODNI_FIRMA_EMAIL_FROM: Schema.optional(Schema.String),
+  /** The company the AKROS storefront sells for; with AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL its orders get e-mails. */
+  ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: Schema.optional(legalEntityId),
   ONTOS_EMAIL_DISPATCH_SECRET: Schema.optional(Schema.RedactedFromValue(Schema.String)),
   ONTOS_EMAIL_FROM: Schema.optional(Schema.String),
   ONTOS_EMAIL_UNDELIVERABLE_DOMAINS: Schema.optional(Schema.String),
@@ -44,6 +48,10 @@ export const emailSettings = Config.all({
   EMAIL_TEST_SMTP_HOST: optionalString('EMAIL_TEST_SMTP_HOST'),
   EMAIL_TEST_SMTP_PORT: optionalString('EMAIL_TEST_SMTP_PORT'),
   OBCHODNI_FIRMA_EMAIL_FROM: optionalString('OBCHODNI_FIRMA_EMAIL_FROM'),
+  ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: Config.schema(legalEntityId, 'ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID').pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   ONTOS_EMAIL_DISPATCH_SECRET: Config.Redacted('ONTOS_EMAIL_DISPATCH_SECRET').pipe(
     Config.option,
     Config.map(Option.getOrUndefined),

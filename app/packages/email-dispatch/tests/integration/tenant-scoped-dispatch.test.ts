@@ -3,21 +3,18 @@
 import { NodeCrypto, NodeFileSystem, NodePath } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { Config, ConfigProvider, Context, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
-import {
-  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-  AKROS_CUSTOMER_TENANT_ID,
-  RentReminderInputSchema,
-} from '../../src/dispatcher/contract.ts';
+import { RentReminderInputSchema } from '../../src/dispatcher/contract.ts';
+import type { AkrosOrderInput } from '../../src/dispatcher/contract.ts';
 import { dispatchEmailBatchWith } from '../../src/dispatcher/dispatch.ts';
 import { listDeliveries } from '../../src/dispatcher/ledger.ts';
 import { inDeliveryScope } from '../../src/dispatcher/scope.ts';
 import type { DeliveryScope } from '../../src/dispatcher/scope.ts';
-import { readPendingDeliveries, readRentReminders } from '../../src/dispatcher/sources.ts';
+import { readRentReminders } from '../../src/dispatcher/sources.ts';
 
 const withDatabase = (url: string, name: string) => {
   const parsed = new URL(url);
@@ -121,6 +118,7 @@ const DeliveryTestLive = Layer.effectContext(
     const initialMigration = yield* migration('20261021222824_email-delivery');
     const tenantMigration = yield* migration('20261022052927_email-delivery-tenant-scope');
     const companyKeyMigration = yield* migration('20261116002959_email-delivery-company-key');
+    const activationMigration = yield* migration('20261217090000_email-storefront-order-activation');
     // Minimal owner tables with the same RLS shape as finance-billing's migration.
     yield* Effect.forEach(
       [
@@ -135,11 +133,17 @@ const DeliveryTestLive = Layer.effectContext(
         `create policy finance_billing_scope_select on finance_billing.finance_states for select to ontos_runtime
        using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
          and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
-        'grant usage on schema core, finance_billing to ontos_runtime',
-        'grant select on all tables in schema core, finance_billing to ontos_runtime',
+        'alter table demo_merchandise.orders enable row level security',
+        'alter table demo_merchandise.orders force row level security',
+        `create policy demo_merchandise_scope_select on demo_merchandise.orders for select to ontos_runtime
+       using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+         and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
+        'grant usage on schema core, demo_merchandise, finance_billing to ontos_runtime',
+        'grant select on all tables in schema core, demo_merchandise, finance_billing to ontos_runtime',
         ...initialMigration,
         ...tenantMigration,
         ...companyKeyMigration,
+        ...activationMigration,
         "update demo_email.settings set value = '2026-10-22T00:00:00.000Z' where key = 'enabled_since'",
       ],
       (statement) => admin.unsafe(statement),
@@ -194,31 +198,6 @@ const DeliveryTestLive = Layer.effectContext(
 );
 
 it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch under RLS', (test) => {
-  test.effect('discovers AKROS customer orders only when explicitly configured', () =>
-    Effect.gen(function* verifyCustomerOrderDiscovery() {
-      const { admin } = yield* DeliveryTestFixture;
-      const timestamp = '2026-10-22T06:00:00.000Z';
-      const order = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-        contact: { email: 'test@example.test' },
-        createdAt: timestamp,
-        status: 'NEW',
-      });
-      yield* admin.unsafe('insert into demo_merchandise.orders values ($1, $2, $3, $4, $5, $6::jsonb)', [
-        AKROS_CUSTOMER_TENANT_ID,
-        AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-        'akros-test',
-        'STOREFRONT',
-        timestamp,
-        order,
-      ]);
-      const deliveryId = 'akros-order:akros-test:ORDER_CREATED';
-      expect((yield* readPendingDeliveries(false)).some((row) => row.deliveryId === deliveryId)).toBe(false);
-      expect((yield* readPendingDeliveries(true)).filter((row) => row.deliveryId === deliveryId)).toEqual([
-        { deliveryId, legalEntityId: AKROS_CUSTOMER_LEGAL_ENTITY_ID, tenantId: AKROS_CUSTOMER_TENANT_ID },
-      ]);
-    }),
-  );
-
   test.effect('the runtime role sees no tenant rows without a scope', () =>
     Effect.gen(function* verifyTenantDispatch() {
       const sql = yield* PgClient.PgClient;
@@ -425,7 +404,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
         subjectNumbers: [],
       });
       // B's `shared` row (and every other row whose invoice number is unknown) is not one of the requested subjects.
-      expect(receipts.map((receipt) => [receipt.subjectId, receipt.status])).toEqual([['b', 'SENT']]);
+      expect(receipts.deliveries.map((receipt) => [receipt.subjectId, receipt.status])).toEqual([['b', 'SENT']]);
       // Asked for the subject both companies use, B sees exactly its own row, never A2's.
       const shared = yield* listDeliveries({
         scope: { kind: 'company', principalId, ...scopeB },
@@ -433,13 +412,122 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
         subjectIds: ['shared'],
         subjectNumbers: [],
       });
-      expect(shared.map((receipt) => [receipt.subjectId, receipt.status])).toEqual([['shared', 'SENT']]);
+      expect(shared.deliveries.map((receipt) => [receipt.subjectId, receipt.status])).toEqual([['shared', 'SENT']]);
       const [own] = yield* admin.unsafe<{ readonly created_at: string }>(
         `select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at
          from demo_email.deliveries where dedupe_key = 'rent-reminder:shared' and legal_entity_id = $1`,
         [scopeB.legalEntityId],
       );
-      expect(shared.map((receipt) => receipt.createdAt)).toEqual([own?.created_at]);
+      expect(shared.deliveries.map((receipt) => receipt.createdAt)).toEqual([own?.created_at]);
     }),
   );
 });
+
+/** A storefront order of the configured AKROS storefront company, as the merchandise module stores it. */
+const storefrontOrder = (id: string, number: string, createdAt: string): AkrosOrderInput => ({
+  channel: 'STOREFRONT',
+  contact: { email: 'kupujici@firma-b.cz', name: 'Kupující B' },
+  createdAt,
+  id,
+  lines: [{ productName: 'Šroub M6', quantity: 10, sku: 'M6', unitPriceMinor: 500, vatRate: 21 }],
+  number,
+  status: 'NEW',
+  totalMinor: 5000,
+  totalVatMinor: 868,
+  updatedAt: createdAt,
+});
+
+it.layer(DeliveryTestLive, { excludeTestServices: true })(
+  'storefront order e-mails of the configured company',
+  (test) => {
+    test.effect(
+      'start when the company is first served, never for its earlier orders, and buyers read them there',
+      () =>
+        Effect.gen(function* configuredStorefrontCompany() {
+          const { admin, scopeA1, scopeB } = yield* DeliveryTestFixture;
+          const insertOrder = Effect.fn('insertOrder')(function* insertOrder(order: AkrosOrderInput) {
+            yield* admin.unsafe('insert into demo_merchandise.orders values ($1, $2, $3, $4, $5, $6::jsonb)', [
+              scopeB.tenantId,
+              scopeB.legalEntityId,
+              order.id,
+              'STOREFRONT',
+              order.createdAt,
+              yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(order),
+            ]);
+          });
+          // Taken after the ledger began (enabled_since), but before this deployment served the company.
+          yield* insertOrder(storefrontOrder('earlier', 'OBJ-EARLIER', '2026-10-22T06:00:00.000Z'));
+          const environment = {
+            AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: 'https://akros.example.test',
+            ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: scopeB.legalEntityId,
+          };
+          const before = sent.length;
+          yield* dispatchEmailBatchWith(transport, environment);
+          const [activation] = yield* admin.unsafe<{ readonly value: string }>(
+            'select value from demo_email.settings where key = $1',
+            [`storefront_orders_since:${scopeB.legalEntityId}`],
+          );
+          const since = activation?.value ?? '';
+          const served = DateTime.makeUnsafe(since);
+          expect(DateTime.isGreaterThan(served, DateTime.makeUnsafe('2026-10-22T06:00:00.000Z'))).toBe(true);
+          const later = DateTime.formatIso(DateTime.add(served, { seconds: 1 }));
+          yield* insertOrder(storefrontOrder('later', 'OBJ-LATER', later));
+          yield* dispatchEmailBatchWith(transport, environment);
+          // A later tick never moves the instant the company was first served.
+          yield* dispatchEmailBatchWith(transport, environment);
+          expect(
+            yield* admin.unsafe<{ readonly value: string }>('select value from demo_email.settings where key = $1', [
+              `storefront_orders_since:${scopeB.legalEntityId}`,
+            ]),
+          ).toEqual([{ value: since }]);
+          const ordersSent = sent.slice(before).filter((email) => email.recipient === 'kupujici@firma-b.cz');
+          expect(ordersSent.map((email) => email.subject)).toEqual(['AKROS – přijali jsme vaši objednávku OBJ-LATER']);
+
+          const buyer = (subjectNumber: string, legalEntityId = scopeB.legalEntityId) =>
+            listDeliveries({
+              scope: { kind: 'buyer', legalEntityId, recipient: 'Kupujici@firma-b.cz' },
+              source: 'akros-order',
+              subjectIds: [],
+              subjectNumbers: [subjectNumber],
+            });
+          const received = yield* buyer('OBJ-LATER');
+          expect(received.orderEmailsSince).toBe(since);
+          expect(received.deliveries.map((receipt) => [receipt.event, receipt.status, receipt.reason])).toEqual([
+            ['ORDER_CREATED', 'SENT', null],
+          ]);
+          expect(yield* buyer('OBJ-EARLIER')).toEqual({ deliveries: [], orderEmailsSince: since });
+          // Another company, or one that does not exist, is a definite empty answer for the buyer.
+          expect(yield* buyer('OBJ-LATER', scopeA1.legalEntityId)).toEqual({ deliveries: [], orderEmailsSince: null });
+          expect(yield* buyer('OBJ-LATER', '00000000-0000-4000-8000-000000000000')).toEqual({
+            deliveries: [],
+            orderEmailsSince: null,
+          });
+
+          // Staff see why a delivery failed, as a category.
+          yield* admin.unsafe(
+            "update demo_email.deliveries set status = 'FAILED', error_tag = 'EmailDeliveryRejected' where dedupe_key = $1",
+            ['akros-order:later:ORDER_CREATED'],
+          );
+          const principalId = '72000000-0000-4000-8000-000000000001';
+          const staff = yield* listDeliveries({
+            scope: { kind: 'company', principalId, ...scopeB },
+            source: 'akros-order',
+            subjectIds: ['later'],
+            subjectNumbers: [],
+          });
+          expect(staff.deliveries.map((receipt) => [receipt.status, receipt.reason])).toEqual([
+            ['FAILED', 'provider_rejected'],
+          ]);
+          expect(staff.orderEmailsSince).toBe(since);
+          // A company the dispatcher does not serve tells its staff so instead of "nothing sent yet".
+          const unserved = yield* listDeliveries({
+            scope: { kind: 'company', principalId, ...scopeA1 },
+            source: 'akros-order',
+            subjectIds: ['later'],
+            subjectNumbers: [],
+          });
+          expect(unserved).toEqual({ deliveries: [], orderEmailsSince: null });
+        }),
+    );
+  },
+);

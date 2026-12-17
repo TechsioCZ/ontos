@@ -1,6 +1,5 @@
 import { observeRuntimeJob } from '@app/core-runtime/observability/runtime-jobs';
 import type { DatabaseConfigError, DatabaseConnectionError } from '@app/core-runtime';
-import { STOREFRONT_ORDER_EMAIL_TENANTS } from '@app/email-dispatch/contract';
 import type { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
 import type { DeliveryReadScope, listDeliveries } from '@app/email-dispatch/deliveries';
 import { emailEnvironment, emailTransport } from '@app/email-dispatch/transport';
@@ -79,11 +78,10 @@ export const parseDeliveryQuery = (url: URL) => {
   if (recipient === null) {
     return { buyer: null, recipient, source, subjectIds, subjectNumbers };
   }
-  // A buyer names the storefront company that sold the order; only storefront companies are readable this way.
-  const legalEntityId = url.searchParams.get('legalEntityId') ?? '';
-  const tenantId = STOREFRONT_ORDER_EMAIL_TENANTS.get(legalEntityId);
+  // A buyer names the storefront company that sold the order; its receipts are read in that company only.
+  const legalEntityId = (url.searchParams.get('legalEntityId') ?? '').toLowerCase();
   if (
-    tenantId === undefined ||
+    !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(legalEntityId) ||
     source !== 'akros-order' ||
     subjectIds.length !== 0 ||
     subjectNumbers.length !== 1 ||
@@ -92,7 +90,7 @@ export const parseDeliveryQuery = (url: URL) => {
   ) {
     return null;
   }
-  return { buyer: { legalEntityId, tenantId }, recipient, source, subjectIds, subjectNumbers };
+  return { buyer: { legalEntityId }, recipient, source, subjectIds, subjectNumbers };
 };
 
 /** No query/body token, no disabled-auth mode. Unconfigured dispatch fails closed. */
@@ -159,8 +157,8 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
   ) {
     return yield* Effect.fail(receiptForbidden);
   }
-  const deliveries = yield* (yield* EmailDeliveryRequests).list({ ...selectors, scope });
-  return yield* Schema.decodeEffect(EmailDeliveryReceiptsResponseSchema)({ deliveries });
+  const read = yield* (yield* EmailDeliveryRequests).list({ ...selectors, scope });
+  return yield* Schema.decodeEffect(EmailDeliveryReceiptsResponseSchema)(read);
 });
 
 const listReceipts = Effect.fn('EmailTransport.listReceipts')((request: HttpServerRequest.HttpServerRequest) =>

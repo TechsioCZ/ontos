@@ -3,12 +3,7 @@ import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 
 import type { EmailEnvironment } from '../transport-runtime.ts';
 import type { AgendaRecipientInput, PlannedEmail } from './contract.ts';
-import {
-  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-  AKROS_LEGAL_ENTITY_ID,
-  OBCHODNI_FIRMA_LEGAL_ENTITY_ID,
-  SIAMPARK_LEGAL_ENTITY_ID,
-} from './contract.ts';
+import { AKROS_LEGAL_ENTITY_ID, OBCHODNI_FIRMA_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import { companyDisplayName } from './templates.ts';
 
 const SenderOverrideKeySchema = Schema.Literals([
@@ -22,11 +17,13 @@ interface KnownSender {
   readonly displayName: string;
   readonly envKey: typeof SenderOverrideKeySchema.Type;
 }
+/** The company the AKROS storefront sells for is deployment configuration (ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID). */
+const akrosStorefrontSender: KnownSender = {
+  defaultAddress: 'eshop@akros.demo',
+  displayName: 'AKROS e-shop',
+  envKey: 'AKROS_CUSTOMER_ORDER_EMAIL_FROM',
+};
 const knownSenders = new Map<string, KnownSender>([
-  [
-    AKROS_CUSTOMER_LEGAL_ENTITY_ID,
-    { defaultAddress: 'eshop@akros.demo', displayName: 'AKROS e-shop', envKey: 'AKROS_CUSTOMER_ORDER_EMAIL_FROM' },
-  ],
   [
     AKROS_LEGAL_ENTITY_ID,
     { defaultAddress: 'eshop@sroubarna.demo', displayName: 'ŠroubShop e-shop', envKey: 'AKROS_EMAIL_FROM' },
@@ -65,7 +62,10 @@ export const senderFor = Effect.fn('EmailSender.senderFor')(function* companySen
   environment: EmailEnvironment,
   transport: 'cloudflare' | 'cloudflare-api' | 'smtp' = 'smtp',
 ) {
-  const known = knownSenders.get(planned.legalEntityId);
+  const known =
+    planned.legalEntityId === environment.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID
+      ? akrosStorefrontSender
+      : knownSenders.get(planned.legalEntityId);
   const displayName = known?.displayName ?? `${companyDisplayName(legalName)} – finanční oddělení`;
   const provider = ConfigProvider.fromUnknown(environment);
   if (transport === 'cloudflare') {

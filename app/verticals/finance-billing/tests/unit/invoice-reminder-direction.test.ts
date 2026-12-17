@@ -22,7 +22,7 @@ const ReceiptsApi = EmailReceiptsApi.prefix('/shell-super-app-api');
 const receipts = HttpApiBuilder.group(ReceiptsApi, 'emailReceipts', (group) =>
   group
     .handle('provider', () => Effect.succeed({ configured: true, label: Option.none() }))
-    .handle('list', () => Effect.succeed({ deliveries: [] })),
+    .handle('list', () => Effect.succeed({ deliveries: [], orderEmailsSince: Option.none() })),
 );
 const IssuerApi = HttpApi.make('FinanceReminderIssuerTestApi')
   .add(

@@ -7,6 +7,7 @@ const delivery = (overrides: Partial<EmailDeliveryView>): EmailDeliveryView => (
   event: 'PAYMENT_REMINDER',
   eventAt: '2026-10-21T08:40:00.000Z',
   eventLabel: null,
+  reason: null,
   sentAt: null,
   source: 'rent-reminder',
   status: 'SENDING',
