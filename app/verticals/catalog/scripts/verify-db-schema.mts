@@ -306,8 +306,9 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   );
   // Existing guards, the Product creation classification fence, two commit-coupled inventory triggers and, for
   // each of the three discovery authority families: append-only and ordered decisions, immutable
-  // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 100 + sourceTriggers.length;
+  // head identity and the two commit-time head-names-latest-decision guards, and the provisioning of the
+  // standard length Units for each length Attribute Definition.
+  const expectedTriggerCount = 101 + sourceTriggers.length;
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
     1,
@@ -353,6 +354,34 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       () =>
         new CatalogSchemaVerificationError({
           reason: 'Catalog Product inventory fence, classification fence or immutable identity guard differs',
+        }),
+    ),
+  );
+  // Length attributes get Catalog's standard Units from one invoker-rights trigger, only on the
+  // columns that decide a length; the provisioning routines run with a fixed search path and are not
+  // executable by PUBLIC.
+  const [standardLengthUnits] = yield* inspect<{ valid: boolean }>(
+    'Unable to inspect Catalog standard length Unit provisioning',
+    `select
+      exists(select 1 from pg_trigger t where t.tgrelid='catalog.attribute_definitions'::regclass
+        and t.tgname='catalog_attribute_definition_standard_length_units' and t.tgenabled='O' and t.tgtype=21
+        and t.tgfoid='catalog.provision_standard_length_units_for_definition()'::regprocedure
+        and pg_get_triggerdef(t.oid) like '%UPDATE OF value_kind, measured_quantity, canonical_unit%')
+      and (select count(*)=4 from pg_proc p where p.oid in (
+          'catalog.provision_standard_length_units_for_definition()'::regprocedure,
+          'catalog.provision_standard_length_units(uuid,uuid,uuid)'::regprocedure,
+          'catalog.ensure_standard_length_unit(uuid,text,text,uuid,integer,text,text,uuid)'::regprocedure,
+          'catalog.configuration_unit_revision_in_force(uuid,uuid,timestamptz)'::regprocedure)
+        and not p.prosecdef and p.proconfig=array['search_path=pg_catalog, pg_temp']
+        and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+          where a.grantee=0 and a.privilege_type='EXECUTE'))
+      as valid`,
+  );
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(standardLengthUnits).pipe(
+    Effect.mapError(
+      () =>
+        new CatalogSchemaVerificationError({
+          reason: 'Catalog standard length Unit provisioning trigger or routines differ from their migration',
         }),
     ),
   );
