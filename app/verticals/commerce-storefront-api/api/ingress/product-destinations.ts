@@ -28,6 +28,7 @@ export const productDestinations = Effect.fn('Storefront.productDestinations')(
     channel: StorefrontChannelRequestContext,
     scope: { readonly language: string } | { readonly locale: string },
     ids: readonly string[],
+    expectedRevision?: number,
   ) {
     const requested = new Set(ids);
     const [first, ...rest] = [...requested];
@@ -81,6 +82,7 @@ export const productDestinations = Effect.fn('Storefront.productDestinations')(
       ];
     });
     if (
+      (expectedRevision !== undefined && links.some((link) => link.revision !== expectedRevision)) ||
       new Set(links.map((link) => link.revision)).size > 1 ||
       new Set(links.map((link) => link.productId)).size !== links.length
     ) {

@@ -904,7 +904,9 @@ const productHit = {
   matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'prefix' }],
   title: 'Drill',
 };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
 const publicProduct = {
+  link: unavailableLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }],
   name: 'Drill',
   productId,
@@ -924,8 +926,14 @@ const contentHit = {
   },
   title: 'Choosing a drill',
 };
-const publicCategory = { categoryId, name: 'Drills' };
-const publicContent = { contentId, language: locale, name: 'Choosing a drill', useKey: 'buying-guide' };
+const publicCategory = { categoryId, link: unavailableLink, name: 'Drills' };
+const publicContent = {
+  contentId,
+  language: locale,
+  link: unavailableLink,
+  name: 'Choosing a drill',
+  useKey: 'buying-guide',
+};
 /** Owner identities and revisions that never reach the public answer. */
 const ownerOnly = [
   tenantId,
@@ -982,10 +990,20 @@ describe('Commerce Search routes: the answer', () => {
         expect(recordsOf(edge.logs)).toMatchObject([
           { failedOwner: searchAudience, outcomeCode: 'SEARCH_UNAVAILABLE', routeKey },
         ]);
-        edge.owners.answers.search = pageOf(24);
-        const full = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
-        expect(full.status).toBe(200);
-        expect(full.text.split(`"name":"Drill"`)).toHaveLength(25);
+        for (const size of [1, 24]) {
+          const sampleEdge = yield* makeEdge();
+          sampleEdge.owners.answers.search = pageOf(size);
+          const full = yield* sampleEdge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+          expect(full.status).toBe(200);
+          expect(full.text.split(`"name":"Drill"`)).toHaveLength(size + 1);
+          expect(full.text.split('TEMPORARILY_UNAVAILABLE')).toHaveLength(size + 1);
+          expect(kindsOf(sampleEdge.owners.calls)).toEqual([
+            'storefront-registry',
+            'registry',
+            searchAudience,
+            'search',
+          ]);
+        }
       }),
   );
 
@@ -1077,6 +1095,7 @@ describe('Commerce Search routes: the answer', () => {
         },
         items: [
           {
+            link: unavailableLink,
             matches: [
               { code: 'SKU', historical: false, kind: 'code' },
               { code: 'SKU', historical: true, kind: 'code' },
@@ -1087,6 +1106,7 @@ describe('Commerce Search routes: the answer', () => {
             target: { kind: 'package', packageId, variantId },
           },
           {
+            link: unavailableLink,
             matches: [{ field: 'VARIANT_AXIS_VALUE', kind: 'text', mechanism: 'PREFIX' }],
             name: 'Drill bits',
             productId: secondProductId,
@@ -1150,6 +1170,30 @@ describe('Commerce Search routes: the answer', () => {
       });
       for (const owned of ownerOnly) {
         expect(answered.text).not.toContain(owned);
+      }
+    }),
+  );
+
+  it.effect('reads a single bounded suggestion group without per-hit calls', () =>
+    Effect.gen(function* boundedSuggestions() {
+      for (const size of [1, 24, 25]) {
+        const edge = yield* makeEdge();
+        const hits = Array.from({ length: size }, (_, index) => ({
+          ...productHit,
+          identity: {
+            kind: 'product',
+            productRef: catalogRef('product', `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`),
+          },
+        }));
+        edge.owners.answers.search = searchAnswer({ groups: [{ group: 'PRODUCTS', hits }], state: 'suggestions' });
+        const answer = yield* edge.send('search.suggestions', { body: questionOf('search.suggestions', 'dri') });
+        expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry', searchAudience, 'search']);
+        if (size > 24) {
+          expect([answer.status, problemCode(answer.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        } else {
+          expect(answer.status).toBe(200);
+          expect(answer.text.split('TEMPORARILY_UNAVAILABLE')).toHaveLength(size + 1);
+        }
       }
     }),
   );
