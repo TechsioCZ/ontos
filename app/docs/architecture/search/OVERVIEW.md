@@ -426,7 +426,8 @@ none) or undisclosed matches, and a word prefix stays `direct` as Core's structu
 ### Groups and live policy decisions on the fast path
 
 - **Group order.** The effective `groupOrder` orders the suggestion groups and is stated as `groupOrder` on every
-  Full Search answer, from the same configuration the answer was computed under; it adds no read.
+  Full Search `results` answer, from the same configuration the answer was computed under; it adds no read. Only
+  `results` carries it: `empty_query`, `restart_required` and every refusal state no order.
 - **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
   `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
   The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they

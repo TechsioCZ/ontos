@@ -30653,7 +30653,10 @@
                               "CATEGORIES",
                               "CONTENT"
                             ]
-                          }
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "uniqueItems": true
                         },
                         "products": {
                           "type": "object",

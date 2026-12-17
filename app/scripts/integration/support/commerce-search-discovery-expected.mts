@@ -77,10 +77,10 @@ export const discoverySecondCorpus = Object.freeze({
   products: Object.freeze(['Kameninová sada jantarová - hrnek', 'Kameninová sada měděná'] as const),
 });
 
-/** Equal public titles force the final identity tie-break independently of the lexical tier. */
 /** No journey configures a group order, so every Full Search answers the OntOS default. */
 export const discoveryDefaultGroupOrder = Object.freeze(['PRODUCTS', 'CATEGORIES', 'CONTENT'] as const);
 
+/** Equal public titles force the final identity tie-break independently of the lexical tier. */
 export const discoveryRankingCorpus = Object.freeze({
   products: Object.freeze([
     'Potah stolu',

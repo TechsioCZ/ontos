@@ -1435,10 +1435,11 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   is `400` `REQUEST_INVALID`. An undeclared body member is refused, never dropped.
 - **The answer.** The edge projects Search's answer field by field to its own schemas (`items`, `nextCursor`,
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
-  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Full Search answer
-  states `groupOrder`, the three groups in the order the configuration it was computed under gives them (Products,
+  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Full Search `results`
+  answer states `groupOrder`, the three groups in the order the configuration it was computed under gives them (Products,
   Categories, Content by default; suggestions answer their groups as a list in that same order). It lists a disabled
-  or empty group in its place, so it tells nothing the keyed groups do not; a refusal states no order. A Product listing is
+  or empty group in its place, so it tells nothing the keyed groups do not. Only `results` carries it: the `200`
+  `empty_query` answer and every refusal state no order. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
   An optional `exactTarget` names a uniquely resolved current Variant or Package Option. Never infer one from
   match reasons or substitute a different selection.

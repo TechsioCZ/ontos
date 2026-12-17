@@ -185,9 +185,8 @@ export const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGOR
  * empty one included. It states configuration only, never what a group holds.
  */
 export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
-  Schema.makeFilter(
-    (groups) => groups.length === StorefrontSearchGroupSchema.literals.length && new Set(groups).size === groups.length,
-  ),
+  Schema.isBetweenLength(StorefrontSearchGroupSchema.literals.length, StorefrontSearchGroupSchema.literals.length),
+  Schema.isUnique(),
 );
 
 export const StorefrontFullSearchResultsSchema = Schema.Struct({

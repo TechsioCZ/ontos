@@ -489,9 +489,8 @@ const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGORIES', '
  * default): every group exactly once, a disabled or empty one included. It never depends on what a group holds.
  */
 export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
-  Schema.makeFilter(
-    (groups) => groups.length === StorefrontSearchGroupSchema.literals.length && new Set(groups).size === groups.length,
-  ),
+  Schema.isBetweenLength(StorefrontSearchGroupSchema.literals.length, StorefrontSearchGroupSchema.literals.length),
+  Schema.isUnique(),
 );
 
 export const StorefrontSearchResultsSchema = Schema.Struct({
