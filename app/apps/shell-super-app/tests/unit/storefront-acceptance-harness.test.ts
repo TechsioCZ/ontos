@@ -28,7 +28,7 @@ import { recordRaw } from '../support/storefront-acceptance/raw-http.ts';
 import { openRecorder } from '../support/storefront-acceptance/recorder.ts';
 import { REPORT_DIRECTORY_MARKER, prepareReportDirectory } from '../support/storefront-acceptance/report-directory.ts';
 import { appDirectory } from '../support/storefront-acceptance/repository.ts';
-import { resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
+import { declaredContentIds, resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 
 const net = process.getBuiltinModule('net');
@@ -411,6 +411,39 @@ it.effect('a homepage cannot stand in for another resource or expose a routing s
       },
     };
     const body = JSON.stringify(homepage);
+    const reference = {
+      moduleId: 'commerce.catalog',
+      resourceId: identity.marketId,
+      resourceType: 'commerce.catalog.product',
+      tenantId: identity.tenantId,
+    };
+    const content = {
+      blocks: [
+        { blockId: 'intro', spans: [{ text: 'hello', type: 'text' }], subjects: [reference], type: 'paragraph' },
+      ],
+      changePosition: 1,
+      contentId: identity.marketId,
+      dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
+      kind: 'PAGE',
+      language: 'cs',
+      revisionId: identity.marketId,
+      title: 'Intro',
+      useKey: 'about-us',
+      variantId: identity.marketId,
+    };
+    const withText = (title: string) =>
+      JSON.stringify({
+        ...homepage,
+        page: { ...homepage.page, texts: [{ content: { ...content, title }, contentScope: 'TENANT' }] },
+      });
+    const qualified = withText('Intro');
+    expect(declaredContentIds(identity.tenantId, 'homepage', qualified)).toEqual([identity.tenantId]);
+    expect(declaredContentIds(identity.tenantId, 'homepage', withText(identity.tenantId))).toEqual([]);
+    expect(declaredContentIds(identity.applicationUuid, 'homepage', qualified)).toEqual([]);
+    expect(declaredContentIds(identity.tenantId, 'articles', qualified)).toEqual([]);
+    expect(
+      declaredContentIds(identity.tenantId, 'homepage', JSON.stringify({ ...homepage, tenantId: identity.tenantId })),
+    ).toEqual([]);
     expect(resourceAnswer('homepage', body)).toEqual(homepage);
     expect(resourceAnswer('articles', body)).toBeNull();
     expect(resourceAnswer('product-details', body)).toBeNull();

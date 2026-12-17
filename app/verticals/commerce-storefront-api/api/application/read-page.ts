@@ -384,6 +384,23 @@ const checkAlternates = Effect.fn('Storefront.checkAlternates')(function* verify
   );
 });
 
+const redirectOnly = (primary: Found): StorefrontAddressResponse => {
+  if (primary.disposition === 'CANONICAL') {
+    return unknownAddress;
+  }
+  return {
+    _tag: 'REDIRECT',
+    canonicalUrl: publicUrl(primary),
+    disposition: primary.disposition,
+    host: primary.host,
+    language: primary.language,
+    path: primary.path,
+    revision: primary.revision,
+  } satisfies StorefrontAddressResponse;
+};
+const permitsAlias = (disposition: string, query: StorefrontAddressQuery & { readonly primaryOnly?: boolean }) =>
+  disposition !== 'CANONICAL' && query.path !== undefined && query.primaryOnly !== true;
+
 const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   query: StorefrontAddressQuery & {
     readonly bindingSnapshot: string;
@@ -429,7 +446,7 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   if (!Predicate.isTagged(address, 'FOUND')) {
     return Predicate.isTagged(address, 'UNKNOWN') ? yield* maskPath(channel, query, route) : address;
   }
-  if (address.target.kind !== query.kind) {
+  if (address.target.kind !== query.kind && !permitsAlias(address.disposition, query)) {
     return yield* maskPath(channel, query, route);
   }
   if (!binding.success.hosts.some((h) => h.host === address.host)) {
@@ -447,6 +464,9 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   );
   if (!Predicate.isTagged(primary, 'FOUND')) {
     return primary;
+  }
+  if (primary.target.kind !== query.kind) {
+    return redirectOnly(primary);
   }
   if (query.primaryOnly === true) {
     return primary;

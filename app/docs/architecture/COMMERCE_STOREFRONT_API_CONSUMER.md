@@ -91,6 +91,10 @@ The examples are fictional and are not evidence that a route works in a deployme
     `variantParameter` for the query on the Product page. A different or retired Variant
     has no exact link. For an optional suggestion, send only `hintVariantId` and inspect
     `navigationHint`. Neither selection changes the Product canonical.
+    A campaign alias outside the requested resource namespace can return `REDIRECT` after the destination
+    passes disclosure checks. Follow its `canonicalUrl` on an approved origin using the stated disposition.
+    This response carries no target identity or representation. Published D23 content can contain
+    tenant-qualified resource references. Keep those references on the authenticated backend.
     A `FOUND` answer contains a target, language, assigned host, canonical path and revision.
     Changing the preferred host leaves existing canonicals on their current hosts until they move. Follow
     `PERMANENT` or `TEMPORARY` directly to the returned canonical address only after confirming the exact

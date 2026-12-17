@@ -1,3 +1,5 @@
+import { declaredContentIds } from './page-answer.ts';
+import { madeBy } from '../callers.ts';
 import { Effect, Exit, Option, Schema } from 'effect';
 
 import {
@@ -74,7 +76,12 @@ export const recordEdge = Effect.fn('Harness.recordEdge')(function* recordEdge(
       port: Number(new URL(context.acceptance.world.edgeOrigin).port),
     },
     answer,
-    { caller: callerOf(context, deployment), injection, note },
+    {
+      caller: callerOf(context, deployment),
+      declaredBodyIds: declaredContentIds(clientOf(context, deployment)?.tenantId, path, answer.text),
+      injection,
+      note,
+    },
   );
 });
 
@@ -407,10 +414,12 @@ const h04: AcceptanceRunner = {
 
     // What an owner answered a deployment with is kept in part beside each page it made: every answer is scanned whole.
     const ownerSide = context.ownerCalls().flatMap((call) => {
+      const caller = acceptance.clients.find((client) => madeBy(client.principalId, call));
+      const statedToCaller = declaredContentIds(caller?.tenantId, call.request.path, call.response.body);
       const name = `owner call ${call.request.method ?? 'GET'} ${call.request.path}`;
       return [
         { name: `${name} request line`, text: call.request.path },
-        { name: `${name} body`, text: call.response.body },
+        { name: `${name} body`, statedToCaller, text: call.response.body },
       ];
     });
     const surfaces = [

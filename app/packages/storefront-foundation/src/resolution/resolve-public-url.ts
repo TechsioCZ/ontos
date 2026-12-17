@@ -60,8 +60,36 @@ const TEMPORARY = 307;
 /** The most time one request may spend deciding; what is not decided by then is an owner that did not answer. */
 export const DEFAULT_RESOLUTION_DEADLINE = Duration.seconds(10);
 
+const redirectOutcome = (disposition: string, location: PublicUrl): StorefrontResolution => ({
+  publicOutcome:
+    disposition === 'TEMPORARY'
+      ? { location, outcome: 'TEMPORARY_REDIRECT', status: TEMPORARY }
+      : { location, outcome: 'PERMANENT_REDIRECT', status: PERMANENT },
+});
+
 const decodePublicUrl = Schema.decodeUnknownOption(PublicUrlSchema);
 const refuse = (refusal: UrlRefusal): Effect.Effect<never, UrlRefusal> => Effect.fail(refusal);
+
+const resolveAlias = (
+  profile: StorefrontDeploymentProfile,
+  found: Extract<StorefrontAddressResponse, { _tag: 'REDIRECT' }>,
+  host: string,
+  path: string,
+  query: ParsedQuery,
+) => {
+  const origin = profile.approvedHosts.find((entry) => entry.host === found.host)?.origin;
+  const location = decodePublicUrl(found.canonicalUrl);
+  if (
+    origin === undefined ||
+    found.canonicalUrl !== origin + found.path ||
+    Option.isNone(location) ||
+    (found.host === host && found.path === path) ||
+    query.variant.kind !== 'ABSENT'
+  ) {
+    return refuse({ reason: 'CONFIGURATION_CONFLICT' });
+  }
+  return Effect.succeed(redirectOutcome(found.disposition, location.value));
+};
 
 interface Asked {
   readonly addressProfile: AddressProfile;
@@ -463,9 +491,10 @@ export const registryPageLayer = Layer.unwrap(
     ) {
       if (response !== undefined) {
         const { page } = response;
-        const language = Predicate.isTagged(page, 'FOUND')
-          ? profile.languages.find((route) => route.language === page.language)?.language
-          : profile.languages[0]?.language;
+        const language =
+          'language' in page
+            ? profile.languages.find((route) => route.language === page.language)?.language
+            : profile.languages[0]?.language;
         if (language === undefined) {
           return yield* refuse({ reason: 'LANGUAGE_UNSUPPORTED' });
         }
@@ -534,6 +563,9 @@ export const registryPageLayer = Layer.unwrap(
         ),
       );
       const asked = { addressProfile, market, profile, query, request };
+      if (Predicate.isTagged(found, 'REDIRECT')) {
+        return yield* resolveAlias(profile, found, host, path, query);
+      }
       if (!('destination' in found)) {
         const retired = Predicate.isTagged(found, 'GONE') && requested === path;
         return yield* refuse({ reason: retired ? 'ADDRESS_RETIRED' : 'ADDRESS_UNKNOWN' });
@@ -549,12 +581,7 @@ export const registryPageLayer = Layer.unwrap(
       if (Option.isNone(location) || sameAddress) {
         return yield* refuse({ disclosed: true, reason: 'CONFIGURATION_CONFLICT' });
       }
-      return {
-        publicOutcome:
-          disposition === 'TEMPORARY'
-            ? { location: location.value, outcome: 'TEMPORARY_REDIRECT', status: TEMPORARY }
-            : { location: location.value, outcome: 'PERMANENT_REDIRECT', status: PERMANENT },
-      };
+      return redirectOutcome(disposition, location.value);
     });
     return Layer.merge(
       Layer.succeed(StorefrontLinks, links),

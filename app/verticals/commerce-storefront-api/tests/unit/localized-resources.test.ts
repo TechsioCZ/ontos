@@ -860,6 +860,32 @@ const address = {
   revision: 7,
   target: product,
 };
+const campaignOwners: Owners = (request) =>
+  request.pathname.endsWith('/reads/storefront-application-hosts')
+    ? json(
+        200,
+        bound({ address: { ...address, disposition: 'TEMPORARY' }, routing: { indexable: true, languages: [route] } }),
+      )
+    : scopedPageOwner(request);
+
+it.live('releases only the verified redirect for a campaign outside its product namespace', () =>
+  Effect.gen(function* campaign() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, campaignOwners);
+    const answer = yield* wire.send({ ...readHome, path: '/homepage?host=obchod.example.cz&path=/cs/spring' });
+    expect(answer.status, answer.text).toBe(200);
+    const redirect = pageOf(answer.text);
+    expect(Predicate.isTagged(redirect, 'REDIRECT')).toBe(true);
+    expect(redirect).toMatchObject({
+      canonicalUrl: 'https://obchod.example.cz/cs/produkt/item',
+      disposition: 'TEMPORARY',
+      host: address.host,
+      language: 'cs',
+      path: address.path,
+      revision: address.revision,
+    });
+    expect(answer.text).not.toContain(productId);
+  }),
+);
 const quote = purchaseOwner(productId);
 const purchaseOwners: Owners = (request) =>
   request.pathname.endsWith('/reads/storefront-application-hosts')
