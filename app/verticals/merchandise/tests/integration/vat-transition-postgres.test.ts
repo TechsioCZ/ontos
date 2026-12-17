@@ -27,6 +27,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { netOfGrossMinor, orderTotals } from '@app/shared-contracts/order-line-amounts';
 import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../shared/apis/records.ts';
 import { TaxRuleRevisionIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -72,7 +73,12 @@ const FixtureOrderSchema = Schema.Struct({
         vatRate: Schema.Number,
       }),
     ),
-    shipping: Schema.Json,
+    shipping: Schema.Struct({
+      label: Schema.String,
+      method: Schema.String,
+      priceMinor: Schema.Number,
+      vatRate: Schema.Number,
+    }),
     totalMinor: Schema.Number,
     totalVatMinor: Schema.Number,
   }),
@@ -178,8 +184,18 @@ const placeOrder = Effect.fn('VatTransition.placeOrder')(function* placeOrder(
   const { command } = Schema.decodeUnknownSync(Schema.Struct({ command: Schema.Record(Schema.String, Schema.Json) }))(
     entry.command,
   );
+  // Net first: each line now states the net contained in the gross unit price it was placed at before.
+  const lines = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Json)))(command['lines']).map(
+    (line, index) => ({
+      ...line,
+      expectedUnitPriceMinor: netOfGrossMinor(
+        Schema.decodeUnknownSync(Schema.Number)(line['expectedUnitPriceMinor']),
+        entry.document.lines[index]?.vatRate ?? 0,
+      ),
+    }),
+  );
   const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
-    command: { ...command, clientRequestId },
+    command: { ...command, clientRequestId, lines },
     expectedRevision,
   });
   const scope = { ...input.principal, correlationId: `vat-transition-${clientRequestId}` };
@@ -325,23 +341,32 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
             [company.tenantId, company.legalEntityId],
           )
           .pipe(Effect.map(([head]) => head?.revision ?? 0));
-        // The same order as before the migration; only its id (and, when placed again, its number) differs.
+        // The same order as before the migration, placed net first (since 2026-12-17): the same products, quantities,
+        // rates and shipping; each line stores the net contained in its former gross unit price, and the totals are
+        // the net-first rule's. Only its id (and, when placed again, its number) differs otherwise.
         const placeSameOrder = Effect.fn('VatTransition.placeSameOrder')(function* placeSameOrder(
           entry: typeof FixtureOrderSchema.Type,
           clientRequestId: string,
         ) {
           const placed = yield* placeOrder(orders, entry, clientRequestId, yield* revisionNow);
-          const orderBefore = Schema.decodeUnknownSync(JsonRecordSchema)(entry.storefrontOrder);
-          expect(placed).toEqual({ ...orderBefore, orderId: placed?.orderId, orderNumber: placed?.orderNumber });
+          expect(placed?.outcome).toBe('PLACED');
           const [stored] = yield* admin.unsafe<{ readonly document: typeof entry.document }>(
             `select document from demo_merchandise.orders where tenant_id = $1 and legal_entity_id = $2
                 and client_request_id = $3`,
             [company.tenantId, company.legalEntityId, clientRequestId],
           );
-          expect(stored?.document.totalMinor).toBe(entry.document.totalMinor);
-          expect(stored?.document.totalVatMinor).toBe(entry.document.totalVatMinor);
+          const netLines = linesOf(entry.document).map((line) => ({
+            ...line,
+            unitPriceMinor: netOfGrossMinor(line.unitPriceMinor, line.vatRate),
+          }));
+          expect(stored === undefined ? [] : linesOf(stored.document)).toEqual(netLines);
           expect(stored?.document.shipping).toEqual(entry.document.shipping);
-          expect(stored === undefined ? [] : linesOf(stored.document)).toEqual(linesOf(entry.document));
+          const totals = orderTotals({ lines: netLines, shipping: entry.document.shipping });
+          expect([stored?.document.totalMinor, stored?.document.totalVatMinor]).toEqual([
+            totals.totalMinor,
+            totals.totalVatMinor,
+          ]);
+          expect([placed?.totalMinor, placed?.totalVatMinor]).toEqual([totals.totalMinor, totals.totalVatMinor]);
           return placed;
         });
         const placed = yield* placeSameOrder(fixture.order, 'vat-transition-order-1');
@@ -350,7 +375,10 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         );
         // A jacket variant sells at 10 623,80 as before; the product with informational variants at its own price.
         const jacket = yield* placeSameOrder(fixture.jacketOrder, 'vat-transition-order-jacket');
-        expect(jacket?.lines.map((line) => line.unitPriceMinor)).toEqual([JACKET_GROSS, INFORMATIONAL_GROSS]);
+        expect(jacket?.lines.map((line) => line.unitPriceMinor)).toEqual([
+          netOfGrossMinor(JACKET_GROSS, 21),
+          netOfGrossMinor(INFORMATIONAL_GROSS, 21),
+        ]);
         // The storefront after the orders: exactly what the code before classifications showed after them.
         const after = yield* storefront;
         expect(after).toEqual(fixture.after);
@@ -386,7 +414,10 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         // Once Tax prices the company the jacket still sells at its variants' 10 623,80.
         expectJacketAtVariantPrice(priced);
         const again = yield* placeSameOrder(fixture.jacketOrder, 'vat-transition-order-jacket-priced');
-        expect(again?.lines.map((line) => line.unitPriceMinor)).toEqual([JACKET_GROSS, INFORMATIONAL_GROSS]);
+        expect(again?.lines.map((line) => line.unitPriceMinor)).toEqual([
+          netOfGrossMinor(JACKET_GROSS, 21),
+          netOfGrossMinor(INFORMATIONAL_GROSS, 21),
+        ]);
 
         // 3. A person's save racing a sync: the page was read at `beforeSync`, then a staff read stored Tax's changed
         //    answer (one revision up, stamped as a sync). The save is not refused for that sync alone.

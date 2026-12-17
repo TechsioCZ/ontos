@@ -5,7 +5,7 @@ import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contrac
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
-import { goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
+import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import { TEST_RATES, TEST_TAX, testTaxBook } from '../support/tax-fixtures.ts';
@@ -352,7 +352,7 @@ it.effect('places the acceptance order net first: 2 213,00 net, 464,73 VAT on go
       placed.storefrontOrder?.totalVatMinor,
     ]);
     expect(goodsGrossMinor(order)).toBe(267_773);
-    expect(order.lines.map((line) => lineGrossMinor(line, order.pricesIncludeVat))).toEqual([242_363, 25_410]);
+    expect(order.lines.map((line) => lineGrossMinor(line, amountRuleOf(order)))).toEqual([242_363, 25_410]);
     // The dry run the storefront recap shows is the same order.
     const recap = yield* apply(
       state,

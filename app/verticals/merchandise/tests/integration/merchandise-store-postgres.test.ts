@@ -508,7 +508,7 @@ const checkout = (clientRequestId: string, quantity: number) =>
     clientRequestId,
     contact: { email: 'buyer@example.invalid', name: 'Buyer' },
     deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Test 1' },
-    lines: [{ expectedUnitPriceMinor: 121, productId: 'p1', quantity, variantId: 'v1' }],
+    lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity, variantId: 'v1' }],
     shippingMethod: 'OSOBNI_ODBER',
   }) satisfies typeof MerchandiseCommandSchema.Encoded;
 
@@ -534,8 +534,8 @@ const mixedCart = (account: string, quantity: number) => ({
   billingCompany: { ico: account },
   customerAccountId: account,
   lines: [
-    { expectedUnitPriceMinor: 121, productId: 'p1', quantity, variantId: 'v1' },
-    { expectedUnitPriceMinor: 61, productId: 'p2', quantity: 3 - quantity },
+    { expectedUnitPriceMinor: 100, productId: 'p1', quantity, variantId: 'v1' },
+    { expectedUnitPriceMinor: 50, productId: 'p2', quantity: 3 - quantity },
   ],
 });
 
@@ -689,13 +689,13 @@ it.live('switching variants with colliding delimited ids transfers the debit to 
     Effect.gen(function* transferStock() {
       yield* runCommand(
         fixture,
-        { ...checkout('cart-switch', 2), lines: [{ ...first, expectedUnitPriceMinor: 121, quantity: 2 }] },
+        { ...checkout('cart-switch', 2), lines: [{ ...first, expectedUnitPriceMinor: 100, quantity: 2 }] },
         'placed-order',
       );
       yield* runCommand(fixture, {
         _tag: 'EditOrder',
         id: 'placed-order',
-        lines: [{ ...second, offeredUnitPriceMinor: 121, quantity: 2 }],
+        lines: [{ ...second, offeredUnitPriceMinor: 100, quantity: 2 }],
       });
       const rows = yield* rowsOf(fixture);
       expect(targets.map(({ productId }) => productRow(rows, productId)?.stockOnHand)).toEqual([5, 3]);
@@ -718,7 +718,7 @@ it.live('PlaceStorefrontOrder writes one order, its ORDER movements and stock co
         contact: { email: 'jana@example.cz', name: 'Jana Nováková', phone: '+420777123456' },
         deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Hlavní 1' },
         deliveryRecipient: { firstName: 'Petr', lastName: 'Novák', phone: '+420777987654' },
-        lines: [{ expectedUnitPriceMinor: 121, productId: 'p1', quantity: 2, variantId: 'v1' }],
+        lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 2, variantId: 'v1' }],
         partyId: 'test-customer-party',
         shippingMethod: 'ZASILKOVNA',
       } satisfies typeof MerchandiseCommandSchema.Encoded;
@@ -873,7 +873,7 @@ it.live('both order creation paths advance past the highest numeric sequence aft
           clientRequestId: randomUUID(),
           contact: { email: 'customer@example.test', name: 'Customer' },
           deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Hlavní 1' },
-          lines: [{ expectedUnitPriceMinor: 121, productId: 'p1', quantity: 1, variantId: 'v1' }],
+          lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1, variantId: 'v1' }],
           partyId: 'test-customer-party',
           shippingMethod: 'OSOBNI_ODBER',
         });

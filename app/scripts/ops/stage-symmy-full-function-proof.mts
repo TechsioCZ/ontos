@@ -62,7 +62,7 @@ import {
 } from '../../verticals/commerce-customer-context/shared/apis/customer-group-detail.ts';
 import { RecordsRequestSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import { SymmyDemoOrderSchema } from '../../apps/shell-super-app/api/symmy/demo-orders-contract.ts';
-import { orderAmountsOf, orderLineNetMinor } from '../../verticals/merchandise/shared/domain/order-totals.ts';
+import { orderAmountsOf, orderLineNetMinor } from '../../packages/shared-contracts/src/order-line-amounts.ts';
 
 const proofBoundaries = {
   addressReadback: 'address-readback',
@@ -1689,6 +1689,7 @@ export const proveCustomers = Effect.fn('proveCustomers')(function* proveCustome
 const orderFields = SymmyDemoOrderSchema.fields;
 const lineFields = orderFields.lines.value.fields;
 const OrderSchema = Schema.Struct({
+  amountRule: orderFields.amountRule,
   currencyCode: orderFields.currencyCode,
   id: text,
   lines: Schema.NonEmptyArray(
@@ -1710,26 +1711,26 @@ const OrderSchema = Schema.Struct({
   totalMinor: orderFields.totalMinor,
   totalNetMinor: orderFields.totalNetMinor,
   totalVatMinor: orderFields.totalVatMinor,
-  vatRates: orderFields.vatRates,
+  vatSummary: orderFields.vatSummary,
 });
 type ExportedOrder = typeof OrderSchema.Type;
 /**
- * The export states its amounts consistently: net plus VAT is the gross, per line and per order. A net-first order
- * (`vatRates`) is also reproduced by the net-first rule from its net unit prices, VAT rates and shipping; an order
- * stored by an earlier rule carries its stored totals only.
+ * The export states its amounts consistently: net plus VAT is the gross, per line and per order. A `NET_FIRST` order
+ * is also reproduced by the net-first rule from its net unit prices, VAT rates, shipping and fee, and its VAT summary
+ * adds up to it; an order stored by an earlier rule carries its stored totals only.
  */
 const exportedAmountsHold = (order: ExportedOrder): boolean => {
   const consistent =
     order.totalNetMinor === order.totalMinor - order.totalVatMinor &&
     order.lines.every((line) => line.totalMinor === line.totalNetMinor + line.totalVatMinor);
-  if (!consistent || order.vatRates === undefined) {
-    return consistent;
+  if (!consistent || order.amountRule !== 'NET_FIRST') {
+    return consistent && order.vatSummary === undefined;
   }
   const amounts = orderAmountsOf(order);
   return (
     order.totalMinor === amounts.totalMinor &&
     order.totalVatMinor === amounts.vatMinor &&
-    isDeepStrictEqual(order.vatRates, amounts.vatRates) &&
+    isDeepStrictEqual(order.vatSummary, amounts.vatSummary) &&
     order.lines.every((line) => line.totalNetMinor === orderLineNetMinor(line))
   );
 };

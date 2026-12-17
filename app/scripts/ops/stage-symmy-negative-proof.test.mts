@@ -43,6 +43,7 @@ const page = {
   offset: 0,
   orders: [
     {
+      amountRule: 'NET_PER_LINE_STORED',
       createdAt: '2026-11-22T10:00:00.000Z',
       currencyCode: 'CZK',
       customerId: 'persisted-party-9',

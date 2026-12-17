@@ -83,17 +83,18 @@ describe("checkout state with owner-supplied methods", () => {
     );
     expect(getReachableStep(3, { lines: [], version: 3 }, draft, methods, paymentMethods)).toBe(0);
   });
-  it("uses the owner shipping price but never fabricates tax", () => {
+  it("uses the owner shipping price but never fabricates tax or a total", () => {
+    // The total comes only from the OntOS quote.
     expect(getCheckoutTotals(cart, validDraft(), methods)).toEqual({
       net: null,
       payment: 0,
       shipping: 12_900,
       subtotal: 61,
-      total: 12_961,
+      total: null,
       vat: null,
     });
   });
-  it("adds the selected owner payment fee to the checkout total", () => {
+  it("shows the selected owner payment fee and leaves the total to the quote", () => {
     expect(
       getCheckoutTotals(
         cart,
@@ -106,7 +107,7 @@ describe("checkout state with owner-supplied methods", () => {
       payment: 250,
       shipping: 12_900,
       subtotal: 61,
-      total: 13_211,
+      total: null,
       vat: null,
     });
   });

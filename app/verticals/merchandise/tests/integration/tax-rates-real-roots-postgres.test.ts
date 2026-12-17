@@ -811,7 +811,7 @@ it.live(
         });
 
         // The reduced product cannot be sold: no rule in Tax. The storefront gets a readable issue, nothing is saved.
-        const refused = yield* place(seller, [{ expectedUnitPriceMinor: 5600, productId: tea, quantity: 1 }]);
+        const refused = yield* place(seller, [{ expectedUnitPriceMinor: 5000, productId: tea, quantity: 1 }]);
         expect(refused.outcome).toBe('REJECTED');
         expect(refused.issues).toEqual([
           expect.objectContaining({
@@ -845,8 +845,8 @@ it.live(
 
         // The Storefront client places both; each line keeps its rate, classification and Tax rule revision.
         const placed = yield* place(seller, [
-          { expectedUnitPriceMinor: 12_100, productId: coffee, quantity: 1 },
-          { expectedUnitPriceMinor: 5600, productId: tea, quantity: 2 },
+          { expectedUnitPriceMinor: 10_000, productId: coffee, quantity: 1 },
+          { expectedUnitPriceMinor: 5000, productId: tea, quantity: 2 },
         ]);
         expect(placed.outcome).toBe('PLACED');
         const orderId = yield* Effect.fromNullishOr(placed.orderId);
@@ -864,7 +864,7 @@ it.live(
           [tea, 12, 'cz.vat.reduced', reduced.initialRevisionRef.resourceId],
         ]);
         expect(order?.shipping?.vatRate).toBe(21);
-        // Gross storefront prices: 121 + 2 × 56 Kč and Zásilkovna 79 Kč.
+        // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus Zásilkovna's fixed 79 Kč.
         expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 7900);
 
         // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
@@ -872,7 +872,7 @@ it.live(
         const taxlessView = yield* records(taxless, { ordersLimit: 0, summary: true });
         expect(taxlessView.taxRates).toEqual([]);
         expect(taxlessView.products.find((product) => product.id === loose)?.grossPriceMinor).toBeUndefined();
-        const notInstalled = yield* place(taxless, [{ expectedUnitPriceMinor: 12_100, productId: loose, quantity: 1 }]);
+        const notInstalled = yield* place(taxless, [{ expectedUnitPriceMinor: 10_000, productId: loose, quantity: 1 }]);
         expect(notInstalled.outcome).toBe('REJECTED');
         expect(notInstalled.issues).toEqual(
           expect.arrayContaining([

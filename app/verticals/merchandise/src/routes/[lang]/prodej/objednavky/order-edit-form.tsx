@@ -887,7 +887,8 @@ const EditLineRow = ({
           {price === null || quantity === null
             ? '—'
             : formatMoney(
-                lineGrossMinor({ quantity, unitPriceMinor: price, vatRate: line.vatRate }, order.pricesIncludeVat),
+                // Saved amounts are computed net first.
+                lineGrossMinor({ quantity, unitPriceMinor: price, vatRate: line.vatRate }, 'NET_FIRST'),
                 orderCurrency(order),
               )}
         </Table.Cell>
@@ -905,6 +906,63 @@ const EditLineRow = ({
         </Table.Cell>
       </Table.Row>
     </orderEditForm.lines.Item>
+  );
+};
+
+/** Why an order stored gross first shows its lines and shipping read-only. */
+const STORED_AMOUNTS_NOTE =
+  'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla: její položky, doprava a platba se nemění, ostatní údaje ano.';
+
+/** The lines of an order stored gross first, as stored: quantity, gross unit price and line gross. */
+const StoredOrderLines = ({ order }: { readonly order: Order }) => (
+  <div className="flex flex-col gap-150 p-200">
+    <StatusText showIcon size="sm" status="warning">
+      {STORED_AMOUNTS_NOTE}
+    </StatusText>
+    <ScrollRegion label="Uložené položky objednávky">
+      <Table appearance="line" size="sm">
+        <Table.Header>
+          <Table.Row>
+            <Table.ColumnHeader>Položka</Table.ColumnHeader>
+            <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
+            <Table.ColumnHeader align="end">Cena/j s DPH</Table.ColumnHeader>
+            <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {order.lines.map((line) => (
+            <Table.Row key={`${line.productId}-${line.variantId ?? ''}`}>
+              <Table.Cell>
+                {line.variantName === undefined ? line.productName : `${line.productName} (${line.variantName})`}
+              </Table.Cell>
+              <Table.Cell align="end" className="tabular-nums">
+                {line.quantity.toLocaleString('cs-CZ')}
+              </Table.Cell>
+              <Table.Cell align="end" className="tabular-nums">
+                {formatMoney(line.unitPriceMinor, orderCurrency(order))}
+              </Table.Cell>
+              <Table.Cell align="end" className="tabular-nums">
+                {formatMoney(lineGrossMinor(line, 'GROSS_FIRST_STORED'), orderCurrency(order))}
+              </Table.Cell>
+            </Table.Row>
+          ))}
+        </Table.Body>
+      </Table>
+    </ScrollRegion>
+  </div>
+);
+
+/** The shipping of an order stored gross first, as stored. */
+const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
+  const { t } = useModernI18n();
+  return (
+    <SectionCard title={t('merchandise.ui.shipping')}>
+      <p className="text-sm">
+        {order.shipping === undefined
+          ? '—'
+          : `${order.shipping.label} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`}
+      </p>
+    </SectionCard>
   );
 };
 
@@ -963,107 +1021,111 @@ const OrderEditFields = (props: OrderEditFormProps) => {
           : 'Tato objednávka sklad neodepsala, změna množství zásoby nemění.'}
       </p>
       <SectionCard flush title={t('merchandise.ui.items')}>
-        <ScrollRegion label={t('merchandise.ui.orderItems')}>
-          <Table appearance="line" size="sm">
-            <Table.Header>
-              <Table.Row>
-                <Table.ColumnHeader>Položka</Table.ColumnHeader>
-                <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
-                <Table.ColumnHeader align="end">
-                  {`${gross ? 'Cena/j s DPH' : 'Cena/j bez DPH'} (${currencyUnit})`}
-                </Table.ColumnHeader>
-                <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
-                <Table.ColumnHeader align="end">
-                  <span className="sr-only">Akce</span>
-                </Table.ColumnHeader>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {parsedLines.map((entry) => (
-                <EditLineRow
-                  canRemove={draft.lines.length > 1}
-                  entry={entry}
-                  index={values.lines.findIndex((row) => row.key === entry.line.key)}
-                  key={entry.line.key}
-                  onRemove={() => removeLine(entry.line.key)}
-                  order={order}
+        {gross ? (
+          <StoredOrderLines order={order} />
+        ) : (
+          <>
+            <ScrollRegion label={t('merchandise.ui.orderItems')}>
+              <Table appearance="line" size="sm">
+                <Table.Header>
+                  <Table.Row>
+                    <Table.ColumnHeader>Položka</Table.ColumnHeader>
+                    <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
+                    <Table.ColumnHeader align="end">{`Cena/j bez DPH (${currencyUnit})`}</Table.ColumnHeader>
+                    <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
+                    <Table.ColumnHeader align="end">
+                      <span className="sr-only">Akce</span>
+                    </Table.ColumnHeader>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {parsedLines.map((entry) => (
+                    <EditLineRow
+                      canRemove={draft.lines.length > 1}
+                      entry={entry}
+                      index={values.lines.findIndex((row) => row.key === entry.line.key)}
+                      key={entry.line.key}
+                      onRemove={() => removeLine(entry.line.key)}
+                      order={order}
+                    />
+                  ))}
+                </Table.Body>
+              </Table>
+            </ScrollRegion>
+            <div className="flex flex-col gap-150 p-200">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-150">
+                <ProductSearchCombobox
+                  activeOnly
+                  errorMessage="Produkty se nepodařilo načíst."
+                  id="order-edit-add-product"
+                  label={t('merchandise.ui.addItem')}
+                  loadingMessage="Načítám…"
+                  noResultsMessage="Žádný produkt neodpovídá."
+                  onSelect={pickProduct}
+                  placeholder={t('merchandise.ui.searchProduct')}
+                  retryLabel="Zkusit znovu"
+                  selected={pick?.product ?? null}
                 />
-              ))}
-            </Table.Body>
-          </Table>
-        </ScrollRegion>
-        <div className="flex flex-col gap-150 p-200">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-150">
-            <ProductSearchCombobox
-              activeOnly
-              errorMessage="Produkty se nepodařilo načíst."
-              id="order-edit-add-product"
-              label={t('merchandise.ui.addItem')}
-              loadingMessage="Načítám…"
-              noResultsMessage="Žádný produkt neodpovídá."
-              onSelect={pickProduct}
-              placeholder={t('merchandise.ui.searchProduct')}
-              retryLabel="Zkusit znovu"
-              selected={pick?.product ?? null}
-            />
-            <Button
-              appearance="outline"
-              disabled={unit === undefined}
-              icon="icon-[mdi--plus]"
-              onClick={addLine}
-              severity="secondary"
-              type="button"
-            >
-              Přidat
-            </Button>
-          </div>
-          {pickedVariants.length > 0 && (
-            <SelectTemplate
-              items={pickedVariants.map((entry) => selectItem(entry.id, `${entry.name} (${entry.sku})`))}
-              label={t('merchandise.ui.variant')}
-              name="order-edit-add-variant"
-              onValueChange={(details) => {
-                const [next] = details.value;
-                setPickedVariantId(pickedVariants.find((entry) => entry.id === next)?.id ?? null);
-              }}
-              placeholder={t('merchandise.ui.selectVariant')}
-              size="sm"
-              value={pickedVariantId === null ? [] : [pickedVariantId]}
-            />
-          )}
-          {pickedRateMissing !== undefined && (
-            <StatusText showIcon status="error">
-              {pickedRateMissing}
-            </StatusText>
-          )}
-          {ratesConfirmation !== undefined && (
-            <StatusText showIcon size="sm" status="warning">
-              {ratesConfirmation}
-            </StatusText>
-          )}
-          {pick?.record.status === 'error' && (
-            <StatusText showIcon status="error">
-              Produkt se nepodařilo načíst. Vyberte ho znovu.
-            </StatusText>
-          )}
-          {repriced.length > 0 && (
-            <StatusText showIcon status="warning">
-              {t('merchandise.ui.offeredPriceChanged', {
-                lines: repriced
-                  .map((entry) => `${entry.name}: ${formatMoney(entry.price, orderCurrency(order))}`)
-                  .join(', '),
-              })}
-            </StatusText>
-          )}
-          {unrepriced.length > 0 && (
-            <StatusText showIcon status="error">
-              {t('merchandise.ui.offeredPriceUnreadable', { lines: unrepriced.join(', ') })}
-            </StatusText>
-          )}
-        </div>
+                <Button
+                  appearance="outline"
+                  disabled={unit === undefined}
+                  icon="icon-[mdi--plus]"
+                  onClick={addLine}
+                  severity="secondary"
+                  type="button"
+                >
+                  Přidat
+                </Button>
+              </div>
+              {pickedVariants.length > 0 && (
+                <SelectTemplate
+                  items={pickedVariants.map((entry) => selectItem(entry.id, `${entry.name} (${entry.sku})`))}
+                  label={t('merchandise.ui.variant')}
+                  name="order-edit-add-variant"
+                  onValueChange={(details) => {
+                    const [next] = details.value;
+                    setPickedVariantId(pickedVariants.find((entry) => entry.id === next)?.id ?? null);
+                  }}
+                  placeholder={t('merchandise.ui.selectVariant')}
+                  size="sm"
+                  value={pickedVariantId === null ? [] : [pickedVariantId]}
+                />
+              )}
+              {pickedRateMissing !== undefined && (
+                <StatusText showIcon status="error">
+                  {pickedRateMissing}
+                </StatusText>
+              )}
+              {ratesConfirmation !== undefined && (
+                <StatusText showIcon size="sm" status="warning">
+                  {ratesConfirmation}
+                </StatusText>
+              )}
+              {pick?.record.status === 'error' && (
+                <StatusText showIcon status="error">
+                  Produkt se nepodařilo načíst. Vyberte ho znovu.
+                </StatusText>
+              )}
+              {repriced.length > 0 && (
+                <StatusText showIcon status="warning">
+                  {t('merchandise.ui.offeredPriceChanged', {
+                    lines: repriced
+                      .map((entry) => `${entry.name}: ${formatMoney(entry.price, orderCurrency(order))}`)
+                      .join(', '),
+                  })}
+                </StatusText>
+              )}
+              {unrepriced.length > 0 && (
+                <StatusText showIcon status="error">
+                  {t('merchandise.ui.offeredPriceUnreadable', { lines: unrepriced.join(', ') })}
+                </StatusText>
+              )}
+            </div>
+          </>
+        )}
       </SectionCard>
 
-      {renderOrderShipping(model)}
+      {gross ? <StoredOrderShipping order={order} /> : renderOrderShipping(model)}
 
       {renderOrderAddress(model)}
 

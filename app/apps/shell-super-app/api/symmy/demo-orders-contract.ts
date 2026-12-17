@@ -1,9 +1,12 @@
 import {
+  AmountRuleSchema,
+  amountRuleOf,
   lineGrossMinor,
   netOfGrossMinor,
   orderAmountsOf,
   orderLineNetMinor,
-} from '@app/merchandise/domain/order-totals';
+} from '@app/shared-contracts/order-line-amounts';
+import type { AmountRule } from '@app/shared-contracts/order-line-amounts';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { Schema, Struct } from 'effect';
@@ -31,6 +34,13 @@ const orderFields = DemoOrderExportOrderSchema.fields;
 const amount = orderFields.totalMinor;
 const line = orderFields.lines.value;
 
+/**
+ * The rule that produced the order's amounts. `NET_FIRST`: net unit prices, goods VAT once per rate, shipping and fee
+ * as fixed gross amounts (`vatSummary`). `GROSS_FIRST_STORED`: gross unit prices, stored before 2026-12-17.
+ * `NET_PER_LINE_STORED`: a staff order stored before then with net unit prices and VAT rounded per line.
+ */
+export const SymmyAmountRuleSchema = AmountRuleSchema;
+
 export const SymmyDemoOrderSchema = Schema.Struct({
   ...Struct.pick(orderFields, [
     'billingAddress',
@@ -53,13 +63,14 @@ export const SymmyDemoOrderSchema = Schema.Struct({
     'totalMinor',
     'totalVatMinor',
   ]),
+  amountRule: SymmyAmountRuleSchema,
   createdAt: orderFields.createdAt,
   currencyCode: MarketCurrencySchema,
   customerId: orderFields.partyId,
   lines: Schema.Array(
     Schema.Struct({
       ...line.fields,
-      /** The line's gross (net + its own VAT; information only, the order's VAT is `vatRates`). */
+      /** The line's gross (net + its own VAT; information only, the order's VAT is `vatSummary`). */
       totalMinor: amount,
       /** The line's net: quantity × net unit price, rounded once. */
       totalNetMinor: amount,
@@ -71,12 +82,20 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   totalNetMinor: amount,
   updatedAt: orderFields.updatedAt,
   /**
-   * Net-first orders (`pricesIncludeVat: false` stored by the owner): per VAT rate the net of its lines and charges and
-   * the VAT computed once on it. Their sum is `totalNetMinor` and `totalVatMinor`. Absent on orders stored by an
-   * earlier rule, whose stored totals are the only amounts.
+   * `NET_FIRST` orders only: the VAT summary that adds up to the order. `GOODS` rows, one per rate, carry the goods
+   * lines' summed net and the VAT computed once on it; one `SHIPPING` row carries the gross tariff split into its
+   * contained net (gross / (1 + rate), rounded) and VAT (gross − net); one `PAYMENT_FEE` row carries a fee (no VAT).
+   * Σ net = `totalNetMinor`, Σ VAT = `totalVatMinor`, Σ (net + VAT) = `totalMinor`.
    */
-  vatRates: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ netMinor: amount, vatMinor: amount, vatRate: line.fields.vatRate })),
+  vatSummary: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals(['GOODS', 'SHIPPING', 'PAYMENT_FEE']),
+        netMinor: amount,
+        vatMinor: amount,
+        vatRate: line.fields.vatRate,
+      }),
+    ),
   ),
 });
 export const SymmyDemoOrdersResponseSchema = Schema.Struct({
@@ -113,31 +132,34 @@ export const symmyDemoOrdersResultMatches = (
 
 type ExportLine = DemoOrderExportResponse['orders'][number]['lines'][number];
 
-/** A line's amounts: net first; a line stored with a gross unit price is that gross and the net contained in it. */
-const exportLineAmounts = (item: ExportLine, pricesIncludeVat: boolean) => {
-  const totalMinor = lineGrossMinor(item, pricesIncludeVat);
-  const totalNetMinor = pricesIncludeVat ? netOfGrossMinor(totalMinor, item.vatRate) : orderLineNetMinor(item);
+/** A line's amounts by its order's rule; a line stored with a gross unit price is that gross and the net in it. */
+const exportLineAmounts = (item: ExportLine, rule: AmountRule) => {
+  const totalMinor = lineGrossMinor(item, rule);
+  const totalNetMinor =
+    rule === 'GROSS_FIRST_STORED' ? netOfGrossMinor(totalMinor, item.vatRate) : orderLineNetMinor(item);
   return { totalMinor, totalNetMinor, totalVatMinor: totalMinor - totalNetMinor };
 };
 
 /**
  * IDs and monetary snapshots come from the persisted order, never from the current product price or Tax. An
- * integrator rebuilds a net-first document from the lines' net `unitPriceMinor`, `vatRate` and `quantity` and the
- * shipping; `vatRates` is the VAT recap it must match. Shipping belongs only to the order.
+ * integrator rebuilds a `NET_FIRST` document from the lines' net `unitPriceMinor`, `vatRate` and `quantity` plus the
+ * shipping as a fixed gross row; `vatSummary` is the VAT recap it must match. Shipping belongs only to the order.
  */
 export const mapSymmyDemoOrder = (
   order: DemoOrderExportResponse['orders'][number],
 ): typeof SymmyDemoOrderSchema.Type => {
   const { createdAt, lines, pricesIncludeVat, updatedAt, ...stored } = order;
+  const amountRule = amountRuleOf(order);
   const exported = {
     ...stored,
+    amountRule,
     createdAt,
     currencyCode: order.market?.currency ?? 'CZK',
     customerId: order.partyId,
-    lines: lines.map((item) => ({ ...item, ...exportLineAmounts(item, pricesIncludeVat === true) })),
+    lines: lines.map((item) => ({ ...item, ...exportLineAmounts(item, amountRule) })),
     pricesIncludeVat: pricesIncludeVat === true,
     totalNetMinor: order.totalMinor - order.totalVatMinor,
     updatedAt,
   };
-  return pricesIncludeVat === false ? { ...exported, vatRates: orderAmountsOf(order).vatRates } : exported;
+  return exported.amountRule === 'NET_FIRST' ? { ...exported, vatSummary: orderAmountsOf(order).vatSummary } : exported;
 };

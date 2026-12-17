@@ -11,6 +11,7 @@
 // at 10 % until a person reclassifies it, which drops its hold in that write) and in one Tax has priced.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { netOfGrossMinor } from '@app/shared-contracts/order-line-amounts';
 
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -62,7 +63,10 @@ const TABLES = [
   'market_product_offers',
 ] as const;
 const FixtureSchema = Schema.Struct({
-  order: Schema.Struct({ command: Schema.Struct({ command: Schema.Record(Schema.String, Schema.Json) }) }),
+  order: Schema.Struct({
+    command: Schema.Struct({ command: Schema.Record(Schema.String, Schema.Json) }),
+    document: Schema.Struct({ lines: Schema.Array(Schema.Struct({ vatRate: Schema.Number })) }),
+  }),
   rows: Schema.Record(Schema.String, Schema.Array(Schema.Record(Schema.String, Schema.Json))),
 });
 const fixture = Schema.decodeUnknownSync(Schema.fromJsonString(FixtureSchema))(
@@ -74,12 +78,24 @@ const NOT_ASKED: PreparedTax = { fetched: Option.getOrUndefined(Option.none<Fetc
 const BOOK_IT_YEARLY = { attributes: 'Licence: roční', id: 'yearly', priceMinor: 30_000, sku: 'BOOK-IT-Y' };
 const BOOK_IT_MONTHLY = { attributes: 'Licence: měsíční', id: 'monthly', name: 'Měsíční', sku: 'BOOK-IT-M' };
 
+/** The fixture order's lines, net first: each expects the net contained in the gross it was placed at before. */
+const netFirstLines = () =>
+  Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Json)))(
+    fixture.order.command.command['lines'],
+  ).map((line, index) => ({
+    ...line,
+    expectedUnitPriceMinor: netOfGrossMinor(
+      Schema.decodeUnknownSync(Schema.Number)(line['expectedUnitPriceMinor']),
+      fixture.order.document.lines[index]?.vatRate ?? 0,
+    ),
+  }));
+
 /**
  * Every write this release can make on its orders and catalogue, in order (the storefront order first, while its
  * expected prices still hold); `orderId` names the placed order and `bookItStock` BOOK-IT's own stock on hand.
  */
 const writes = (orderId: () => string, bookItStock: () => number): readonly (() => Schema.Json)[] => [
-  () => ({ ...fixture.order.command.command, clientRequestId: 'triggers-order' }),
+  () => ({ ...fixture.order.command.command, clientRequestId: 'triggers-order', lines: netFirstLines() }),
   () => ({
     _tag: 'EditOrder',
     id: orderId(),

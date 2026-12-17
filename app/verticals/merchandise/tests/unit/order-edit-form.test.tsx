@@ -373,3 +373,23 @@ it.layer(network, { excludeTestServices: true })('a line added to a storefront o
     }),
   );
 });
+
+it.layer(network, { excludeTestServices: true })('an order stored gross first (before 2026-12-17)', (suite) => {
+  suite.effect('shows its lines and shipping read-only and still saves its other details', () =>
+    Effect.gen(function* storedGrossFirst() {
+      shownOrder = { ...orderOf({ updatedAt: opened }), pricesIncludeVat: true };
+      yield* mount;
+      expect(text()).toContain('podle dřívějšího pravidla');
+      expect(text()).toContain('Cena/j s DPH');
+      expect(buttons('Přidat')).toHaveLength(0);
+      yield* typeNote('Volat předem');
+      yield* click(button('Uložit'));
+      yield* waitUntil(() => commands.length === 1);
+      yield* networkIdle;
+      const sent = JSON.stringify(commands[0]);
+      expect(sent).toContain('Volat předem');
+      expect(sent).not.toContain('"lines"');
+      expect(sent).not.toContain('"shipping"');
+    }),
+  );
+});

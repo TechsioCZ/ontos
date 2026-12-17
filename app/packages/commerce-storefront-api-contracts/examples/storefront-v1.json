@@ -5650,7 +5650,7 @@
                 "clientRequestId": "sf-order-12345678",
                 "lines": [
                   {
-                    "expectedUnitPriceMinor": 12100,
+                    "expectedUnitPriceMinor": 10000,
                     "productId": "product-1",
                     "quantity": 2
                   }
@@ -5686,7 +5686,7 @@
                 "clientRequestId": "sf-order-12345678",
                 "lines": [
                   {
-                    "expectedUnitPriceMinor": 12100,
+                    "expectedUnitPriceMinor": 10000,
                     "productId": "product-1",
                     "quantity": 2
                   }

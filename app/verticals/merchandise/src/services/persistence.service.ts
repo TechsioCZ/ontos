@@ -87,7 +87,7 @@ import type {
   StockMovement,
   ProfileCutting,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
+import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
@@ -2337,7 +2337,7 @@ const availabilityMessage = {
 const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): StorefrontOrderResult['lines'] =>
   order.lines.map((line) => {
     const result = {
-      lineTotalMinor: lineGrossMinor(line, order.pricesIncludeVat),
+      lineTotalMinor: lineGrossMinor(line, amountRuleOf(order)),
       name: line.productName,
       productId: line.productId,
       quantity: normalizeQuantity(line.quantity),
@@ -3147,7 +3147,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const payment = checkedStorefrontPayment(value, market, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
-  const draftLines = storefrontLines({ lines });
+  const draftLines = storefrontLines({ lines, pricesIncludeVat: false });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
   const plannedDebits = debits.toSorted(
     (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),
