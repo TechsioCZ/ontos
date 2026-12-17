@@ -422,7 +422,8 @@ match reason of the hit with the query words Core matched by it (for a code, the
 Core probes codes with). Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
 state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
-none) or undisclosed matches, and a word prefix stays `direct` as Core's structured evidence reports it.
+none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
+ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`).
 
 ### Groups and live policy decisions on the fast path
 
