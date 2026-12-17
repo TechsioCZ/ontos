@@ -284,7 +284,10 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   // The operator who issued the integration's key holds the company's organization-customer reads, as the AKROS
   // operator does; the organization customers' owner reads run with that delegated authority.
   yield* grantTestTenantRoleAccess({
-    holders: [{ capabilityKeys: organizationCustomerCapabilities, principalId: integration.issuerPrincipalId }],
+    holders: [
+      { capabilityKeys: organizationCustomerCapabilities, principalId: integration.issuerPrincipalId },
+      { capabilityKeys: organizationCustomerCapabilities, principalId: executorId },
+    ],
     legalEntityIds: [legalEntityId],
     spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
     tenantId,
