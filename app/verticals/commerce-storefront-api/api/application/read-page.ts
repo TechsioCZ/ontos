@@ -1,4 +1,8 @@
-import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
+import {
+  ConsumerTargetSchema,
+  encodeTargetReference,
+  decodeTargetReference,
+} from '@app/storefront-url-contracts/consumer';
 import type { StorefrontApplicationHostsResponse } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import { executeStorefrontApplicationHostsWithAuthorization } from '@app/storefront-registry-contracts/storefront-application-hosts/client';
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
@@ -31,6 +35,10 @@ import {
   withContentLinks,
   withProductLinks,
 } from './read-content.ts';
+import { withField } from '../ingress/content-withholding.ts';
+import { contentTargetOf } from '../ingress/content-scope.ts';
+import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
+import type { StorefrontProductsDetailQuery } from '@app/commerce-storefront-api-contracts/products';
 import { finishByOf, readVisibleProduct } from '../ingress/visible-product.ts';
 import { Clock, Context, Layer, Predicate, Effect, Redacted, Result, Schema, Option } from 'effect';
 import { Digest } from 'effect/crypto';
@@ -163,10 +171,13 @@ interface StorefrontAddressQuery {
   readonly kind: keyof typeof operations;
   readonly language: string;
   readonly marketId?: string;
+  readonly operationKey?: 'contents.product-read';
   readonly path?: string;
   readonly resource?: string;
   readonly uses: readonly (typeof homepageUse.Type)[];
   readonly variantId?: string;
+  readonly verifiedContent?: StorefrontContent;
+  readonly verifiedProduct?: Effect.Success<ReturnType<typeof readVisibleProduct>>;
 }
 
 type AddressRoute = NonNullable<StorefrontHostBindingsResponse['routing']>['languages'][number];
@@ -225,7 +236,7 @@ const maskPath = Effect.fn('Storefront.maskPath')(function* maskPath(
 const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyContentPage(
   channel: StorefrontChannelRequestContext,
   resource: Extract<Found['target'], { kind: 'CONTENT' }>,
-  query: Pick<StorefrontAddressQuery, 'marketId'>,
+  query: Pick<StorefrontAddressQuery, 'marketId' | 'verifiedContent'>,
   language: string,
 ) {
   const { contentId, contentScope, productId, useKey } = resource;
@@ -238,9 +249,13 @@ const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyCont
   if (Option.isNone(decoded)) {
     return yield* channel.refuse(unavailable);
   }
-  const content = yield* productId === undefined
-    ? answerRead({ params: { useKey }, query: decoded.value }, channel)
-    : answerProductRead({ params: { productId, useKey }, query: decoded.value }, channel);
+  const verified = query.verifiedContent;
+  const content =
+    verified?.language === language
+      ? verified
+      : yield* productId === undefined
+          ? answerRead({ params: { useKey }, query: decoded.value }, channel)
+          : answerProductRead({ params: { productId, useKey }, query: decoded.value }, channel);
   const { subject } = content;
   if (
     content.contentId !== contentId ||
@@ -269,11 +284,15 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
     return yield* maskPath(channel, query, route);
   }
   if (resource.kind === 'PRODUCT') {
-    const { marketId: verifiedMarket, product } = yield* readVisibleProduct(channel, {
-      ...market,
-      locale: route.catalogLocale,
-      productId: resource.productId,
-    });
+    const verified = query.verifiedProduct;
+    const { marketId: verifiedMarket, product } =
+      verified?.product.locale === route.catalogLocale
+        ? verified
+        : yield* readVisibleProduct(channel, {
+            ...market,
+            locale: route.catalogLocale,
+            productId: resource.productId,
+          });
     if (
       !marketMatches(marketId, verifiedMarket) ||
       product.productId !== resource.productId ||
@@ -296,7 +315,7 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
     return { ...result, navigationHint: present ? 'APPLIED' : 'NOT_APPLIED' } satisfies StorefrontAddressResponse;
   }
   if (resource.kind === 'CONTENT') {
-    const content = yield* verifyContent(channel, resource, market, language);
+    const content = yield* verifyContent(channel, resource, query, language);
     if (content === undefined) {
       return yield* maskPath(channel, query, route, resource.productId === undefined ? 'CONTENT' : 'BOTH');
     }
@@ -349,7 +368,7 @@ const checkAlternates = Effect.fn('Storefront.checkAlternates')(function* verify
   if (new Set([primary.language, ...candidates.map((entry) => entry.language)]).size !== candidates.length + 1) {
     return incomplete('UNAVAILABLE');
   }
-  const finishBy = yield* finishByOf(operations[query.kind], channel.startedAtMillis).pipe(
+  const finishBy = yield* finishByOf(query.operationKey ?? operations[query.kind], channel.startedAtMillis).pipe(
     Effect.orElseSucceed(() => 0),
   );
   const remaining = finishBy - (yield* Clock.currentTimeMillis);
@@ -421,7 +440,9 @@ const matchesReference = (reference: string | undefined, target: Found['target']
       target.contentId === expected.contentId &&
       target.useKey === expected.useKey &&
       target.contentScope === expected.scope.kind &&
-      target.productId === undefined
+      (expected.subject === undefined
+        ? target.productId === undefined
+        : expected.subject.kind === 'PRODUCT' && target.productId === expected.subject.id)
     );
   }
   return target.kind === 'HOMEPAGE' && expected.kind === 'HOMEPAGE';
@@ -575,6 +596,128 @@ export class ResourceServices extends Context.Service<ResourceServices, typeof r
 ) {
   static readonly live = Layer.succeed(ResourceServices, resourceServices);
 }
+
+/** Resolve self links within the authenticated application, using only its approved language mapping. */
+const identifierAddress = Effect.fn('Storefront.identifierAddress')(function* identifierAddress(
+  selection: {
+    readonly kind: 'PRODUCT' | 'CONTENT';
+    readonly language?: string;
+    readonly locale?: string;
+    readonly marketId?: string;
+    readonly operationKey?: 'contents.product-read';
+    readonly resource: string;
+    readonly verifiedContent?: StorefrontContent;
+    readonly verifiedProduct?: NonNullable<StorefrontAddressQuery['verifiedProduct']>;
+  },
+  channel: StorefrontChannelRequestContext,
+) {
+  const services = yield* ResourceServices;
+  const binding = yield* services.currentBinding(channel);
+  const routes =
+    binding.routing?.languages.filter((route) =>
+      selection.locale === undefined ? route.language === selection.language : route.catalogLocale === selection.locale,
+    ) ?? [];
+  if (routes.length === 0) {
+    return Option.none();
+  }
+  const [route] = routes;
+  if (routes.length !== 1 || route === undefined || binding.routing?.bindingSnapshot === undefined) {
+    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+  }
+  const resolved = yield* services.resolveAddress(
+    {
+      ...selection,
+      bindingSnapshot: binding.routing.bindingSnapshot,
+      host: route.preferredHost,
+      language: route.language,
+      uses: [],
+    },
+    channel,
+  );
+  if (Predicate.isTagged(resolved, 'UNKNOWN') || Predicate.isTagged(resolved, 'GONE')) {
+    return Option.none();
+  }
+  if (
+    !Predicate.isTagged(resolved, 'FOUND') ||
+    resolved.canonicalUrl === undefined ||
+    resolved.alternates === undefined
+  ) {
+    return yield* channel.refuse(unavailable);
+  }
+  return Option.some({ alternates: resolved.alternates, canonicalUrl: resolved.canonicalUrl });
+});
+
+export const readIdentifierProduct = Effect.fn('Storefront.readIdentifierProduct')(function* identifierProduct(
+  { params, query }: { readonly params: { readonly productId: string }; readonly query: StorefrontProductsDetailQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const verifiedProduct = yield* readVisibleProduct(channel, { ...query, productId: params.productId });
+  if (
+    verifiedProduct.product.productId !== params.productId ||
+    verifiedProduct.product.locale !== query.locale ||
+    !marketMatches(query.marketId, verifiedProduct.marketId)
+  ) {
+    return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+  }
+  const product = projectProductDetail(verifiedProduct.product);
+  // A product with no requested translation is still the existing noticed answer, never a public destination.
+  if (verifiedProduct.product.translationStatus !== 'PRESENT' || verifiedProduct.product.name === undefined) {
+    return product;
+  }
+  const metadata = Option.getOrUndefined(
+    yield* identifierAddress(
+      {
+        kind: 'PRODUCT',
+        locale: query.locale,
+        marketId: verifiedProduct.marketId,
+        resource: `product:${params.productId}`,
+        verifiedProduct,
+      },
+      channel,
+    ),
+  );
+  return metadata === undefined ? product : { ...product, ...metadata };
+});
+
+export const withArticleMetadata = Effect.fn('Storefront.articleMetadata')(function* articleMetadata(
+  content: StorefrontContent,
+  query: typeof StorefrontContentReadQuerySchema.Type,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (!['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'].includes(content.kind)) {
+    return yield* withProductLinks(content, channel);
+  }
+  const { subject } = content;
+  if (subject !== undefined && !('productId' in subject)) {
+    return yield* withProductLinks(content, channel);
+  }
+  const contentScope = query.contentScope ?? 'TENANT';
+  const resource = {
+    contentId: content.contentId,
+    kind: 'CONTENT' as const,
+    scope: { kind: contentScope, ...contentTargetOf(channel, contentScope).context },
+    useKey: content.useKey,
+  };
+  const target = Schema.decodeUnknownOption(ConsumerTargetSchema)(
+    subject === undefined ? resource : { ...resource, subject: { id: subject.productId, kind: 'PRODUCT' } },
+  );
+  if (Option.isNone(target)) {
+    return yield* channel.refuse(unavailable);
+  }
+  const selection = {
+    kind: 'CONTENT' as const,
+    language: query.language,
+    resource: encodeTargetReference(target.value),
+    verifiedContent: content,
+  };
+  const operation =
+    subject === undefined ? selection : { ...selection, operationKey: 'contents.product-read' as const };
+  const metadata = Option.getOrUndefined(
+    yield* identifierAddress(withField(operation, 'marketId', query.marketId), channel),
+  );
+  const linked = yield* withProductLinks(content, channel, metadata?.alternates.revision);
+  return metadata === undefined ? linked : { ...linked, ...metadata };
+});
 
 const parseUses = Effect.fn('Storefront.parseUses')(function* parseUses(
   input: string | undefined,

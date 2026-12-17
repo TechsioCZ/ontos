@@ -1,10 +1,10 @@
-import { readContent, listContent } from '../application/read-resources.ts';
+import { readContent, listContent, readProductContent } from '../application/read-resources.ts';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead, Mac } from 'effect/crypto';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { answerChanges, readLinkedProductContent, readLinkedVariantContent } from '../application/read-content.ts';
+import { answerChanges, readLinkedVariantContent } from '../application/read-content.ts';
 import { ResourceServices } from '../application/read-page.ts';
 
 export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -18,10 +18,7 @@ export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
     .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, readContent))
-    .handle(
-      'product-read',
-      publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, readLinkedProductContent),
-    )
+    .handle('product-read', publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, readProductContent))
     .handle(
       'variant-read',
       publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, readLinkedVariantContent),

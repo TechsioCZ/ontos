@@ -7,7 +7,6 @@ import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-a
 import { STOREFRONT_PRODUCT_PAGE_DEFAULT } from '@app/commerce-storefront-api-contracts/products';
 import type {
   StorefrontProductVariantPurchaseQuery,
-  StorefrontProductsDetailQuery,
   StorefrontProductsListQuery,
 } from '@app/commerce-storefront-api-contracts/products';
 import { Effect } from 'effect';
@@ -23,7 +22,6 @@ import type { ProductCursorBinding } from '../ingress/product-cursor.ts';
 import {
   projectProductAvailability,
   projectProductAvailabilityAnswer,
-  projectProductDetail,
   projectProductList,
   projectProductPrice,
 } from '../ingress/product-projection.ts';
@@ -141,14 +139,6 @@ export const answerList = Effect.fn('ProductsIngress.list')(function* listProduc
       return url === undefined ? item : { ...item, url };
     }),
   };
-});
-
-export const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
-  { params, query }: { readonly params: { readonly productId: string }; readonly query: StorefrontProductsDetailQuery },
-  channel: StorefrontChannelRequestContext,
-) {
-  const visible = yield* readVisibleProduct(channel, { ...query, productId: params.productId });
-  return projectProductDetail(visible.product);
 });
 
 interface VariantPurchase {

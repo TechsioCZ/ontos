@@ -3,6 +3,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
   localizedSelectors,
+  StorefrontResourceUrlFields,
   LocalizedArticleResponseSchema,
   StorefrontPublicPathSchema,
   HomepageResponseSchema,
@@ -116,8 +117,12 @@ export const StorefrontContentReadInputSchema = Schema.Struct({
   }),
 );
 export type StorefrontContentReadInput = typeof StorefrontContentReadInputSchema.Type;
+export const StorefrontAddressableContentSchema = Schema.Struct({
+  ...StorefrontContentSchema.fields,
+  ...StorefrontResourceUrlFields,
+}).annotate({ identifier: 'StorefrontAddressableContent' });
 export const StorefrontContentReadResultSchema = Schema.Union([
-  StorefrontContentSchema,
+  StorefrontAddressableContentSchema,
   LocalizedArticleResponseSchema,
 ]);
 export type StorefrontContentReadResult = typeof StorefrontContentReadResultSchema.Type;
@@ -215,7 +220,7 @@ const contentsEndpoints = [
     error: storefrontProblemSchemas,
     params: productUseParams,
     query: StorefrontContentReadQuerySchema,
-    success: StorefrontContentSchema,
+    success: StorefrontAddressableContentSchema,
   }),
   HttpApiEndpoint.get('variant-read', '/storefront/v1/products/:productId/variants/:variantId/contents/:useKey', {
     error: storefrontProblemSchemas,

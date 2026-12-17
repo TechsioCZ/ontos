@@ -66,6 +66,16 @@ export const json = (status: number, body: Schema.Json) =>
     status,
   });
 
+/** Registry-confirmed application with no configured public addresses, for nonaddressable read fixtures. */
+export const unroutedStorefront = (identity: Pick<typeof client, 'storefrontAppId' | 'tenantId'> = client) =>
+  json(200, {
+    hosts: [],
+    lifecycle: 'ACTIVE',
+    outcome: 'BOUND',
+    storefrontApplicationId: '44444444-4444-4444-8444-444444444444',
+    ...identity,
+  });
+
 /** What reached an owner: its path, method, headers and the JSON body the edge sent. */
 export interface OwnerRequest {
   readonly body: unknown;

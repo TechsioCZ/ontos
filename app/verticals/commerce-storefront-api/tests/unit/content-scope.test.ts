@@ -13,7 +13,7 @@ import {
   openContentPosition,
   sealContentPosition,
 } from '../../api/ingress/content-position.ts';
-import { client, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
+import { client, decodeJson, json, makeWire, unroutedStorefront } from './storefront-wire-edge.ts';
 import type { OwnerRequest, Owners } from './storefront-wire-edge.ts';
 
 /*
@@ -96,6 +96,9 @@ const noProducts = () =>
 
 /** Content as the owner answers each context; the lists carry a cursor so a page can be continued. */
 const contentOwners: Owners = (request) => {
+  if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+    return unroutedStorefront();
+  }
   if (request.pathname.endsWith('/reads/published-content')) {
     return json(200, publishedFor(contextOf(request)));
   }
@@ -457,6 +460,9 @@ const foreign = {
 const perTenant: Owners = (request) => {
   const authorization = request.headers?.['authorization'] ?? '';
   const tenant = authorization === 'Bearer delegated' ? 'A' : `B (${authorization})`;
+  if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+    return unroutedStorefront(authorization === 'Bearer delegated' ? client : foreign);
+  }
   if (request.pathname.endsWith('/reads/published-content')) {
     return json(200, {
       ...publishedFor(contextOf(request)),

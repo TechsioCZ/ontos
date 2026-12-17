@@ -497,6 +497,4 @@ const linked =
   (input: Input, channel: StorefrontChannelRequestContext) =>
     read(input, channel).pipe(Effect.flatMap((content) => withProductLinks(content, channel)));
 
-export const readLinkedContent = linked(answerRead);
-export const readLinkedProductContent = linked(answerProductRead);
 export const readLinkedVariantContent = linked(answerVariantRead);

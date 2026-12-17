@@ -1156,3 +1156,236 @@ it.live('refuses another product or article returned for a known identity before
     }
   }),
 );
+
+describe('identifier reads include their own verified public destinations', () => {
+  const paths = [
+    `/products/${productId}?locale=cs-CZ`,
+    '/contents/about-us?language=cs',
+    `/products/${productId}/contents/about-us?language=cs`,
+  ] as const;
+  const language = { ...route, catalogLocale: 'sk-SK', language: 'sk', urlSegment: 'sk' };
+  const alternate = { host: route.preferredHost, language: 'sk', path: '/sk/detail' };
+  const ownersFor =
+    (index: number, addressOverrides: Record<string, Schema.Json> = {}): Owners =>
+    (request) => {
+      if (request.pathname.endsWith('/reads/published-content')) {
+        const { language: requested } = Schema.decodeUnknownSync(Schema.Struct({ language: Schema.String }))(
+          request.body,
+        );
+        const { subject, ...page } = scopedPage(requested);
+        return json(200, {
+          ...page,
+          blocks: [],
+          ...(index === 2 ? { subject, use: { subject, useKey: 'about-us' } } : { use: { useKey: 'about-us' } }),
+        });
+      }
+      if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+        return json(
+          200,
+          bound({
+            address: {
+              _tag: 'FOUND',
+              alternates: [alternate],
+              disposition: 'CANONICAL',
+              host: route.preferredHost,
+              path: '/cs/detail',
+              revision: 7,
+              target: [product, content, { ...content, productId }][index] ?? content,
+              ...addressOverrides,
+            },
+            routing: { indexable: true, languages: [route, language] },
+          }),
+        );
+      }
+      return scopedPageOwner(request);
+    };
+
+  it.live('returns metadata on all three existing flat item responses without rereading the primary', () =>
+    Effect.gen(function* metadata() {
+      for (const [index, path] of paths.entries()) {
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ownersFor(index));
+        const response = yield* wire.send({ ...readHome, path });
+        expect(response.status, response.text).toBe(200);
+        const answer = decodeJson(response.text);
+        expect(answer).toMatchObject({
+          alternates: {
+            entries: [{ ...alternate, url: 'https://obchod.example.cz/sk/detail' }],
+            revision: 7,
+            status: 'COMPLETE',
+          },
+          canonicalUrl: 'https://obchod.example.cz/cs/detail',
+        });
+        for (const field of ['page', 'binding', 'routing', 'hosts', 'target', 'context', '_tag']) {
+          expect(answer).not.toHaveProperty(field);
+        }
+        expect(answer).toMatchObject(
+          index === 0
+            ? {
+                channel: 'B2C',
+                locale: 'cs-CZ',
+                name: 'Test',
+                notices: [],
+                productId,
+                variants: [],
+                visibilityContext: 'PUBLIC',
+              }
+            : { contentId: productId, kind: 'PAGE', language: 'cs', title: 'Page', useKey: 'about-us' },
+        );
+        const primaryReads = wire.calls.filter((call) =>
+          index === 0
+            ? call.pathname.endsWith('/reads/customer-product-detail') &&
+              Predicate.hasProperty(call.body, 'locale') &&
+              call.body.locale === 'cs-CZ'
+            : call.pathname.endsWith('/reads/published-content') &&
+              Predicate.hasProperty(call.body, 'language') &&
+              call.body.language === 'cs',
+        );
+        expect(primaryReads).toHaveLength(1);
+        const lookup = wire.calls.find((call) => Predicate.hasProperty(call.body, 'lookup'));
+        const subjectSuffix = index === 2 ? `/product:${  productId}` : '';
+        expect(lookup?.body).toMatchObject({
+          lookup: {
+            language: 'cs',
+            selector: {
+              _tag: 'TARGET',
+              reference: index === 0 ? `product:${productId}` : `content:${productId}/about-us/tenant${subjectSuffix}`,
+            },
+          },
+        });
+      }
+    }),
+  );
+
+  it.live('never gives scoped nonarticle texts self links or a new routing dependency', () =>
+    Effect.gen(function* scopedTexts() {
+      for (const [index, path] of paths.entries()) {
+        if (index === 0) {
+          continue;
+        }
+        const normal = ownersFor(index);
+        const owners: Owners = (request) => {
+          if (request.pathname.endsWith('/reads/published-content')) {
+            const { subject, ...page } = scopedPage('cs');
+            return json(200, {
+              ...page,
+              blocks: [],
+              kind: 'NAMED_BLOCK',
+              ...(index === 2 ? { subject, use: { subject, useKey: 'about-us' } } : { use: { useKey: 'about-us' } }),
+            });
+          }
+          return normal(request);
+        };
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const response = yield* wire.send({ ...readHome, path });
+        expect(response.status, response.text).toBe(200);
+        expect(decodeJson(response.text)).not.toHaveProperty('canonicalUrl');
+        expect(decodeJson(response.text)).not.toHaveProperty('alternates');
+        expect(
+          wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/storefront-application-hosts')),
+        ).toHaveLength(0);
+      }
+    }),
+  );
+
+  it.live('keeps the primary URL when an alternative is untranslated or cannot be verified', () =>
+    Effect.gen(function* optionalAlternatives() {
+      for (const unavailable of [false, true]) {
+        const normal = ownersFor(0);
+        const owners: Owners = (request) => {
+          if (
+            request.pathname.endsWith('/reads/customer-product-detail') &&
+            Predicate.hasProperty(request.body, 'locale') &&
+            request.body.locale === 'sk-SK'
+          ) {
+            return unavailable
+              ? ownerUnavailable('CustomerProductDetailUnavailableProblem')
+              : json(200, {
+                  locale: 'sk-SK',
+                  productId,
+                  translationStatus: 'MISSING_TRANSLATION',
+                  variants: [],
+                });
+          }
+          return normal(request);
+        };
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const response = yield* wire.send({ ...readHome, path: paths[0] });
+        expect(response.status, response.text).toBe(200);
+        expect(decodeJson(response.text)).toMatchObject({
+          alternates: { entries: [], revision: 7, status: unavailable ? 'UNAVAILABLE' : 'COMPLETE' },
+          canonicalUrl: 'https://obchod.example.cz/cs/detail',
+          productId,
+        });
+      }
+    }),
+  );
+
+  it.live('keeps owner-confirmed nonaddressable representations flat and without invented links', () =>
+    Effect.gen(function* noAddress() {
+      for (const [index, path] of paths.entries()) {
+        for (const tag of ['UNKNOWN', 'GONE']) {
+          const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ownersFor(index, { _tag: tag }));
+          const response = yield* wire.send({ ...readHome, path });
+          expect(response.status, response.text).toBe(200);
+          expect(decodeJson(response.text)).not.toHaveProperty('canonicalUrl');
+          expect(decodeJson(response.text)).not.toHaveProperty('alternates');
+        }
+      }
+    }),
+  );
+
+  it.live('refuses Registry outages and mismatched resource or subject instead of returning missing links', () =>
+    Effect.gen(function* failClosed() {
+      for (const [index, path] of paths.entries()) {
+        for (const failure of ['outage', 'identity', 'revision']) {
+          let bindings = 0;
+          const normal = ownersFor(
+            index,
+            failure === 'identity'
+              ? {
+                  target:
+                    index === 0
+                      ? { ...product, productId: client.tenantId }
+                      : { ...content, productId: client.tenantId },
+                }
+              : {},
+          );
+          const owners: Owners = (request) => {
+            if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+              if (failure === 'outage') {
+                return registryDown(request);
+              }
+              bindings += 1;
+              if (failure === 'revision' && bindings > 1) {
+                return json(
+                  200,
+                  bound({ address: { _tag: 'UNKNOWN' }, routing: { indexable: false, languages: [route, language] } }),
+                );
+              }
+            }
+            return normal(request);
+          };
+          const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+          const response = yield* wire.send({ ...readHome, path });
+          expect(response.status, response.text).toBe(503);
+          expect(response.text).not.toContain('canonicalUrl');
+          expect(response.text).not.toContain('/cs/detail');
+        }
+      }
+    }),
+  );
+
+  it.live('rejects ambiguous locale mappings instead of choosing a public language', () =>
+    Effect.gen(function* ambiguousLocale() {
+      const duplicateLocale = { ...language, catalogLocale: route.catalogLocale };
+      const owners: Owners = (request) =>
+        request.pathname.endsWith('/reads/storefront-application-hosts')
+          ? json(200, bound({ routing: { indexable: true, languages: [route, duplicateLocale] } }))
+          : scopedPageOwner(request);
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const response = yield* wire.send({ ...readHome, path: paths[0] });
+      expect(response.status, response.text).toBe(503);
+      expect(codeOf(response.text)).toBe('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+    }),
+  );
+});

@@ -21,7 +21,9 @@ type Operation = OperationsOf<StorefrontGroups>;
 /** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
 export type ChannelRouteKey = Operation['id'];
 
-export const isLocalizedResourceKey = Schema.is(Schema.Literals(['products.detail', 'contents.read', 'contents.list']));
+export const isLocalizedResourceKey = Schema.is(
+  Schema.Literals(['products.detail', 'contents.read', 'contents.product-read', 'contents.list']),
+);
 
 /** The operations that change something: every one that is not a `GET`, handled as `customerAction` or `publicAction`. */
 export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
@@ -71,7 +73,7 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
 const ownerAttemptsOf = {
   'contents.changes': contentOwnerAttempts,
   'contents.list': () => routingOwnerAttempts(false),
-  'contents.product-read': contentOwnerAttempts,
+  'contents.product-read': () => routingOwnerAttempts(false),
   'contents.read': () => routingOwnerAttempts(false),
   'contents.variant-read': contentOwnerAttempts,
   /** The Market list asks for one display currency per Market, the last declared owner call. */
