@@ -10,6 +10,8 @@ import { runToken } from '../search-local/seed-data.mts';
 import { runBusinessProof } from './business.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
+import { loadLogTarget, openZcliLogRead } from './dev-logs.mts';
+import type { LogTarget } from './dev-logs.mts';
 import { runIndexDrills } from './index-drills.mts';
 import { readProjectionKey } from './projection.mts';
 import { runOutageProof } from './outage.mts';
@@ -17,6 +19,8 @@ import type { DevProofConfig } from './config.mts';
 import { loadCustomers } from './customers.mts';
 import type { StorefrontCustomers } from './customers.mts';
 import { runFilterChecks } from './filters.mts';
+import type { GuestRead, GuestRoute } from './outcomes.mts';
+import { LOG_SOURCES, runQueryRetentionProof } from './query-retention.mts';
 import type { ProofPhase, ProofRunId } from './report.mts';
 import {
   ProofRecorder,
@@ -29,9 +33,10 @@ import {
   record,
 } from './report.mts';
 import { runSettingsProof } from './settings-proof.mts';
-import { runStaffProof, signInAll } from './staff.mts';
+import { runStaffProof, signInAll, staffSearchRequest } from './staff.mts';
+import type { StaffProofResult, StaffSearchMode } from './staff.mts';
 import { runRetailProof } from './retail.mts';
-import { openGuestReader, runStorefrontProof } from './storefront.mts';
+import { openGuestReader, questionOf, runStorefrontProof } from './storefront.mts';
 import { runSuggestionGroupsProof } from './suggestion-groups.mts';
 import { runTimings } from './timing.mts';
 
@@ -60,6 +65,7 @@ interface ProofOptions {
   readonly storefrontClient: string;
   readonly synonymQueries: readonly string[];
   readonly wideQuery: Option.Option<string>;
+  readonly zcli: string;
 }
 
 class SearchDevProofFailed extends Schema.TaggedError<SearchDevProofFailed>()('SearchDevProofFailed', {
@@ -73,10 +79,23 @@ const home = (relative: string) => Config.String('HOME').pipe(Effect.map((direct
 const orHome = (flag: Option.Option<string>, relative: string) =>
   Option.match(flag, { onNone: () => home(relative), onSome: Effect.succeed });
 
+/** demo-owner's staff search, asking one question in one mode. */
+const staffAsk = (staff: Option.Option<StaffProofResult>, mode: StaffSearchMode) =>
+  staff.pipe(
+    Option.map(
+      (result) => (question: string) => staffSearchRequest(result.owner, result.ownerRevision, question, mode),
+    ),
+  );
+
+/** The Storefront Client's Guest search, asking one question on one route. */
+const guestAsk = (guest: Option.Option<GuestRead>, route: GuestRoute) =>
+  guest.pipe(Option.map((read) => (question: string) => read(route, questionOf(route, question))));
+
 const runProof = (
   options: ProofOptions,
   config: DevProofConfig,
   customers: Option.Option<StorefrontCustomers>,
+  logTarget: Option.Option<LogTarget>,
   projectionKey: Option.Option<Redacted.Redacted>,
   runId: ProofRunId,
   token: string,
@@ -163,6 +182,26 @@ const runProof = (
       token,
       wideQuery: options.wideQuery,
     });
+    // A sentinel question on every route, then DEV's logs must hold none of them (#1709). It changes nothing, so it
+    // runs after the measuring stages and before the first settings change.
+    enter('query-retention');
+    const guest = Option.isSome(config.storefrontClient)
+      ? yield* openGuestReader(config, config.storefrontClient.value)
+      : Option.none<GuestRead>();
+    yield* runQueryRetentionProof({
+      asks: {
+        'staff.full': staffAsk(staff, 'full'),
+        'staff.suggestions': staffAsk(staff, 'suggestions'),
+        'storefront.full': guestAsk(guest, 'full'),
+        'storefront.listing': guestAsk(guest, 'listing'),
+        'storefront.suggestions': guestAsk(guest, 'suggestions'),
+      },
+      read: Option.isSome(logTarget)
+        ? Option.some(yield* openZcliLogRead(options.zcli, logTarget.value))
+        : Option.none(),
+      sources: LOG_SOURCES,
+      token,
+    });
     // Settings changes (sort, Brand facet, Pin) after every stage that measures or compares live answers; each is
     // rolled back and its rollback verified before the next reads its own baseline.
     enter('configuration');
@@ -220,12 +259,13 @@ const prove = (options: ProofOptions) =>
       ? yield* loadCustomers(options.customers)
       : Option.none<StorefrontCustomers>();
     const projectionKey = Option.isSome(config) ? yield* readProjectionKey(options.projectionKey) : Option.none();
+    const logTarget = Option.isSome(config) ? yield* loadLogTarget(options.devConfig, options.zcli) : Option.none();
     if (Option.isSome(config) && !options.dryRun) {
       let phase: ProofPhase = 'sign-in';
       // Close the proof scope before recording a defect so cleanup evidence is included too.
       const result = yield* Effect.exit(
         Effect.scoped(
-          runProof(options, config.value, customers, projectionKey, runId, token, (next) => {
+          runProof(options, config.value, customers, logTarget, projectionKey, runId, token, (next) => {
             phase = next;
           }),
         ),
@@ -353,6 +393,10 @@ const cli = Command.make(
       Flag.withDescription('A word that finds more published Demo Products than the Product suggestion limit'),
       Flag.optional,
     ),
+    zcli: Flag.String('zcli').pipe(
+      Flag.withDescription('The zcli wrapper with its own Zerops session (default ~/.config/ontos-zerops/zcli)'),
+      Flag.optional,
+    ),
   },
   (flags) =>
     Effect.gen(function* command() {
@@ -374,6 +418,7 @@ const cli = Command.make(
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
         synonymQueries: flags.synonymQueries,
         wideQuery: flags.wideQuery,
+        zcli: yield* orHome(flags.zcli, '.config/ontos-zerops/zcli'),
       });
     }),
 );

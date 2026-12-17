@@ -15,7 +15,7 @@ const PHASE = 'config';
 const nonEmpty = Schema.String.check(Schema.isMinLength(1));
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 
-const ZeropsProjectIdSchema = nonEmpty.pipe(Schema.brand('ZeropsProjectId'));
+export const ZeropsProjectIdSchema = nonEmpty.pipe(Schema.brand('ZeropsProjectId'));
 const ProofPrincipalIdSchema = uuid.pipe(Schema.brand('ProofPrincipalId'));
 const ProofTenantIdSchema = uuid.pipe(Schema.brand('ProofTenantId'));
 const ProofLegalEntityIdSchema = uuid.pipe(Schema.brand('ProofLegalEntityId'));

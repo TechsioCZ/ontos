@@ -18,23 +18,24 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 
 ## Inputs (read inside the run, never printed)
 
-| Input                         | Default                                             | What                                                                                                        |
-| ----------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                   |
-| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                   |
-| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600).  |
-| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                               |
-| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                               |
-| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                         |
-| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                   |
-| `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound. |
-| `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                       |
-| `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                             |
-| `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.              |
-| `--projection-key`            | `~/.config/ontos-dev/search-projection-key.json`    | `{apiKey}` (mode 600) of the integration Principal bound to `commerce.search.discovery-projection`.         |
-| `--article-query`             | none                                                | A word that finds a published Demo article in storefront full search; repeat for each.                      |
-| `--synonym-query`             | none                                                | A word that only a Demo Lexicon synonym makes find Products; repeat for each.                               |
-| `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                       |
+| Input                         | Default                                             | What                                                                                                                 |
+| ----------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                            |
+| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                            |
+| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600).           |
+| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                                        |
+| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                                        |
+| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                                  |
+| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                            |
+| `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound.          |
+| `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                                |
+| `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                                      |
+| `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.                       |
+| `--projection-key`            | `~/.config/ontos-dev/search-projection-key.json`    | `{apiKey}` (mode 600) of the integration Principal bound to `commerce.search.discovery-projection`.                  |
+| `--article-query`             | none                                                | A word that finds a published Demo article in storefront full search; repeat for each.                               |
+| `--synonym-query`             | none                                                | A word that only a Demo Lexicon synonym makes find Products; repeat for each.                                        |
+| `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                                |
+| `--zcli`                      | `~/.config/ontos-zerops/zcli`                       | The zcli wrapper with its own Zerops session; reads DEV's logs (`services` app, storefront, db18 of `--dev-config`). |
 
 ## What one run proves
 
@@ -201,7 +202,20 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
     retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
 
-11. **Settings checks** (`settings-proof.mts`), after the suggestion groups and before the index drills, as demo-owner
+11. **No search words in DEV's logs** (`query-retention.mts`, `dev-logs.mts`, #1709 H6-F01), after the suggestion
+    groups and before the settings checks: it changes nothing. demo-owner asks staff full search and suggestions, and
+    the Storefront Client asks the listing, full search and suggestions, one sentinel question each (`stopa<token>` and
+    two letters per route): a word no record carries. A question not answered with HTTP 200 is BLOCKED, since it proves
+    nothing about its route. Then the zcli wrapper reads the newest 1000 lines of each DEV log sink: the application
+    logs of app, storefront and db18 and the access (webserver) logs of app and storefront. A sink FAILs when any line
+    holds a sentinel, its prefix down to the marker, or its SHA-256, SHA-1 or base64 form; the line itself is never
+    printed, only how many lines and which forms and routes. A sink PASSes only when its read covers the questions:
+    back past the first one (fewer lines than the limit, or an older line) and forward past the last one (a line logged
+    after it, or 30 s of delivery time since its answer, re-reading every 5 s). A read cut too short, an unreadable sink
+    or no answered sentinel is BLOCKED. The application ships no telemetry exporter or APM, so these Zerops logs are
+    DEV's sinks. The check creates nothing.
+
+12. **Settings checks** (`settings-proof.mts`), after the log check and before the index drills, as demo-owner
     on the storefront of the lifecycle (7). Each change reads its own baseline exactly like the lifecycle
     (`settings.mts`: storefront layer alone reproduces the fingerprint, no pending draft, otherwise BLOCKED and nothing
     changes), is saved, validated READY, activated, polled live to the freshness bound, and then always rolled back
@@ -220,7 +234,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       Pin conditioned on exactly that question puts the last of them first; the others must keep their order, and the
       rollback must bring back the original order. Without such a query it is BLOCKED.
 
-12. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+13. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
     and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
     ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
     for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
@@ -244,7 +258,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
       listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
 
-13. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+14. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound

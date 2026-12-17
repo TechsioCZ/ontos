@@ -16,6 +16,7 @@ export const ProofPhaseSchema = Schema.Literals([
   'storefront',
   'timing',
   'configuration',
+  'query-retention',
   'cleanup',
 ]);
 export type ProofPhase = typeof ProofPhaseSchema.Type;
