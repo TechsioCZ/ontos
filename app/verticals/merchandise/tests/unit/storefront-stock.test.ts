@@ -76,7 +76,7 @@ const order = (
   contact: { email: 'jan@example.invalid', name: 'Jan Novák' },
   customerAccountId: 'portal-customer-one',
   deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
-  lines: [{ expectedUnitPriceMinor: 7, productId: 'product-1', quantity, variantId: 'item-1' }],
+  lines: [{ expectedUnitPriceMinor: 6, productId: 'product-1', quantity, variantId: 'item-1' }],
   partyId: 'test-customer-party',
   shippingMethod: 'OSOBNI_ODBER',
 });
@@ -413,7 +413,7 @@ it.effect('dry-run and submission refuse a cart whose variant debit would narrow
     });
     const request = {
       ...order(1.000001, 'narrow-parent-balance'),
-      lines: [{ expectedUnitPriceMinor: 10, productId: 'product-1', quantity: 1.000001, variantId: 'item-1' }],
+      lines: [{ expectedUnitPriceMinor: 8, productId: 'product-1', quantity: 1.000001, variantId: 'item-1' }],
     } as const;
     const quoted = yield* run(seeded, { ...request, dryRun: true }, 'quote');
     expect(quoted.storefrontOrder?.outcome).toBe('REJECTED');

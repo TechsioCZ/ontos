@@ -14,7 +14,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import { goodsGrossMinor, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
@@ -668,7 +668,7 @@ export const OrderDetailContent = ({
     order.opportunityId === undefined ? '' : `?opportunityId=${encodeURIComponent(order.opportunityId)}`;
   const opportunityHref = `/${language}/prodej/prilezitosti${opportunitySearch}`;
   const gross = order.pricesIncludeVat === true;
-  const linesGross = order.lines.reduce((total, line) => total + lineGrossMinor(line, order.pricesIncludeVat), 0);
+  const linesGross = goodsGrossMinor(order);
 
   if (editing) {
     return (

@@ -124,7 +124,9 @@ const CartRow = ({
           <LineItem.Price>
             {priceConfirmed ? (
               <PriceBlock
-                amountLabel={money(entry.expectedUnitPriceMinor, locale, cart?.scope?.currency)}
+                amountLabel={d.priceExcludingVat.replace("{amount}", () =>
+                  money(entry.expectedUnitPriceMinor, locale, cart?.scope?.currency),
+                )}
                 state="known"
               />
             ) : (

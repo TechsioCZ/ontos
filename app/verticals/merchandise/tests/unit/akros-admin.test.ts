@@ -52,7 +52,7 @@ const seeded = Effect.gen(function* seed() {
     clientRequestId: 'akros-admin-proof-1',
     contact: { email: 'jan@example.invalid', name: 'Jan Ukázkový' },
     deliveryAddress: { city: 'Brno', postalCode: '60200', street: 'Ukázková 1' },
-    lines: [{ expectedUnitPriceMinor: 121, productId: 'admin-proof', quantity: 1000 }],
+    lines: [{ expectedUnitPriceMinor: 100, productId: 'admin-proof', quantity: 1000 }],
     partyId: 'test-customer-party',
     shippingMethod: 'OSOBNI_ODBER',
   });

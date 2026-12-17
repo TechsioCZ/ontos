@@ -14401,6 +14401,11 @@
           "required": false,
           "type": "integer"
         },
+        "body.command.expectedTotalMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "body.command.lines": {
           "enum": [],
           "required": false,
@@ -14652,6 +14657,7 @@
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
             "SHIPPING_PRICE_CHANGED",
+            "TOTAL_CHANGED",
             "VARIANT_REQUIRED"
           ],
           "required": true,

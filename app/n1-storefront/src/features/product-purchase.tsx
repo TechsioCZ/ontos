@@ -70,11 +70,12 @@ export const ProductPurchase = ({
   const guidance = purchaseGuidance(d, purchasable, current.stock === "unavailable");
   const guidanceId = guidance === null ? undefined : "purchase-unavailable";
   const addToCart = () => {
-    if (purchaseDisabled || current.priceMinor === null || cart === null) {
+    // The owner checks the net unit price (net first); the gross one is shown for information.
+    if (purchaseDisabled || current.priceExcludingVatMinor === null || cart === null) {
       return;
     }
     const entry = {
-      expectedUnitPriceMinor: current.priceMinor,
+      expectedUnitPriceMinor: current.priceExcludingVatMinor,
       image: images[0] ?? null,
       minimumQuantity: current.minimumQuantity,
       name: product.name,

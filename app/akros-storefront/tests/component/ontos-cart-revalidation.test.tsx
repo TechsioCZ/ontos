@@ -17,6 +17,7 @@ const cart: CartState = {
       imageSrc: "",
       minimumQuantity: 200,
       name: "Vruty",
+      priceExcludingVatMinor: 100,
       priceMinor: 121,
       productId: "p",
       quantity: 200,
@@ -27,6 +28,7 @@ const cart: CartState = {
       unit: "ks",
       variantId: "v",
       variantLabel: "3,5 × 16",
+      vatRate: 21,
     },
   ],
   version: 3,
@@ -54,7 +56,10 @@ afterEach(async () => {
   }
 });
 it("discloses old/new unit, line and cart totals BEFORE acceptance and changes nothing until clicked", async () => {
-  const quoted = { ...cart, lines: [{ ...cart.lines[0], priceMinor: 122 }] };
+  const quoted = {
+    ...cart,
+    lines: [{ ...cart.lines[0], priceExcludingVatMinor: 101, priceMinor: 122 }],
+  };
   network = await serveHttp((request) => {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
       return new Response("Unknown endpoint", { status: 404 });
@@ -262,7 +267,7 @@ it.each([false, true])(
     const [blockedLine] = JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines;
     expect(blockedLine.quantity).toBe(200);
     expect(blockedLine.priceMinor).toBe(121);
-    expect(blockedLine.priceExcludingVatMinor).toBeUndefined();
+    expect(blockedLine.priceExcludingVatMinor).toBe(100);
     await screen.findByText("Objednávku teď nelze dokončit");
     expect(
       screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,

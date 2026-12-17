@@ -97,14 +97,19 @@ describe('order edit draft', () => {
         priceMinor: 250,
         status: 'PENDING' as const,
       },
-      pricesIncludeVat: true,
+      pricesIncludeVat: false,
+      totalMinor: 1581,
+      totalVatMinor: 231,
     };
-    const parsedLines = [{ line: { ...coffeeLine, vatRate: 21 }, price: 121, quantity: 1 }];
+    const parsedLines = [{ line: { ...coffeeLine, vatRate: 21 }, price: 100, quantity: 1 }];
     expect(previewOrderTotals(order, [], null, null)).toEqual({ totalMinor: 250, totalVatMinor: 0 });
     expect(previewOrderTotals(order, [], 'PPL', 1210)).toEqual({ totalMinor: 1460, totalVatMinor: 210 });
     expect(previewOrderTotals(order, parsedLines, 'PPL', 1210)).toEqual({
       totalMinor: 1581,
       totalVatMinor: 231,
     });
+    // An order stored gross first keeps its stored totals: its amounts are never recomputed.
+    const legacy = { ...order, pricesIncludeVat: true, totalMinor: 1582, totalVatMinor: 232 };
+    expect(previewOrderTotals(legacy, parsedLines, 'PPL', 1210)).toEqual({ totalMinor: 1582, totalVatMinor: 232 });
   });
 });

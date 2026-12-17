@@ -80,7 +80,16 @@ describe('AKROS order e-mail', () => {
       {
         ...baseOrder,
         lines: [
-          { ...line, cut: { cutLengthMm: 2000, cuttingGrossMinor: 2400, materialNetMinor: 24_000, pieceCount: 3 } },
+          {
+            ...line,
+            cut: {
+              cutLengthMm: 2000,
+              cuttingGrossMinor: 2400,
+              cuttingVatMinor: 417,
+              materialNetMinor: 24_000,
+              pieceCount: 3,
+            },
+          },
         ],
       },
       {

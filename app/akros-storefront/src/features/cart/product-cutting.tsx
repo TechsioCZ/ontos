@@ -265,6 +265,7 @@ const CutBreakdown = ({ line, netMinor }: { line: CartLine; netMinor: number }) 
 const CutPrice = ({ line, netMinor }: { line: CartLine; netMinor?: number }) => {
   const cs = useDictionary();
   const formatPrice = useFormatPrice();
+  const formatTotal = (minor: number | null) => (minor === null ? "—" : formatPrice(minor));
   return (
     <>
       {netMinor !== undefined && (
@@ -274,7 +275,7 @@ const CutPrice = ({ line, netMinor }: { line: CartLine; netMinor?: number }) => 
         </div>
       )}
       <p className="m-0 text-right font-semibold tabular-nums">
-        {cs.product.cutting.includingVat(formatPrice(getLineTotal(line)))}
+        {cs.product.cutting.includingVat(formatTotal(getLineTotal(line)))}
       </p>
     </>
   );

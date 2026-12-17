@@ -62,12 +62,7 @@ import {
 } from '../../verticals/commerce-customer-context/shared/apis/customer-group-detail.ts';
 import { RecordsRequestSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import { SymmyDemoOrderSchema } from '../../apps/shell-super-app/api/symmy/demo-orders-contract.ts';
-import {
-  fullOrderTotals,
-  lineGrossMinor,
-  orderLineVatMinor,
-  vatInGrossMinor,
-} from '../../verticals/merchandise/shared/domain/order-totals.ts';
+import { orderAmountsOf, orderLineNetMinor } from '../../verticals/merchandise/shared/domain/order-totals.ts';
 
 const proofBoundaries = {
   addressReadback: 'address-readback',
@@ -1702,18 +1697,42 @@ const OrderSchema = Schema.Struct({
       quantity: lineFields.quantity,
       sku: text,
       totalMinor: lineFields.totalMinor,
+      totalNetMinor: lineFields.totalNetMinor,
       totalVatMinor: lineFields.totalVatMinor,
       unitPriceMinor: lineFields.unitPriceMinor,
       vatRate: lineFields.vatRate,
     }),
   ),
   number: text,
+  payment: orderFields.payment,
   pricesIncludeVat: orderFields.pricesIncludeVat,
   shipping: orderFields.shipping,
   totalMinor: orderFields.totalMinor,
   totalNetMinor: orderFields.totalNetMinor,
   totalVatMinor: orderFields.totalVatMinor,
+  vatRates: orderFields.vatRates,
 });
+type ExportedOrder = typeof OrderSchema.Type;
+/**
+ * The export states its amounts consistently: net plus VAT is the gross, per line and per order. A net-first order
+ * (`vatRates`) is also reproduced by the net-first rule from its net unit prices, VAT rates and shipping; an order
+ * stored by an earlier rule carries its stored totals only.
+ */
+const exportedAmountsHold = (order: ExportedOrder): boolean => {
+  const consistent =
+    order.totalNetMinor === order.totalMinor - order.totalVatMinor &&
+    order.lines.every((line) => line.totalMinor === line.totalNetMinor + line.totalVatMinor);
+  if (!consistent || order.vatRates === undefined) {
+    return consistent;
+  }
+  const amounts = orderAmountsOf(order);
+  return (
+    order.totalMinor === amounts.totalMinor &&
+    order.totalVatMinor === amounts.vatMinor &&
+    isDeepStrictEqual(order.vatRates, amounts.vatRates) &&
+    order.lines.every((line) => line.totalNetMinor === orderLineNetMinor(line))
+  );
+};
 /** Pure check of persisted monetary snapshots; PII fields are deliberately not part of this decoder. */
 export const assertOrderSnapshots = <Input,>(body: Input) =>
   Result.gen(function* assertOrderSnapshotsProgram() {
@@ -1724,19 +1743,7 @@ export const assertOrderSnapshots = <Input,>(body: Input) =>
       );
     }
     for (const order of orders) {
-      const totals = fullOrderTotals(order);
-      if (
-        !(
-          order.totalMinor === totals.totalMinor &&
-          order.totalVatMinor === totals.totalVatMinor &&
-          order.totalNetMinor === totals.totalMinor - totals.totalVatMinor &&
-          order.lines.every((line) => {
-            const gross = lineGrossMinor(line, order.pricesIncludeVat);
-            const vat = order.pricesIncludeVat ? vatInGrossMinor(gross, line.vatRate) : orderLineVatMinor(line);
-            return line.totalMinor === gross && line.totalVatMinor === vat;
-          })
-        )
-      ) {
+      if (!exportedAmountsHold(order)) {
         return yield* Result.fail(
           new SymmyProofFailure(proofBoundaries.orderExport, failureCodes.readback, undefined, undefined),
         );

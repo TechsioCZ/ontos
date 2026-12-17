@@ -1,6 +1,6 @@
 "use client";
 
-import { lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import { grossUnitPriceMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Table } from "@techsio/ui-kit/organisms/table";
@@ -66,11 +66,15 @@ export const AccountOrderDetail = ({
   const status = cs.account.orderStatus[order.status];
   const lineQuantity = (line: CustomerOrder["lines"][number]) =>
     line.cut === undefined ? formatQuantity(line.quantity) : formatCartCut(line.cut, locale);
+  // Net first: a line's net plus its VAT; an order stored gross first shows its stored line gross.
   const lineTotal = (line: CustomerOrder["lines"][number]) =>
+    formatPrice(lineGrossMinor(line, order.pricesIncludeVat), money);
+  // The gross unit price shown next to a net one is information only; an order stored gross first stored it.
+  const unitPrice = (line: CustomerOrder["lines"][number]) =>
     formatPrice(
-      line.cut === undefined
-        ? Math.round(line.unitPriceMinor * line.quantity)
-        : lineGrossMinor(line, order.pricesIncludeVat),
+      order.pricesIncludeVat === true
+        ? line.unitPriceMinor
+        : grossUnitPriceMinor(line.unitPriceMinor, line.vatRate),
       money,
     );
   return (
@@ -235,7 +239,7 @@ export const AccountOrderDetail = ({
                     {lineQuantity(line)}
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap tabular-nums" numeric>
-                    {line.cut === undefined ? formatPrice(line.unitPriceMinor, money) : "—"}
+                    {line.cut === undefined ? unitPrice(line) : "—"}
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap font-bold tabular-nums" numeric>
                     {lineTotal(line)}
@@ -263,7 +267,7 @@ export const AccountOrderDetail = ({
                 {line.cut === undefined && (
                   <div className="flex flex-wrap justify-between gap-(--dimension-8)">
                     <dt>{text.unitPrice}</dt>
-                    <dd className="tabular-nums">{formatPrice(line.unitPriceMinor, money)}</dd>
+                    <dd className="tabular-nums">{unitPrice(line)}</dd>
                   </div>
                 )}
                 <div className="flex flex-wrap justify-between gap-(--dimension-8)">

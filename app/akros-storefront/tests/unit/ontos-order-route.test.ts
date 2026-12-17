@@ -323,7 +323,16 @@ const submit = async (
   return await routeRequest("/api/ontos/orders", {
     body: JSON.stringify({
       cart: {
-        lines: [{ priceMinor: 105, productId: "product-1", quantity: 5, ...lineDetails }],
+        lines: [
+          {
+            priceExcludingVatMinor: 87,
+            priceMinor: 105,
+            productId: "product-1",
+            quantity: 5,
+            vatRate: 21,
+            ...lineDetails,
+          },
+        ],
         version: 3,
       },
       clientRequestId:
@@ -463,6 +472,8 @@ describe("real order boundary", () => {
         contact: { email: account.email },
         customerAccountId: account.id,
         expectedShippingPriceMinor: 12_900,
+        // Net first: the order states the net unit price the shopper saw, never the gross one.
+        lines: [expect.objectContaining({ expectedUnitPriceMinor: 87, quantity: 5 })],
         note: "Company",
         partyId: account.partyId,
         shippingMethod: "PPL",
@@ -686,7 +697,18 @@ const postIn = (locale: string | undefined, body: Schema.JsonObject) =>
   });
 
 describe("order messages follow the market language", () => {
-  const cart = { lines: [{ priceMinor: 105, productId: "product-1", quantity: 5 }], version: 3 };
+  const cart = {
+    lines: [
+      {
+        priceExcludingVatMinor: 87,
+        priceMinor: 105,
+        productId: "product-1",
+        quantity: 5,
+        vatRate: 21,
+      },
+    ],
+    version: 3,
+  };
   it.each([
     [undefined, "Neplatné dodací údaje."],
     ["sk", "Neplatné dodacie údaje."],

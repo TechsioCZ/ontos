@@ -76,7 +76,7 @@ beforeEach(async () => {
         }
       }
       const shippingMinor = deliveryId === "PPL" ? 12_900 : null;
-      const totalMinor = getCartSubtotal(cart) + (shippingMinor ?? 0);
+      const totalMinor = (getCartSubtotal(cart) ?? 0) + (shippingMinor ?? 0);
       const totalVatMinor = Math.round((totalMinor * 21) / 121);
       return Response.json({
         canCheckout: true,
@@ -143,6 +143,8 @@ const screw = {
   imageSrc: "/screw.jpg",
   minimumQuantity: 1,
   name: "Vrut",
+  // Untaxed (0 %), so the gross shown equals the net and the amounts stay round.
+  priceExcludingVatMinor: 100,
   priceMinor: 100,
   productId: "screw",
   quantity: 30,
@@ -150,11 +152,13 @@ const screw = {
   slug: "screw",
   stockCount: 100,
   unit: "ks",
+  vatRate: 0,
 };
 const nut = {
   ...screw,
   imageAlt: "Matice",
   name: "Matice",
+  priceExcludingVatMinor: 200,
   priceMinor: 200,
   productId: "nut",
   quantity: 4,

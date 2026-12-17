@@ -64,6 +64,7 @@ it('exports persisted order/customer IDs, address snapshots, quantity, totals, s
   assert.equal(order.lines[0]?.quantity, 2);
   assert.equal(order.lines[0]?.totalMinor, 24_200);
   assert.equal(order.lines[0]?.totalVatMinor, 4200);
+  assert.equal(order.lines[0]?.totalNetMinor, 20_000);
   assert.equal(order.totalMinor, stored.totalMinor);
   assert.equal(order.totalVatMinor, stored.totalVatMinor);
   assert.equal(order.totalNetMinor, 21_000);
@@ -133,6 +134,42 @@ it('preserves persisted line units and payment fees in the Symmy demo order expo
   assert.deepEqual(encoded.payment, payment);
   assert.equal(encoded.totalMinor, 25_660);
   assert.equal(encoded.totalNetMinor, 25_660 - 4410);
+});
+
+it('exports a net-first order so an integrator can rebuild it: net unit prices, VAT rate per line, VAT per rate', () => {
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      lines: [
+        { ...stored.lines[0], quantity: 2003, unitPriceMinor: 100 },
+        { ...stored.lines[0], productId: 'persisted-product-8', quantity: 105, sku: 'ABRA-SKU-8', unitPriceMinor: 200 },
+      ],
+      pricesIncludeVat: false,
+      shipping: { label: 'PPL', method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+      totalMinor: 280_673,
+      totalVatMinor: 48_712,
+    }),
+  );
+  assert.equal(order.pricesIncludeVat, false);
+  assert.deepEqual(
+    order.lines.map(({ totalMinor, totalNetMinor, totalVatMinor, unitPriceMinor, vatRate }) => ({
+      totalMinor,
+      totalNetMinor,
+      totalVatMinor,
+      unitPriceMinor,
+      vatRate,
+    })),
+    [
+      { totalMinor: 242_363, totalNetMinor: 200_300, totalVatMinor: 42_063, unitPriceMinor: 100, vatRate: 21 },
+      { totalMinor: 25_410, totalNetMinor: 21_000, totalVatMinor: 4410, unitPriceMinor: 200, vatRate: 21 },
+    ],
+  );
+  // Goods 2 213,00 + PPL net 106,61 at 21 %: VAT once on 2 319,61 = 487,12.
+  assert.deepEqual(order.vatRates, [{ netMinor: 231_961, vatMinor: 48_712, vatRate: 21 }]);
+  assert.equal(order.totalNetMinor, 231_961);
+  assert.equal(Schema.is(SymmyDemoOrderSchema)(order), true);
+  // An order stored by an earlier rule carries its stored totals only.
+  assert.equal(mapSymmyDemoOrder(decodeOrder(stored)).vatRates, undefined);
 });
 
 it('does not infer billing company data from a legacy note', () => {

@@ -42,7 +42,7 @@ const storefrontCommand = {
   clientRequestId: 'source-sku-submission',
   contact: { email: 'orders@example.test', name: 'Example contact' },
   deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Example 1' },
-  lines: [{ expectedUnitPriceMinor: 1210, productId, quantity: 2 }],
+  lines: [{ expectedUnitPriceMinor: 1000, productId, quantity: 2 }],
   shippingMethod: 'PPL',
 } as const;
 /** The same public commercial projection the owner export Read decodes, without audit history. */
@@ -79,8 +79,8 @@ it.effect('single-variant imports snapshot the public SKU into new staff/storefr
     expect(exported.map(({ lines }) => lines[0]?.sku)).toEqual(['PUBLIC-SKU', 'PUBLIC-SKU']);
     expect(exported.map(({ lines }) => lines[0]?.quantity)).toEqual([1, 2]);
     expect(exported.map(({ lines }) => lines[0]?.unit)).toEqual(['ks', 'ks']);
-    expect(exported.map(({ lines }) => lines[0]?.unitPriceMinor)).toEqual([1000, 1210]);
-    expect(exported.map(({ pricesIncludeVat }) => pricesIncludeVat)).toEqual([undefined, true]);
+    expect(exported.map(({ lines }) => lines[0]?.unitPriceMinor)).toEqual([1000, 1000]);
+    expect(exported.map(({ pricesIncludeVat }) => pricesIncludeVat)).toEqual([false, false]);
 
     const replay = yield* apply(storefront.state, storefrontCommand, 'unused-replay-id', later);
     expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');

@@ -245,8 +245,8 @@ export const POST = async (request: Request) => {
           variantId: l.variantId === "" ? undefined : l.variantId,
           // Line fields retain the order used by existing idempotency keys.
           quantity: l.quantity,
-          // The expected price and optional claim complete the serialized line.
-          expectedUnitPriceMinor: l.priceMinor,
+          // The expected net unit price (net first) and optional claim complete the serialized line.
+          expectedUnitPriceMinor: l.priceExcludingVatMinor,
           // The group price claim follows the browser's expected price.
           customerGroupPrice,
           cut: l.cut,

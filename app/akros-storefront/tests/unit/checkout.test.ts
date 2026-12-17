@@ -25,6 +25,7 @@ const cart: CartState = {
       slug: "chain",
       stockCount: 10,
       unit: "m",
+      vatRate: 21,
     },
   ],
   version: 3,

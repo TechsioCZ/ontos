@@ -192,46 +192,49 @@ export const MiniCart = () => {
             )}
             {ready && cart.lines.length > 0 && (
               <div className="grid">
-                {cart.lines.map((line) => (
-                  <div
-                    className="grid min-h-14 grid-cols-[minmax(72px,auto)_minmax(0,1fr)_auto] items-center gap-3 px-4 py-1 text-sm leading-tight uppercase max-md:grid-cols-[minmax(56px,auto)_minmax(0,1fr)] max-md:gap-x-3 max-md:gap-y-2"
-                    key={cartLineKey(line)}
-                  >
-                    <strong className="whitespace-nowrap">
-                      {line.cut ? (
-                        <span className="grid gap-0.5 normal-case">
-                          <span>{cs.cart.miniCart.cutPieces(line.cut.pieceCount)}</span>
-                          <span className="text-xs font-normal">
-                            {cs.cart.miniCart.cutLength(
-                              line.cut.cutLengthMm.toLocaleString(money.locale),
-                            )}
+                {cart.lines.map((line) => {
+                  const lineTotal = getLineTotal(line);
+                  return (
+                    <div
+                      className="grid min-h-14 grid-cols-[minmax(72px,auto)_minmax(0,1fr)_auto] items-center gap-3 px-4 py-1 text-sm leading-tight uppercase max-md:grid-cols-[minmax(56px,auto)_minmax(0,1fr)] max-md:gap-x-3 max-md:gap-y-2"
+                      key={cartLineKey(line)}
+                    >
+                      <strong className="whitespace-nowrap">
+                        {line.cut ? (
+                          <span className="grid gap-0.5 normal-case">
+                            <span>{cs.cart.miniCart.cutPieces(line.cut.pieceCount)}</span>
+                            <span className="text-xs font-normal">
+                              {cs.cart.miniCart.cutLength(
+                                line.cut.cutLengthMm.toLocaleString(money.locale),
+                              )}
+                            </span>
                           </span>
-                        </span>
+                        ) : (
+                          `${formatQuantity(line.quantity)} ${line.unit}`
+                        )}
+                      </strong>
+                      <span className="grid min-w-0 gap-0.5">
+                        <span className="truncate">{line.name}</span>
+                        {(line.variantLabel ?? "") !== "" && (
+                          <span className="truncate text-xs font-normal">{line.variantLabel}</span>
+                        )}
+                      </span>
+                      {(!line.cut || line.cutQuote) && line.priceMinor > 0 && lineTotal !== null ? (
+                        <PriceBlock
+                          amountLabel={formatCheckoutPrice(lineTotal, money)}
+                          className="whitespace-nowrap normal-case max-md:col-start-2"
+                          state="known"
+                        />
                       ) : (
-                        `${formatQuantity(line.quantity)} ${line.unit}`
+                        <PriceBlock
+                          className="max-md:col-start-2"
+                          label={cs.cart.priceCheckNote}
+                          state="on-request"
+                        />
                       )}
-                    </strong>
-                    <span className="grid min-w-0 gap-0.5">
-                      <span className="truncate">{line.name}</span>
-                      {(line.variantLabel ?? "") !== "" && (
-                        <span className="truncate text-xs font-normal">{line.variantLabel}</span>
-                      )}
-                    </span>
-                    {(!line.cut || line.cutQuote) && line.priceMinor > 0 ? (
-                      <PriceBlock
-                        amountLabel={formatCheckoutPrice(getLineTotal(line), money)}
-                        className="whitespace-nowrap normal-case max-md:col-start-2"
-                        state="known"
-                      />
-                    ) : (
-                      <PriceBlock
-                        className="max-md:col-start-2"
-                        label={cs.cart.priceCheckNote}
-                        state="on-request"
-                      />
-                    )}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </Link>

@@ -40,7 +40,7 @@ export const QuantitySchema = Schema.Finite.check(
   Schema.makeFilter(hasQuantityPrecision),
 );
 
-/** One storefront cart line: the gross unit price the customer saw is re-validated on the server. */
+/** One storefront cart line: the net unit price the customer saw is re-validated on the server (net first). */
 export const StorefrontOrderLineRequestSchema = Schema.Struct({
   /**
    * Storefront server only: the signed-in customer's Price Group price of the unit, read by the storefront from
@@ -51,6 +51,7 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
   expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
   expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
   expectedCutProfile: Schema.optionalKey(ProfileCuttingSchema),
+  /** The net unit price the shopper was shown (the gross one is information only). */
   expectedUnitPriceMinor: MinorAmountSchema,
   productId: ProductIdSchema,
   quantity: QuantitySchema,
@@ -70,6 +71,8 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   /** The payment fee the shopper was shown; the order is refused (PAYMENT_PRICE_CHANGED) at another fee. */
   expectedPaymentPriceMinor: Schema.optionalKey(MinorAmountSchema),
   expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  /** The gross total the shopper's recap showed; the order is refused (TOTAL_CHANGED) at another total. */
+  expectedTotalMinor: Schema.optionalKey(MinorAmountSchema),
   lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
   /**
    * Storefront market: only products offered there are accepted, every expected price (lines, shipping) is in the
@@ -96,6 +99,8 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'SHIPPING_PRICE_CHANGED',
   /** The chosen payment method's fee differs from `expectedPaymentPriceMinor`. */
   'PAYMENT_PRICE_CHANGED',
+  /** The order's gross total (net first) differs from `expectedTotalMinor`. */
+  'TOTAL_CHANGED',
   /** The order names a market that has no offer/price list configured (no product is offered there). */
   'MARKET_UNAVAILABLE',
   /** The product (or variant) is not offered in the order's market. */

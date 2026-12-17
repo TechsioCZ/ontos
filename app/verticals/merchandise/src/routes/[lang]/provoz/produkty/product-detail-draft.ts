@@ -1,6 +1,6 @@
 // The editable fields of a product: how a draft of them is compared, validated and turned into an update patch.
 import { Option, Schema } from 'effect';
-import { orderLineVatMinor } from '../../../../../shared/domain/order-totals.ts';
+import { grossUnitPriceMinor } from '../../../../../shared/domain/order-totals.ts';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { isRealVariant, ProductMetadataSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -223,7 +223,7 @@ export const detailGrossOf = (
     return { kind: 'stored', minor: product.grossPriceMinor ?? null };
   }
   return vatRate !== undefined && Number.isFinite(priceMinor) && priceMinor >= 0
-    ? { kind: 'preview', minor: priceMinor + orderLineVatMinor({ quantity: 1, unitPriceMinor: priceMinor, vatRate }) }
+    ? { kind: 'preview', minor: grossUnitPriceMinor(priceMinor, vatRate) }
     : { kind: 'preview', minor: null };
 };
 

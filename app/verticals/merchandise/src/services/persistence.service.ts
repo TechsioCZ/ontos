@@ -87,7 +87,7 @@ import type {
   StockMovement,
   ProfileCutting,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
+import { lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
@@ -171,7 +171,7 @@ import type {
   TaxRateBook,
   TaxRatesDecision,
 } from './tax-rates.ts';
-import { baseGrossOf, grossForQuantity, priceTierForQuantity } from '../../shared/domain/unit-price.ts';
+import { baseGrossOf, grossForQuantity, netForQuantity } from '../../shared/domain/unit-price.ts';
 import type { BasePriced } from '../../shared/domain/unit-price.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
@@ -1810,8 +1810,9 @@ const placeOrder = Effect.fn('Merchandise.placeOrder')(function* placeOrder(
     lines: build.lines,
     number,
     partyId: value.partyId,
+    pricesIncludeVat: false,
     status: 'NEW',
-    ...orderTotals(build.lines),
+    ...orderTotals({ lines: build.lines }),
     updatedAt: input.now,
   };
   const order = value.opportunityId === undefined ? base : { ...base, opportunityId: value.opportunityId };
@@ -2375,10 +2376,10 @@ interface PricedUnit {
   /** Set when the unit is priced at the customer's own Price Group price the storefront sent (`groupPriceOf`). */
   readonly customerGroupPrice?: CustomerGroupPrice;
   readonly cutting?: ProfileCutting | undefined;
-  readonly grossPriceMinor: number;
   readonly minimumQuantity?: number;
   readonly name: string;
-  readonly netPriceMinor?: number;
+  /** The net unit price this line's quantity is charged at (net first, `order-line-amounts.ts`). */
+  readonly netPriceMinor: number;
   readonly orderQuantityMode?: Product['orderQuantityMode'];
   readonly packageQuantity?: number | undefined;
   readonly sku: string;
@@ -2390,16 +2391,15 @@ interface PricedUnit {
 
 /**
  * The customer's Price Group price the storefront sent for a unit, when it names the unit's own main Catalog variant
- * (a Symmy product or a SKU-linked one): its gross at the unit's rate, for every quantity. Any other claim is ignored
- * and the stored price applies.
+ * (a Symmy product or a SKU-linked one): its net, for every quantity. Any other claim is ignored and the stored price
+ * applies.
  */
 const groupPriceOf = (
   claim: CustomerGroupPrice | undefined,
   catalogVariantId: string | undefined,
-  vatRate: number,
-): { readonly customerGroupPrice: CustomerGroupPrice; readonly grossPriceMinor: number } | undefined =>
+): CustomerGroupPrice | undefined =>
   claim !== undefined && catalogVariantId !== undefined && claim.catalogVariantId === catalogVariantId
-    ? { customerGroupPrice: claim, grossPriceMinor: grossUnitPriceMinor(claim.netMinor, vatRate) }
+    ? claim
     : undefined;
 
 const customerGroupPriceFields = (price: CustomerGroupPrice | undefined): Pick<OrderLine, 'customerGroupPrice'> => {
@@ -2409,6 +2409,16 @@ const customerGroupPriceFields = (price: CustomerGroupPrice | undefined): Pick<O
   }
   return fields;
 };
+
+/**
+ * The net a quantity of a unit is charged (net first): the break it reaches, else the unit's net. A quantity whose
+ * record shows no price (`grossForQuantity`: a tiered unit without a price below its first break) is not sold; its
+ * zero net is refused as PRICE_UNAVAILABLE, exactly where the storefront shows no price.
+ */
+const chargedNet = (priced: BasePriced, baseNetMinor: number, vatRate: number, quantity: number): number =>
+  grossForQuantity(priced, baseNetMinor, vatRate, quantity) === undefined
+    ? 0
+    : netForQuantity(priced.priceTiers, baseNetMinor, quantity);
 
 type SellableUnit =
   | { readonly issue: StorefrontIssue }
@@ -2435,27 +2445,17 @@ const sellableVariantOf = (
     };
   }
   const stored = product.variants?.find((entry) => entry.id === variant.id);
-  const group = groupPriceOf(line.customerGroupPrice, stored?.catalogVariantId, tax.vatRate);
-  const netPriceMinor =
-    group?.customerGroupPrice.netMinor ??
-    priceTierForQuantity((stored ?? variant).priceTiers, line.quantity)?.priceExcludingVatMinor ??
-    variant.priceMinor;
+  const group = groupPriceOf(line.customerGroupPrice, stored?.catalogVariantId);
   return {
     product,
     tax,
     unit: {
       availability: variant.availability,
       cutting: variant.cutting,
-      ...customerGroupPriceFields(group?.customerGroupPrice),
-
-      // The price its record shows below the first break (`baseGrossOf`); a missing one is refused below.
-      grossPriceMinor:
-        group?.grossPriceMinor ??
-        grossForQuantity(stored ?? variant, variant.priceMinor, tax.vatRate, line.quantity) ??
-        0,
+      ...customerGroupPriceFields(group),
       minimumQuantity: variant.minimumQuantity ?? 1,
       name: product.name,
-      netPriceMinor,
+      netPriceMinor: group?.netMinor ?? chargedNet(stored ?? variant, variant.priceMinor, tax.vatRate, line.quantity),
       orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
@@ -2491,19 +2491,16 @@ const sellableUnitOf = (
   if (variants.length > 0 || line.variantId !== undefined) {
     return sellableVariantOf(product, tax, variants, line);
   }
-  const group = groupPriceOf(line.customerGroupPrice, product.catalogVariantId, tax.vatRate);
+  const group = groupPriceOf(line.customerGroupPrice, product.catalogVariantId);
   return {
     product,
     tax,
     unit: {
       availability: record.availability ?? 'UNKNOWN',
-      ...customerGroupPriceFields(group?.customerGroupPrice),
-
-      // A missing gross price is refused below as PRICE_UNAVAILABLE, never sold at 0 %.
-      grossPriceMinor:
-        group?.grossPriceMinor ?? grossForQuantity(product, product.currentPriceMinor, tax.vatRate, line.quantity) ?? 0,
+      ...customerGroupPriceFields(group),
       minimumQuantity: product.minimumQuantity ?? 1,
       name: product.name,
+      netPriceMinor: group?.netMinor ?? chargedNet(product, product.currentPriceMinor, tax.vatRate, line.quantity),
       orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
@@ -2569,7 +2566,7 @@ const cutOf = (
   if (pilot) {
     return priced;
   }
-  if (unit.netPriceMinor === undefined || tax.taxClassificationCode !== 'cz.vat.standard') {
+  if (tax.taxClassificationCode !== 'cz.vat.standard') {
     return undefined;
   }
   const materialScaled = unit.netPriceMinor * cut.cutLengthMm * cut.pieceCount + 500;
@@ -2690,13 +2687,14 @@ const checkedStorefrontUnit = (
   if ('issue' in sellable) {
     return sellable;
   }
-  // Market orders are priced in the market currency: the same conversion the storefront catalog shows.
+  // Market orders are priced in the market currency: the net unit price is converted and rounded to the market's
+  // `roundingMinor` (the same conversion the storefront catalog shows), then the order is computed net first.
   const resolved =
     market === undefined
       ? sellable
       : {
           ...sellable,
-          unit: { ...sellable.unit, grossPriceMinor: convertGrossMinor(sellable.unit.grossPriceMinor, market) },
+          unit: { ...sellable.unit, netPriceMinor: convertGrossMinor(sellable.unit.netPriceMinor, market) },
         };
   const currency = currencyOf(market);
   const { product, tax, unit } = resolved;
@@ -2718,7 +2716,7 @@ const checkedStorefrontUnit = (
   const quantity = applyStockDelta(requested.metres.get(key) ?? 0, orderDebitQuantity(line.quantity, cut));
   requested.metres.set(key, quantity);
   // A zero or missing owner price is never sellable, whatever price the storefront claims it saw.
-  if (!Number.isSafeInteger(unit.grossPriceMinor) || unit.grossPriceMinor <= 0) {
+  if (!Number.isSafeInteger(unit.netPriceMinor) || unit.netPriceMinor <= 0) {
     return {
       issue: {
         ...ids,
@@ -2778,14 +2776,15 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (unit.grossPriceMinor !== line.expectedUnitPriceMinor) {
+  // The storefront states the net unit price it showed; a gross unit price (the gross-first rule) is another price.
+  if (unit.netPriceMinor !== line.expectedUnitPriceMinor) {
     return {
       issue: {
         ...ids,
         code: 'PRICE_CHANGED',
-        currentUnitPriceMinor: unit.grossPriceMinor,
+        currentUnitPriceMinor: unit.netPriceMinor,
         expectedUnitPriceMinor: line.expectedUnitPriceMinor,
-        message: `${label}: cena se změnila z ${money(line.expectedUnitPriceMinor, currency)} na ${money(unit.grossPriceMinor, currency)}. Potvrďte prosím novou cenu.`,
+        message: `${label}: cena bez DPH se změnila z ${money(line.expectedUnitPriceMinor, currency)} na ${money(unit.netPriceMinor, currency)}. Potvrďte prosím novou cenu.`,
       },
     };
   }
@@ -2907,6 +2906,28 @@ const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<
   });
 
 const paymentFeeOf = (payment: OrderPayment | undefined) => payment?.priceMinor ?? 0;
+
+/**
+ * Adds an issue when the gross total the storefront showed is not the order's (net first), unless the order is already
+ * refused: an order is never placed at a total the shopper did not see, e.g. one summed from gross unit prices.
+ */
+const checkStorefrontTotal = (
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  totalMinor: number,
+  market: OrderMarket | undefined,
+  issues: StorefrontIssue[],
+): void => {
+  const expected = value.expectedTotalMinor;
+  if (issues.length > 0 || expected === undefined || expected === totalMinor) {
+    return;
+  }
+  issues.push({
+    code: 'TOTAL_CHANGED',
+    currentUnitPriceMinor: totalMinor,
+    expectedUnitPriceMinor: expected,
+    message: `Celková cena objednávky je ${money(totalMinor, currencyOf(market))}, ne ${money(expected, currencyOf(market))}. Zkontrolujte prosím rekapitulaci.`,
+  });
+};
 
 /** A payment fee the storefront did not expect, checked like the shipping price (after the replay lookup). */
 const paymentIssueOf = (
@@ -3104,7 +3125,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         quantity: normalizeQuantity(line.quantity),
         sku: unit.sku,
         unit: unit.unitLabel,
-        unitPriceMinor: unit.grossPriceMinor,
+        unitPriceMinor: unit.netPriceMinor,
         ...tax,
         ...customerGroupPriceFields(unit.customerGroupPrice),
       } satisfies OrderLine;
@@ -3125,12 +3146,13 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const payment = checkedStorefrontPayment(value, market, issues);
-  const draftTotals = fullOrderTotals({ lines, payment, pricesIncludeVat: true, shipping });
-  const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
+  const draftTotals = orderTotals({ lines, payment, shipping });
+  const draftLines = storefrontLines({ lines });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
   const plannedDebits = debits.toSorted(
     (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),
   );
+  checkStorefrontTotal(value, draftTotals.totalMinor, market, issues);
   if (issues.length === 0 && Result.isFailure(foldAppendedStock(state, plannedDebits))) {
     issues.push({
       code: 'AVAILABILITY_UNKNOWN',
@@ -3177,7 +3199,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     number,
     // A guest order belongs to no enrolled customer; staff can later convert it to a customer.
     partyId: value.partyId ?? (yield* mintId(PartyIdSchema, STOREFRONT_GUEST_PARTY_ID)),
-    pricesIncludeVat: true,
+    pricesIncludeVat: false,
     shipping,
     status: 'NEW',
     ...draftTotals,
@@ -3303,23 +3325,6 @@ const validateEditedStorefrontQuantity = Effect.fn('Merchandise.validateEditedSt
   },
 );
 
-/**
- * The CZK gross a line staff add to a gross-priced order is charged: what the storefront sells this quantity at (the
- * break it reaches, else the base gross; an untiered unit without a stored gross is its net plus VAT at the line's
- * rate). It refuses exactly where the storefront refuses: a tiered unit with no price for this quantity.
- */
-const addedLineGrossOf = (priced: BasePriced, net: number, rate: number, quantity: number, sku: string) => {
-  const gross = grossForQuantity(priced, net, rate, quantity);
-  return gross === undefined
-    ? Effect.fail(
-        new MerchandiseLifecycleConflict({
-          code: 'merchandise_lifecycle_conflict',
-          reason: `Produkt ${sku} nemá pro množství ${String(quantity)} cenu s DPH.`,
-        }),
-      )
-    : Effect.succeed(gross);
-};
-
 /** A line an order edit adds, priced as a new line of this order (and checked against the price the editor offered). */
 const addedOrderLine = Effect.fn('Merchandise.addedOrderLine')(function* addedOrderLine(
   state: MerchandiseState,
@@ -3333,13 +3338,19 @@ const addedOrderLine = Effect.fn('Merchandise.addedOrderLine')(function* addedOr
     return yield* conflict(`Choose a variant of ${product.sku}`);
   }
   const tax = yield* lineTaxOf(input, product);
-  const netPrice = variant?.priceMinor ?? product.currentPriceMinor;
   const sku = variant?.sku ?? product.sku;
-  const czkPrice =
-    existing.pricesIncludeVat === true
-      ? yield* addedLineGrossOf(variant ?? product, netPrice, tax.vatRate, request.quantity, sku)
-      : netPrice;
-  // A market order keeps its own price list (snapshot on the order) for lines added later.
+  // Net first: the net this quantity sells at (the break it reaches, else the unit's net), as the storefront charges;
+  // refused exactly where the storefront has no price for the quantity.
+  const priced = variant ?? product;
+  const baseNet = variant?.priceMinor ?? product.currentPriceMinor;
+  if (grossForQuantity(priced, baseNet, tax.vatRate, request.quantity) === undefined) {
+    return yield* new MerchandiseLifecycleConflict({
+      code: 'merchandise_lifecycle_conflict',
+      reason: `Produkt ${sku} nemá pro množství ${String(request.quantity)} cenu.`,
+    });
+  }
+  const czkPrice = netForQuantity(priced.priceTiers, baseNet, request.quantity);
+  // A market order keeps its own price list (snapshot on the order) for lines added later; the net is converted.
   const currentPrice = existing.market === undefined ? czkPrice : convertGrossMinor(czkPrice, existing.market);
   // The price the editor showed must still be the price: the line is never stored at another one unseen.
   if (
@@ -3506,6 +3517,26 @@ const editedOrderDetails = (
   return { history, order };
 };
 
+/** Why the amounts of an order stored by the gross-first rule cannot be edited. */
+export const LEGACY_GROSS_ORDER_AMOUNTS_REASON =
+  'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla; její položky, doprava a platba se už nemění.';
+
+/**
+ * The edited order with its amounts: computed net first when its lines, shipping or payment changed, else its stored
+ * totals. An order stored by the gross-first rule (before 2026-12-17) keeps its stored totals as facts: they are never
+ * recomputed, so its lines, shipping and payment cannot be edited; its other details can.
+ */
+const editedOrderAmounts = (existing: Order, edited: Order) => {
+  const amountsChanged =
+    edited.lines !== existing.lines || edited.shipping !== existing.shipping || edited.payment !== existing.payment;
+  if (!amountsChanged) {
+    return Effect.succeed(edited);
+  }
+  return existing.pricesIncludeVat === true
+    ? conflict(LEGACY_GROSS_ORDER_AMOUNTS_REASON)
+    : Effect.succeed({ ...edited, ...orderTotals(edited), pricesIncludeVat: false });
+};
+
 const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   state: MerchandiseState,
   value: CommandOf<'EditOrder'>,
@@ -3556,8 +3587,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     return { entityIds: [entity], state };
   }
   const updated: Order = {
-    ...details.order,
-    ...fullOrderTotals(details.order),
+    ...(yield* editedOrderAmounts(existing, details.order)),
     history: [...(existing.history ?? []), ...history],
     updatedAt: input.now,
   };

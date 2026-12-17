@@ -380,9 +380,8 @@ export type Product = typeof ProductSchema.Type;
 export const sameSku = (left: string, right: string): boolean =>
   left.trim().toLowerCase() === right.trim().toLowerCase();
 
-/** Unit price including VAT, rounded half-up per unit. The storefront shows this; it never computes VAT. */
-export const grossUnitPriceMinor = (netMinor: number, vatRate: number): number =>
-  netMinor + Math.floor((netMinor * vatRate + 50) / 100);
+/** Unit price including VAT shown next to the net one (information only, never multiplied by a quantity). */
+export { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 
 /** Variant plus derived stock, availability and gross price. */
 export const VariantRecordSchema = Schema.Struct({
@@ -723,7 +722,13 @@ export const OrderSchema = Schema.Struct({
   partyId: PartyIdSchema,
   /** Storefront payment selection captured when the order was placed. */
   payment: Schema.optionalKey(OrderPaymentSchema),
-  /** When true, line `unitPriceMinor` is gross (incl. VAT) and totals are summed from gross lines. */
+  /**
+   * Which rule produced the order's amounts. `false`: net first (`@app/shared-contracts/order-line-amounts`), line
+   * `unitPriceMinor` is net, VAT once per rate; every order placed, created or re-priced since 2026-12-17. `true`: a
+   * storefront order stored gross first before then: `unitPriceMinor` is gross and the totals were summed from gross
+   * lines. Absent: a staff order stored before then: net unit prices, VAT rounded per line. Stored totals are facts and
+   * are shown as stored; only `false` orders carry amounts this rule reproduces.
+   */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(OrderShippingSchema),
   status: OrderStatusSchema,

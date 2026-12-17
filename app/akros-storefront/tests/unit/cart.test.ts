@@ -8,6 +8,7 @@ import {
   getCartItemCount,
   getMaximumOrderQuantity,
   getCartSubtotal,
+  getLineTotal,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
@@ -17,16 +18,19 @@ const screw: CartItemSnapshot = {
   imageSrc: "/screw.png",
   minimumQuantity: 1,
   name: "Screw",
+  priceExcludingVatMinor: 1066,
   priceMinor: 1290,
   productId: "product-screw",
   sku: "SKU-1",
   slug: "screw",
   stockCount: 100,
   unit: "ks",
+  vatRate: 21,
 };
 
-const variant = (id: string, priceMinor = 194): CartItemSnapshot => ({
+const variant = (id: string, priceMinor = 194, priceExcludingVatMinor = 160): CartItemSnapshot => ({
   ...screw,
+  priceExcludingVatMinor,
   priceMinor,
   productId: "product-hex-bolt",
   variantId: id,
@@ -113,23 +117,46 @@ describe("local demo cart", () => {
     expect(cartReducer(cart, { type: "clear" })).toEqual(createEmptyCart());
   });
 
-  it("calculates totals from the immutable item snapshots", () => {
+  it("calculates totals net first from the immutable item snapshots", () => {
     const cart = {
       lines: [
         { ...screw, quantity: 3 },
-        { ...variant("rope", 4590), quantity: 2 },
+        { ...variant("rope", 4590, 3793), quantity: 2 },
       ],
       version: 3 as const,
     };
 
-    expect(getCartSubtotal(cart)).toBe(13_050);
+    // 3 × 10,66 + 2 × 37,93 = 107,84 net, VAT 22,65 once: 130,49 (gross units × quantity gave 130,50).
+    expect(getCartSubtotal(cart)).toBe(13_049);
+    expect(getLineTotal({ ...screw, quantity: 3 })).toBe(3870);
+  });
+
+  it("gives the customer acceptance totals and never multiplies a gross unit price", () => {
+    const acceptance = {
+      lines: [
+        { ...variant("A", 121, 100), quantity: 2003 },
+        { ...variant("B", 242, 200), quantity: 105 },
+      ],
+      version: 3 as const,
+    };
+    expect(getCartSubtotal(acceptance)).toBe(267_773);
+    const cheap = { ...variant("cheap", 138, 114), quantity: 1003 };
+    // 1 003 × 1,14 = 1 143,42 net → 1 383,54 gross, not 1 003 × 1,38 = 1 384,14.
+    expect(getLineTotal(cheap)).toBe(138_354);
+  });
+
+  it("has no total for a line stored without its net price until the owner verifies it", () => {
+    const { priceExcludingVatMinor: _net, ...unverified } = screw;
+    expect(getLineTotal({ ...unverified, quantity: 1 })).toBeNull();
+    expect(getCartSubtotal({ lines: [{ ...unverified, quantity: 1 }], version: 3 })).toBeNull();
   });
 
   it("preserves decimal quantities for products sold by length", () => {
     const profile = {
       ...screw,
       minimumQuantity: 0.5,
-      priceMinor: 1000,
+      priceExcludingVatMinor: 1000,
+      priceMinor: 1210,
       productId: "product-profile",
       stockCount: 3.5,
       unit: "m",
@@ -143,18 +170,19 @@ describe("local demo cart", () => {
 
     expect(oneMetre.lines).toEqual([{ ...profile, quantity: 1 }]);
     expect(getCartItemCount(halfMetre)).toBe(1);
-    expect(getCartSubtotal(halfMetre)).toBe(500);
+    expect(getCartSubtotal(halfMetre)).toBe(605);
   });
 
   it("rounds each decimal-quantity line to whole minor currency units", () => {
     const cart = {
       lines: [
-        { ...screw, priceMinor: 101, quantity: 0.5 },
-        { ...variant("second", 101), quantity: 0.5 },
+        { ...screw, priceExcludingVatMinor: 101, priceMinor: 122, quantity: 0.5 },
+        { ...variant("second", 122, 101), quantity: 0.5 },
       ],
       version: 3 as const,
     };
-    expect(getCartSubtotal(cart)).toBe(102);
+    // Each line net 0,505 → 0,51 once; VAT once on 1,02 → 0,21.
+    expect(getCartSubtotal(cart)).toBe(123);
   });
 
   it("keeps cart quantities on the feed minimum and within available stock", () => {

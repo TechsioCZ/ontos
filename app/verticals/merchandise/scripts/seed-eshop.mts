@@ -19,7 +19,7 @@ import { MerchandiseStateSchema } from '../shared/apis/records.ts';
 import type { MerchandiseState } from '../shared/apis/records.ts';
 import { grossUnitPriceMinor, shippingMethods } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { OrderStatus, ShippingMethod } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { fullOrderTotals, ORDER_NUMBER_PREFIX } from '../shared/domain/order-totals.ts';
+import { ORDER_NUMBER_PREFIX, orderTotals } from '../shared/domain/order-totals.ts';
 import { CZ_VAT_REDUCED, CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 import { readCompanySnapshot, writeCompanySnapshot } from './company-snapshot.ts';
@@ -727,7 +727,7 @@ const buildOrder = Effect.fn('Merchandise.buildEshopOrder')(function* buildOrder
           sku: variant?.sku ?? product.sku,
           taxClassificationCode: product.taxClassificationCode,
           unit: variant?.unit ?? product.unit,
-          unitPriceMinor: grossUnitPriceMinor(net, SEED_RATES[product.taxClassificationCode]),
+          unitPriceMinor: net,
           vatRate: SEED_RATES[product.taxClassificationCode],
         };
         if (variant !== undefined) {
@@ -745,7 +745,7 @@ const buildOrder = Effect.fn('Merchandise.buildEshopOrder')(function* buildOrder
     priceMinor: method.grossPriceMinor,
     vatRate: SEED_RATES[CZ_VAT_STANDARD],
   };
-  const totals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
+  const totals = orderTotals({ lines, shipping });
   const createdAt = daysAgo(order.createdDaysAgo, 3);
   const history: NonNullable<EncodedOrder['history']>[number][] = [
     { actorLabel: 'Zákazník – e-shop (DEMO)', after: statusLabels.NEW, at: createdAt, kind: 'CREATED' },
@@ -784,7 +784,7 @@ const buildOrder = Effect.fn('Merchandise.buildEshopOrder')(function* buildOrder
     lines,
     number: `${ORDER_NUMBER_PREFIX}${String(index + 1).padStart(4, '0')}`,
     partyId: 'storefront-guest',
-    pricesIncludeVat: true,
+    pricesIncludeVat: false,
     shipping,
     status,
     totalMinor: totals.totalMinor,
