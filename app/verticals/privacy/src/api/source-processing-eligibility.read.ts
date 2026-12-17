@@ -462,10 +462,11 @@ const nativeCustomerProofMatches = (
     return false;
   }
   if (actor === partyRegistryAppId) {
+    // Party proves a person on the record alone; a counterparty (an organization customer) again on its own Party.
     return (
       request.consumerModuleId === partyConsumer &&
       request.operation === 'EVIDENCE_READ' &&
-      target === null &&
+      (target === null || target.kind === 'PARTY') &&
       partySourceReference === undefined
     );
   }
