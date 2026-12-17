@@ -1502,3 +1502,77 @@ describe('Commerce Storefront owner Action rate limit', () => {
     }),
   );
 });
+
+const registryReads = (calls: readonly (readonly [string, Headers])[]) =>
+  calls.filter(([pathname]) => pathname.endsWith('/reads/current-storefront-application')).length;
+
+/** Waits, in real time, for work the edge does after it answered. */
+const eventually = Effect.fnUntraced(function* eventually(done: () => boolean) {
+  for (let turn = 0; turn < 200 && !done(); turn += 1) {
+    yield* TestClock.withLive(Effect.sleep(1));
+  }
+  expect(done()).toBe(true);
+});
+
+describe('Commerce Storefront Guest search shares', () => {
+  const guestSearch = { body: '{}', group: 'search' } as const;
+
+  it.effect('makes only a cold search wait for Shell and Registry, and renews off the request in its own record', () =>
+    Effect.gen(function* missPathWork() {
+      const edge = yield* makeEdge();
+      const work = () => [edge.stateReads.length, edge.owners.state.delegations, registryReads(edge.owners.calls)];
+      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+
+      // A cold miss is one module state read, one Shell exchange and one Registry read, made by the request itself.
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([1, 1, 1]);
+      expect(records()[0]).toMatchObject({ ownersCalled: ['storefront-registry'] });
+
+      // The first half of the five seconds asks nothing.
+      yield* TestClock.adjust(2000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([1, 1, 1]);
+
+      // In the second half a search starts the renewal and is answered without it; the renewal carries the answer
+      // past the end of the one it replaced, so nobody waits there either, and no record names a Registry it did not
+      // wait for.
+      yield* TestClock.adjust(1000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* eventually(() => registryReads(edge.owners.calls) === 2);
+      yield* TestClock.adjust(2400);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([2, 2, 2]);
+
+      // A renewal waiting at Shell holds up no search, and the next search starts no second one.
+      edge.owners.hold();
+      yield* TestClock.adjust(600);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* edge.owners.waitingFor(1);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([3, 3, 2]);
+      expect(
+        records()
+          .slice(1)
+          .map((record) => record['ownersCalled']),
+      ).toEqual(Array.from({ length: 5 }));
+
+      // Renewals that meet an outage keep the held answer to its end (five seconds after the last ask) and no longer.
+      const outages = () =>
+        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
+          .length;
+      edge.owners.release();
+      yield* eventually(() => outages() === 1);
+      edge.owners.refuse(json(503, { status: 503, title: 'unavailable' }));
+      yield* TestClock.adjust(1900);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* eventually(() => outages() === 2);
+      yield* TestClock.adjust(100);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(503);
+      expect(records().at(-1)).toMatchObject({
+        failedOwner: 'storefront-registry',
+        ownersCalled: ['storefront-registry'],
+      });
+      expect(registryReads(edge.owners.calls)).toBe(2);
+    }),
+  );
+});

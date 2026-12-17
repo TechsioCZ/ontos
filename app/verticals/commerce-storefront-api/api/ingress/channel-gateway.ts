@@ -519,6 +519,21 @@ const ownerDelegation = (
 };
 
 /**
+ * The delegation input of the renewal of a shared search answer, which runs in the background and may outlive the
+ * request that started it: one owner attempt of its own and a record of its own, so nothing of it is charged to,
+ * named on or stated in the answer of that request.
+ */
+const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationInput) {
+  const detached: DelegationInput = {
+    ...input,
+    claimAttempt: yield* makeAttemptBudget(1, input.refuse),
+    owners: yield* Ref.make<OwnerTrail>({ called: [] }),
+    retryAfter: yield* Ref.make<number | null>(null),
+  };
+  return detached;
+});
+
+/**
  * The delegated credential of the storefront workload: this deployment's module credential and the access token as
  * the subject. Every owner attempt takes its own single-use assertion, within the route's attempt budget.
  */
@@ -540,7 +555,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
-    const issue = Effect.gen(function* issueDelegation() {
+    const issue = Effect.fnUntraced(function* issueDelegation(issuing: DelegationInput) {
       const exchangeId = yield* crypto.uuidV4();
       const issued = yield* issueDelegatedGatewayContext(
         {
@@ -558,20 +573,25 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
           storefrontSearchRead: searchRead,
         },
       ).pipe(
-        Effect.provideContext(credentialTransport(input)),
-        Effect.catch((error) => refuseExchange(input, error)),
+        Effect.provideContext(credentialTransport(issuing)),
+        Effect.catch((error) => refuseExchange(issuing, error)),
       );
       return {
-        delegation: yield* ownerDelegation(issued, configuration.shellBaseUrl, input),
+        delegation: yield* ownerDelegation(issued, configuration.shellBaseUrl, issuing),
         expiresAtEpochSeconds: issued.expiresAt,
       };
     });
     // A Guest search route reads Commerce Search with the client's storefront search read assertion, which Shell mints for
-    // the client and selling company at most once per its short life in this process.
+    // the client and selling company at most once per its short life in this process, renewed off the request path.
     if (searchRead && audience === SEARCH_AUDIENCE && legalEntityScope === 'subject') {
-      return yield* shares.searchDelegation(searchDelegationKey(token), yield* Clock.currentTimeMillis, issue);
+      return yield* shares.searchDelegation(
+        searchDelegationKey(token),
+        yield* Clock.currentTimeMillis,
+        issue(input),
+        detachedFrom(input).pipe(Effect.flatMap(issue)),
+      );
     }
-    return (yield* issue).delegation;
+    return (yield* issue(input)).delegation;
   });
 });
 
@@ -708,19 +728,43 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
+ * The Current application asked again for a Guest search's shared answer, in the background: with a credential and a
+ * record of its own (`detachedFrom`), so its owner call and any refusal stay off the request that started it.
+ */
+const renewCurrentApplication = Effect.fnUntraced(function* renewCurrentApplication(
+  channel: StorefrontChannelRequestContext,
+  delegation: DelegationInput,
+) {
+  const detached = yield* detachedFrom(delegation);
+  const state = {
+    answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
+    owners: detached.owners,
+    retryAfter: detached.retryAfter,
+  };
+  return yield* askCurrentApplication({ ...channel, delegate: yield* makeDelegate(detached) }).pipe(
+    Effect.provideContext(Context.make(ChannelRequestState, state)),
+  );
+});
+
+/**
  * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
- * Current answer for at most five seconds (`SearchReadShares`).
+ * Current answer for at most five seconds (`SearchReadShares`), renewed off the request path while it is held.
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
-  searchRead: boolean,
+  searchDelegation: DelegationInput | undefined,
 ) {
   const ask = askCurrentApplication(channel);
-  if (!searchRead) {
+  if (searchDelegation === undefined) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
-  return yield* shares.currentApplication(channel, yield* Clock.currentTimeMillis, ask);
+  return yield* shares.currentApplication(
+    channel,
+    yield* Clock.currentTimeMillis,
+    ask,
+    renewCurrentApplication(channel, searchDelegation),
+  );
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
@@ -944,7 +988,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { admittedHeaders, application, channel, delegation } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const checkApplication = requireCurrentApplication(application, searchRead);
+      const checkApplication = requireCurrentApplication(application, searchRead ? delegation : undefined);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
