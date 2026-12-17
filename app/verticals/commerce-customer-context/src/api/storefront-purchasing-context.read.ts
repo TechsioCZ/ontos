@@ -27,6 +27,7 @@ import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market
 import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
 import type { PurchaseCurrencyPolicyPortService } from '../../shared/domain/purchase-currency-policy-port.ts';
 import {
+  NoUsablePurchaseCurrency,
   PurchaseCurrencySelectedSchema,
   selectPurchaseCurrency,
 } from '../../shared/domain/purchase-currency-resolution.ts';
@@ -147,6 +148,10 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
     )
     .pipe(Effect.mapError(unavailable));
   if (Result.isFailure(policy)) {
+    // No Current Purchase Currency for this Market: the declared CURRENCY_UNAVAILABLE, not an outage.
+    if (Schema.is(NoUsablePurchaseCurrency)(policy.failure)) {
+      return { selection: policy.failure, supportedCurrencies: [] };
+    }
     return yield* unavailable(policy.failure);
   }
   const request = yield* Schema.decodeEffect(CurrentSupportedCurrenciesRequestSchema)({
