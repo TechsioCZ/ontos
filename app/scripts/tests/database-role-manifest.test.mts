@@ -56,6 +56,9 @@ it('records every owner-published read function the owner migrations grant to th
   expect(functions.map(({ signature }) => signature.split('(')[0])).toEqual([
     'catalog.guest_search_fence',
     'catalog.guest_search_fence_v2',
+    'catalog.public_category_changes',
+    'catalog.public_category_documents',
+    'catalog.public_category_hits',
     'assortment.decision_set_generation',
     'storefront_registry.registry_generation',
     'commerce_market_catalog.completeness_generation',

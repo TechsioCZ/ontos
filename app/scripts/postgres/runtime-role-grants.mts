@@ -21,6 +21,9 @@ const commerceSearchProjectionReason = 'Runtime reads projection state; direct r
 export const SHARED_RUNTIME_OWNER_READ_FUNCTIONS = [
   { security: 'invoker', signature: 'catalog.guest_search_fence(bigint,uuid[])' },
   { security: 'invoker', signature: 'catalog.guest_search_fence_v2(bigint,uuid[])' },
+  { security: 'invoker', signature: 'catalog.public_category_changes(bigint,timestamp with time zone,integer)' },
+  { security: 'invoker', signature: 'catalog.public_category_documents(text,uuid,uuid[],integer)' },
+  { security: 'invoker', signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)' },
   { security: 'definer', signature: 'assortment.decision_set_generation()' },
   { security: 'definer', signature: 'storefront_registry.registry_generation()' },
   { security: 'definer', signature: 'commerce_market_catalog.completeness_generation()' },

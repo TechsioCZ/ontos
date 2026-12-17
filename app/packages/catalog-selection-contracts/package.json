@@ -58,6 +58,7 @@
     "./product-current": "./src/domain/product-current.ts",
     "./product-detail": "./src/apis/product-detail.ts",
     "./product-detail/client": "./src/api/product-detail-client.ts",
+    "./public-category-documents": "./src/domain/public-category-documents.ts",
     "./public-category-search-routine": "./src/domain/public-category-search-routine.ts",
     "./quantity-basis-compatibility": "./src/domain/quantity-basis-compatibility.ts",
     "./resources/brand": "./src/resources/brand.ts",

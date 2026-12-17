@@ -216,6 +216,16 @@ scoped transaction instead of calling the owner over HTTP. Rules:
 | `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the removed `public-category-search` read   |
 | `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the removed `published-content-search` read |
 
+Search's Category projection (D26, Category and Content results from the Core index) reads three session-scoped
+Catalog functions (`@app/catalog-selection-contracts/public-category-documents`), all invoker rights and keyed or paged,
+never a whole-population read per request:
+
+| Function                                                                    | Called by                      | Publishes                                                                                                  |
+| --------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `catalog.public_category_documents(locale, after, ids, limit)`              | the projection runner          | one inventory page (by Category id, at most 1,000) or a keyed re-read of the public Categories and labels  |
+| `catalog.public_category_changes(after_epoch, edges_after, limit)`          | the projection runner          | Category ids of keyed source impacts and of grant edges since Search's position, with `restart`            |
+| `catalog.public_category_hits(locale, ids, label_revisions, covered_epoch)` | the storefront fence statement | which presented Categories are public now with the indexed label revision, and the oldest unapplied change |
+
 The storefront fence statement (search `OVERVIEW.md`, "Release protocol") calls five session-scoped functions in one
 statement:
 

@@ -26,6 +26,11 @@ import type {
   DiscoveryClassificationsRequest,
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import {
+  PublicCategoryChangesRowSchema,
+  PublicCategoryDocumentRowSchema,
+  PublicCategoryHitsRowSchema,
+} from '@app/catalog-selection-contracts/public-category-documents';
 import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -841,6 +846,128 @@ it.live(
       // Leading match first, then every token anywhere; ties by label.
       expect((yield* search('zidle', false, 24)).map(({ title }) => title)).toEqual(['Židle dřevěné', 'Dřevěné židle']);
       expect(yield* search('zidl', false, 24)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+const uuidArray = (ids: readonly string[] | null) =>
+  ids === null
+    ? sql`null::uuid[]`
+    : sql`array[${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )}]::uuid[]`;
+
+it.live(
+  'Catalog hands Search public Category documents by page or key, the changes since an epoch and edge, and keyed hits',
+  () =>
+    Effect.gen(function* publicCategoryDocuments() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      // Each statement answers one row with one column, `value`.
+      const read = <Value, Encoded>(schema: Schema.Codec<Value, Encoded>, statement: ReturnType<typeof sql>) =>
+        runtime
+          .transaction((transaction) =>
+            installOperationalScope(transaction, scopeFor(tenant, principalId)).pipe(
+              Effect.andThen(transaction.execute<{ value: unknown }>(statement, 'objects')),
+            ),
+          )
+          .pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(schema)(row?.value)));
+      const start = yield* read(Schema.String, sql`select epoch::text as value from catalog.search_source_basis()`);
+      const documents = (after: string | null, ids: readonly string[] | null, limit: number) =>
+        read(
+          Schema.Array(PublicCategoryDocumentRowSchema),
+          sql`select coalesce(jsonb_agg(to_jsonb(d) order by d."categoryId"), '[]'::jsonb) as value
+            from catalog.public_category_documents(${locale}, ${after}::uuid, ${uuidArray(ids)}, ${limit}::integer) d`,
+        );
+      const changesSince = (epoch: string, edgesAfter: string | null, limit = 1000) =>
+        read(
+          PublicCategoryChangesRowSchema,
+          sql`select catalog.public_category_changes(${epoch}::bigint, ${edgesAfter}::timestamptz, ${limit}::integer) as value`,
+        );
+      const hitsOf = (presented: readonly (readonly [string, number])[], covered: string) =>
+        read(
+          PublicCategoryHitsRowSchema,
+          sql`select catalog.public_category_hits(${locale}, ${uuidArray(presented.map(([id]) => id))},
+            array[${sql.join(
+              presented.map(([, revision]) => sql`${revision}::integer`),
+              sql`, `,
+            )}]::integer[], ${covered}::bigint) as value`,
+        );
+
+      const hidden = yield* Effect.forEach(
+        ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const,
+        (omission) => seedPublicCategory(admin, tenant, 'Skryté', omission),
+        oneByOne,
+      );
+      const retiredLabel = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [['Židle', 'RETIRED']]);
+      const relabelled = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [
+        ['Stoly', 'APPROVED'],
+        ['Židle', 'APPROVED'],
+      ]);
+      const shown = yield* seedPublicCategory(admin, tenant, 'Mikiny/svetry', 'none');
+      // Another Tenant's fully granted Category is never handed over.
+      yield* seedPublicCategory(admin, yield* uuid, 'Cizí', 'none');
+      const shownDocument = { categoryId: shown, label: 'Mikiny/svetry', labelRevision: 1 };
+      const relabelledDocument = { categoryId: relabelled, label: 'Židle', labelRevision: 2 };
+      // Lowercase canonical ids sort in UTF-16 code unit order as PostgreSQL sorts uuid.
+      const publicDocuments =
+        [shown, relabelled].toSorted()[0] === shown
+          ? [shownDocument, relabelledDocument]
+          : [relabelledDocument, shownDocument];
+      const [first, second] = publicDocuments;
+
+      // Inventory pages by Category id; a keyed re-read leaves out what is no longer public.
+      expect(yield* documents(null, null, 500)).toEqual(publicDocuments);
+      expect(yield* documents(null, null, 1)).toEqual([first]);
+      expect(yield* documents(first?.categoryId ?? null, null, 1)).toEqual([second]);
+      expect(yield* documents(second?.categoryId ?? null, null, 1)).toEqual([]);
+      expect(yield* documents(null, [shown, retiredLabel, ...hidden], 500)).toEqual([
+        { categoryId: shown, label: 'Mikiny/svetry', labelRevision: 1 },
+      ]);
+
+      // Every keyed Category change since the start epoch, with the epoch the answer covers.
+      const seeded = [...hidden, retiredLabel, relabelled, shown].toSorted();
+      const changed = yield* changesSince(start, null);
+      expect(changed).toMatchObject({ categoryIds: seeded, more: false, nextEdge: Option.none(), restart: false });
+      expect(changed.watermark).toBe(changed.sourceEpoch);
+      expect((yield* changesSince(start, null, 1)).more).toBe(true);
+      expect((yield* changesSince(`${BigInt(changed.sourceEpoch) + 5n}`, null)).restart).toBe(true);
+      // Grant revisions that took effect after the edge instant name their Categories; the future one is the next edge.
+      const edges = yield* changesSince(changed.watermark, '2025-12-31T00:00:00Z');
+      expect(edges).toMatchObject({ categoryIds: seeded, restart: false });
+      expect(edges.nextEdge.pipe(Option.map((edge) => DateTime.formatIso(edge)))).toEqual(
+        Option.some('2099-01-01T00:00:00.000Z'),
+      );
+      const coveredAt = DateTime.formatIso(DateTime.add(edges.edgesAt, { milliseconds: 1 }));
+      expect((yield* changesSince(edges.watermark, coveredAt)).categoryIds).toEqual([]);
+
+      // Keyed hits: only the presented Categories public now with the indexed label revision.
+      const presented = [
+        [shown, 1],
+        [relabelled, 1],
+        [relabelled, 2],
+        [retiredLabel, 1],
+        [hidden[0] ?? '', 1],
+      ] as const;
+      expect(yield* hitsOf(presented, edges.watermark)).toMatchObject({
+        hits: [
+          { categoryId: shown, label: 'Mikiny/svetry' },
+          { categoryId: relabelled, label: 'Židle' },
+        ],
+        oldestImpactAt: Option.none(),
+      });
+
+      yield* admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, shown],
+      );
+      expect((yield* changesSince(edges.watermark, coveredAt)).categoryIds).toEqual([shown]);
+      expect(yield* documents(null, [shown], 500)).toEqual([]);
+      const afterRetire = yield* hitsOf(presented, edges.watermark);
+      expect(afterRetire.hits).toEqual([{ categoryId: relabelled, label: 'Židle' }]);
+      expect(Option.isSome(afterRetire.oldestImpactAt)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );

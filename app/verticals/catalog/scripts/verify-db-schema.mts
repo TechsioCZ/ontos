@@ -208,6 +208,44 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
   }
 });
 
+/**
+ * The owner-published reads of Search's Category projection: keyed or paged, invoker rights, STABLE, a pinned
+ * search path, executable by the shared runtime and by no one else.
+ */
+export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategoryDocumentReads')(
+  function* verifyPublicCategoryDocumentReads(client: PgClient.PgClient) {
+    const [reads] = yield* client
+      .unsafe<{ valid: boolean }>(
+        `select coalesce(array_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+            || case when p.prosecdef then ' definer' else ' invoker' end
+            || case when p.provolatile = 's' then ' stable' else '' end
+            || case when p.proconfig = array['search_path=pg_catalog, pg_temp'] then ' pinned' else '' end
+            || case when has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') then ' runtime' else '' end
+            || case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+              where a.grantee = 0) then ' public' else '' end
+            order by p.proname), '{}')
+            = array[
+              'public_category_changes(p_after_epoch bigint, p_edges_after timestamp with time zone, p_limit integer) invoker stable pinned runtime',
+              'public_category_documents(p_locale text, p_after uuid, p_ids uuid[], p_limit integer) invoker stable pinned runtime',
+              'public_category_hits(p_locale text, p_ids uuid[], p_label_revisions integer[], p_covered_epoch bigint) invoker stable pinned runtime'
+            ] as valid
+          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'catalog'
+            and p.proname in ('public_category_changes', 'public_category_documents', 'public_category_hits')`,
+      )
+      .pipe(
+        Effect.mapError(
+          () => new CatalogSchemaVerificationError({ reason: 'Unable to inspect Catalog public Category reads' }),
+        ),
+      );
+    if (reads?.valid !== true) {
+      yield* new CatalogSchemaVerificationError({
+        reason: 'Catalog public Category reads differ in signature, rights, volatility, search path or grants',
+      });
+    }
+  },
+);
+
 const verification = Effect.gen(function* verifyCatalogDatabase() {
   const configuration = yield* loadDatabaseConnectionPair();
   const client = yield* PgClient.makeClient({ url: Redacted.make(configuration.admin.connectionString) }).pipe(
@@ -393,6 +431,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     ),
   );
   yield* verifyDiscoverySourceFence(client);
+  yield* verifyPublicCategoryDocumentReads(client);
   const [discoveryAuthority] = yield* inspect<{ valid: boolean }>(
     'Unable to inspect Catalog discovery authority storage',
     `select
