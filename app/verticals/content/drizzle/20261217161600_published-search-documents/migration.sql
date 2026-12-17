@@ -3,8 +3,10 @@
 -- determinations in the language count, each the VARIANT the use names, PUBLISHED in the current document format, of a
 -- searchable page kind. `title` is the published revision's title and `texts` its public text for search, the `seo`
 -- entries `summary` and `description` in document order, which every public reader of the revision receives. The
--- document is read once per row (one `jsonb_to_record` of its title and seo); its body is never handed over. Without
--- `p_use_keys` it is one inventory page by use key after `p_after_use_key` (null: from the start); with them it
+-- page's rows are chosen first, from keys and states only; only then is the document of each chosen row read, once
+-- (one `jsonb_to_record` of its title and seo), so a page never reads the document of a row it does not return, and
+-- the body is never handed over. Without `p_use_keys` it is one inventory page in use key order (the column's own,
+-- which `use_selection_key_uk` serves as a range) after `p_after_use_key` (null: from the start); with them it
 -- re-reads exactly those uses and leaves out the ones no longer published. At most `p_limit` rows, never more than
 -- 1,000. Invoker rights: Content's tenant RLS applies and the session predicate keeps the answer tenant-scoped.
 CREATE FUNCTION "content"."published_search_documents"(p_language text, p_after_use_key text, p_use_keys text[], p_limit integer)
@@ -14,7 +16,26 @@ STABLE
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $function$
-  SELECT u."use_key", v."content_id", v."id", r."id", page."title",
+  WITH chosen AS MATERIALIZED (
+    SELECT u."tenant_id", u."use_key", v."content_id", v."id" AS "variant_id", r."id" AS "revision_id"
+    FROM (SELECT nullif(current_setting('ontos.tenant_id', true), '')::uuid AS "tenant_id") AS session
+    JOIN "content"."use_selection" AS u ON u."tenant_id" = session."tenant_id"
+      JOIN "content"."content_variant" AS v ON (v."tenant_id", v."id") = (u."tenant_id", u."variant_id")
+      JOIN "content"."content_revision" AS r
+        ON (r."tenant_id", r."variant_id", r."id") = (v."tenant_id", v."id", v."published_revision_id")
+      JOIN "content"."content" AS c ON (c."tenant_id", c."id") = (v."tenant_id", v."content_id")
+    WHERE u."language" = p_language
+      AND u."target_kind" = 'TENANT' AND u."channel" IS NULL AND u."storefront_app_id" IS NULL
+        AND u."subject_key" = '' AND u."choice" = 'VARIANT'
+      AND (p_use_keys IS NOT NULL OR p_after_use_key IS NULL OR u."use_key" > p_after_use_key)
+      AND (p_use_keys IS NULL OR u."use_key" = ANY (p_use_keys))
+      AND v."publication_state" = 'PUBLISHED'
+        AND r."document_format_version" = 1
+        AND c."kind" IN ('PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE')
+    ORDER BY u."use_key"
+    LIMIT least(greatest(p_limit, 0), 1000)
+  )
+  SELECT chosen."use_key", chosen."content_id", chosen."variant_id", chosen."revision_id", page."title",
     ARRAY(
       SELECT entry."value" ->> 'text'
       FROM jsonb_array_elements(
@@ -23,23 +44,11 @@ AS $function$
       WHERE entry."value" ->> 'field' IN ('summary', 'description') AND jsonb_typeof(entry."value" -> 'text') = 'string'
       ORDER BY entry."ordinal"
     )
-  FROM (SELECT nullif(current_setting('ontos.tenant_id', true), '')::uuid AS "tenant_id") AS session
-  JOIN "content"."use_selection" AS u ON u."tenant_id" = session."tenant_id"
-    JOIN "content"."content_variant" AS v ON (v."tenant_id", v."id") = (u."tenant_id", u."variant_id")
-    JOIN "content"."content_revision" AS r
-      ON (r."tenant_id", r."variant_id", r."id") = (v."tenant_id", v."id", v."published_revision_id")
-    JOIN "content"."content" AS c ON (c."tenant_id", c."id") = (v."tenant_id", v."content_id")
+  FROM chosen
+  JOIN "content"."content_revision" AS r
+    ON (r."tenant_id", r."variant_id", r."id") = (chosen."tenant_id", chosen."variant_id", chosen."revision_id")
   CROSS JOIN LATERAL jsonb_to_record(r."document") AS page("title" text, "seo" jsonb)
-  WHERE u."language" = p_language
-    AND u."target_kind" = 'TENANT' AND u."channel" IS NULL AND u."storefront_app_id" IS NULL
-      AND u."subject_key" = '' AND u."choice" = 'VARIANT'
-    AND (p_use_keys IS NOT NULL OR p_after_use_key IS NULL OR u."use_key" COLLATE "C" > p_after_use_key COLLATE "C")
-    AND (p_use_keys IS NULL OR u."use_key" = ANY (p_use_keys))
-    AND v."publication_state" = 'PUBLISHED'
-      AND r."document_format_version" = 1
-      AND c."kind" IN ('PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE')
-  ORDER BY u."use_key" COLLATE "C"
-  LIMIT least(greatest(p_limit, 0), 1000)
+  ORDER BY chosen."use_key"
 $function$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION "content"."published_search_documents"(text, text, text[], integer) FROM PUBLIC;

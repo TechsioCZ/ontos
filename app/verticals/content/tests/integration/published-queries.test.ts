@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
 import {
@@ -147,6 +149,13 @@ const place = (model: Model, blockId: string, variantId: string) => ({
 });
 
 const text = (title: string) => ({ blocks: [paragraph('p', words(title))], title });
+/** Random text does not compress, so the published document is stored out of line, in the TOAST relation. */
+const stored = (title: string) => ({
+  blocks: Array.from({ length: 4 }, (_ignored, index) =>
+    paragraph(`p${index}`, words(Array.from({ length: 100 }, () => randomUUID()).join(' '))),
+  ),
+  title,
+});
 
 const titlesOf = <Response>(response: Response) =>
   Schema.decodeUnknownSync(
@@ -386,6 +395,57 @@ describe('the statements of the published reads', () => {
         const hits = yield* hitsOf(presented, changed.position);
         expect(hits.useKeys).toEqual(['plain']);
         expect(Option.isSome(hits.oldestChangeAt)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    'an inventory page reads the documents of the rows it returns only, and keyed hits read no document',
+    () =>
+      Effect.gen(function* documentReads() {
+        const model = yield* newModel();
+        const useKeys = ['page-a', 'page-b', 'page-c', 'page-d', 'page-e', 'page-f'];
+        const pages = yield* Effect.forEach(
+          useKeys,
+          (useKey) =>
+            Effect.gen(function* publishedPage() {
+              const page = yield* model.publishing(stored(useKey));
+              yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+              return { revisionId: page.revisionId, useKey, variantId: page.variantId };
+            }),
+          { concurrency: 1 },
+        );
+        // Blocks of the document TOAST relation one statement fetches, from this transaction's own counters.
+        const documentBlocks = sql`select pg_stat_get_xact_blocks_fetched(c.reltoastrelid)::integer as value
+          from pg_class c where c.oid = 'content.content_revision'::regclass`;
+        const reads = yield* model.database.inTenant(model.tenantId, (_scoped, raw) =>
+          Effect.gen(function* measured() {
+            const blocks = raw
+              .execute<{ value: number }>(documentBlocks, 'objects')
+              .pipe(Effect.map(([row]) => row?.value ?? Number.NaN));
+            const fetchedBy = Effect.fnUntraced(function* fetchedBy(statement: ReturnType<typeof sql>) {
+              const before = yield* blocks;
+              const rows = yield* raw.execute(statement, 'objects');
+              return { blocks: (yield* blocks) - before, rows: rows.length };
+            });
+            return {
+              hits: yield* fetchedBy(sql`select content.published_page_hits('cs', ${textArray(useKeys)},
+                ${uuidArray(pages.map(({ variantId }) => variantId))},
+                ${uuidArray(pages.map(({ revisionId }) => revisionId))}, 0::bigint)`),
+              keyed: yield* fetchedBy(
+                sql`select * from content.published_search_documents('cs', null, ${textArray(['page-b'])}, 100)`,
+              ),
+              page: yield* fetchedBy(sql`select * from content.published_search_documents('cs', 'page-a', null, 1)`),
+            };
+          }),
+        );
+        // One document read is what the gate measures: the documents really are stored out of line.
+        expect(reads.keyed.rows).toBe(1);
+        expect(reads.keyed.blocks).toBeGreaterThan(0);
+        // A page of one row after the first reads one document, not the five after the cursor.
+        expect(reads.page.rows).toBe(1);
+        expect(reads.page.blocks).toBeLessThan(2 * reads.keyed.blocks);
+        expect(reads.hits.blocks).toBe(0);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
