@@ -72,6 +72,7 @@ type RequestedMarketId = NonNullable<VerifyGuestDiscoveryCoverageRequest['reques
 export const admitDiscoveryGuest = Effect.fn('CommerceSearch.admitDiscoveryGuest')(
   (languageTag: string, context: GuestAdmissionContext, requestedMarketId?: RequestedMarketId) =>
     admitStorefrontGuest(languageTag, context, requestedMarketId).pipe(
+      timeGuestPhase('guestContext'),
       Effect.mapError((failure) =>
         Schema.is(ReadHandlerUnavailable)(failure)
           ? new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })

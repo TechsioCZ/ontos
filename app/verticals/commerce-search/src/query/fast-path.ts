@@ -351,7 +351,7 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
     return Option.none<AdmissionMemo>();
   });
   const make = Effect.gen(function* makeAdmission() {
-    const generations = yield* readGenerations(context);
+    const generations = yield* readGenerations(context).pipe(timeGuestPhase('generations'));
     if (Option.isNone(generations)) {
       return Option.none<AdmissionMemo>();
     }

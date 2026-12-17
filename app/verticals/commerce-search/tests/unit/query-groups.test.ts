@@ -351,6 +351,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const guestBoundary = DateTime.add(now, { milliseconds: guestDurationMs });
   const guestAnswer = {
     basisKey,
+    delayMs: 0,
     denied: false,
     marketId: tuple.marketId,
     suspendDuringDecision: false,
@@ -841,7 +842,10 @@ const fixture = Effect.fnUntraced(function* fixture({
       guest: () =>
         ownerCall(
           'guest',
-          Effect.sync(() => {
+          Effect.gen(function* guestResponse() {
+            if (guestAnswer.delayMs > 0) {
+              yield* TestClock.adjust(guestAnswer.delayMs);
+            }
             if (guestAnswer.denied) {
               return { _tag: 'Ok', value: { outcome: 'DENIED' } } as const;
             }
@@ -2669,6 +2673,17 @@ describe('commerce discovery groups', () => {
   );
 });
 
+const captureTiming = () => {
+  const entries: unknown[] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, message } = Logger.formatStructured.log(options);
+    if (message === 'Commerce Search guest timing') {
+      entries.push(annotations);
+    }
+  });
+  return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
+};
+
 describe('storefront fast path', () => {
   const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
   const groupStates = {
@@ -2925,22 +2940,34 @@ describe('storefront fast path', () => {
     ).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('times the deferred Guest call when missing generations and stale coverage prevent reuse', () =>
+    Effect.gen(function* deferredTiming() {
+      const selected = yield* fixture({ stale: true });
+      selected.nextGenerationRead.missing = true;
+      selected.nextGenerationRead.delayMs = 5;
+      selected.guestAnswer.delayMs = 11;
+      const { entries, record } = captureTiming();
+      const result = yield* answer(selected, operations.listing, yield* makeMemo).pipe(
+        withGuestTiming(selected.context.scope, 'listing'),
+        record,
+      );
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.filter((event) => event.startsWith('call:'))).toEqual(['call:coverage', 'call:guest']);
+      expect(entries).toMatchObject([
+        { admissionCalls: 2, admissionMillis: 16, generationsMillis: 5, guestContextMillis: 11, operation: 'listing' },
+      ]);
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect('times Guest admission and lane only on the cold request, but page and release on both', () =>
     Effect.gen(function* guestTiming() {
       const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
       const memo = yield* makeMemo;
-      const entries: unknown[] = [];
-      const logger = Logger.make((options) => {
-        const { annotations, message } = Logger.formatStructured.log(options);
-        if (message === 'Commerce Search guest timing') {
-          entries.push(annotations);
-        }
-      });
+      const { entries, record } = captureTiming();
       const read = () =>
-        answer(selected, operations.full, memo).pipe(
-          withGuestTiming(selected.context.scope, 'full'),
-          Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
-        );
+        answer(selected, operations.full, memo).pipe(withGuestTiming(selected.context.scope, 'full'), record);
+      selected.nextGenerationRead.delayMs = 7;
+      selected.guestAnswer.delayMs = 13;
       const cold = yield* yield* read();
       const warm = yield* yield* read();
       const shared = {
@@ -2953,11 +2980,18 @@ describe('storefront fast path', () => {
         totalMillis: expect.any(Number),
       };
       expect(entries).toStrictEqual([
-        { ...shared, admissionMillis: expect.any(Number), laneMillis: expect.any(Number) },
+        {
+          ...shared,
+          admissionCalls: 1,
+          admissionMillis: 20,
+          generationsMillis: 7,
+          guestContextMillis: 13,
+          laneMillis: expect.any(Number),
+        },
         shared,
       ]);
       expect(JSON.stringify([cold, warm])).not.toMatch(
-        /(?:page|release)Calls|(?:admission|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
+        /(?:admission|page|release)Calls|(?:admission|generations|guestContext|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
       );
     }).pipe(Effect.provide(keyring)),
   );

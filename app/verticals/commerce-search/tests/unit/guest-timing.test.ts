@@ -67,6 +67,7 @@ describe('guest timing', () => {
       expect(result).toBe('private result');
       expect(entries).toEqual([
         timing({
+          admissionCalls: 2,
           admissionMillis: 4,
           correlationId,
           laneMillis: 4,
@@ -80,6 +81,36 @@ describe('guest timing', () => {
           releaseCalls: 2,
           releaseMillis: 16,
           totalMillis: 72,
+        }),
+      ]);
+    }),
+  );
+
+  it.effect('counts failed admissions and sums nested work across retries without inflating total time', () =>
+    Effect.gen(function* retryAdmission() {
+      const { entries, record } = capture();
+      let attempts = 0;
+      const admission = Effect.gen(function* admit() {
+        yield* TestClock.adjust(3).pipe(timeGuestPhase('generations'));
+        attempts += 1;
+        if (attempts === 1) {
+          return yield* Effect.fail('private generation failure');
+        }
+        return yield* TestClock.adjust(7).pipe(timeGuestPhase('guestContext'));
+      }).pipe(timeGuestPhase('admission'));
+      yield* admission.pipe(withGuestTiming(scope(), 'listing'), Effect.flip, record);
+      attempts = 0;
+      yield* admission.pipe(Effect.retry({ times: 1 }), withGuestTiming(scope(), 'listing'), record);
+      const shared = { correlationId, operation: 'listing' };
+      expect(entries).toEqual([
+        timing({ ...shared, admissionCalls: 1, admissionMillis: 3, generationsMillis: 3, totalMillis: 3 }),
+        timing({
+          ...shared,
+          admissionCalls: 2,
+          admissionMillis: 13,
+          generationsMillis: 6,
+          guestContextMillis: 7,
+          totalMillis: 13,
         }),
       ]);
     }),
@@ -152,11 +183,13 @@ describe('guest timing', () => {
         yield* Effect.gen(function* attempts() {
           yield* Effect.void.pipe(timeGuestPhase('page'));
           for (let i = 0; i < count; i += 1) {
+            yield* Effect.void.pipe(timeGuestPhase('admission'));
             yield* Effect.void.pipe(timeGuestPhase('release'));
           }
         }).pipe(withGuestTiming(scope(), 'full'), record);
       }
       const fields = {
+        admissionMillis: 0,
         correlationId,
         operation: 'full',
         pageCalls: 1,
@@ -164,7 +197,7 @@ describe('guest timing', () => {
         releaseMillis: 0,
         totalMillis: 0,
       };
-      expect(entries).toEqual([timing({ ...fields, releaseCalls: 255 }), timing(fields)]);
+      expect(entries).toEqual([timing({ ...fields, admissionCalls: 255, releaseCalls: 255 }), timing(fields)]);
     }),
   );
 
