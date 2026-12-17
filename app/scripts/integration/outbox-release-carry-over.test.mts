@@ -348,6 +348,7 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
     coreSystemConsumers: sets.liveCoreSystemConsumers,
     idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
     liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+    retiringRevision: sets.retiringRevision,
     workerKeyDenial: sets.workerKeyDenial,
   });
   const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));

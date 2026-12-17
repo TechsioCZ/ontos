@@ -579,7 +579,7 @@ export const releaseCarryOverKeys = (
   approved: readonly ApprovedOutboxSubscription[],
   successor: readonly ApprovedOutboxSubscription[],
   retiringUndecodable?: string,
-): Omit<ReleaseCarryOverKeys, 'liveCoreSystemConsumers'> => {
+): Omit<ReleaseCarryOverKeys, 'liveCoreSystemConsumers' | 'retiringRevision'> => {
   const next = new Map(successor.map((entry) => [entry.subscription.workerKey, entry] as const));
   const identical = approved.flatMap((entry) => {
     const own = next.get(entry.subscription.workerKey);
@@ -641,7 +641,10 @@ export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.r
     successor: readonly StoredOutboxSubscription[],
   ) {
     const [authority] = yield* transaction
-      .select({ subscriptionsJson: applicationCompositionAuthority.subscriptionsJson })
+      .select({
+        revision: applicationCompositionAuthority.revision,
+        subscriptionsJson: applicationCompositionAuthority.subscriptionsJson,
+      })
       .from(applicationCompositionAuthority)
       .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
     const [decoded, next] = yield* Effect.all(
@@ -684,6 +687,7 @@ export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.r
       liveCoreSystemConsumers: coreSystemConsumers.filter(({ workerKey }) =>
         keys.carriedOverWorkerKeys.includes(workerKey),
       ),
+      retiringRevision: authority?.revision ?? null,
     };
   },
 );

@@ -605,6 +605,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
       // Two core-system subscriptions consume `principal-lifecycle-changed.v1`: the authorization reconcile and
@@ -627,6 +628,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(0);
@@ -643,6 +645,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
       const blockedRow = blocked.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY);
@@ -659,6 +662,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(1);
@@ -677,6 +681,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
       expect(aged.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY)?.reason).toBe('no-eligible-consumer');
@@ -841,6 +846,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
       const redriven = rows.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey);
@@ -864,6 +870,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
       expect(undrainable.map(({ workerKey }) => workerKey)).toContain(corePrincipalLifecycleSubscription.workerKey);
@@ -1118,6 +1125,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         });
         return undrainable.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey)?.reason;

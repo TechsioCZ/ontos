@@ -581,6 +581,7 @@ export const undrainableCheckInput = (
   idleCarriedOverWorkerKeys: check.sets.idleCarriedOverWorkerKeys,
   liveCoreSystemConsumers: check.sets.liveCoreSystemConsumers,
   remainingMs: remainingInDrainWindow(window, check.nowMs),
+  retiringRevision: check.sets.retiringRevision,
   workerKeyDenial: check.sets.workerKeyDenial,
 });
 
