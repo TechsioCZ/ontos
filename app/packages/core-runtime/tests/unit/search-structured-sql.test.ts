@@ -1912,6 +1912,12 @@ describe('statement grammar', () => {
     expect(params).not.toContain(WEIGHT_KG);
   });
 
+  it('combines direct and related staff candidates without deduplication for membership checks', () => {
+    const page = render(structuredPageStatement({ ...planOf(textQuery), visibility: staffVisibility })).sql;
+    expect(page).toContain('from cand0 c union all select s.entry_id');
+    expect(page).toContain('e.entry_id in (select c.entry_id from cand c)');
+  });
+
   it('admits a staff entry only from a unit registered under the registration its decision names', () => {
     const staffPlans = plans.filter(([name]) => name.includes('staff'));
     const typo = render(structuredStaffTypoFrequencyStatement({ scope, visibility: staffVisibility }, ['triko'], [0]));

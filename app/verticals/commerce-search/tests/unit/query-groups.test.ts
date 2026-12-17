@@ -714,6 +714,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
+  const nextGenerationRead = { delayMs: 0, missing: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -903,9 +904,15 @@ const fixture = Effect.fnUntraced(function* fixture({
             ),
           ),
         generations: () =>
-          Effect.sync(() => {
+          Effect.gen(function* readGenerations() {
             events.push('generations');
-            return Option.some({ ...ownerGenerations });
+            const { delayMs, missing } = nextGenerationRead;
+            nextGenerationRead.delayMs = 0;
+            nextGenerationRead.missing = false;
+            if (delayMs > 0) {
+              yield* TestClock.adjust(delayMs);
+            }
+            return missing ? Option.none<typeof ownerGenerations>() : Option.some({ ...ownerGenerations });
           }),
         observe: (key, observedLaneId, catalog, pin) =>
           Effect.sync(() => {
@@ -999,6 +1006,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     guestAnswer,
     listingOptions,
     localLaneReads,
+    moveCore,
+    nextGenerationRead,
     options,
     ownerGenerations,
     pageBases,
@@ -3333,6 +3342,98 @@ describe('storefront fast path', () => {
       expect(selected.serving.sealRevision).toBe(1n);
     }).pipe(Effect.provide(keyring)),
   );
+  it.effect('reuses Guest admission but reloads the resealed lane when only Core moves', () =>
+    Effect.gen(function* replaceCoreOnly() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = () => answer(selected, operations.listing, memo);
+      expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] } });
+      yield* selected.replaceGeneration;
+      selected.serving.sealRevision = 2n;
+      const start = selected.events.length;
+      expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 2' }, { title: 'Table 3' }] } });
+      expect(selected.events.slice(start)).toEqual(['page', 'generations', 'lane', 'page', 'fence']);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('stops after two restarts when Core stays ahead of the serving lane', () =>
+    Effect.gen(function* repeatedCoreMismatch() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = () => answer(selected, operations.listing, memo);
+      yield* yield* read();
+      yield* selected.moveCore;
+      const start = selected.events.length;
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(yield* read())));
+      expect(selected.events.slice(start)).toEqual([
+        'page',
+        'generations',
+        'lane',
+        'page',
+        'generations',
+        'lane',
+        'page',
+        'generations',
+      ]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('does not reuse Guest authority before its local start even when the owner clock is earlier', () =>
+    Effect.gen(function* clockRollback() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = () => answer(selected, operations.listing, memo);
+      const ownerTime = yield* DateTime.now;
+      yield* TestClock.adjust(1000);
+      yield* yield* read();
+      selected.guestAnswer.denied = true;
+      yield* TestClock.setTime(DateTime.toEpochMillis(ownerTime));
+      const start = selected.events.length;
+      expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
+      expect(selected.events.slice(start)).toEqual(['generations', 'call:guest']);
+      yield* TestClock.adjust(1000);
+      expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
+      expect(selected.events.slice(start)).toEqual(['generations', 'call:guest', 'generations', 'call:guest']);
+    }).pipe(Effect.provide(keyring)),
+  );
+  for (const reason of [
+    'Registry suspension',
+    'Guest change',
+    'missing generations',
+    'elapsed Guest boundary',
+  ] as const) {
+    it.effect(`requires fresh Guest authority when Core replacement overlaps ${reason}`, () =>
+      Effect.gen(function* refuseCoreRetry() {
+        const selected = yield* fixture({ guestDurationMs: 1000 });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operations.listing, memo);
+        yield* yield* read();
+        yield* selected.replaceGeneration;
+        selected.serving.sealRevision = 2n;
+        selected.guestAnswer.denied = true;
+        if (reason === 'Registry suspension') {
+          selected.ownerGenerations.registry = '2';
+        } else if (reason === 'Guest change') {
+          selected.ownerGenerations.guest = '2';
+        } else if (reason === 'missing generations') {
+          selected.nextGenerationRead.missing = true;
+        } else {
+          selected.nextGenerationRead.delayMs = 1000;
+        }
+        const start = selected.events.length;
+        const before = yield* DateTime.now;
+        const result = yield* read();
+        expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(result)))).toBe(true);
+        expect(selected.events.slice(start)).toEqual(['page', 'generations', 'generations', 'call:guest']);
+        // Even a clock correction back inside the old window must not revive the discarded admission.
+        if (reason === 'elapsed Guest boundary') {
+          yield* TestClock.setTime(DateTime.toEpochMillis(before));
+          expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(
+            true,
+          );
+          expect(selected.events.slice(-2)).toEqual(['generations', 'call:guest']);
+        }
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();
@@ -3345,8 +3446,17 @@ describe('storefront fast path', () => {
       selected.guestAnswer.basisKey = renewedBasis;
       Object.assign(selected.serving, { basisKey: renewedBasis, sealRevision: 2n });
 
+      const changed = selected.events.length;
       const renewed = yield* yield* read();
-      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
+      expect(selected.events.slice(changed)).toEqual([
+        'page',
+        'generations',
+        'generations',
+        'call:guest',
+        'lane',
+        'page',
+        'fence',
+      ]);
       const start = selected.events.length;
       const warm = yield* yield* read();
       expect(selected.events.slice(start)).toEqual(['page', 'fence']);
