@@ -2,10 +2,10 @@
 
 This audit covers the 54 operations published at commit `cdffc256d8647183a0f5367132659e52799ed8ed`.
 The [decision](../../../docs/adr/0041-storefront-principle-of-one-endpoint.md) applies to each of
-these operations. The audit preserves their methods, paths, request schemas, response schemas,
-statuses and headers. Verification is in progress.
+these operations. The audit preserves their methods, paths, inputs, existing response fields, statuses and headers.
+The user approved optional self URL metadata on the three existing item reads described below.
 
-The checked-in OpenAPI has SHA-256 `b83abe0459beee0366ae6737e95a5256aa1a1f1c279d701713f93b2af58ea14f`.
+The checked-in OpenAPI has SHA-256 `72a8832b9d2d0f3072d403e41293b1e565ad698fb9127237f651e495f7efd206`.
 The strict contract-baseline assertion rejects normalized success/request additions. The complete
 OpenAPI equality test and fixed SHA-256 assertion also protect headers, errors, security and schema constraints.
 No new discovery route or page route is introduced.
@@ -36,27 +36,28 @@ is refused with the operation's existing unavailable-data outcome before success
 returns the existing ACTION_COMMIT_UNCONFIRMED outcome. The owner still owns idempotent replay,
 transaction and outbox boundaries. No new public error code is added.
 
-## Open contract decision
+## Approved additive item metadata
 
-Three existing flat item-read forms omit self canonical URL and language alternatives even
-when they return an addressable product or a published article.
+The user approved optional `canonicalUrl` and `alternates` on these existing flat responses:
 
 - `products.detail` with a Product UUID and locale, without host.
 - `contents.read` with a shop-wide use and language, without host, when that unit is a published article.
 - `contents.product-read` when the selected product-subjected unit is a published article.
 
-The proposed extension adds optional `canonicalUrl` and `alternates` to those flat representations
-while retaining their existing fields, inputs and routes. The alternative metadata would use
-the existing verified status, revision and language/destination entries. URL resolution and
-authorization remain inside OntOS. Dependency uncertainty must remain a typed failure rather
-than an invented URL or an ordinary absence.
+Existing fields, inputs and routes remain in place. OntOS derives the public language and preferred
+current host from the authenticated application's Registry configuration. It reuses the already
+authorized primary data, resolves the exact resource reference (including an article's product
+subject), revalidates the routing snapshot, and verifies alternative translations before exposing
+any destination. Ambiguous locale mappings and dependency uncertainty are declared failures.
+An empty complete alternative set remains distinct from an unavailable or budget-limited set.
 
-A unit without its own public address does not need self URL metadata. The current article
-resolver cannot serve a variant-subjected unit as an article. Publication-state lists and
-change feeds are independent synchronization operations, and they require no new article fields.
+Owner-confirmed resources without a public address retain their old representations without
+invented URLs. Nonarticle scoped texts and variant texts keep their existing behavior. Publication
+state lists and change feeds remain independent synchronization operations.
 
-The user has been asked to approve this additive public-contract exception. These three forms
-remain compliance gaps until that decision is resolved and their implementation is verified.
+The expanded OpenAPI comparison against the previous contract confirms that all paths, inputs,
+existing fields, statuses, headers and security are unchanged. Only the six approved optional
+response properties are added. The product-article attempt allowance now includes internal routing.
 Clients that enforce an exact older response schema may need the regenerated contract.
 
 ## Operation families
@@ -83,7 +84,7 @@ They are never used as hidden prerequisites of the localized product or content 
 ## Per-operation contract and evidence
 
 The table below records every current operation individually. Inputs, success and refusal schemas
-are the frozen schemas in the linked contracts package. The description records its caller intent.
+are the approved schemas in the linked contracts package. The description records its caller intent.
 The attempt allowance is the published minimum used to validate deployment configuration.
 The positive tests below and the common credential/scope refusal suite run through the HTTP boundary.
 Application tests use replacement transport Layers where a real owner deployment is unnecessary.
@@ -125,7 +126,7 @@ Application tests use replacement transport Layers where a real owner deployment
 | `retail-profile.read`                              | `GET /storefront/v1/retail-profiles/{profileId}`                                                        | The state of the signed-in customer’s own Retail profile                                                                                                                                                                                                                                                                                                                                                                                                     | 2              | [commerce-storefront-api-context.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts)<br>[commerce-storefront-diagnostics.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-diagnostics.test.ts)<br>[commerce-storefront-permission-context.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-permission-context.test.ts)   |
 | `retail-profile.address-defaults.read`             | `GET /storefront/v1/retail-profiles/{profileId}/default-addresses`                                      | The default billing and delivery address of the signed-in customer’s own Retail profile.                                                                                                                                                                                                                                                                                                                                                                     | 2              | [commerce-storefront-api-context.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts)<br>[commerce-storefront-diagnostics.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-diagnostics.test.ts)<br>[commerce-storefront-permission-context.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-permission-context.test.ts)   |
 | `contents.read`                                    | `GET /storefront/v1/contents/{useKey}`                                                                  | Read one published shop-wide use in the requested language and contentScope (default TENANT)                                                                                                                                                                                                                                                                                                                                                                 | 51             | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)<br>[localized-resources.test.ts](../../verticals/commerce-storefront-api/tests/unit/localized-resources.test.ts)<br>[commerce-storefront-localized-resources.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-localized-resources.test.ts)       |
-| `contents.product-read`                            | `GET /storefront/v1/products/{productId}/contents/{useKey}`                                             | The published Content of one use about a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent)                                                                                                                                                                                                                                                                                         | 8              | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)                                                                                                                                                                                                                                                                           |
+| `contents.product-read`                            | `GET /storefront/v1/products/{productId}/contents/{useKey}`                                             | The published Content of one use about a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent)                                                                                                                                                                                                                                                                                         | 11             | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)                                                                                                                                                                                                                                                                           |
 | `contents.variant-read`                            | `GET /storefront/v1/products/{productId}/variants/{variantId}/contents/{useKey}`                        | The published Content of one use about a Variant of a Product the storefront shows, in exactly the asked language and for the asked `contentScope` (the Tenant when it is absent).                                                                                                                                                                                                                                                                           | 8              | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)                                                                                                                                                                                                                                                                           |
 | `contents.list`                                    | `GET /storefront/v1/contents`                                                                           | Read one page of published uses for contentScope (default TENANT)                                                                                                                                                                                                                                                                                                                                                                                            | 51             | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)<br>[localized-resources.test.ts](../../verticals/commerce-storefront-api/tests/unit/localized-resources.test.ts)<br>[commerce-storefront-localized-resources.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-localized-resources.test.ts)       |
 | `contents.changes`                                 | `GET /storefront/v1/content-changes`                                                                    | The Content changes after a change position, to refresh held Content                                                                                                                                                                                                                                                                                                                                                                                         | 4              | [commerce-storefront-detail-components.test.ts](../../apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts)                                                                                                                                                                                                                                                                           |
@@ -183,6 +184,6 @@ The internal changes were verified at `9f29ee59a7b27a12234caaa12d16b452791694ea`
 
 Independent standards review identified predictable over-limit reads incorrectly using the internal-defect status. The corrected boundary uses the operation's existing declared unavailable-data failure. The specification review identified the three legacy item-read forms above and the limitations of a projected baseline alone. The fixed full-OpenAPI hash guard covers that freeze gap.
 
-These results verify the internal response-budget work and preserve the current HTTP interface.
-They do not close the three URL-metadata requirements awaiting the user's compatibility decision.
-The PR remains draft and unmerged.
+The subsequent approved item-metadata changes close the three identified response gaps.
+Their additional HTTP acceptance tests, full validation and review evidence are recorded below
+after completion. The PR remains unmerged.

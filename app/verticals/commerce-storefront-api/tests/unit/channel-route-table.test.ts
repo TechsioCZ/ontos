@@ -94,7 +94,7 @@ describe('the route table the edge reads from the definition', () => {
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 11],
-      ['contents.product-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['contents.product-read', 11],
       ['contents.read', 11],
       ['contents.variant-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],

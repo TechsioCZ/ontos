@@ -161,6 +161,11 @@ const alternates = Schema.Struct({
   status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
 });
 const canonicalUrl = Schema.String.check(Schema.isMaxLength(2400));
+/** Verified self links for existing identifier-based item reads; absent only without a public address. */
+export const StorefrontResourceUrlFields = {
+  alternates: Schema.optionalKey(alternates),
+  canonicalUrl: Schema.optionalKey(canonicalUrl),
+};
 // A campaign or historical alias outside the resource's namespace can only release a verified redirect.
 const redirect = Schema.TaggedStruct('REDIRECT', {
   canonicalUrl,
