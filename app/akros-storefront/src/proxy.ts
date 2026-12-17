@@ -13,6 +13,7 @@ import { Option, Schema } from "effect";
 import { internalPath } from "@/ontos/route-paths";
 import {
   DEFAULT_MARKET_LOCALE,
+  isMarketRedirectPath,
   localizeHref,
   MARKET_LOCALE_HEADER,
   splitLocale,
@@ -94,6 +95,14 @@ const withShownSlug = (internal: string, probe: ItemProbe) =>
       )
     : internal;
 
+/** A legacy URL without a locale moves permanently into the Czech market; one no market path can hold is unknown. */
+const intoCzechMarket = (request: NextRequest, pathname: string, search: string) => {
+  const czech = `/${DEFAULT_MARKET_LOCALE}${pathname === "/" ? "" : pathname}`;
+  return isMarketRedirectPath(czech, DEFAULT_MARKET_LOCALE)
+    ? NextResponse.redirect(new URL(`${czech}${search}`, requestOrigin(request)), 308)
+    : NextResponse.rewrite(new URL(UNKNOWN_MARKET_PATH, request.url));
+};
+
 /**
  * Path-based markets. `/{locale}/rest` is rewritten to Kai's existing route `/rest` with the locale in a
  * request header (a browser-sent header of the same name is overwritten). Legacy URLs without a locale
@@ -127,13 +136,7 @@ export const proxy = async (request: NextRequest) => {
     return response;
   }
   if (locale === undefined) {
-    return NextResponse.redirect(
-      new URL(
-        `/${DEFAULT_MARKET_LOCALE}${pathname === "/" ? "" : pathname}${search}`,
-        requestOrigin(request),
-      ),
-      308,
-    );
+    return intoCzechMarket(request, pathname, search);
   }
   // An owner outage is reported by the render (catalog error page), never as an unknown market.
   const kind = await storefrontMarketKind(locale, { signal: request.signal }).catch(
@@ -166,6 +169,11 @@ export const proxy = async (request: NextRequest) => {
   // words and slug in one redirect, keeping the query.
   const canonical = localizeHref(withShownSlug(internal, item), locale);
   if (kind === "live" && item?.kind !== "missing" && canonical !== pathname) {
+    if (!isMarketRedirectPath(canonical, locale)) {
+      // Never a redirect off the market's own paths (`/en//evil.com` would name another host): an unknown page.
+      target.pathname = UNKNOWN_MARKET_PATH;
+      return NextResponse.rewrite(target, { request: { headers } });
+    }
     return NextResponse.redirect(new URL(`${canonical}${search}`, requestOrigin(request)), 308);
   }
   const response = NextResponse.rewrite(target, { request: { headers } });

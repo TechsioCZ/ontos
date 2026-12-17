@@ -176,6 +176,26 @@ describe("market routing proxy", () => {
     expect(response.headers.get("location")).toBe(`${origin}${target}`);
   });
 
+  it.each([
+    "/en//evil.com",
+    "/en//evil.com/",
+    String.raw`/en/\evil.com`,
+    "/en/%2F%2Fevil.com",
+    "/en/%5Cevil.com",
+    "//evil.com",
+    String.raw`/\evil.com`,
+    "/%2F%2Fevil.com",
+  ])("never redirects %s off the market's own paths", async (path) => {
+    onTestFinished(expectOwnerRequests);
+    // The full URL: `//evil.com` alone would be read as another host by the test's own URL parsing.
+    const response = await run(`${origin}${path}`);
+    // Either no redirect at all, or only to a same-origin market path: one slash, then the locale.
+    const target = new URL(response.headers.get("location") ?? `${origin}/cs`);
+    expect(target.origin).toBe(origin);
+    expect(target.pathname).toMatch(/^\/(?:cs|sk|en)(?:\/[^/\\]|$)/u);
+    expect(decodeURIComponent(target.pathname)).not.toMatch(/\/\/|\\/u);
+  });
+
   it("moves a Czech product path and slug under /en to the English words and slug in one redirect", async () => {
     onTestFinished(expectOwnerRequests);
     const probes: { locale: string | null; path: string | null }[] = [];
