@@ -47,6 +47,7 @@ import { expect, it } from 'effect-rstest';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { explainFunctionBody } from '../../../../packages/core-runtime/tests/support/function-body-plan.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 
@@ -1090,6 +1091,52 @@ it.live(
       expect(bulk).toMatchObject({ categoryIds: [], more: false, restart: false });
       expect(BigInt(bulk.watermark)).toBe(BigInt(beforeBulk) + 1n);
       expect(bulk.watermark).toBe(bulk.sourceEpoch);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+/** The executed plan nodes of one function body statement, as the runtime role of `scope` plans it for a large Tenant. */
+const bodyPlanOf = (runtime: Runtime, scope: OperationalScope, input: Parameters<typeof explainFunctionBody>[1]) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* explainedBody() {
+      yield* installOperationalScope(transaction, scope);
+      for (const setting of ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin']) {
+        yield* transaction.execute(sql.raw(`set local ${setting} = off`), 'objects');
+      }
+      return yield* explainFunctionBody((statement) => transaction.execute(statement, 'objects'), input);
+    }),
+  );
+
+it.live(
+  'the body statement of public_category_hits probes only the presented Categories, whatever the population',
+  () =>
+    Effect.gen(function* categoryHitsPlan() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const categories = yield* Effect.forEach(
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        () => seedPublicCategory(admin, tenant, 'Židle', 'none'),
+        oneByOne,
+      );
+      const [presented = ''] = categories;
+      // Explaining the call shows one function scan; the gate explains the stored body with the call's arguments.
+      const nodes = yield* bodyPlanOf(runtime, scopeFor(tenant, principalId), {
+        literals: [`'${locale}'`, `array['${presented}']::uuid[]`, 'array[1]::integer[]', '0::bigint'],
+        parameters: [
+          ['p_locale', 'text'],
+          ['p_ids', 'uuid[]'],
+          ['p_label_revisions', 'integer[]'],
+          ['p_covered_epoch', 'bigint'],
+        ],
+        signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)',
+      });
+      const scans = nodes.filter(({ relation }) => relation !== undefined);
+      // Keyed probes only: an index or bitmap index scan of each table, never a scan of the Tenant's population.
+      expect(scans.filter(({ type }) => type === 'Seq Scan').map(({ relation }) => relation)).toEqual([]);
+      const categoryScans = scans.filter(({ relation }) => relation === 'product_categories');
+      expect(categoryScans.length).toBeGreaterThan(0);
+      // One presented id: every probe of the Category table returns that Category at most, never the other seven.
+      expect(categoryScans.map(({ rows }) => rows)).toEqual(categoryScans.map(() => 1));
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );

@@ -39,6 +39,7 @@ import {
   storefrontConfirms,
 } from '../support/model.fixture.ts';
 import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
+import { explainFunctionBody } from '../../../../packages/core-runtime/tests/support/function-body-plan.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 
@@ -438,6 +439,33 @@ describe('the statements of the published reads', () => {
               page: yield* fetchedBy(
                 sql`select * from content.published_search_documents(${model.tenantId}::uuid, 'cs', 'page-a', null, 1)`,
               ),
+              // The plan of the keyed hit check's own body for one presented use (explaining the call shows nothing),
+              // planned as for a large Tenant: without whole-table scans and hashes of the tiny test tables.
+              plan: yield* Effect.forEach(
+                ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin'],
+                (setting) => raw.execute(sql.raw(`set local ${setting} = off`), 'objects'),
+                { concurrency: 1, discard: true },
+              ).pipe(
+                Effect.andThen(
+                  explainFunctionBody((statement) => raw.execute(statement, 'objects'), {
+                    literals: [
+                      "'cs'",
+                      "array['page-b']::text[]",
+                      `array['${pages[1]?.variantId ?? ''}']::uuid[]`,
+                      `array['${pages[1]?.revisionId ?? ''}']::uuid[]`,
+                      '0::bigint',
+                    ],
+                    parameters: [
+                      ['p_language', 'text'],
+                      ['p_use_keys', 'text[]'],
+                      ['p_variant_ids', 'uuid[]'],
+                      ['p_revision_ids', 'uuid[]'],
+                      ['p_covered_position', 'bigint'],
+                    ],
+                    signature: 'content.published_page_hits(text,text[],uuid[],uuid[],bigint)',
+                  }),
+                ),
+              ),
             };
           }),
         );
@@ -448,6 +476,11 @@ describe('the statements of the published reads', () => {
         expect(reads.page.rows).toBe(1);
         expect(reads.page.blocks).toBeLessThan(2 * reads.keyed.blocks);
         expect(reads.hits.blocks).toBe(0);
+        // The keyed check probes the one presented use among six; the TOAST counter above shows it reads no document.
+        const selections = reads.plan.filter(({ relation }) => relation === 'use_selection');
+        expect(selections.length).toBeGreaterThan(0);
+        expect(selections.map(({ rows }) => rows)).toEqual(selections.map(() => 1));
+        expect(reads.plan.filter(({ type }) => type === 'Seq Scan').map(({ relation }) => relation)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
