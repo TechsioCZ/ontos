@@ -145,7 +145,14 @@ it.effect('issues a B2B basis only for owner facts of the exact B2B tuple, keyed
   }),
 );
 
-const RegistryOutcomeSchema = Schema.Literals(['CHANNEL_NOT_ALLOWED', 'CURRENT', 'NOT_FOUND', 'UNAVAILABLE']);
+const RegistryOutcomeSchema = Schema.Literals([
+  'CHANNEL_NOT_ALLOWED',
+  'CURRENT',
+  'ENDED',
+  'NOT_FOUND',
+  'NOT_YET_VALID',
+  'UNAVAILABLE',
+]);
 type RegistryOutcome = typeof RegistryOutcomeSchema.Type;
 const MarketAnswerSchema = Schema.Literals([
   'CURRENT',
@@ -277,7 +284,18 @@ const ownerHarness = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT'
             outcome: 'CURRENT',
             storefrontApplicationId,
           },
+          // Registry states both the same way: no revision applies at the instant.
+          ENDED: {
+            ...payload,
+            outcome: 'UNVERIFIABLE',
+            reason: 'No registration revision is applicable at the requested instant',
+          },
           NOT_FOUND: { ...payload, outcome: 'NOT_FOUND', reason: 'Storefront is not registered' },
+          NOT_YET_VALID: {
+            ...payload,
+            outcome: 'UNVERIFIABLE',
+            reason: 'No registration revision is applicable at the requested instant',
+          },
           UNAVAILABLE: { ...payload, outcome: 'UNAVAILABLE', reason: 'Registry is down', retryable: true },
         } as const;
         return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(answers[outcome]);
@@ -296,9 +314,9 @@ const runWith = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT') => 
   ).pipe(Effect.map(({ result }) => ({ ...harness, result })));
 };
 
-it.effect('refuses the basis for a storefront the Registry does not enrol for B2B', () =>
+it.effect('refuses the basis for a storefront the Registry does not enrol for B2B, or not at this instant', () =>
   Effect.gen(function* notEnrolled() {
-    for (const outcome of ['CHANNEL_NOT_ALLOWED', 'NOT_FOUND'] as const) {
+    for (const outcome of ['CHANNEL_NOT_ALLOWED', 'NOT_FOUND', 'NOT_YET_VALID', 'ENDED'] as const) {
       const { marketRequests, requests, result } = yield* runWith(outcome);
       expect(result).toEqual({ outcome: 'NOT_APPLICABLE' });
       expect(requests).toEqual([
@@ -460,3 +478,13 @@ it('takes only the B2B storefront tuple on the wire and declares the Registry an
     [b2bMarketDeclaration, search],
   ]);
 });
+
+it.effect(
+  'keeps a Registry outage unavailable and makes a storefront a B2B slice on the first pass after it becomes valid',
+  () =>
+    Effect.gen(function* laterValid() {
+      expect((yield* runWith('UNAVAILABLE')).result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+      expect((yield* runWith('NOT_YET_VALID')).result).toEqual({ outcome: 'NOT_APPLICABLE' });
+      expect((yield* runWith('CURRENT')).result).toMatchObject({ outcome: 'ELIGIBLE_PROJECTION_BASIS' });
+    }),
+);

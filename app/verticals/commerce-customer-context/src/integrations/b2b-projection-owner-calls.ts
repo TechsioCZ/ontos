@@ -18,6 +18,7 @@ import {
   ownerCredential,
   ownerPorts,
   readMarketBetweenRegistryReads,
+  registryNotApplicable,
   registryReader,
   verifyProjectionSource,
 } from './guest-projection-owner-calls.ts';
@@ -27,9 +28,6 @@ import {
   b2bProjectionMarketCall,
   b2bProjectionRegistryCall,
 } from './guest-projection-requirements.ts';
-
-/** The Registry answers that make a storefront no B2B slice at all: the owner's own negative. */
-const notEnrolledForB2b: ReadonlySet<string> = new Set(['CHANNEL_NOT_ALLOWED', 'NOT_CURRENT', 'NOT_FOUND']);
 
 export type B2bProjectionOwnerPorts = Pick<typeof ownerPorts, 'acquire' | 'b2bMarket' | 'registry'>;
 
@@ -63,7 +61,7 @@ const b2bMarketLeg = (
 
 /**
  * The owner facts of one B2B slice for the B2B basis evaluator. The Storefront Registry decides first whether the
- * storefront is enrolled for B2B at all; its negative is a NOT_APPLICABLE slice, and Market is not asked. An enrolled
+ * storefront is a B2B slice at this instant; its settled negative is a NOT_APPLICABLE slice, and Market is not asked. An enrolled
  * storefront needs Market Catalog's attestation of the exact B2B Market, seller and language tuple, read between two
  * Registry reads exactly as the Guest slice is; an owner that cannot attest it makes the slice UNAVAILABLE.
  */
@@ -98,7 +96,7 @@ export const readB2bProjectionOwnerFacts = Effect.fn('B2bProjectionOwnerFacts.re
     tenantId,
   });
   const before = yield* readRegistry(yield* DateTime.now);
-  if (notEnrolledForB2b.has(before.outcome)) {
+  if (registryNotApplicable.has(before.outcome)) {
     return {
       evaluatedAt: DateTime.makeUnsafe(before.effectiveAt),
       market: { kind: 'UNAVAILABLE' },

@@ -59,6 +59,18 @@ const marketModule = 'commerce.market-catalog';
 const current = 'CURRENT';
 const notApplicable = { kind: 'NOT_APPLICABLE' } as const;
 
+/**
+ * The Registry answers that settle a storefront as no slice of the requested Channel at the instant: no application,
+ * one that is not active, one not registered for the Channel, or one no revision of which applies at the instant (not
+ * yet valid or ended). Only `UNAVAILABLE` and `STALE` leave it unknown.
+ */
+export const registryNotApplicable: ReadonlySet<CurrentStorefrontApplicationResponse['outcome']> = new Set([
+  'CHANNEL_NOT_ALLOWED',
+  'NOT_CURRENT',
+  'NOT_FOUND',
+  'UNVERIFIABLE',
+]);
+
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
 export const ownerPorts = {
@@ -241,7 +253,7 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
   }
   const marketFact = market.kind === 'NOT_ELIGIBLE' ? notApplicable : mapEligibleMarket(market);
   if (after.outcome !== current || before.outcome !== current) {
-    if (after.outcome === 'NOT_FOUND' || after.outcome === 'NOT_CURRENT' || after.outcome === 'CHANNEL_NOT_ALLOWED') {
+    if (registryNotApplicable.has(after.outcome)) {
       return {
         evaluatedAt: effectiveAt,
         market: marketFact,
@@ -444,7 +456,7 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
 
   const startedAt = yield* DateTime.now;
   const before = yield* readRegistry(startedAt);
-  if (before.outcome === 'STALE' || before.outcome === 'UNAVAILABLE' || before.outcome === 'UNVERIFIABLE') {
+  if (before.outcome === 'STALE' || before.outcome === 'UNAVAILABLE') {
     return yield* unavailable('Registry could not attest the requested Storefront');
   }
   return yield* readMarketBetweenRegistryReads(
