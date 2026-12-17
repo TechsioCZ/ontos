@@ -89,11 +89,23 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
      explicit zero total. No answer may carry internal metadata (`partial`, `omittedCount`, `degraded`, `indexTotal`,
      `complete`, `hiddenProducts` …), and no problem may carry result members (`items`, `total`, `groups` …)
      (`disclosure.mts`, #1630). A declared 503 meanwhile is waited out and counted like the outcomes.
+   - **Exact codes** (`exact-codes.mts`, #1620, #1637): between activation and publication Catalog gives the run
+     Variant a SKU that is then renamed (the first becomes a Historical SKU), a GTIN of its own, and two package levels
+     (6 and 12 pieces of a run unit) with a GTIN each, none a selectable Package Option; the current SKU is spelled
+     like package B's GTIN. All codes are GS1 restricted-circulation numbers (prefix 20) derived from the run token,
+     granted for guest lookup. Once the Product is served, each code is asked on the listing (to the freshness bound),
+     then once on full search and suggestions. Each answer must hold exactly one hit of the run Product and no other
+     Product claiming the code: the Variant GTIN a current GTIN match, ranked first, with the run Variant as exact
+     target; the Historical SKU only a historical SKU match and no exact target (no successor preselected); package
+     A's GTIN a current GTIN match and no exact target; the shared code both current matches (two Catalog targets of
+     one Product on one hit), ranked first, and no exact target. When the proof's scope closes the GTINs, package
+     levels and unit are retired again (`cleanup` checks); the renamed SKU stays on the run Product.
    - **Result links** (`links.mts`): the run Product's full search and suggestion hits must carry an available https
      link, which is opened anonymously (no token, redirects reported, never followed). The page must head with the
      hit's name and offer the Product's own Variant, with none marked current; an exact-Variant link must open with
      that Variant current. A missing link, an unavailable route or a storefront that does not answer is BLOCKED.
-     Category, article and exact-Variant links are BLOCKED here: this run makes no such hit (`followLink` takes them).
+     The exact-Variant hits of the Variant GTIN are followed too. Category and article links are BLOCKED here: this
+     run makes no such hit (`followLink` takes them).
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
@@ -179,4 +191,5 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
     metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
 
-Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted.
+Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted. The
+exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run.

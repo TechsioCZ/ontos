@@ -32,6 +32,8 @@ import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, productFacts, reason } from './seed.mts';
 import type { SeededProduct } from './seed.mts';
+import { runExactCodeChecks, seedExactCodes } from './exact-codes.mts';
+import type { ExactCodes } from './exact-codes.mts';
 import { runLeakSuite } from './leak.mts';
 import { runLinkChecks } from './links.mts';
 import { runOutcomeChecks } from './outcomes.mts';
@@ -496,24 +498,29 @@ const proveHidden = (
     }
   });
 
-/** Once the Product is served: blank, invalid, no-results and bound questions, then every hit's link. */
+/** Once the Product is served: blank, invalid, no-results and bound questions, the run's codes, then hit links. */
 const proveServed = (
   guest: Option.Option<GuestRead>,
   token: string,
   product: SeededProduct,
   productName: string,
   timeout: Duration.Duration,
+  codes: Option.Option<ExactCodes>,
 ) =>
   Effect.gen(function* served() {
     if (Option.isSome(guest)) {
       yield* runOutcomeChecks(guest.value, token, timeout);
       yield* runQuestionBoundChecks(guest.value, token, timeout);
-      yield* runLinkChecks(guest.value, {
-        marker: product.marker,
-        productId: product.productId,
-        productName,
-        variantId: product.variantId,
-      });
+      const exactHits = Option.isSome(codes)
+        ? yield* runExactCodeChecks(guest.value, product, codes.value, timeout)
+        : yield* record(
+            check(PHASE, 'exact code checks', 'BLOCKED', { expected: 'the run codes seeded in Catalog' }),
+          ).pipe(Effect.as([]));
+      yield* runLinkChecks(
+        guest.value,
+        { marker: product.marker, productId: product.productId, productName, variantId: product.variantId },
+        exactHits,
+      );
     }
   });
 
@@ -751,6 +758,16 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     );
     const guest = yield* openGuestReader(config, client);
     yield* proveHidden(guest, Option.isSome(activated), product, input.freshnessTimeout);
+    // Before publication, so the first lane the storefront serves already carries the run's codes.
+    const codes = Option.isNone(activated)
+      ? Option.none<ExactCodes>()
+      : yield* seedExactCodes({
+          product,
+          productRevision: activated.value,
+          runId: input.runId,
+          session,
+          token: input.token,
+        });
     const published = Option.isNone(activated)
       ? Option.none()
       : yield* ownerStep(
@@ -807,7 +824,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       prefix,
       suggested,
     );
-    yield* proveServed(guest, input.token, product, initial.productName, input.freshnessTimeout);
+    yield* proveServed(guest, input.token, product, initial.productName, input.freshnessTimeout, codes);
 
     // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
     if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {

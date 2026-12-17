@@ -1,0 +1,264 @@
+import { Duration, Effect, Fiber, Schema } from 'effect';
+import { HttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { validateGtin } from '../../verticals/catalog/shared/domain/commercial-code.ts';
+import { CodeCaseSchema, codeQuestions, exactCodesOf, judgeCodeAnswer, runExactCodeChecks } from './exact-codes.mts';
+import type { CodeCase } from './exact-codes.mts';
+import type { Exchange, JsonBody, JsonValue } from './http.mts';
+import type { GuestRead, GuestRoute } from './outcomes.mts';
+import { ProofRecorder, ProofRecorderLive } from './report.mts';
+
+/*
+ * The exact-code checks judged from answers DEV could give: only one hit of the run Product that keeps exactly the
+ * code matches and the exact target its case requires passes; a duplicate Product, another Product claiming the run
+ * code, a refusal or a malformed answer fails at once; anything else is asked again until the bound.
+ */
+
+const token = 'zkabcdefghij';
+const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
+const variantId = '9b1f2c84-5d1e-4b0a-9c55-0d3c0f6f7a21';
+const otherId = '72bcd003-fcd5-4676-b1c8-8354cb322ad1';
+const otherVariant = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+const packageId = '6062b373-37a2-4c50-a1fa-db60087590e6';
+const target = { productId, variantId };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const availableLink = { state: 'available', url: `https://shop.invalid/p/${productId}?variant=${variantId}` } as const;
+
+const json = (status: number | null, body: JsonValue): Exchange => ({
+  body: JSON.stringify(body),
+  elapsedMs: 1,
+  status,
+});
+const code = (kind: 'GTIN' | 'SKU', historical = false) => ({ code: kind, historical, kind: 'code' });
+const title = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' };
+const exactVariant = { kind: 'variant', variantId };
+const hit = (matches: JsonValue[], extra: Record<string, JsonValue> = {}, id = productId): JsonValue => ({
+  link: unavailableLink,
+  matches,
+  name: 'Šroubovák nerezový alfazkabcdefghijca',
+  productId: id,
+  ...extra,
+});
+const answer = (route: GuestRoute, items: JsonValue[], status = 200): Exchange => {
+  if (route === 'listing') {
+    return json(status, { items, sort: 'RELEVANCE', state: 'results' });
+  }
+  if (route === 'full') {
+    const ready = { items: [], state: 'ready' };
+    return json(status, {
+      categories: ready,
+      content: ready,
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products: { items },
+      state: 'results',
+    });
+  }
+  return json(status, { groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' });
+};
+
+const EXACT: CodeCase = 'exact-variant';
+const CASES = CodeCaseSchema.literals;
+
+/** The code matches each case must answer. */
+const matchesOf = {
+  [EXACT]: [code('GTIN')],
+  grouped: [code('SKU'), code('GTIN')],
+  historical: [code('SKU', true)],
+  package: [code('GTIN')],
+} satisfies Readonly<Record<CodeCase, JsonValue[]>>;
+
+/** The exact target a case's passing hit carries. */
+const exactOf = (kind: CodeCase): Record<string, JsonValue> => (kind === EXACT ? { exactTarget: exactVariant } : {});
+
+/** The hit each case must answer, with any extra members. */
+const passing = (kind: CodeCase, extra: Record<string, JsonValue> = {}) =>
+  hit(matchesOf[kind], { ...exactOf(kind), ...extra });
+
+const ROUTES = ['listing', 'full', 'suggestions'] as const;
+const outcome = (route: GuestRoute, kind: CodeCase, items: JsonValue[], status = 200) =>
+  judgeCodeAnswer(route, answer(route, items, status), target, kind).outcome;
+
+it('derives four distinct run codes, the GTINs valid and in the restricted-circulation range', () => {
+  const codes = exactCodesOf(token);
+  expect(exactCodesOf(token)).toEqual(codes);
+  expect(codes.historicalSku).toBe('ZKABCDEFGHIJ-OLD');
+  for (const gtin of [codes.packageGtin, codes.sharedCode, codes.variantGtin]) {
+    expect(validateGtin(gtin).status).toBe('VALID');
+    expect(gtin).toMatch(/^20\d{11}$/u);
+  }
+  expect(new Set(Object.values(codes)).size).toBe(4);
+  expect(exactCodesOf('zkjihgfedcba')).not.toEqual(codes);
+  expect(codeQuestions(codes).map(({ kind, query }) => [kind, query])).toEqual([
+    [EXACT, codes.variantGtin],
+    ['historical', codes.historicalSku],
+    ['package', codes.packageGtin],
+    ['grouped', codes.sharedCode],
+  ]);
+});
+
+it('passes each case only with its own code matches and exact target, on every route', () => {
+  for (const route of ROUTES) {
+    for (const kind of CASES) {
+      expect(outcome(route, kind, [passing(kind)])).toBe('pass');
+      // Text reasons may accompany the codes; they never replace them.
+      expect(outcome(route, kind, [hit([...matchesOf[kind], title], exactOf(kind))])).toBe('pass');
+    }
+    // A Variant GTIN must name the run Variant, never none, another Variant or a package.
+    expect(outcome(route, EXACT, [hit([code('GTIN')])])).toBe('wait');
+    expect(
+      outcome(route, EXACT, [hit([code('GTIN')], { exactTarget: { kind: 'variant', variantId: otherVariant } })]),
+    ).toBe('wait');
+    expect(
+      outcome(route, EXACT, [hit([code('GTIN')], { exactTarget: { kind: 'package', packageId, variantId } })]),
+    ).toBe('wait');
+    expect(outcome(route, EXACT, [hit([code('SKU')], { exactTarget: exactVariant })])).toBe('wait');
+    // A Historical SKU never preselects (no successor) and is never current.
+    expect(outcome(route, 'historical', [hit([code('SKU', true)], { exactTarget: exactVariant })])).toBe('wait');
+    expect(outcome(route, 'historical', [hit([code('SKU')])])).toBe('wait');
+    expect(outcome(route, 'historical', [hit([code('SKU', true), code('SKU')])])).toBe('wait');
+    // A package level is no selectable choice: neither the Variant nor a package is a target.
+    expect(outcome(route, 'package', [hit([code('GTIN')], { exactTarget: exactVariant })])).toBe('wait');
+    expect(
+      outcome(route, 'package', [hit([code('GTIN')], { exactTarget: { kind: 'package', packageId, variantId } })]),
+    ).toBe('wait');
+    // Two Catalog targets of one Product: both matches kept on the one hit, and no choice made between them.
+    expect(outcome(route, 'grouped', [hit([code('SKU')])])).toBe('wait');
+    expect(outcome(route, 'grouped', [hit([code('GTIN')])])).toBe('wait');
+    expect(outcome(route, 'grouped', [hit([code('SKU'), code('GTIN')], { exactTarget: exactVariant })])).toBe('wait');
+    expect(outcome(route, 'grouped', [hit([code('SKU'), code('GTIN'), code('GTIN')])])).toBe('wait');
+  }
+});
+
+it('requires current exact codes to lead, and lets ordinary code tiers rank anywhere', () => {
+  for (const route of ROUTES) {
+    const before = hit([title], {}, otherId);
+    expect(outcome(route, EXACT, [before, passing(EXACT)])).toBe('wait');
+    expect(outcome(route, 'grouped', [before, passing('grouped')])).toBe('wait');
+    expect(outcome(route, 'historical', [before, passing('historical')])).toBe('pass');
+    expect(outcome(route, 'package', [before, passing('package')])).toBe('pass');
+  }
+});
+
+it('fails a Product answered twice, another Product claiming the run code, a refusal and a malformed answer', () => {
+  for (const route of ROUTES) {
+    for (const kind of CASES) {
+      const item = passing(kind);
+      expect(outcome(route, kind, [item, item])).toBe('fail');
+      expect(outcome(route, kind, [item, hit([code('GTIN')], {}, otherId)])).toBe('fail');
+      expect(outcome(route, kind, [item], 400)).toBe('fail');
+      expect(outcome(route, kind, [passing(kind, { indexTotal: 3 })])).toBe('fail');
+      expect(judgeCodeAnswer(route, json(200, { state: 'empty_query' }), target, kind).outcome).toBe('fail');
+    }
+  }
+});
+
+it('asks again while the run Product is not served, a 5xx answers or no answer arrives', () => {
+  for (const route of ROUTES) {
+    expect(outcome(route, 'package', [])).toBe('wait');
+    expect(outcome(route, 'package', [hit([title], {}, otherId)])).toBe('wait');
+    expect(judgeCodeAnswer(route, json(503, { code: 'SEARCH_UNAVAILABLE' }), target, 'package').outcome).toBe('wait');
+    expect(judgeCodeAnswer(route, { body: '', elapsedMs: 1, status: null }, target, 'package').outcome).toBe('wait');
+  }
+});
+
+/** The scripted Guest reader sends nothing; any HTTP request is a test failure. */
+const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
+
+/** The question a code check sent: its text, whatever else it carries. */
+const questionText = Schema.decodeUnknownSync(Schema.Struct({ query: Schema.String }));
+
+const scriptedReader = (reply: (route: GuestRoute, query: string) => Exchange) => {
+  const asked: { readonly body: JsonBody; readonly route: GuestRoute }[] = [];
+  const read: GuestRead = (route, body) =>
+    Effect.sync(() => {
+      asked.push({ body, route });
+      return reply(route, questionText(body).query);
+    });
+  return { asked, read };
+};
+
+const caseOf = (query: string): CodeCase => {
+  const found = codeQuestions(exactCodesOf(token)).find((question) => question.query === query);
+  if (found === undefined) {
+    throw new Error(`Unexpected question ${query}`);
+  }
+  return found.kind;
+};
+
+it.effect('asks each code on every route, records one check each and hands on the exact-Variant hits', () =>
+  Effect.gen(function* allServed() {
+    const { asked, read } = scriptedReader((route, query) => {
+      const kind = caseOf(query);
+      const item = kind === EXACT ? passing(kind, { link: availableLink }) : passing(kind);
+      return answer(route, [item]);
+    });
+    const links = yield* runExactCodeChecks(read, target, exactCodesOf(token), Duration.seconds(30)).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+    );
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(Array.from({ length: 12 }, () => 'PASS'));
+    expect(checks[0]?.step).toBe(`listing Variant GTIN "${exactCodesOf(token).variantGtin}"`);
+    expect(checks[0]?.fields).toEqual({
+      attempts: 1,
+      codeMatches: 'GTIN:current',
+      exactTarget: `variant:${variantId}`,
+      hits: 1,
+      position: 0,
+    });
+    expect(asked.map(({ route }) => route)).toEqual(
+      Array.from({ length: 4 }, () => ['listing', 'full', 'suggestions']).flat(),
+    );
+    expect(asked[2]?.body).toEqual({ locale: 'cs', query: exactCodesOf(token).variantGtin });
+    expect(links).toEqual(
+      ['full search', 'suggestions'].map((source) => ({
+        id: productId,
+        kind: 'variant',
+        link: availableLink,
+        name: 'Šroubovák nerezový alfazkabcdefghijca',
+        source,
+        variantId,
+      })),
+    );
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails a code the listing never serves as required at the bound and blocks its other routes', () =>
+  Effect.gen(function* neverServed() {
+    const codes = exactCodesOf(token);
+    const { asked, read } = scriptedReader((route, query) => {
+      const kind = caseOf(query);
+      // The Historical SKU wrongly preselects the Variant: waiting cannot make that right, but it is asked again.
+      return answer(route, [
+        kind === 'historical' ? hit([code('SKU', true)], { exactTarget: exactVariant }) : passing(kind),
+      ]);
+    });
+    const fiber = yield* runExactCodeChecks(read, target, codes, Duration.seconds(5)).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(10));
+    expect((yield* Fiber.join(fiber)).map(({ kind, source }) => [kind, source])).toEqual([
+      ['variant', 'full search'],
+      ['variant', 'suggestions'],
+    ]);
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks.map(({ step, verdict }) => [step.split(' "')[0], verdict])).toEqual([
+      ['listing Variant GTIN', 'PASS'],
+      ['full search Variant GTIN', 'PASS'],
+      ['suggestions Variant GTIN', 'PASS'],
+      ['listing Historical SKU', 'FAIL'],
+      ['full search Historical SKU', 'BLOCKED'],
+      ['suggestions Historical SKU', 'BLOCKED'],
+      ['listing package-level GTIN', 'PASS'],
+      ['full search package-level GTIN', 'PASS'],
+      ['suggestions package-level GTIN', 'PASS'],
+      ['listing SKU that is also a package GTIN', 'PASS'],
+      ['full search SKU that is also a package GTIN', 'PASS'],
+      ['suggestions SKU that is also a package GTIN', 'PASS'],
+    ]);
+    expect(checks[3]?.fields).toMatchObject({ attempts: 6, exactTarget: `variant:${variantId}` });
+    expect(asked.filter(({ body }) => body['query'] === codes.historicalSku)).toHaveLength(6);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
