@@ -28723,6 +28723,31 @@
                           "payment": {
                             "type": "object",
                             "properties": {
+                              "erp": {
+                                "type": "object",
+                                "properties": {
+                                  "documentNumber": {
+                                    "type": "string"
+                                  },
+                                  "paidAt": {
+                                    "type": "string"
+                                  },
+                                  "paidMinor": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reportedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "documentNumber",
+                                  "paidMinor",
+                                  "reportedAt"
+                                ],
+                                "additionalProperties": false
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -28829,6 +28854,88 @@
                           },
                           "updatedAt": {
                             "type": "string"
+                          },
+                          "erpState": {
+                            "type": "object",
+                            "properties": {
+                              "documents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "dueAt": {
+                                      "type": "string"
+                                    },
+                                    "issuedAt": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DEPOSIT_INVOICE",
+                                        "INVOICE",
+                                        "CREDIT_NOTE",
+                                        "DELIVERY_NOTE"
+                                      ]
+                                    },
+                                    "number": {
+                                      "type": "string"
+                                    },
+                                    "paidMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "totalMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "variableSymbol": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "number"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              },
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              }
+                            },
+                            "required": [
+                              "observedAt"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -32228,6 +32335,31 @@
                           "payment": {
                             "type": "object",
                             "properties": {
+                              "erp": {
+                                "type": "object",
+                                "properties": {
+                                  "documentNumber": {
+                                    "type": "string"
+                                  },
+                                  "paidAt": {
+                                    "type": "string"
+                                  },
+                                  "paidMinor": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reportedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "documentNumber",
+                                  "paidMinor",
+                                  "reportedAt"
+                                ],
+                                "additionalProperties": false
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -32334,6 +32466,88 @@
                           },
                           "updatedAt": {
                             "type": "string"
+                          },
+                          "erpState": {
+                            "type": "object",
+                            "properties": {
+                              "documents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "dueAt": {
+                                      "type": "string"
+                                    },
+                                    "issuedAt": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DEPOSIT_INVOICE",
+                                        "INVOICE",
+                                        "CREDIT_NOTE",
+                                        "DELIVERY_NOTE"
+                                      ]
+                                    },
+                                    "number": {
+                                      "type": "string"
+                                    },
+                                    "paidMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "totalMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "variableSymbol": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "number"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              },
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              }
+                            },
+                            "required": [
+                              "observedAt"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -34460,6 +34674,7 @@
                               "PRICE_UNAVAILABLE",
                               "SHIPPING_PRICE_CHANGED",
                               "PAYMENT_PRICE_CHANGED",
+                              "PAYMENT_UNAVAILABLE",
                               "ORDER_NOT_PAYABLE",
                               "TOTAL_CHANGED",
                               "MARKET_UNAVAILABLE",
@@ -34709,6 +34924,31 @@
                     "payment": {
                       "type": "object",
                       "properties": {
+                        "erp": {
+                          "type": "object",
+                          "properties": {
+                            "documentNumber": {
+                              "type": "string"
+                            },
+                            "paidAt": {
+                              "type": "string"
+                            },
+                            "paidMinor": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "reportedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "documentNumber",
+                            "paidMinor",
+                            "reportedAt"
+                          ],
+                          "additionalProperties": false
+                        },
                         "label": {
                           "type": "string"
                         },

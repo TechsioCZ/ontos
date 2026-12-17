@@ -179,6 +179,12 @@ export const RecordsViewSchema = Schema.Struct({
   orderIds: Schema.optionalKey(OrderIdListSchema),
   orderOpportunityId: Schema.optionalKey(OpportunityIdSchema),
   orderStatus: Schema.optionalKey(OrderStatusSchema),
+  /**
+   * Staff reads: orders by what the ERP integrator reported. WAITING: nothing reported and not cancelled; OVERDUE:
+   * waiting longer than `ERP_IMPORT_OVERDUE_AFTER` since it was placed; REJECTED / IMPORTED: the last report. WAITING
+   * and OVERDUE list the oldest order first.
+   */
+  orderErpImport: Schema.optionalKey(Schema.Literals(['WAITING', 'OVERDUE', 'REJECTED', 'IMPORTED'])),
   /** Order number, customer name, e-mail or phone (diacritics-insensitive). */
   orderSearch: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   /**
