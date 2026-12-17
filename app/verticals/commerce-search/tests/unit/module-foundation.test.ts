@@ -32,7 +32,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { ConfigProvider, DateTime, Duration, Effect, Exit, Layer, Logger, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
@@ -1083,7 +1083,7 @@ const lengthValue = (amount: string, withEquivalents: boolean) => {
 const pipelineVariants = (
   productRef: ReturnType<typeof catalogRef<'product'>>,
   index: number,
-  withEquivalents: boolean,
+  withEquivalents: 'all' | 'none' | 'partial',
 ) =>
   (index === 0 ? ['10', '20'] : ['30']).map((amount, ordinal) => ({
     axes: [
@@ -1103,7 +1103,8 @@ const pipelineVariants = (
         values: [
           {
             uses: ['FACET'],
-            value: lengthValue(amount, withEquivalents),
+            // 30 cm is the value Catalog could not convert when only some values carry equivalents.
+            value: lengthValue(amount, withEquivalents === 'all' || (withEquivalents === 'partial' && amount !== '30')),
           },
         ],
       },
@@ -1158,7 +1159,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     patch,
     states = commerceSearchCapabilityStates,
     withAxes = false,
-    withEquivalents = false,
+    withEquivalents = 'none',
   }: {
     readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
     readonly coverage?: 'CATCHING_UP' | 'CURRENT' | 'STALE';
@@ -1167,7 +1168,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     readonly patch?: SearchOptionsPatch;
     readonly states?: CommerceSearchCapabilityStates;
     readonly withAxes?: boolean;
-    readonly withEquivalents?: boolean;
+    readonly withEquivalents?: 'all' | 'none' | 'partial';
   } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
@@ -1815,7 +1816,7 @@ describe('storefront reads on the discovery pipeline', () => {
 
   it.effect('finds a range asked in a Unit Catalog converted to, still counting each quantity once', () =>
     Effect.gen(function* convertedRange() {
-      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: true });
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'all' });
       const inMillimetres = { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } };
       const { result } = yield* pipeline.provide(
         runStorefrontProductSearch(
@@ -1855,18 +1856,36 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
+  it.effect('refuses a range in a Unit that some listed value is not indexed in, instead of missing it', () =>
+    Effect.gen(function* partialRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'partial' });
+      // 30 cm is inside 250-350 mm, but only 10 cm and 20 cm carry a millimetre equivalent.
+      const inMillimetres = { definitionRef: lengthAxis, range: { max: '350', min: '250', unitRef: millimetreUnit } };
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch({ ...tableQuery, filters: { attributes: [inMillimetres] } }, pipeline.context),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      // The listed centimetre Unit holds every value, so the same range there stays exact.
+      const inCentimetres = { definitionRef: lengthAxis, range: { max: '35', min: '25', unitRef: lengthUnit } };
+      const { result } = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...tableQuery, filters: { attributes: [inCentimetres] } }, pipeline.context),
+      );
+      expect(result).toMatchObject({ products: { total: { value: 1 } } });
+    }),
+  );
+
   it.effect('keeps a Unit without a Catalog conversion distinct instead of guessing', () =>
     Effect.gen(function* unconvertedRange() {
       const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
       const inMillimetres = { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } };
-      const exit = yield* pipeline
-        .provide(
+      const failure = yield* Effect.flip(
+        pipeline.provide(
           runStorefrontProductSearch({ ...tableQuery, filters: { attributes: [inMillimetres] } }, pipeline.context),
-        )
-        .pipe(Effect.exit);
-      expect(Exit.isSuccess(exit) ? exit.value.result : undefined).not.toMatchObject({
-        products: { total: { value: 1 } },
-      });
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
     }),
   );
 

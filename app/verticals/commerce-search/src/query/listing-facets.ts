@@ -34,6 +34,8 @@ interface LaneFacet {
   /** Units a range may be asked in because Catalog converted listed values into them; never counted. */
   readonly equivalentUnits: Map<string, ExactUnit>;
   readonly key: DiscoveryFacetKey;
+  /** Per measured value, every Unit it is indexed in: its own and Catalog's exact equivalents. */
+  readonly measured: Map<string, ReadonlySet<string>>;
   readonly order: number;
   readonly units: Map<string, Measurement>;
   readonly values: Map<string, DiscoveryFacetValue>;
@@ -54,6 +56,19 @@ const indexEquivalents = (target: LaneFacet, value: Measurement, tenantId: strin
     target.equivalentUnits.set(equivalent.unitRef.resourceId, equivalent);
     return true;
   });
+
+const indexedUnits = ({ equivalents = [], unitRef }: Measurement): ReadonlySet<string> =>
+  new Set([unitRef, ...equivalents.map((equivalent) => equivalent.unitRef)].map(({ resourceId }) => resourceId));
+
+/**
+ * The exact Unit a range may be asked in: a listed Unit or a Catalog equivalent, and only when
+ * every listed value is indexed in it. A value Catalog could not convert exactly would otherwise
+ * drop out of the result and its counts unnoticed.
+ */
+const rangeUnit = (target: LaneFacet, unitId: string): ExactUnit | undefined =>
+  [...target.measured.values()].every((indexed) => indexed.has(unitId))
+    ? (target.units.get(unitId) ?? target.equivalentUnits.get(unitId))
+    : undefined;
 
 /** Never take a role, a value or a measurement revision from request text. Authenticate the owner payload
  * against the indexed term and the active policy, including explicit overrides of the axes wildcard. */
@@ -76,7 +91,14 @@ const indexDictionary = (
       if (selection?.enabled !== true) {
         return undefined;
       }
-      target = { equivalentUnits: new Map(), key, order: selection.order, units: new Map(), values: new Map() };
+      target = {
+        equivalentUnits: new Map(),
+        key,
+        measured: new Map(),
+        order: selection.order,
+        units: new Map(),
+        values: new Map(),
+      };
       facets.set(facet, target);
     }
     const value = Option.getOrUndefined(decodeValue(payload));
@@ -101,6 +123,7 @@ const indexDictionary = (
       if (!indexEquivalents(target, value, scope.tenantId)) {
         return undefined;
       }
+      target.measured.set(facetValueKey(value), indexedUnits(value));
     }
     target.values.set(facetValueKey(value), value);
   }
@@ -145,7 +168,7 @@ const filtersOf = Effect.fnUntraced(function* filtersOf(
     }
     if (range !== undefined) {
       const { unitRef, ...bounds } = range;
-      const measured = target.units.get(unitRef.resourceId) ?? target.equivalentUnits.get(unitRef.resourceId);
+      const measured = rangeUnit(target, unitRef.resourceId);
       if (unitRef.tenantId !== tenantId || measured === undefined) {
         return yield* unavailableCoreQuery();
       }
