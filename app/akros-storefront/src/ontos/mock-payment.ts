@@ -4,7 +4,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
-import { DEFAULT_MARKET_LOCALE, isLocaleSegment } from "./market-locale";
+import { DEFAULT_MARKET_LOCALE, isLocaleSegment, localizeHref } from "./market-locale";
 import { isOnlinePaymentDue } from "./order-model";
 import type { OnlinePaymentOrder } from "./order-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
@@ -54,9 +54,9 @@ export const MOCK_PAYMENT_REFUSAL_PARAM = "refused";
 /** The order was cancelled: the owner refuses its payment (ORDER_NOT_PAYABLE). */
 export const NOT_PAYABLE = "not-payable";
 
-/** The demo gateway page of one signed payment session. */
+/** The demo gateway page of one signed payment session, in its market's own path words. */
 export const mockPaymentPath = (locale: string, token: string) =>
-  `/${locale}/platba/mock?token=${encodeURIComponent(token)}`;
+  localizeHref(`/platba/mock?token=${encodeURIComponent(token)}`, locale);
 
 /**
  * The signed demo gateway URL of an order whose online payment is still due, for the order placement and for every

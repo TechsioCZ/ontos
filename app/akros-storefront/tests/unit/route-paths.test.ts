@@ -1,0 +1,108 @@
+// @vitest-environment node
+import { readdirSync, statSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { isPaymentPagePath, localizeHref, sameRouteIn, stripLocale } from "@/ontos/market-locale";
+import { internalPath, localizePath, ROUTE_PATHS } from "@/ontos/route-paths";
+
+const appRoot = fileURLToPath(new URL("../../src/app", import.meta.url));
+
+/** Every page of the route tree as its first static path (`/kosik/shrnuti`, `/produkt`), dynamic segments cut. */
+const pagePaths = (directory: string): string[] =>
+  readdirSync(directory).flatMap((name) => {
+    const entry = path.join(directory, name);
+    if (statSync(entry).isDirectory()) {
+      return pagePaths(entry);
+    }
+    if (name !== "page.tsx") {
+      return [];
+    }
+    const segments = path.relative(appRoot, directory).split("/").filter(Boolean);
+    const firstDynamic = segments.findIndex((segment) => segment.startsWith("["));
+    const fixed = firstDynamic === -1 ? segments : segments.slice(0, firstDynamic);
+    return [`/${fixed.join("/")}`];
+  });
+
+describe("storefront page paths per language", () => {
+  const table = Object.entries(ROUTE_PATHS);
+
+  it("gives every page of the route tree its words in every language", () => {
+    const pages = [...new Set(pagePaths(appRoot))].filter((page) => page !== "/");
+    for (const page of pages) {
+      // A page is covered by its own entry or, below a dynamic or nested route, by its parent's.
+      expect(table.some(([czech]) => page === czech || page.startsWith(`${czech}/`))).toBe(true);
+      for (const locale of ["en", "sk"]) {
+        expect(internalPath(localizePath(page, locale), locale)).toBe(page);
+      }
+    }
+  });
+
+  it("never gives two pages the same words in one language", () => {
+    for (const locale of ["en", "sk"] as const) {
+      const words = table.map(([, localized]) => localized[locale]);
+      expect(new Set(words).size).toBe(words.length);
+      // A word another page has in Czech would make an old Czech link ambiguous.
+      for (const [czech, localized] of table) {
+        const holder = table.find(([other]) => other === localized[locale]);
+        expect(holder === undefined || holder[0] === czech).toBe(true);
+      }
+    }
+  });
+
+  it("nests each nested page under its parent's words", () => {
+    const nested = table.flatMap(([czech, localized]) =>
+      table
+        .filter(([other]) => czech.startsWith(`${other}/`))
+        .map(([, parent]) => [
+          localized.en.startsWith(`${parent.en}/`),
+          localized.sk.startsWith(`${parent.sk}/`),
+        ]),
+    );
+    expect(nested.length).toBeGreaterThan(0);
+    expect(nested.flat().every(Boolean)).toBe(true);
+  });
+
+  it("builds links in the market's own words and keeps slug, query and hash", () => {
+    expect(localizeHref("/kosik/doprava-platba", "en")).toBe("/en/cart/shipping-payment");
+    expect(localizeHref("/kosik/dodaci-udaje", "sk")).toBe("/sk/kosik/dodacie-udaje");
+    expect(localizeHref("/produkt/vrut-din-7997?variant=a#detail", "en")).toBe(
+      "/en/product/vrut-din-7997?variant=a#detail",
+    );
+    expect(localizeHref("/kategorie/srouby", "sk")).toBe("/sk/kategoria/srouby");
+    expect(localizeHref("/kosik", "cs")).toBe("/cs/kosik");
+    expect(localizeHref("/kosikx", "en")).toBe("/en/kosikx");
+    expect(localizeHref("/", "en")).toBe("/en");
+    expect(localizeHref("/en/cart", "en")).toBe("/en/cart");
+    expect(localizeHref("https://example.test/kosik", "en")).toBe("https://example.test/kosik");
+    // A market language without its own words keeps the Czech ones.
+    expect(localizeHref("/kosik", "pl")).toBe("/pl/kosik");
+  });
+
+  it("reads a public path back as its page, in its own words or the Czech ones", () => {
+    expect(stripLocale("/en/cart/summary")).toBe("/kosik/shrnuti");
+    expect(stripLocale("/sk/moj-ucet/reklamacie")).toBe("/muj-ucet/reklamace");
+    expect(stripLocale("/en/kosik/shrnuti")).toBe("/kosik/shrnuti");
+    expect(stripLocale("/en/product/cart")).toBe("/produkt/cart");
+    expect(stripLocale("/cs/kosik")).toBe("/kosik");
+  });
+
+  it("sends the switcher to the same page in the other language", () => {
+    expect(sameRouteIn(stripLocale("/sk/kosik/zhrnutie"), "en")).toBe("/en/cart/summary");
+    expect(sameRouteIn(stripLocale("/en/cart/summary"), "sk")).toBe("/sk/kosik/zhrnutie");
+    expect(sameRouteIn(stripLocale("/en/product/matice"), "cs")).toBe("/cs/produkt/matice");
+    expect(sameRouteIn(stripLocale("/en"), "cs")).toBe("/cs");
+  });
+
+  it("accepts only a market's own payment page as the payment redirect", () => {
+    expect(isPaymentPagePath("/en/payment/mock?token=abc.def")).toBe(true);
+    expect(isPaymentPagePath("/sk/platba/mock?token=abc")).toBe(true);
+    expect(isPaymentPagePath("/cs/platba/mock?token=abc")).toBe(true);
+    expect(isPaymentPagePath("/en/platba/mock?token=abc")).toBe(false);
+    expect(isPaymentPagePath("/en/cart")).toBe(false);
+    expect(isPaymentPagePath("//evil.test/en/payment/mock")).toBe(false);
+    expect(isPaymentPagePath(String.raw`/\evil.test/payment/mock`)).toBe(false);
+    expect(isPaymentPagePath("https://evil.test/en/payment/mock")).toBe(false);
+    expect(isPaymentPagePath("/payment/mock?token=abc")).toBe(false);
+  });
+});

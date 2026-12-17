@@ -1,15 +1,18 @@
 "use client";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
-import { useDictionary, useMarket } from "./market-context";
+import { useDictionary, useMarket, useStorePathname } from "./market-context";
+import { sameRouteIn } from "./market-locale";
 import { marketLabel } from "./market-label";
 
 /**
- * Compact header switcher of the live markets („CZ · Kč“, „SK · €“, „EN · €“). Links open the other market's
- * homepage as a full page load: each market has its own offer, prices, currency and carts.
+ * Compact header switcher of the live markets („CZ · Kč“, „SK · €“, „EN · €“). Each link opens the same page in the
+ * other market's own words as a full page load (each market has its own offer, prices, currency and carts); a product or
+ * category shown under another language's slug is moved to that language's slug by the proxy in the same request.
  */
 export const MarketSwitcher = () => {
   const market = useMarket();
   const dictionary = useDictionary();
+  const storePath = useStorePathname();
   if (!market || market.live.length < 2) {
     return null;
   }
@@ -24,7 +27,7 @@ export const MarketSwitcher = () => {
           appearance="ghost"
           aria-current={entry.locale === market.locale ? "page" : undefined}
           className="leading-(--text-sm--line-height)"
-          href={`/${entry.locale}`}
+          href={sameRouteIn(storePath, entry.locale)}
           hrefLang={entry.locale}
           key={entry.locale}
           lang={entry.locale}

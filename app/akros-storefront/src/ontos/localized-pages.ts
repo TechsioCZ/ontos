@@ -2,6 +2,7 @@ import "server-only";
 import { permanentRedirect } from "next/navigation";
 import { getMarketResolution, marketHref } from "./active-market";
 import type { LocaleSlugs } from "./catalog-types";
+import { localizeHref } from "./market-locale";
 
 /**
  * Product and category pages live at the slug of the request language (`/en/produkt/<english-slug>`). A record that has
@@ -61,7 +62,8 @@ export const localizedHrefsFor = (
   locale: string,
   liveLocales: readonly string[],
 ): LocalizedHrefs => {
-  const href = (language: string) => `/${language}${path(slugs[language] ?? slugs.cs ?? "")}`;
+  const href = (language: string) =>
+    localizeHref(path(slugs[language] ?? slugs.cs ?? ""), language);
   return {
     canonical: href(locale),
     languages: Object.fromEntries(

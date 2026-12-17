@@ -2,6 +2,7 @@ import { Console, Result, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
+import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import {
   accountMessage,
   passwordResetCookie,
@@ -326,7 +327,11 @@ export const POST = async (request: Request) => {
     return new Response(null, {
       headers: {
         ...noStore,
-        location: "/prihlaseni",
+        // The login page in the market's own words when the request names its market; else the Czech one.
+        location: localizeHref(
+          "/prihlaseni",
+          request.headers.get(MARKET_LOCALE_HEADER) ?? undefined,
+        ),
         "referrer-policy": "no-referrer",
       },
       status: 303,

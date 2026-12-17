@@ -5,6 +5,7 @@
  */
 
 import { Schema } from "effect";
+import { internalPath, localizePath } from "./route-paths";
 
 /** Request header carrying the path locale: set by the proxy for pages, sent by the browser to API routes. */
 export const MARKET_LOCALE_HEADER = "x-akros-market-locale";
@@ -43,11 +44,16 @@ export const splitLocale = (pathname: string): MarketPath => {
 };
 
 /** The storefront path without its locale prefix (identical on server and browser, so no hydration mismatch). */
-export const stripLocale = (pathname: string): string => splitLocale(pathname).rest;
+/** The page (its Czech route path) a public path addresses, without its locale: `/en/cart/summary` → `/kosik/shrnuti`. */
+export const stripLocale = (pathname: string): string => {
+  const { locale, rest } = splitLocale(pathname);
+  return internalPath(rest, locale);
+};
 
 /**
- * Prefixes an internal absolute href (`/kosik`, `/produkt/x?variant=y`, `/`) with the market locale.
- * External, protocol-relative, hash-only and already prefixed hrefs are returned unchanged.
+ * The public href of an internal page href (`/kosik`, `/produkt/x?variant=y`, `/`) in a market: the locale prefix and
+ * the page words of its language (`/en/cart`, `/en/product/x?variant=y`). External, protocol-relative, hash-only and
+ * already prefixed hrefs are returned unchanged.
  */
 export const localizeHref = (href: string, locale: string | undefined): string => {
   if (locale === undefined || locale === "" || !href.startsWith("/") || href.startsWith("//")) {
@@ -57,10 +63,36 @@ export const localizeHref = (href: string, locale: string | undefined): string =
     return href;
   }
   // `/`, `/?q=…` and `/#…` address the market's homepage.
-  return /^\/(?:[?#]|$)/u.test(href) ? `/${locale}${href.slice(1)}` : `/${locale}${href}`;
+  return /^\/(?:[?#]|$)/u.test(href)
+    ? `/${locale}${href.slice(1)}`
+    : `/${locale}${localizePath(href, locale)}`;
 };
 
-/** Price-bearing catalog routes (hreflang alternates; the „not configured“ empty state of a market). */
+/** The same page (internal Czech route path, from `stripLocale`) in another market, in that market's own words. */
+export const sameRouteIn = (storePath: string, locale: string): string =>
+  localizeHref(storePath, locale);
+
+const SAME_SITE_BASE = "https://storefront.invalid";
+
+/**
+ * A market's payment page in that market's own words (`/en/payment/mock?token=…`, `/cs/platba/mock?token=…`): the only
+ * place a placed order may send the browser. Anything else (another site, another page, mixed-language words) is not.
+ */
+export const isPaymentPagePath = (href: string): boolean => {
+  if (!/^\/(?![/\\])\S{1,2048}$/u.test(href)) {
+    return false;
+  }
+  const url = new URL(href, SAME_SITE_BASE);
+  const { locale, rest } = splitLocale(url.pathname);
+  return (
+    url.origin === SAME_SITE_BASE &&
+    locale !== undefined &&
+    internalPath(rest, locale).startsWith("/platba/") &&
+    localizeHref(internalPath(rest, locale), locale) === url.pathname
+  );
+};
+
+/** Price-bearing catalog routes (internal Czech page paths) (hreflang alternates; the „not configured“ empty state of a market). */
 export const isCatalogPath = (path: string): boolean =>
   /^\/(?:$|kategorie\/|produkt\/|vyhledavani$|novinky-a-akce$)/u.test(path);
 

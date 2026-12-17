@@ -44,7 +44,7 @@ beforeEach(async () => {
     }
     if (
       request.method === "GET" &&
-      ["/cs/kosik/dodaci-udaje", "/sk/kosik/shrnuti"].includes(pathname)
+      ["/cs/kosik/dodaci-udaje", "/sk/kosik/zhrnutie"].includes(pathname)
     ) {
       return new Response("<!doctype html><title>Dodací údaje</title>", {
         headers: { "content-type": "text/html" },
@@ -176,7 +176,7 @@ it("applies the selected saved billing address to the checkout form", async () =
 });
 
 it("takes a Slovak address with a note on the Slovak market", async () => {
-  browserAt(`${network.origin}/sk/kosik/dodaci-udaje`);
+  browserAt(`${network.origin}/sk/kosik/dodacie-udaje`);
   const user = userEvent.setup();
   await renderStep(
     <NextRouter>
@@ -215,7 +215,7 @@ it("takes a Slovak address with a note on the Slovak market", async () => {
   expect([...document.querySelectorAll('[aria-invalid="true"]')].map((field) => field.id)).toEqual(
     [],
   );
-  await waitFor(() => expect(window.location.pathname).toBe("/sk/kosik/shrnuti"));
+  await waitFor(() => expect(window.location.pathname).toBe("/sk/kosik/zhrnutie"));
   await settleBrowser();
   expect(storedDraft()).toMatchObject({
     billing: { country: "SK", phone: "+421905123456", postalCode: "811 01" },

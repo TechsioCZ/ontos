@@ -8,7 +8,7 @@ import { LoginForm, RegistrationForm } from "@/components/auth-form";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { dictionaryFor } from "@/i18n";
 import { MarketProvider } from "@/ontos/market-context";
-import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { browserAt, serveHttp } from "../support/http";
 import { stubStorefrontClient } from "../support/owner-relay";
 import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
@@ -124,7 +124,7 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
   const copy = dictionaryFor(locale);
 
   const mount = (Component: typeof LoginForm) => {
-    browserAt(`${network.origin}/${locale}/prihlaseni`);
+    browserAt(`${network.origin}${localizeHref("/prihlaseni", locale)}`);
     return render(
       <AppRouterContext.Provider value={router}>
         <MarketProvider

@@ -124,7 +124,7 @@ describe("localized page URLs", () => {
     expect(shownSlugPath("screws", "screws", (slug) => `/kategorie/${slug}`)).toBeUndefined();
   });
 
-  it("points hreflang alternates at each language's own slug", () => {
+  it("points hreflang alternates at each language's own page words and slug", () => {
     expect(
       localizedHrefsFor(
         (slug) => `/kategorie/${slug}`,
@@ -133,11 +133,11 @@ describe("localized page URLs", () => {
         ["cs", "en", "sk"],
       ),
     ).toEqual({
-      canonical: "/en/kategorie/screws",
+      canonical: "/en/category/screws",
       languages: {
         cs: "/cs/kategorie/srouby",
-        en: "/en/kategorie/screws",
-        sk: "/sk/kategorie/srouby",
+        en: "/en/category/screws",
+        sk: "/sk/kategoria/srouby",
       },
     });
   });

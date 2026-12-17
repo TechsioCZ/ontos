@@ -118,7 +118,7 @@ describe("market copy outside the product cards", () => {
   });
 
   it("shows the English product actions", () => {
-    browserAt(`${network.origin}/en/produkt/hex-bolt`);
+    browserAt(`${network.origin}/en/product/hex-bolt`);
     render(
       <NextRouter>
         <MarketProvider market={enMarket}>
@@ -157,7 +157,7 @@ describe("market copy outside the product cards", () => {
   });
 
   it("shows the Slovak delivery details step and its validation", async () => {
-    browserAt(`${network.origin}/sk/kosik/dodaci-udaje`);
+    browserAt(`${network.origin}/sk/kosik/dodacie-udaje`);
     render(
       <NextRouter>
         <MarketProvider market={skMarket}>

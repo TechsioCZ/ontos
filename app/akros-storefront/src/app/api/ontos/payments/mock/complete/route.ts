@@ -9,6 +9,7 @@ import {
   NOT_PAYABLE,
 } from "@/ontos/mock-payment";
 import { storefrontAction } from "@/ontos/gateway";
+import { localizeHref } from "@/ontos/market-locale";
 
 export const dynamic = "force-dynamic";
 
@@ -61,7 +62,10 @@ export const POST = async (request: Request) => {
         status: 303,
       });
     }
-    const target = `/${session.locale}/potvrzeni-objednavky?order=${encodeURIComponent(session.orderId)}`;
+    const target = localizeHref(
+      `/potvrzeni-objednavky?order=${encodeURIComponent(session.orderId)}`,
+      session.locale,
+    );
     return new Response(null, { headers: { location: target }, status: 303 });
   } catch {
     // The outcome is safe to retry: the provider reference and invocation key are stable for this token and outcome.

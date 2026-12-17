@@ -6,6 +6,7 @@ import { CheckoutRejectionError } from "./checkout-rejection-error";
 import { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
 import { CheckoutStockError } from "./checkout-stock-error";
 import { CheckoutTermsError } from "./checkout-terms-error";
+import { isPaymentPagePath } from "./market-locale";
 
 export { CheckoutPriceError } from "./checkout-price-error";
 export { CheckoutRejectionError } from "./checkout-rejection-error";
@@ -56,7 +57,11 @@ const orderEnvelope = Schema.Struct({
   orderNumber: Schema.optionalKey(Schema.Unknown),
   outcome: Schema.optionalKey(Schema.Unknown),
   paymentRedirectUrl: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^\/(?!\/)[^\s]{1,2048}$/u)),
+    Schema.String.check(
+      Schema.makeFilter(
+        (href) => isPaymentPagePath(href) || "Not a payment page of this storefront",
+      ),
+    ),
   ),
   totalMinor: Schema.optionalKey(Schema.Unknown),
   totalVatMinor: Schema.optionalKey(Schema.Unknown),

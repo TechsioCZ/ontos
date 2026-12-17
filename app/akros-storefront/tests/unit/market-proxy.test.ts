@@ -140,9 +140,11 @@ describe("market routing proxy", () => {
   });
 
   it.each([
-    ["/sk/kategorie/srouby?page=2", "sk", "/kategorie/srouby?page=2", "/kategorie/srouby"],
+    ["/sk/kategoria/srouby?page=2", "sk", "/kategorie/srouby?page=2", "/kategorie/srouby"],
     ["/cs", "cs", "/", "/"],
-    ["/en/produkt/vrut?variant=x", "en", "/produkt/vrut?variant=x", "/produkt/vrut"],
+    ["/en/product/vrut?variant=x", "en", "/produkt/vrut?variant=x", "/produkt/vrut"],
+    ["/en/cart/summary", "en", "/kosik/shrnuti", "/kosik/shrnuti"],
+    ["/sk/kosik/dodacie-udaje", "sk", "/kosik/dodaci-udaje", "/kosik/dodaci-udaje"],
     ["/cs/faq", "cs", "/faq", "/faq"],
   ])(
     "rewrites %s to the existing route with its market locale",
@@ -157,9 +159,55 @@ describe("market routing proxy", () => {
     },
   );
 
+  it.each([
+    ["/en/produkt/vrut?variant=3%2C5", "/en/product/vrut?variant=3%2C5"],
+    ["/en/kosik/shrnuti", "/en/cart/summary"],
+    ["/en/cart/shrnuti?x=1", "/en/cart/summary?x=1"],
+    [
+      "/sk/kosik/dodaci-udaje?step=2&x=%2F%2Fevil.test",
+      "/sk/kosik/dodacie-udaje?step=2&x=%2F%2Fevil.test",
+    ],
+    ["/sk/vyhledavani?q=vrut", "/sk/vyhladavanie?q=vrut"],
+    ["/en/potvrzeni-objednavky?order=o-1", "/en/order-confirmation?order=o-1"],
+  ])("moves the Czech page words %s permanently to the market's own", async (path, target) => {
+    onTestFinished(expectOwnerRequests);
+    const response = await run(path);
+    expect(response.status).toBe(308);
+    expect(response.headers.get("location")).toBe(`${origin}${target}`);
+  });
+
+  it("moves a Czech product path and slug under /en to the English words and slug in one redirect", async () => {
+    onTestFinished(expectOwnerRequests);
+    const probes: { locale: string | null; path: string | null }[] = [];
+    const catalogDouble = await serveHttp((request) => {
+      const url = new URL(request.url);
+      probes.push({
+        locale: request.headers.get("x-akros-market-locale"),
+        path: url.searchParams.get("path"),
+      });
+      return Response.json({ slug: "hexagon-nuts-din-934-a2" });
+    });
+    try {
+      vi.stubEnv("PORT", new URL(catalogDouble.origin).port);
+      const response = await run("/en/produkt/matice-sestihranne-din-934-a2?variant=m6");
+      expect(response.status).toBe(308);
+      expect(response.headers.get("location")).toBe(
+        `${origin}/en/product/hexagon-nuts-din-934-a2?variant=m6`,
+      );
+      expect(probes).toEqual([{ locale: "en", path: "/produkt/matice-sestihranne-din-934-a2" }]);
+      // At its own words and slug the page renders.
+      const shown = await run("/en/product/hexagon-nuts-din-934-a2?variant=m6");
+      expect(shown.status).toBe(200);
+      expect(rewrite(shown)).toBe(`${origin}/produkt/hexagon-nuts-din-934-a2?variant=m6`);
+    } finally {
+      await catalogDouble.close();
+    }
+  });
+
   it("overwrites a browser-sent market header with the path locale", async () => {
     onTestFinished(expectOwnerRequests);
     const response = await run("/sk/kosik", { "x-akros-market-locale": "cs" });
+    expect(rewrite(response)).toBe(`${origin}/kosik`);
     expect(await relayedCalls(network.requests)).toHaveLength(1);
     expect(forwarded(response, "x-akros-market-locale")).toBe("sk");
   });
