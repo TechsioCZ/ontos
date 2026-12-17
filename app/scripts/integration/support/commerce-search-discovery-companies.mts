@@ -66,7 +66,20 @@ const counterpartyRef = (access: DiscoveryCompanyAccess, counterpartyId: string)
     tenantId: access.tenantId,
   }) as const;
 
-const partyFailure = (step: string) => new Error(`Discovery company ${step}: Party Registry refused`);
+const OwnerProblem = Schema.Struct({
+  _tag: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.Number),
+});
+/** The owner's typed answer (problem tag, code, status), never its payload or a credential. */
+const ownerAnswer = (cause: unknown) => {
+  const problem = Option.getOrUndefined(Schema.decodeUnknownOption(OwnerProblem)(cause));
+  return problem === undefined
+    ? 'no typed owner answer'
+    : [problem._tag, problem.code, problem.status].filter((part) => part !== undefined).join('/');
+};
+const partyFailure = (step: string) => (cause?: unknown) =>
+  new Error(`Discovery company ${step}: Party Registry refused (${ownerAnswer(cause)})`);
 
 /** Party Registry's real Actions: an organization Party, then that Party as a Counterparty of the selected seller. */
 const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(access: DiscoveryCompanyAccess) {
@@ -96,9 +109,9 @@ const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(ac
       },
     },
     ...(yield* options),
-  ).pipe(Effect.mapError(() => partyFailure('create-party')));
+  ).pipe(Effect.mapError(partyFailure('create-party')));
   if (party.outcome !== 'CREATED') {
-    return yield* Effect.fail(partyFailure(`create-party ${party.outcome}`));
+    return yield* Effect.fail(partyFailure(`create-party ${party.outcome}`)());
   }
   const counterparty = yield* counterpartyCreateWithAuthorization(
     {
@@ -111,9 +124,9 @@ const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(ac
       },
     },
     ...(yield* options),
-  ).pipe(Effect.mapError(() => partyFailure('counterparty-create')));
+  ).pipe(Effect.mapError(partyFailure('counterparty-create')));
   if (counterparty.legalEntityRef.resourceId !== access.legalEntityId) {
-    return yield* Effect.fail(partyFailure('counterparty-create of another seller'));
+    return yield* Effect.fail(partyFailure('counterparty-create of another seller')());
   }
   return counterparty.counterpartyRef.resourceId;
 });

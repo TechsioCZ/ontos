@@ -488,6 +488,8 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     },
     executor,
     extraStorefront,
+    /** What the Shell gateway recorded: why it refused a request names its cause only here. */
+    gatewayDiagnostics: shell.gatewayDiagnostics,
     ...authority,
     // Core binds preview correlation from the governed Read header, not the Shell session assertion.
     portalEnvironment: {

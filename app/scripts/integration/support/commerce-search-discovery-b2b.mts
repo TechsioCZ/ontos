@@ -229,8 +229,7 @@ const textsOf = (answers: readonly DiscoveryAnswer[]) => answers.map(({ text: an
 type Lanes = Effect.Success<ReturnType<typeof observeDiscoveryCompanyLanes>>;
 
 /** The started host, its prepared seller and the means to settle company indexes and to ask as a buyer or Guest. */
-const startJourney = Effect.fnUntraced(function* startJourney() {
-  const host = yield* startDiscoveryHost({ companies: true });
+const startJourney = Effect.fnUntraced(function* startJourney(host: Host) {
   const prepared = yield* prepare(host);
   const { slice } = prepared;
   const { admin, legalEntityId, tenantId } = host;
@@ -425,8 +424,8 @@ const lateCompany = Effect.fnUntraced(function* lateCompany(journey: Journey, al
   return yield* Effect.void;
 });
 
-export const runB2bDiscovery = Effect.gen(function* runB2bDiscovery() {
-  const journey = yield* startJourney();
+const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
+  const journey = yield* startJourney(host);
   const before = yield* enrolFirstCompanies(journey);
   const alfa = yield* privateProduct(journey, before);
   yield* otherCompany(journey);
@@ -434,4 +433,10 @@ export const runB2bDiscovery = Effect.gen(function* runB2bDiscovery() {
   yield* switchCompany(journey, alfa);
   yield* revokeGrant(journey, before.grantA, alfa);
   yield* lateCompany(journey, alfa);
+});
+
+export const runB2bDiscovery = Effect.gen(function* runB2bDiscovery() {
+  const host = yield* startDiscoveryHost({ companies: true });
+  // Owners answer a refusal with a code; its reason is in their own log, printed here on any failure.
+  return yield* runJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

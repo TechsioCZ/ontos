@@ -119,6 +119,7 @@ import {
   buildProductOwner,
   nativePorts,
   publishedComposition,
+  logOwnerDiagnostics,
   publishedOwnerContracts,
   startProductOwner,
 } from './symmy-c14-product-runtime.mts';
@@ -217,6 +218,8 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
           ),
         }
       : localEdge;
+  // Each owner's own log, redacted: an owner's refusal reason is printed only from here.
+  const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
   const start = Effect.fnUntraced(function* start(owner: Owner) {
     const contract = contracts.find(({ deployment }) => deployment.appId === owner);
     const port = ports.get(owner);
@@ -242,7 +245,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;
-    const { transcript } = yield* startProductOwner({
+    const { diagnostic, transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
       environment:
@@ -253,6 +256,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
     });
+    ownerDiagnostics.set(owner, diagnostic);
     return { buildMarker: contract.deployment.buildMarker, environment, transcript };
   });
   const { buildMarker, environment } = yield* start(search);
@@ -263,7 +267,15 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     }
   }
   const { transcript: edgeTranscript } = yield* start(edge);
-  return { ...authority, composition: snapshot.composition, edgeTranscript, ownerBaseUrl, worker };
+  return {
+    ...authority,
+    composition: snapshot.composition,
+    edgeTranscript,
+    /** Prints the Shell gateway's and every owner's redacted log, for a failure that only they explain. */
+    logDiagnostics: logOwnerDiagnostics(authority.gatewayDiagnostics(), ownerDiagnostics).pipe(Effect.ignore),
+    ownerBaseUrl,
+    worker,
+  };
 });
 export type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
 
