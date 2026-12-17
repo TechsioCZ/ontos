@@ -1172,6 +1172,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     lane = 'SERVING',
     legacy = false,
     patch,
+    relations = false,
     states = commerceSearchCapabilityStates,
     withAxes = false,
     withEquivalents = 'none',
@@ -1183,6 +1184,11 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
     readonly legacy?: boolean;
     readonly patch?: SearchOptionsPatch;
+    /**
+     * Category c and Brand c only an unreleased Product carries, Category d a MATCH-only Category of the first released
+     * Product and Brand d a FACET Brand of the second one.
+     */
+    readonly relations?: boolean;
     readonly states?: CommerceSearchCapabilityStates;
     readonly withAxes?: boolean;
     readonly withEquivalents?: 'all' | 'none' | 'partial';
@@ -1311,24 +1317,45 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(pipelineLane);
   // An unreleased Product (Assortment did not include it) is built like the others but never becomes a document.
   const [firstCategory = catalogRef('product-category', '2'), ...otherCategories] = pipelineCategories;
-  const releasedProduct = (categoryRef: typeof firstCategory, extraColor?: ExtraColor) => ({
-    categoryRef,
-    extraColor,
-    released: true,
+  const facetUses = ['DISPLAY', 'MATCH', 'FACET'];
+  const matchOnlyBrand = { brandRef: catalogRef('brand', '9'), uses: pipelineUses };
+  interface PipelineProduct {
+    readonly brand: { readonly brandRef: ReturnType<typeof catalogRef<'brand'>>; readonly uses: readonly string[] };
+    readonly categoryRef: typeof firstCategory;
+    readonly extraCategory?:
+      | { readonly categoryRef: typeof firstCategory; readonly uses: readonly string[] }
+      | undefined;
+    readonly extraColor?: ExtraColor | undefined;
+    readonly released: boolean;
+  }
+  const released = [firstCategory, ...otherCategories].map((categoryRef, index): PipelineProduct => {
+    if (index === 0) {
+      return {
+        brand: matchOnlyBrand,
+        categoryRef,
+        extraCategory: relations ? { categoryRef: catalogRef('product-category', 'd'), uses: ['MATCH'] } : undefined,
+        extraColor: colors.matchOnly === undefined ? undefined : { text: colors.matchOnly, uses: ['MATCH'] },
+        released: true,
+      };
+    }
+    const brand = relations && index === 1 ? { brandRef: catalogRef('brand', 'd'), uses: facetUses } : matchOnlyBrand;
+    return { brand, categoryRef, released: true };
   });
-  const products = [
-    releasedProduct(
-      firstCategory,
-      colors.matchOnly === undefined ? undefined : { text: colors.matchOnly, uses: ['MATCH'] },
-    ),
-    ...otherCategories.map((categoryRef) => releasedProduct(categoryRef)),
-    ...(colors.hidden === undefined
+  const unreleased: readonly PipelineProduct[] =
+    colors.hidden === undefined && !relations
       ? []
-      : [{ categoryRef: firstCategory, extraColor: { text: colors.hidden, uses: ['FACET'] }, released: false }]),
-  ];
+      : [
+          {
+            brand: relations ? { brandRef: catalogRef('brand', 'c'), uses: facetUses } : matchOnlyBrand,
+            categoryRef: relations ? catalogRef('product-category', 'c') : firstCategory,
+            extraColor: colors.hidden === undefined ? undefined : { text: colors.hidden, uses: ['FACET'] },
+            released: false,
+          },
+        ];
+  const products = [...released, ...unreleased];
   const built = yield* Effect.forEach(
     products,
-    ({ categoryRef, extraColor, released }, index) =>
+    ({ brand, categoryRef, extraCategory, extraColor, released: isReleased }, index) =>
       Effect.gen(function* buildPipelineDocument() {
         const productRef = catalogRef('product', String(index + 4));
         const document = yield* buildDiscoveryDocument({
@@ -1343,7 +1370,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             pageOrdinal: 0,
             receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
               buildId,
-              includedProductRefs: released ? [productRef] : [],
+              includedProductRefs: isReleased ? [productRef] : [],
               outcome: 'STAGED',
               pageOrdinal: 0,
               step: 'PAGE',
@@ -1357,16 +1384,11 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
           row: {
             _tag: 'CANDIDATE',
             brand: {
-              brandRef: {
-                moduleId,
-                resourceId: pipelineId('9'),
-                resourceType: 'commerce.catalog.brand',
-                tenantId: pipelineTenant,
-              },
+              brandRef: brand.brandRef,
               kind: 'ASSIGNED',
               label: { locale: pipelineLanguage, revision: 1, text: 'table', uses: pipelineUses },
               revision: 1,
-              uses: pipelineUses,
+              uses: brand.uses,
             },
             categories: {
               ancestors: [],
@@ -1376,6 +1398,15 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                   label: { locale: pipelineLanguage, revision: 1, text: `Category ${index}`, uses: ['FACET'] },
                   uses: ['FACET'],
                 },
+                ...(extraCategory === undefined
+                  ? []
+                  : [
+                      {
+                        categoryRef: extraCategory.categoryRef,
+                        label: { locale: pipelineLanguage, revision: 1, text: 'Odd', uses: extraCategory.uses },
+                        uses: extraCategory.uses,
+                      },
+                    ]),
               ],
               revision: { assignments: 1, hierarchy: 1 },
             },
@@ -1401,7 +1432,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             },
           },
         });
-        if (!released) {
+        if (!isReleased) {
           return document === null ? [] : yield* Effect.die('An unreleased Product must not become a document');
         }
         if (document?.structured === undefined) {
@@ -1743,22 +1774,31 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
-  it.effect('answers a filter value no released Product carries with a complete empty page, never an outage', () =>
-    Effect.gen(function* unseenFilterValue() {
-      const pipeline = yield* storefrontPipeline(listingKey);
-      // No released Product carries Category 4 (as when its only Product is hidden) and Brand 9 is granted MATCH only.
-      // Both are a valid question without a result to show; neither tells an outsider why (#1625, #1628, #1684).
-      const unseenCategory = catalogRef('product-category', '4');
-      const answers = yield* Effect.forEach(
-        [{ categories: [unseenCategory] }, { brands: [catalogRef('brand', '9')] }],
-        (filters) =>
-          pipeline.provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include', filters }, pipeline.context)),
-        { concurrency: 1 },
-      );
-      const [category, brand] = answers.map(({ result }) => result);
-      expect(category).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
-      expect(brand).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
-      expect(JSON.stringify(category)).not.toContain(unseenCategory.resourceId);
+  it.effect('answers hidden-only, MATCH-only and unknown Brands and Categories with byte-identical empty pages', () =>
+    Effect.gen(function* unseenRelation() {
+      // Category c and Brand c only an unreleased Product carries; Category d and Brand 9 are granted MATCH only;
+      // Category 4 and Brand f do not exist. None may tell an outsider why it shows nothing (#1625, #1628, #1684).
+      const pipeline = yield* storefrontPipeline(listingKey, { relations: true });
+      type Filters = NonNullable<Parameters<typeof runStorefrontProductSearch>[0]['filters']>;
+      const ask = (filters: Filters) =>
+        pipeline
+          .provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include', filters }, pipeline.context))
+          .pipe(Effect.map(({ result }) => JSON.stringify(result)));
+      const category = (digit: string) => ask({ categories: [catalogRef('product-category', digit)] });
+      const brand = (digit: string) => ask({ brands: [catalogRef('brand', digit)] });
+      for (const [hidden, matchOnly, unknown, visible] of [
+        [yield* category('c'), yield* category('d'), yield* category('4'), yield* category('2')],
+        [yield* brand('c'), yield* brand('9'), yield* brand('f'), yield* brand('d')],
+      ]) {
+        expect(JSON.parse(hidden ?? '')).toMatchObject({
+          products: { hits: [], total: { value: 0 } },
+          state: 'results',
+        });
+        expect(matchOnly).toBe(hidden);
+        expect(unknown).toBe(hidden);
+        expect(JSON.parse(visible ?? '')).toMatchObject({ products: { total: { value: 1 } }, state: 'results' });
+      }
+      expect(yield* category('c')).not.toContain(pipelineId('c'));
     }),
   );
 
