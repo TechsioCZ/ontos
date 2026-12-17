@@ -1,9 +1,15 @@
 import { Effect, Result, Schema } from 'effect';
+import { CurrencyConflict } from '@app/commerce-market-catalog/currency-save';
+import type { CurrencyConflictReason } from '@app/commerce-market-catalog/currency-save';
 import { verifyCurrencySave } from './currency-save.ts';
 import type { CurrencySaveEvidence, CurrencySaveIntent } from './currency-save.ts';
 
-const WriteFailureSchema = Schema.Literals(['forbidden', 'conflict', 'unavailable']);
-type WriteFailure = typeof WriteFailureSchema.Type;
+export class CurrencyConflictError extends Schema.TaggedError<CurrencyConflictError>()(
+  'CurrencyConflictError',
+  CurrencyConflict.fields,
+) {}
+export const conflict = (reason: CurrencyConflictReason) => Effect.fail(new CurrencyConflictError({ reason }));
+type WriteFailure = CurrencyConflictError | 'unavailable';
 export const ConfigurationSchema = Schema.TaggedUnion({
   Configured: { revision: Schema.Number },
   Proposed: {},
@@ -63,7 +69,7 @@ export const configureIfChanged = <E>(
 ) => {
   const [row] = rows;
   if (rows.length !== 1 || row === undefined || row.revision !== intent.command.expectedRevision) {
-    return Effect.fail('conflict' as const);
+    return conflict('changed');
   }
   return verifyCurrencySave(intent, row.revision, catalog, rows) === undefined
     ? write

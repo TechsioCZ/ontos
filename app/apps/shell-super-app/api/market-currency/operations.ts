@@ -1,11 +1,11 @@
 import { digest } from './digest.ts';
-import { Data, DateTime, Effect, Equal, Predicate, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Equal, Redacted, Schema } from 'effect';
 import { executeCurrentMarketCatalogWithAuthorization } from '@app/commerce-market-catalog/api/client';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import type { CurrencySaveIntent } from './currency-save.ts';
 import { SecureRandom } from 'effect/crypto';
-import { verifyCurrencySave } from './currency-save.ts';
-import { configureIfChanged, saveWithCurrencyPolicy } from './currency-save-flow.ts';
+import { marketConflict, verifyCurrencySave } from './currency-save.ts';
+import { conflict, configureIfChanged, CurrencyConflictError, saveWithCurrencyPolicy } from './currency-save-flow.ts';
 import { executeManageMarketsWithAuthorization } from '@app/merchandise/apis/manage-markets-action/client';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
@@ -25,9 +25,7 @@ import { pricingObservation, pricingPlan, requiredCurrencies, verifyPricing } fr
 type Session = Effect.Success<ReturnType<typeof authorizeCurrencySave>>;
 const { legalEntityId, storefrontId, tenantId } = currencyTarget;
 const uuid = Effect.sync(() => SecureRandom.uuidV4Unsafe());
-class OwnerConflict extends Data.TaggedError('OwnerConflict')<{ readonly cause: unknown }> {}
-const ownerConflict = <E>(cause: E) => new OwnerConflict({ cause });
-const conflict = () => Effect.fail('conflict' as const);
+const review = (reason: 'pricing' | 'purchase-policy') => () => new CurrencyConflictError({ reason });
 
 const verifiedCatalog = Effect.fn('Operations.verifiedCatalog')(function* verifiedCatalog(
   session: Session,
@@ -40,30 +38,9 @@ const verifiedCatalog = Effect.fn('Operations.verifiedCatalog')(function* verifi
     yield* uuid,
     catalogGrant.options,
   );
-  const { command, marketId } = intent;
-  const associations = catalog.associations.filter(
-    (a) => a.channel === 'B2C' && a.storefrontRef.appId === storefrontId && a.marketRef.resourceId === marketId,
-  );
-  const [link] = associations;
-  const definitions = catalog.markets.filter((m) => m.marketRef.resourceId === marketId);
-  const [market] = definitions;
-  if (
-    link === undefined ||
-    associations.length !== 1 ||
-    link.marketRef.tenantId !== tenantId ||
-    link.storefrontRef.tenantId !== tenantId ||
-    link.sellingLegalEntityRef.tenantId !== tenantId ||
-    link.sellingLegalEntityRef.resourceId !== legalEntityId ||
-    definitions.length !== 1 ||
-    market === undefined ||
-    market.lifecycle !== 'ACTIVE' ||
-    !market.channels.includes('B2C') ||
-    market.marketRef.tenantId !== tenantId ||
-    market.sellingLegalEntityRef.tenantId !== tenantId ||
-    market.sellingLegalEntityRef.resourceId !== legalEntityId ||
-    market.marketCode !== command.marketCode
-  ) {
-    return yield* conflict();
+  const reason = marketConflict(intent, catalog);
+  if (reason !== undefined) {
+    return yield* conflict(reason);
   }
   return catalog;
 });
@@ -88,14 +65,13 @@ const snapshot = Effect.fn('Operations.snapshot')(function* snapshot(session: Se
     rows.length !== 1 ||
     row.marketCode !== command.marketCode
   ) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   return { catalog, revision: records.revision, rows };
 });
 const read = (session: Session, intent: CurrencySaveIntent, revision: number) =>
   snapshot(session, intent).pipe(
     Effect.map(({ catalog, rows }) => verifyCurrencySave(intent, revision, catalog, rows)),
-    Effect.mapError(ownerConflict),
   );
 
 const support = Effect.fn('Operations.support')(function* support(session: Session) {
@@ -111,7 +87,7 @@ const support = Effect.fn('Operations.support')(function* support(session: Sessi
     yield* uuid,
     grant.options,
   );
-  return yield* pricingObservation(raw, effectiveAt).pipe(Effect.mapError(ownerConflict));
+  return yield* pricingObservation(raw, effectiveAt).pipe(Effect.mapError(review('pricing')));
 });
 const sellerApiPrefix = '/commerce-customer-context-api';
 const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
@@ -133,11 +109,11 @@ const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSel
     grant.options,
   );
   const current = yield* client.purchaseCurrencyPolicyCurrent.execute({ payload: { at } });
-  return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(ownerConflict));
+  return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(review('purchase-policy')));
 });
 
-const saveError = <E>(error: E) =>
-  error === 'conflict' || Predicate.isTagged(error, 'OwnerConflict') ? ('conflict' as const) : ('unavailable' as const);
+const isConflict = Schema.is(CurrencyConflictError);
+const saveError = <E>(error: E) => (isConflict(error) ? error : ('unavailable' as const));
 type Support = Effect.Success<ReturnType<typeof support>>;
 // Observation timestamps and proofs rotate on every read. Pin the owner state, including no-op plans.
 const pricingState = (current: Support) =>
@@ -154,24 +130,24 @@ const pricingState = (current: Support) =>
 const checkSupport = (session: Session, expected: Support) =>
   support(session).pipe(
     Effect.flatMap((current) =>
-      Equal.equals(pricingState(current), pricingState(expected)) ? Effect.void : conflict(),
+      Equal.equals(pricingState(current), pricingState(expected)) ? Effect.void : conflict('changed'),
     ),
   );
 const prepare = Effect.fn('Operations.prepare')(function* prepare(session: Session, intent: CurrencySaveIntent) {
   const { command, marketId } = intent;
   if (intent.tenantId !== tenantId || intent.legalEntityId !== legalEntityId || command.marketId !== marketId) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   const market = yield* snapshot(session, intent);
   if (market.rows[0]?.revision !== command.expectedRevision) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   const required = yield* requiredCurrencies([marketId], [command]);
   const { before, policy } = yield* Effect.all(
     { before: support(session), policy: observeSeller(session, intent) },
     { concurrency: 2 },
   );
-  const plan = yield* pricingPlan(before, required, currencyActions.pricing).pipe(Effect.mapError(ownerConflict));
+  const plan = yield* pricingPlan(before, required, currencyActions.pricing).pipe(Effect.mapError(review('pricing')));
   return { before, market, plan, policy };
 });
 type Prepared = Effect.Success<ReturnType<typeof prepare>>;
@@ -182,7 +158,7 @@ const revalidate = Effect.fn('Operations.revalidate')(function* revalidate(
 ) {
   const policy = yield* observeSeller(session, intent);
   if (policy.generation !== prepared.policy.generation || !Equal.equals(policy.writes, prepared.policy.writes)) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   yield* checkSupport(session, prepared.before);
   return policy;
@@ -194,7 +170,7 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
   prepared: Prepared,
 ) {
   const check = read(session, intent, revision).pipe(
-    Effect.flatMap((value) => (value === undefined ? conflict() : Effect.void)),
+    Effect.flatMap((value) => (value === undefined ? conflict('changed') : Effect.void)),
   );
   const observe = observeSeller(session, intent);
   const initial = yield* revalidate(session, intent, prepared);
@@ -219,7 +195,7 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
       yield* checkSupport(session, verifiedSupport);
       const [write] = policy.writes;
       if (write === undefined) {
-        return yield* conflict();
+        return yield* conflict('changed');
       }
       const expectedGeneration = policy.generation;
       const idempotencyKey = yield* digest([tenantId, currencyActions.seller, expectedGeneration, write]);
@@ -257,18 +233,18 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
         receipt.generation !== expectedGeneration + 1 ||
         !receipt.revisionIds.includes(revisionId)
       ) {
-        return yield* conflict();
+        return yield* conflict('changed');
       }
       const fresh = yield* observe;
       if (fresh.generation !== receipt.generation || !Equal.equals(fresh.writes, policy.writes.slice(1))) {
-        return yield* conflict();
+        return yield* conflict('changed');
       }
       return fresh;
     }),
   );
   const final = yield* observe;
   if (final.generation !== applied.generation || final.writes.length !== 0 || verifiedSupport === null) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   yield* checkSupport(session, verifiedSupport);
   yield* check;
@@ -288,7 +264,7 @@ const configure = Effect.fn('Operations.configure')(function* configure(
   yield* revalidate(session, request, prepared);
   const fresh = yield* snapshot(session, request);
   if (fresh.revision !== revision || fresh.rows[0]?.revision !== command.expectedRevision) {
-    return yield* conflict();
+    return yield* conflict('changed');
   }
   const grant = yield* session.gateway('merchandise');
   const result = yield* executeManageMarketsWithAuthorization(payload, Redacted.value(grant.credential), yield* uuid, {
@@ -311,14 +287,11 @@ export const saveCurrency = (session: Session, intent: CurrencySaveIntent) =>
         prepared.market.rows,
         configure(session, prepared, request).pipe(Effect.mapError(saveError)),
       ),
-    preflight: () =>
-      session.tenantId === tenantId && session.legalEntityId === legalEntityId
-        ? prepare(session, intent).pipe(Effect.mapError(saveError))
-        : Effect.fail('forbidden' as const),
+    preflight: () => prepare(session, intent).pipe(Effect.mapError(saveError)),
     read: (_prepared, request, revision) =>
       read(session, request, revision).pipe(
         Effect.mapError(saveError),
-        Effect.flatMap((evidence) => (evidence === undefined ? conflict() : Effect.succeed(evidence))),
+        Effect.flatMap((evidence) => (evidence === undefined ? conflict('changed') : Effect.succeed(evidence))),
       ),
     reconcileAndVerify: (prepared, { settings }) =>
       reconcile(session, intent, settings.revision, prepared).pipe(Effect.mapError(saveError)),

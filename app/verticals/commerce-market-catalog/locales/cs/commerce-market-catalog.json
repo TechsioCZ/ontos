@@ -209,6 +209,13 @@
         "title": "Sortiment a ceník",
         "currencyConsent": "Uložit nebo znovu uložit {{code}}. Povolit chybějící měnu {{currency}} pro celého tenanta a nastavit měnová pravidla nákupu pro tuto firmu a trh. Změny sortimentu uložte samostatně.",
         "currencyIncomplete": "Nastavení měny není ověřeno. Ceník už může být uložený. Zkontrolujte aktuální nastavení a zopakujte uložení se zaškrtnutou volbou měny.",
+        "currencyOwnerOnly": "Měnu trhu může změnit jen ten, kdo smí měnit podporované měny celého tenanta i nákupní měnová pravidla firmy (vlastník tenanta).",
+        "currencyReview": {
+          "market-inactive": "Měnu {{currency}} nelze nastavit, protože trh {{code}} není aktivní. Nejdřív trh aktivujte, potom uložení zopakujte.",
+          "market-unlinked": "Měnu {{currency}} nelze nastavit, protože trh {{code}} neprodává právě v jednom e-shopu v kanálu B2C. Zkontrolujte přiřazení e-shopů.",
+          "purchase-policy": "Měnu {{currency}} nelze nastavit, protože nákupní měnová pravidla firmy pro trh {{code}} si odporují nebo čekají na naplánovanou změnu. Nejdřív je musí zkontrolovat jejich správce.",
+          "pricing": "Měnu {{currency}} nelze nastavit, protože podporované měny tenanta čekají na naplánovanou změnu, nejsou aktuální nebo by jich bylo víc než osm. Nejdřív je musí zkontrolovat jejich správce."
+        },
         "notConfigured": "Trh zatím nemá ceník ani sortiment, e-shop na něm proto nic nenabízí.",
         "configure": "Nastavit ceník",
         "configureTitle": "Nastavit ceník trhu {{code}}?",

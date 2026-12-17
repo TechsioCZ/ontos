@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { after, test } from 'node:test';
-import { Cause, Effect, Exit, Layer, ManagedRuntime, Redacted } from 'effect';
+import { Cause, Effect, Exit, Layer, ManagedRuntime, Redacted, Schema } from 'effect';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import { marketId, reset, snapshot } from './akros-currency-owners.mjs';
+import { CurrencyConflictError } from '../../apps/shell-super-app/api/market-currency/currency-save-flow.ts';
 
 const { legalEntityId, tenantId } = currencyTarget;
 const runtime = ManagedRuntime.make(Layer.empty);
@@ -95,6 +96,30 @@ const choices = (currencyCode) =>
     scope: { kind: 'SELLER', sellingLegalEntityId: legalEntityId },
     value: { currencyCode, kind },
   }));
+const isConflict = Schema.is(CurrencyConflictError);
+/**
+ * @param {Exit.Exit<unknown, unknown>} exit - A refused save.
+ * @returns {unknown} What the operator is told: the conflict's reason, or the bare failure.
+ */
+const refusal = (exit) => {
+  const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+  return isConflict(failure) ? failure.reason : failure;
+};
+const policyReview = 'purchase-policy';
+/** @type {Record<string, string>} */
+const told = {
+  'changed pricing schedule revision': 'changed',
+  'changed seller generation': 'changed',
+  'duplicate constraint': policyReview,
+  'duplicate revision': policyReview,
+  'EUR constraint': policyReview,
+  'EUR default': policyReview,
+  'ninth currency': 'pricing',
+  'pricing read denied': 'unavailable',
+  'pricing schedule': 'pricing',
+  'seller read denied': 'unavailable',
+  'seller schedule': policyReview,
+};
 for (const [name, options] of Object.entries({
   'changed pricing schedule revision': { drift: 'pricing' },
   'changed seller generation': { drift: 'seller' },
@@ -116,11 +141,12 @@ for (const [name, options] of Object.entries({
   'seller schedule': { schedule: 'seller' },
 })) {
   testSave(
-    `EUR to PLN refuses ${name} without any write`,
+    `EUR to PLN refuses ${name} without any write and says why`,
     Effect.gen(function* refuses() {
       const result = yield* run(options);
       assert.ok(Exit.isFailure(result));
       assert.ok(Exit.hasFails(result));
+      assert.equal(refusal(result), told[name]);
       assert.deepEqual(snapshot().writes, []);
       assert.equal(snapshot().row.currency, 'EUR');
     }),
