@@ -125,8 +125,6 @@ These are facts storefront search is expected to use that no owner provides to S
 - **Storefront addresses on the demo line.** `origin/demo/sales-crm` at `93a8c77fa3` has neither
   `src/integrations/storefront-addresses/` nor `src/query/storefront-links.ts`, so demo results carry no Registry
   links.
-- **Capability registry.** `src/capabilities/registry.ts` still reports `customer.b2b-discovery` and
-  `customer.retail-discovery` as `notInstalled`, although the company and signed-in listing paths are wired.
 
 ## Unverified
 
