@@ -193,7 +193,10 @@ export const productSearchQuestion = (
             'price',
             filters.price === undefined
               ? undefined
-              : { ...stated('max', filters.price.max), ...stated('min', filters.price.min) },
+              : {
+                  ...stated('max', filters.price.max),
+                  ...stated('min', filters.price.min),
+                },
           ),
         },
   ),
@@ -611,6 +614,8 @@ const publicRetailListing = Effect.fnUntraced(function* publicRetailListing(
   return { ...intent, languageTag, retail: { discoveryProof: proof.discoveryProof, marketId: request.marketId } };
 });
 
+type SearchListing = Effect.Success<ReturnType<typeof executeStorefrontProductSearchWithAuthorization>>;
+
 /** Private first-page read. Pricing is consumed once, between two independently authorized observations. */
 export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRetailListing')(
   function* readVerifiedRetailListing(
@@ -650,6 +655,32 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     const grantTransport = yield* discoveryTransport(listingRoute, undefined, window);
     const grant = (issue: () => ReturnType<typeof searchCredential>) =>
       hop(Effect.suspend(issue).pipe(Effect.provideContext(grantTransport)));
+    /**
+     * Search prices only a complete answer of 1 to 24 Products. A verified answer without Products is no results and
+     * needs no price; more matches than one priced answer holds can never be priced, so it is no outage to retry.
+     */
+    const unpricedAnswer = Effect.fnUntraced(function* unpricedAnswer(
+      listing: Extract<SearchListing, { readonly state: 'results' }>,
+      first: boolean,
+      discoveryProof: string,
+    ) {
+      const { hits, next, total } = listing.products;
+      if (
+        first &&
+        hits.length === 0 &&
+        next === undefined &&
+        total?.value === 0 &&
+        (intent.sort === undefined || listing.appliedSort === intent.sort) &&
+        (intent.facets === 'include') === (listing.facets !== undefined) &&
+        window.accepts(yield* Clock.currentTimeMillis)
+      ) {
+        return { empty: true, listing, proof: discoveryProof } as const;
+      }
+      if (next !== undefined || (total !== undefined && total.value > hits.length)) {
+        return yield* channel.refuse({ code: 'REQUEST_TOO_LARGE' });
+      }
+      return yield* unavailable();
+    });
     const observe = Effect.fnUntraced(function* observe(renewal?: {
       readonly proof: string;
       readonly validUntil: DateTime.Utc;
@@ -679,8 +710,11 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
           window,
         ),
       );
-      if (listing.state !== 'results' || listing.retailPricing === undefined) {
+      if (listing.state !== 'results') {
         return yield* unavailable();
+      }
+      if (listing.retailPricing === undefined) {
+        return yield* unpricedAnswer(listing, renewal === undefined, proof.discoveryProof);
       }
       const { catalog, context, validUntil } = listing.retailPricing;
       if (
@@ -698,9 +732,12 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       ) {
         return yield* unavailable();
       }
-      return { listing, proof: proof.discoveryProof };
+      return { empty: false, listing, proof: proof.discoveryProof } as const;
     });
     const original = yield* observe();
+    if (original.empty) {
+      return { kind: 'empty' as const, listing: original.listing, pairs: [], window };
+    }
     const priced = yield* readRetailPricingAlternatives(
       channel,
       original.listing,
@@ -713,7 +750,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
     }
-    return { ...priced, validUntil: DateTime.makeUnsafe(window.until), window };
+    return { ...priced, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
   },
 );
 

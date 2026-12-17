@@ -108,6 +108,27 @@ interface ReleasedPrice {
   };
 }
 
+/** Each released price with the Catalog selection it was asked for; `null` for a line that is not one. */
+const releasedPrices = (pairs: readonly ReleasedPrice[]) => {
+  const prices = [];
+  for (const { price, purchase } of pairs) {
+    const [line] = purchase.decision.lines;
+    if (line === undefined || purchase.decision.lines.length !== 1) {
+      return null;
+    }
+    const { selection, unitRef } = line.catalog;
+    prices.push({
+      amount: price.amount,
+      currencyCode: price.currencyCode,
+      packageId: selection.packageOption?.optionRef.resourceId,
+      productId: selection.productRef.resourceId,
+      unitId: unitRef.resourceId,
+      variantId: selection.variantRef.resourceId,
+    });
+  }
+  return prices;
+};
+
 /**
  * A price range or price order of a priced Retail answer, applied once Pricing released every price of the complete
  * answer (E-PRICE-BASIS/A). Search named each Product's relevant selections; the order compares only those released
@@ -122,27 +143,16 @@ export const orderRetailPrices = (
 ): StorefrontProductSearchResults | undefined => {
   const range = filters?.price;
   const priceSort = sort === 'PRICE_ASC' || sort === 'PRICE_DESC' ? sort : undefined;
-  if (range === undefined && priceSort === undefined) {
+  // A verified answer without Products has nothing to price; its order and range are trivially its own.
+  if ((range === undefined && priceSort === undefined) || (results.items.length === 0 && results.total === 0)) {
     return results;
   }
   if (cohorts === undefined || results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
     return undefined;
   }
-  const prices = [];
-  for (const { price, purchase } of pairs) {
-    const [line] = purchase.decision.lines;
-    if (line === undefined || purchase.decision.lines.length !== 1) {
-      return undefined;
-    }
-    const { selection, unitRef } = line.catalog;
-    prices.push({
-      amount: price.amount,
-      currencyCode: price.currencyCode,
-      packageId: selection.packageOption?.optionRef.resourceId,
-      productId: selection.productRef.resourceId,
-      unitId: unitRef.resourceId,
-      variantId: selection.variantRef.resourceId,
-    });
+  const prices = releasedPrices(pairs);
+  if (prices === null) {
+    return undefined;
   }
   const order = orderRetailListingByPrice({ cohorts, prices, range, sort: priceSort });
   const byProduct = new Map(results.items.map((item) => [item.productId, item]));

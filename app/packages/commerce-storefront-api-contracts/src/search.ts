@@ -160,27 +160,23 @@ export type StorefrontSearchAttributeFilter = typeof StorefrontSearchAttributeFi
 const filterList = <Item extends Schema.Top>(item: Item) =>
   Schema.optionalKey(Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_FILTER_MAXIMUM)));
 
-/** A price is never below zero. */
-const priceBound = decimal.check(Schema.makeFilter((value) => !value.startsWith('-')));
+/** A price is never below zero: an exact decimal in text form, without a sign. */
+const priceBound = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u));
+const priceRangeDescription =
+  'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest comparable one-unit pre-tax price of its relevant Variants and packages lies within the bounds, both inclusive. A Product without such a price never matches.';
 
 /**
  * The Product price range, inclusive at both bounds: at least one bound, never a lower bound above the upper one. It
  * compares the lowest comparable price of each Product's relevant Variants and packages in the customer's own
  * one-unit price basis; a Product without such a price never matches.
  */
-export const StorefrontSearchPriceRangeSchema = Schema.Struct({
-  max: Schema.optionalKey(priceBound),
-  min: Schema.optionalKey(priceBound),
-})
-  .check(
-    Schema.makeFilter(({ max, min }) =>
-      max === undefined ? min !== undefined : min === undefined || compareDecimals(min, max) <= 0,
-    ),
-  )
-  .annotate({
-    description:
-      'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest comparable one-unit pre-tax price of its relevant Variants and packages lies within the bounds. A Product without such a price never matches.',
-  });
+export const StorefrontSearchPriceRangeSchema = Schema.Union([
+  Schema.Struct({ max: Schema.optionalKey(priceBound), min: priceBound }).check(
+    Schema.makeFilter(({ max, min }) => max === undefined || compareDecimals(min, max) <= 0),
+  ),
+  // A dropped lower bound must never turn an inverted range into a valid upper one.
+  Schema.Struct({ max: priceBound, min: Schema.optionalKey(Schema.Never) }),
+]).annotate({ description: priceRangeDescription });
 export type StorefrontSearchPriceRange = typeof StorefrontSearchPriceRangeSchema.Type;
 
 export const StorefrontSearchFiltersSchema = Schema.Struct({
@@ -554,7 +550,7 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
             'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read.',
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
         }),
         suggestions: publicRead({
           audience: anonymousVisitor,

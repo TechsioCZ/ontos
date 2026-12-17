@@ -7331,7 +7331,7 @@
         "body.filters.price.min": {
           "enum": [],
           "required": false,
-          "type": "string"
+          "type": "|string"
         },
         "body.limit": {
           "enum": [],

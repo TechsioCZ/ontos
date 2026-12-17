@@ -792,13 +792,26 @@ const listingDelegate =
 
 const exactVariant = { kind: 'variant', variantRef } as const;
 const exactPackage = { kind: 'package_option', packageDefinitionRef: optionRef, variantRef } as const;
-type ListingTarget = typeof exactVariant | typeof exactPackage | 'empty_first';
+type ListingTarget = typeof exactVariant | typeof exactPackage | 'empty_first' | 'price_desc';
+/** Search ranks the unpriced Saw first and names each roster Product's relevant selections for a price order. */
+const priceOrdered = (source: typeof initialPage) => {
+  const ranked = emptyProductFirst(source);
+  const { retailPricing } = ranked;
+  const priceCohorts = retailPricing.catalog.selections.products.map((product) => ({
+    productRef: product.productRef,
+    selections: product.selections.map(({ selection }) => selection),
+  }));
+  return { ...ranked, appliedSort: 'PRICE_DESC', retailPricing: { ...retailPricing, priceCohorts } };
+};
 const targetedPage = (source: typeof initialPage, exactTarget?: ListingTarget) => {
   if (exactTarget === undefined) {
     return source;
   }
   if (exactTarget === 'empty_first') {
     return emptyProductFirst(source);
+  }
+  if (exactTarget === 'price_desc') {
+    return priceOrdered(source);
   }
   const hits = source.products.hits.map((hit) => ({
     ...hit,
@@ -984,6 +997,52 @@ it.effect('releases only customer fields and pairs reversed prices with the bare
   }),
 );
 
+const askForPriceOrder = (channel: StorefrontCustomerChannelContext) =>
+  answerSearchList(
+    { payload: { ...listingPayload, retail: { ...retail, pricing: 'one_unit' }, sort: 'PRICE_DESC' } },
+    channel,
+  );
+interface SearchedProducts {
+  readonly hits: readonly unknown[];
+  readonly next?: string;
+  readonly total: { readonly kind: 'exact'; readonly value: number };
+}
+const searchedPage = (products: SearchedProducts) => ({ appliedSort: 'RELEVANCE', products, state: 'results' });
+
+it.effect('orders by the cohort Search named only after Pricing released every price, unpriced last', () =>
+  Effect.gen(function* priceOrder() {
+    const { result } = yield* listingFixture(askForPriceOrder, 'price_desc')();
+    // Search ranked the Saw first; its relevant selections have no price, so it goes last.
+    expect(Result.getOrThrow(result)).toMatchObject({
+      items: [
+        { name: 'Drill', prices: [{ amount: '12.50' }, { amount: '25.75' }] },
+        { name: 'Saw', prices: [] },
+      ],
+      sort: 'PRICE_DESC',
+      total: 2,
+    });
+  }),
+);
+
+it.effect('answers a verified empty priced listing as no results and too many matches as a declared refusal', () =>
+  Effect.gen(function* unpricedAnswers() {
+    const { hits } = pageWire.products;
+    const empty = yield* verifyCustomerListing(renewedPage, {
+      mismatch: { page: searchedPage({ hits: [], total: { kind: 'exact', value: 0 } }), request: { limit: 1 } },
+    });
+    expect(Result.getOrThrow(empty.result)).toStrictEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+    for (const products of [
+      { hits, next: 'more', total: { kind: 'exact', value: 2 } },
+      { hits, total: { kind: 'exact', value: 30 } },
+    ] as const) {
+      const broad = yield* verifyCustomerListing(renewedPage, {
+        mismatch: { page: searchedPage(products), request: { limit: 1 } },
+      });
+      expect(Option.getOrThrow(Result.getFailure(broad.result))).toMatchObject({ code: 'REQUEST_TOO_LARGE' });
+    }
+  }),
+);
+
 it.effect('reissues discovery and repeats one-unit Search after pricing the original roster once', () =>
   Effect.gen(function* renewedEvidence() {
     const { bodies, deadlines, result } = yield* verifyListing();
@@ -1024,6 +1083,9 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       search(secondProof),
     ]);
     const verifiedAnswer = Result.getOrThrow(result);
+    if (verifiedAnswer.kind !== 'priced') {
+      throw new Error('Expected a priced listing');
+    }
     expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
     expect(verifiedAnswer.pairs).toStrictEqual([
       { price: listingPrices[0], purchase: purchases[0] },

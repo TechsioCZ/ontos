@@ -168,7 +168,8 @@ returned in each item's `prices[]`, limited to `exactTarget` when present. Each 
 request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
 `"PRICE_DESC"` where the storefront offers them: Products are compared by the lowest comparable price of their
 relevant Variants and packages, those without one come last and never match a range, and a range answers facets
-`unavailable`. There is no stock filter.
+`unavailable`. No match answers empty results; more matches than one priced page holds answers `REQUEST_TOO_LARGE`, so
+narrow the question rather than retry. There is no stock filter.
 
 ### Browser origins
 

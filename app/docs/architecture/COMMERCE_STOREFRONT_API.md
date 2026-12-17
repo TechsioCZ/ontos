@@ -1396,8 +1396,12 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `orderRetailListingByPrice` of `@app/commerce-search-contracts`: a Product's metric is the lowest released price
   of those selections, known only when every one is priced in one Unit and currency; the range and both orders use
   that same minimum over the complete answer; unknown is last in both orders and never matches a range; ties go by
-  Product id. Minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`), never compared. A
-  range answers `facets: unavailable` and `total` of what remains. Search computes no price, and Core holds none.
+  Product id. Minima in more than one Unit or currency, or a nonempty answer in which no Product has a minimum, are
+  refused (`CUSTOMER_DATA_UNAVAILABLE`), never labelled as a price order. A range answers `facets: unavailable` and
+  `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
+  the member keys Core matched. The Price facet setting only admits the range: it never turns the storefront's other
+  facet counts off. A priced question with no match answers empty results without asking Pricing; one with more
+  matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.
