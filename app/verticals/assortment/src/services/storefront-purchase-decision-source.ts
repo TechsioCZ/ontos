@@ -4,6 +4,7 @@ import type {
   StorefrontPurchaseEligibilityResponse,
 } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningResponse } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
@@ -89,11 +90,14 @@ type Selection = StorefrontPurchaseEligibilityRequest['selection'];
 const isPlainVariant = ({ configuration, packageOption, setComposition }: Selection) =>
   configuration === undefined && packageOption === undefined && setComposition === undefined;
 
-/**
- * Catalog's own statement that exactly this Selection, Unit and Quantity is Current. It refuses a Set without its
- * composition, so a stated plain Variant is an atomic one. Returns the revisions the statement rests on.
- */
-const statedRevisions = Effect.fn('StorefrontPurchase.statedRevisions')(function* statedRevisions(
+type Stated = Extract<SelectionStockMeaningResponse, { readonly outcome: 'STATED' }>;
+
+const liveAt = ({ assessedAt, validUntil }: Stated, now: DateTime.Utc) =>
+  DateTime.isLessThanOrEqualTo(DateTime.makeUnsafe(assessedAt), now) &&
+  (validUntil === undefined || DateTime.isLessThan(now, DateTime.makeUnsafe(validUntil)));
+
+/** Catalog owns the opaque meaning identity for the exact Selection, Unit and Quantity requested. */
+const statedMeaning = Effect.fn('StorefrontPurchase.statedMeaning')(function* statedMeaning(
   context: StorefrontPurchaseContext,
   { amount, selection, unitRef }: StorefrontPurchaseEligibilityRequest,
 ) {
@@ -102,9 +106,14 @@ const statedRevisions = Effect.fn('StorefrontPurchase.statedRevisions')(function
   if (Option.isNone(answer)) {
     return yield* unavailable('Catalog did not answer for the Selection');
   }
-  return answer.value.outcome === 'STATED'
-    ? Option.some(answer.value.sourceRevisionRefs)
-    : Option.none<readonly [string, ...string[]]>();
+  const statement = yield* decode(selectionStockMeaningOperation.response, answer.value);
+  if (statement.outcome !== 'STATED') {
+    return Option.none<Stated>();
+  }
+  if (!liveAt(statement, yield* DateTime.now)) {
+    return yield* unavailable('Catalog did not provide a current Selection meaning');
+  }
+  return Option.some(statement);
 });
 
 interface Attempt {
@@ -199,7 +208,7 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
     return Option.some(INDETERMINATE);
   }
   const owners = established.success;
-  const stated = yield* statedRevisions(context, question);
+  const stated = yield* statedMeaning(context, question);
   if (Option.isNone(stated)) {
     return Option.some(INDETERMINATE);
   }
@@ -251,14 +260,20 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
         onNone: () => Effect.succeed(true),
         onSome: ({ observation }) => classificationStillCurrent(context, observation),
       }),
-      statedRevisions(context, question),
+      statedMeaning(context, question),
     ],
     { concurrency: 3 },
   );
   if (!ownersCurrent || !classificationCurrent || Option.isNone(statedAfter)) {
     return Option.none<StorefrontPurchaseEligibilityResponse>();
   }
-  if (statedAfter.value.join('\n') !== stated.value.join('\n')) {
+  const initial = stated.value;
+  const final = statedAfter.value;
+  if (
+    initial.exactSelectionMeaning.id !== final.exactSelectionMeaning.id ||
+    initial.sourceRevisionRefs.length !== final.sourceRevisionRefs.length ||
+    initial.sourceRevisionRefs.some((ref, index) => ref !== final.sourceRevisionRefs[index])
+  ) {
     return Option.none<StorefrontPurchaseEligibilityResponse>();
   }
 
@@ -272,6 +287,10 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
         !sameSets(observed.sets, sets) ||
         !(yield* publishable(attempt, { ...decided, productRef: selection.productRef }, fresh))
       ) {
+        return Option.none<Effect.Success<ReturnType<typeof services.persistEvidence>>>();
+      }
+      const now = yield* DateTime.now;
+      if (!liveAt(initial, now) || !liveAt(final, now)) {
         return Option.none<Effect.Success<ReturnType<typeof services.persistEvidence>>>();
       }
       return Option.some(
@@ -290,7 +309,7 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
     decidedAt: operationTime,
     decisionEvidenceId: published.value.evidenceRef.resourceId,
     outcome: decided.decision.outcome,
-    sourceRevisionRefs: revisionRefs(stated.value, decided, set),
+    sourceRevisionRefs: revisionRefs(initial.sourceRevisionRefs, decided, set),
   });
 });
 

@@ -8,6 +8,12 @@ import type { AvailabilityOwnerFailure } from './availability-owner-ports.ts';
 export type AvailabilityExactSelectionMeaning =
   CatalogToStockBindingResolutionRequest['demand']['exactSelectionMeaning'];
 
+type AvailabilityCatalogAttestation =
+  | Extract<AvailabilityOwnerAttestation, { _tag: 'NOT_CURRENT' }>
+  | (Extract<AvailabilityOwnerAttestation, { _tag: 'CURRENT' }> & {
+      readonly exactSelectionMeaning: AvailabilityExactSelectionMeaning;
+    });
+
 /**
  * Catalog, asked per execution through its published selection stock meaning: the exact selection meaning of the
  * requested Selection, Unit and Quantity, and their Currentness.
@@ -15,7 +21,7 @@ export type AvailabilityExactSelectionMeaning =
 export interface AvailabilityCatalogOwner {
   readonly attest: (
     input: AvailabilityAttestationRequest,
-  ) => Effect.Effect<AvailabilityOwnerAttestation, AvailabilityOwnerFailure>;
+  ) => Effect.Effect<AvailabilityCatalogAttestation, AvailabilityOwnerFailure>;
   readonly resolveStockMeaning: (
     input: Pick<AvailabilityAttestationRequest, 'subject'>,
   ) => Effect.Effect<AvailabilityExactSelectionMeaning, AvailabilityOwnerFailure>;

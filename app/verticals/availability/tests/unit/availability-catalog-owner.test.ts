@@ -54,7 +54,9 @@ it.effect('asks Catalog for the exact Selection, Unit and Quantity each time and
   Effect.gen(function* statedMeaning() {
     const { asked, owner } = ok(stated);
     expect(yield* owner.resolveStockMeaning({ subject })).toEqual(meaning);
-    expect(said(yield* owner.attest(question))).toEqual({
+    const attestation = yield* owner.attest(question);
+    expect(attestation).toMatchObject({ exactSelectionMeaning: meaning });
+    expect(said(attestation)).toEqual({
       businessAt: useBoundary.requiredAt,
       contractRef: 'commerce.catalog.api.selection-stock-meaning@1',
       evidenceRef: meaning.id,

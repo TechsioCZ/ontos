@@ -10,7 +10,7 @@ import {
   loadDatabaseIdentityConnections,
 } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -204,6 +204,53 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
       });
       expect(yield* ask(fixture, moving(1), question)).toMatchObject({ outcome: 'ELIGIBLE' });
       expect(yield* refusalOf(ask(fixture, moving(10), question))).toBe('UNAVAILABLE');
+
+      const beforeRefusals = yield* evidenceRows(databases, fixture);
+      let meaningCall = 0;
+      const changing = (facts: (call: number) => Partial<OwnerWorld>): VisibilityContextOptions => ({
+        onCall: (owner, previous) =>
+          Effect.sync(() => {
+            if (owner === 'meaning') {
+              meaningCall = previous;
+            }
+          }),
+        world: () => ownerWorld(facts(meaningCall)),
+      });
+      const movingId = changing((call) => ({ meaningId: `opaque:${call}` }));
+      expect(yield* refusalOf(ask(fixture, movingId, question))).toBe('UNAVAILABLE');
+      const reordered = changing((call) => ({ meaningSources: call % 2 === 0 ? ['a', 'b'] : ['b', 'a'] }));
+      expect(yield* refusalOf(ask(fixture, reordered, question))).toBe('UNAVAILABLE');
+
+      for (const invalidCall of [0, 1]) {
+        for (const timing of ['future', 'expired'] as const) {
+          const invalid = changing((call) =>
+            call % 2 === invalidCall
+              ? {
+                  meaningTimes: (now) =>
+                    timing === 'future'
+                      ? { assessedAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })) }
+                      : {
+                          assessedAt: DateTime.formatIso(DateTime.subtract(now, { hours: 2 })),
+                          validUntil: DateTime.formatIso(DateTime.subtract(now, { hours: 1 })),
+                        },
+                }
+              : {},
+          );
+          expect(yield* refusalOf(ask(fixture, invalid, question))).toBe('UNAVAILABLE');
+        }
+      }
+      expect(yield* evidenceRows(databases, fixture)).toEqual(beforeRefusals);
+
+      // Distinct live assessments of the same opaque meaning are still one decision.
+      const refreshed = changing((call) => ({
+        meaningId: 'opaque:stable',
+        meaningTimes: (now) => ({
+          assessedAt: DateTime.formatIso(call === 0 ? DateTime.subtract(now, { seconds: 1 }) : now),
+          validUntil: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+        }),
+      }));
+      expect(yield* ask(fixture, refreshed, question)).toMatchObject({ outcome: 'ELIGIBLE' });
+      expect(meaningCall).toBe(1);
 
       // A DENY committed while the owners are asked again is in the answer, not behind it.
       const late: VisibilityContextOptions = {

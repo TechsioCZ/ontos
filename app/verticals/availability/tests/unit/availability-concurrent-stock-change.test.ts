@@ -1,3 +1,4 @@
+import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CatalogToStockBindingResolutionResponseSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
@@ -6,10 +7,11 @@ import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/invento
 import { StockSharingEligibilityResolutionResponseSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import type { currentRelevantStockPositionSetOperation } from '@app/inventory/api/current-relevant-stock-position-set';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
+import { availabilityCatalogOwnerService } from '../../src/services/availability-catalog-owner.service.ts';
 import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
 import { AvailabilityConsumerRequestSchema } from '../../shared/domain/availability-consumer-contract.ts';
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
@@ -221,7 +223,7 @@ const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): Availa
               exactSelectionMeaning:
                 mismatch === 'meaning'
                   ? { ...demand.exactSelectionMeaning, id: 'other-variant-meaning' }
-                  : demand.exactSelectionMeaning,
+                  : position.stockItem.exactSelectionMeaning,
               purchaseDemandOccurrenceId:
                 mismatch === 'occurrence' ? 'availability:other' : demand.purchaseDemandOccurrenceId,
               quantity: mismatch === 'quantity' ? '4' : demand.quantity,
@@ -307,13 +309,35 @@ const currentEvidence = (owner: AvailabilityMaterialEvidence['owner']): Availabi
   validFrom: at,
 });
 
-const decideWith = (afterDecision: StockMoment, initialOnHand = '3') => {
+const meaningA = position.stockItem.exactSelectionMeaning;
+const alternateId = 'alternate-variant-meaning';
+const catalogReplies = (secondId: string = meaningA.id) => {
+  const answers: string[] = [];
+  const catalog = availabilityCatalogOwnerService(() => {
+    const exactSelectionMeaning = answers.length % 2 === 0 ? meaningA : { ...meaningA, id: secondId };
+    answers.push(exactSelectionMeaning.id);
+    return Effect.succeed(
+      ok(
+        Schema.decodeUnknownSync(selectionStockMeaningOperation.response)({
+          assessedAt: at,
+          exactSelectionMeaning,
+          outcome: 'STATED',
+          sourceRevisionRefs: ['commerce.catalog.variant:variant-1@5'],
+        }),
+      ),
+    );
+  });
+  return { answers, catalog };
+};
+
+const decideWith = (
+  afterDecision: StockMoment,
+  initialOnHand = '3',
+  catalog: AvailabilityCatalogOwner = catalogReplies().catalog,
+) => {
   const owner = availabilityConsumerOwnerService({
     assortment: { attest: () => Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('ASSORTMENT') }) },
-    catalog: {
-      attest: () => Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('CATALOG') }),
-      resolveStockMeaning: () => Effect.succeed(position.stockItem.exactSelectionMeaning),
-    } satisfies AvailabilityCatalogOwner,
+    catalog,
     customerConfigurationId: Option.some('customer'),
     inventory: inventoryReads(afterDecision, initialOnHand),
     purchasingContext: {
@@ -337,10 +361,12 @@ const decideWith = (afterDecision: StockMoment, initialOnHand = '3') => {
 
 it.effect('states AVAILABLE when the stock the decision read is the stock it verified', () =>
   Effect.gen(function* unchanged() {
-    expect(yield* decideWith({ kind: 'UNCHANGED' })).toMatchObject({
+    const { answers, catalog } = catalogReplies();
+    expect(yield* decideWith({ kind: 'UNCHANGED' }, '3', catalog)).toMatchObject({
       currentness: 'OWNER_VERIFIED_CURRENT',
       outcome: 'AVAILABLE',
     });
+    expect(answers).toEqual([meaningA.id, meaningA.id]);
   }),
 );
 
@@ -379,13 +405,53 @@ it.effect(
   'states a proven shortage as UNAVAILABLE with informational authority only, never as an exact-use negative',
   () =>
     Effect.gen(function* shortage() {
-      expect(yield* decideWith({ kind: 'UNCHANGED' }, '1')).toMatchObject({
+      const { answers, catalog } = catalogReplies();
+      expect(yield* decideWith({ kind: 'UNCHANGED' }, '1', catalog)).toMatchObject({
         authority: 'INFORMATIONAL_ONLY',
         currentness: 'OWNER_VERIFIED_CURRENT',
         outcome: 'UNAVAILABLE',
         reasons: ['INSUFFICIENT_REUSABLE_QUANTITY'],
       });
+      expect(answers).toEqual([meaningA.id, meaningA.id]);
     }),
+);
+
+it.effect('rejects a changed Catalog meaning on both attempts even when revisions and Inventory stay fixed', () =>
+  Effect.gen(function* alternatingMeaning() {
+    for (const onHand of ['3', '1']) {
+      const { answers, catalog } = catalogReplies(alternateId);
+      expect(yield* decideWith({ kind: 'UNCHANGED' }, onHand, catalog), onHand).toMatchObject({
+        currentness: 'INDETERMINATE',
+        materialEvidence: [],
+        outcome: 'INDETERMINATE',
+      });
+      expect(answers).toEqual([meaningA.id, alternateId, meaningA.id, alternateId]);
+    }
+  }),
+);
+
+it.effect('rejects Catalog evidence identifying a different meaning than the attestation', () =>
+  Effect.gen(function* incoherentEvidence() {
+    const { catalog } = catalogReplies();
+    const incoherent: AvailabilityCatalogOwner = {
+      ...catalog,
+      attest: (question) =>
+        catalog
+          .attest(question)
+          .pipe(
+            Effect.map((answer) =>
+              Predicate.isTagged(answer, 'CURRENT')
+                ? { ...answer, materialEvidence: { ...answer.materialEvidence, evidenceRef: alternateId } }
+                : answer,
+            ),
+          ),
+    };
+    expect(yield* decideWith({ kind: 'UNCHANGED' }, '3', incoherent)).toMatchObject({
+      currentness: 'INDETERMINATE',
+      materialEvidence: [],
+      outcome: 'INDETERMINATE',
+    });
+  }),
 );
 
 it.effect('requires a verified sharing context even for a negative relation answer', () =>
