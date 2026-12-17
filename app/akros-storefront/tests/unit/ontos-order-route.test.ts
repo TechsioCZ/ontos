@@ -43,8 +43,11 @@ let onlinePayment = false;
 let ownerRefusal: Schema.JsonObject[] | null = null;
 /** How OntOS settles a submission (AbandonStorefrontSubmission); null: OntOS cannot answer. */
 let settlement: Schema.JsonObject | null = null;
-const decodeOwnerCommand = Schema.decodeUnknownOption(
-  Schema.Struct({ command: Schema.Struct({ _tag: Schema.String }) }),
+/** Matches an owner call whose command is AbandonStorefrontSubmission. */
+const isSettleCall = Schema.is(
+  Schema.Struct({
+    command: Schema.Struct({ _tag: Schema.Literal("AbandonStorefrontSubmission") }),
+  }),
 );
 const decodeCommandObject = Schema.decodeUnknownOption(
   Schema.Struct({ command: Schema.JsonObject }),
@@ -53,10 +56,7 @@ const decodeCommandObject = Schema.decodeUnknownOption(
 const settleInvocations = new Map<string, { body: string; reply: Schema.JsonObject | null }>();
 /** OntOS's answer to AbandonStorefrontSubmission; null for any other command. */
 const settlementOf = (owner: OwnerCall) => {
-  if (
-    Option.getOrUndefined(decodeOwnerCommand(owner.query))?.command._tag !==
-    "AbandonStorefrontSubmission"
-  ) {
+  if (!isSettleCall(owner.query)) {
     return null;
   }
   const body = JSON.stringify(owner.query);
@@ -770,8 +770,8 @@ const askPlacement = async (id = clientRequestId) =>
 const settleCommands = async () => {
   const calls = await actions();
   return calls
-    .map((call) => Option.getOrUndefined(decodeCommandObject(call.query))?.command)
-    .filter((command) => command?._tag === "AbandonStorefrontSubmission");
+    .filter((call) => isSettleCall(call.query))
+    .map((call) => Option.getOrUndefined(decodeCommandObject(call.query))?.command);
 };
 
 describe("settling a sent order by its submission id", () => {
