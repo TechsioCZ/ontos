@@ -453,21 +453,6 @@ it.effect('honors typo disable, stricter budgets and folded per-term exceptions'
   }),
 );
 
-it.effect('withholds typo matching on a field that does not admit it, keeping its direct and prefix matches', () =>
-  Effect.gen(function* honorFieldTypoEligibility() {
-    const closed = { typo: false } as const;
-    expect(yield* search(request(slots('phnoe')), [field('phone', closed)])).toEqual({ kind: 'no_match' });
-    const typo = yield* search(request(slots('phnoe')), [field('phone', closed), field('phone', { id: 'open' })]);
-    expect(typo.kind === 'matched' ? typo.paths[0].evidence.map(({ fieldId, kind }) => [fieldId, kind]) : []).toEqual([
-      ['open', 'typo'],
-    ]);
-    for (const query of ['phone', 'pho']) {
-      const direct = yield* search(request(slots(query)), [field('phone', closed)]);
-      expect(direct.kind).toBe('matched');
-    }
-  }),
-);
-
 it.effect('applies directed synonyms once, preserves direction, and reports the active Rule revision', () =>
   Effect.gen(function* honorDirectedRules() {
     const rules = [directed('sofa', 'couch')];

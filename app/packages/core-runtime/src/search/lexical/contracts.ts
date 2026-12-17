@@ -159,11 +159,6 @@ export const LexicalFieldSchema = Schema.Union([
     /** Owner-provided admission, never a permission granted by customer/model input. */
     eligible: Schema.Boolean,
     text: Schema.String.check(Schema.isMaxLength(16_000)),
-    /**
-     * Whether the field admits typo matching, as a structured profile role's `typo` does; absent admits it. A field
-     * that does not still matches directly, by word prefix, morphology and synonym.
-     */
-    typo: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     ...fieldFields,
