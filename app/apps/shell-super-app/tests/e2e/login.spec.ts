@@ -16,6 +16,7 @@ import {
   ShellTargetForbiddenProblemSchema,
   shellAuthenticationApiContract,
 } from '../../shared/browser-api.ts';
+import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page.ts';
 import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 import { onOwnConnection } from './own-connection.ts';
@@ -291,7 +292,8 @@ test('loads localized English and Czech Contacts pages only after login', async 
 
   await login(page, 'cs', authentication.credentials);
   // Party Registry contributes Customers and the protected Contacts destination to navigation.
-  const dashboardNavigation = page.getByRole('navigation', { name: 'Navigace přehledu' });
+  await showApp(page, 'Obchod a CRM', 'cs');
+  const dashboardNavigation = appNavigation(page, 'cs');
   const customersLink = dashboardNavigation.getByRole('link', { name: 'Zákazníci' });
   await expect(customersLink).toBeVisible();
   await expect(
@@ -487,9 +489,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
     .flatMap(({ assets }) => assets.js.sync.map((asset) => new URL(asset, approvedPublicPath).href));
   // Demo's Contacts expose loads its own chunk and one shared Core chunk.
   expect(approvedExposeChunks.length).toBeGreaterThan(0);
-  const navigation = page.getByRole('navigation', { name: 'Dashboard navigation' });
   const sidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
-  await expect(navigation.getByRole('link', { exact: true, name: 'Contacts' })).toBeVisible();
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
     // The containment deadline starts when the approved Contacts code reaches the browser. Before that the
@@ -497,7 +497,8 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
     // 134923830551: the browser's module-target read went out 3.2 s after the click). Demo's Shell may fetch
     // the code before the click, when it prepares the page on intent, so the proof is the document's own
     // resource list, whenever each chunk loaded.
-    await navigation.getByRole('link', { exact: true, name: 'Contacts' }).click();
+    // Contacts is the only page of its app, so choosing the app opens it.
+    await showApp(page, 'Other modules');
     await page.waitForFunction((chunks) => {
       const loaded = new Set(performance.getEntriesByType('resource').map(({ name }) => name));
       return chunks.every((chunk) => loaded.has(chunk));
@@ -563,7 +564,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         expect(await narrowedSearch.json()).toMatchObject({ results: [] });
         await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
         await expect(sidebar).toBeVisible();
-        const tenant = page.getByRole('combobox', { name: 'Current tenant' });
+        const tenant = contextSwitch(page);
         await expect(tenant).toContainText(authentication.tenants.first.name);
         await tenant.click();
         await page.evaluate(() => {
@@ -577,7 +578,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         );
         await Promise.all([
           page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
-          page.getByRole('option', { name: authentication.tenants.second.name }).click(),
+          contextSwitchPanel(page).getByRole('button', { name: authentication.tenants.second.name }).click(),
         ]);
         const switchResult = await switchedResponse;
         expect(switchResult.status()).toBe(200);
@@ -600,7 +601,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         expect(secondTarget.federation).toEqual(approved.federation);
         await expectApprovedManifestBytes();
         // The independent Tenant/Principal retains its own grant while the first remains revoked.
-        await navigation.getByRole('link', { exact: true, name: 'Home' }).click();
+        await sidebar.getByRole('link', { exact: true, name: 'Home' }).click();
         await expect(page).toHaveURL(/\/en\/?$/u);
         await expect(page.getByRole('button', { name: 'E2E user second tenant' })).toBeVisible();
       });
@@ -662,10 +663,10 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
     ({ deployment }) => deployment.appId === 'party-registry',
   );
   expect(originalPartyPins).toHaveLength(1);
-  const navigation = page.getByRole('navigation', { name: 'Dashboard navigation' });
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
-    await navigation.getByRole('link', { exact: true, name: 'Contacts' }).click();
+    // Contacts is the only page of its app, so choosing the app opens it.
+    await showApp(page, 'Other modules');
     await expect(page.getByRole('alert')).toHaveText(
       'This module could not be displayed. Reload the page to try again.',
     );
@@ -882,7 +883,7 @@ test('switches tenant by pointer, fully reloads, and persists the selected conte
 }) => {
   await login(page, 'en', authentication.credentials);
 
-  const tenant = page.getByRole('combobox', { name: 'Current tenant' });
+  const tenant = contextSwitch(page);
   await expect(tenant).toContainText(authentication.tenants.first.name);
   const firstSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(firstSessionResponse.status()).toBe(200);
@@ -899,13 +900,11 @@ test('switches tenant by pointer, fully reloads, and persists the selected conte
     page.waitForEvent('framenavigated', {
       predicate: (frame) => frame === page.mainFrame(),
     }),
-    page.getByRole('option', { name: authentication.tenants.second.name }).click(),
+    contextSwitchPanel(page).getByRole('button', { name: authentication.tenants.second.name }).click(),
   ]);
   const switchResponse = await switchResponsePromise;
   expect(switchResponse.status()).toBe(200);
-  await expect(page.getByRole('combobox', { name: 'Current tenant' })).toContainText(
-    authentication.tenants.second.name,
-  );
+  await expect(contextSwitch(page)).toContainText(authentication.tenants.second.name);
   await expect(page.getByRole('button', { name: 'E2E user second tenant' })).toBeVisible();
   const secondSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(secondSessionResponse.status()).toBe(200);
@@ -914,9 +913,7 @@ test('switches tenant by pointer, fully reloads, and persists the selected conte
   );
 
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Current tenant' })).toContainText(
-    authentication.tenants.second.name,
-  );
+  await expect(contextSwitch(page)).toContainText(authentication.tenants.second.name);
   await expect(page.getByRole('button', { name: 'E2E user second tenant' })).toBeVisible();
   const reloadedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(reloadedSessionResponse.status()).toBe(200);
@@ -940,11 +937,14 @@ test('retains Czech tenant context after one failed switch and supports keyboard
     await route.continue();
   });
 
-  const tenant = page.getByRole('combobox', { name: 'Organizace' });
+  const tenant = contextSwitch(page, 'cs');
   await expect(tenant).toContainText(authentication.tenants.first.name);
   await tenant.click();
-  await page.getByRole('option', { name: authentication.tenants.second.name }).click();
-  await expect(page.getByText('Přepnutí tenantu selhalo. Zkuste to znovu.')).toBeVisible();
+  const secondTenantChoice = contextSwitchPanel(page, 'cs').getByRole('button', {
+    name: authentication.tenants.second.name,
+  });
+  await secondTenantChoice.click();
+  await expect(page.getByRole('main').getByText('Přepnutí tenantu selhalo. Zkuste to znovu.')).toBeVisible();
   await expect(tenant).toContainText(authentication.tenants.first.name);
   const retainedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(retainedSessionResponse.status()).toBe(200);
@@ -954,23 +954,19 @@ test('retains Czech tenant context after one failed switch and supports keyboard
 
   await tenant.focus();
   await page.keyboard.press('Enter');
-  const secondTenantOption = page.getByRole('option', {
-    name: authentication.tenants.second.name,
-  });
-  await expect(secondTenantOption).toBeVisible();
-  const tenantListbox = page.getByRole('listbox');
-  await tenantListbox.press('End');
-  const secondTenantOptionId = await secondTenantOption.getAttribute('id');
-  expect(secondTenantOptionId).not.toBeNull();
-  await expect(tenantListbox).toHaveAttribute('aria-activedescendant', secondTenantOptionId ?? '');
+  await expect(secondTenantChoice).toBeVisible();
+  // The search takes the focus first; the organizations come before it.
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('End');
+  await expect(secondTenantChoice).toBeFocused();
   await Promise.all([
     page.waitForEvent('framenavigated', {
       predicate: (frame) => frame === page.mainFrame(),
     }),
-    tenantListbox.press('Enter'),
+    page.keyboard.press('Enter'),
   ]);
   await waitForInteractiveAccountMenu(page);
-  await expect(page.getByRole('combobox', { name: 'Organizace' })).toContainText(authentication.tenants.second.name);
+  await expect(contextSwitch(page, 'cs')).toContainText(authentication.tenants.second.name);
   const switchedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(switchedSessionResponse.status()).toBe(200);
   expect(await switchedSessionResponse.json()).toMatchObject(
@@ -1088,16 +1084,16 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
   const dashboardSidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
   await expect(dashboardSidebar).toBeInViewport();
   await expect(dashboardSidebar.getByRole('link', { exact: true, name: 'Home' })).toBeInViewport();
-  const tenant = page.getByRole('combobox', { name: 'Current tenant' });
-  await tenant.scrollIntoViewIfNeeded();
+  const tenant = contextSwitch(page);
+  await dashboardSidebar.getByRole('button', { name: 'Close navigation' }).click();
+  await expect(dashboardSidebar).not.toBeVisible();
+  // On a phone the breadcrumb keeps only the switcher, with its names for assistive technology.
   await expect(tenant).toBeInViewport();
   await tenant.click();
-  const secondTenant = page.getByRole('option', {
-    name: authentication.tenants.second.name,
-  });
+  const secondTenant = contextSwitchPanel(page).getByRole('button', { name: authentication.tenants.second.name });
   await expect(secondTenant).toBeInViewport();
   await secondTenant.click();
-  await expect(page.getByText('Tenant switching failed. Try again.')).toBeInViewport();
+  await expect(page.getByRole('main').getByText('Tenant switching failed. Try again.')).toBeInViewport();
   await expect(tenant).toContainText(authentication.tenants.first.name);
   const retainedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(retainedSessionResponse.status()).toBe(200);
@@ -1107,8 +1103,6 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
     true,
   );
-  await dashboardSidebar.getByRole('button', { name: 'Close navigation' }).click();
-  await expect(dashboardSidebar).not.toBeVisible();
   await expect(dashboardHeader).toBeInViewport();
   await expect(page.getByRole('button', { name: 'E2E user' })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(

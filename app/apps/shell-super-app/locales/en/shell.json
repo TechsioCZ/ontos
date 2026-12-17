@@ -517,7 +517,7 @@
         "welcomeKicker": "Workspace",
         "welcomeTitle": "Welcome",
         "welcomeCompany": "You are working in {{company}}",
-        "welcomeHint": "The areas you can access are listed in the menu on the left.",
+        "welcomeHint": "The areas you can access are in the menu on the left. Switch between apps at its top.",
         "start": "Start: {{destination}}",
         "areas": "Your areas",
         "noAreas": "You have not been assigned a role yet — ask your company administrator.",
@@ -533,14 +533,14 @@
       },
       "legalEntity": {
         "tenantContext": "No company selected",
-        "tenantContextActive": "No company is selected. Select a company from the menu on the left to work with its data.",
+        "tenantContextActive": "No company is selected. Select a company in the top bar to work with its data.",
         "accessBlocked": "No legal entity is available for this account.",
         "accessibleLabel": "Current legal entity",
-        "failed": "Legal-entity switching failed. Try again.",
-        "pending": "Switching legal entity…",
-        "placeholder": "Select a legal entity",
+        "failed": "Company switching failed. Try again.",
+        "pending": "Switching company…",
+        "placeholder": "Select a company",
         "selectionRequired": "Select one legal entity before using modules.",
-        "unavailable": "Legal-entity choices are temporarily unavailable. Reload the page to try again."
+        "unavailable": "Company choices are temporarily unavailable. Reload the page to try again."
       },
       "navigation": {
         "home": "Home",
@@ -557,10 +557,12 @@
           "team": "People and tasks",
           "settings": "Settings",
           "other": "Other modules"
-        }
+        },
+        "workspace": "Workspace"
       },
       "sidebar": {
-        "label": "Dashboard sidebar"
+        "label": "Dashboard sidebar",
+        "resize": "Resize or collapse navigation"
       },
       "tenant": {
         "accessibleLabel": "Current tenant",
@@ -573,6 +575,20 @@
       "breadcrumb": {
         "label": "Breadcrumb",
         "home": "Workspace home"
+      },
+      "apps": {
+        "label": "App",
+        "recent": "Recent",
+        "recentLabel": "Recently used apps",
+        "accessHint": "Roles, people and access approvals"
+      },
+      "contextSwitch": {
+        "label": "Tenant and company",
+        "tenants": "Tenants",
+        "companies": "Companies",
+        "companiesOf": "Companies in {{tenant}}",
+        "search": "Find a company…",
+        "noMatch": "No company matches “{{query}}”."
       }
     },
     "hero": {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { appNavigation, contextSwitch, showApp } from '../support/shell-frame-page';
 import { demoUiTest } from './session';
 
 const tenants = [
@@ -21,10 +22,8 @@ const tenants = [
 
 const openTasks = (page: Page) =>
   demoUiTest.step('Open Tasks', async () => {
-    await page
-      .getByRole('navigation', { name: 'Dashboard navigation' })
-      .getByRole('link', { exact: true, name: 'Tasks' })
-      .click();
+    await showApp(page, 'People and tasks');
+    await appNavigation(page).getByRole('link', { exact: true, name: 'Tasks' }).click();
     await expect(page.getByRole('heading', { exact: true, name: 'Tasks' })).toBeVisible();
   });
 
@@ -32,8 +31,7 @@ for (const { name, other, slug, title } of tenants) {
   for (const role of ['owner', 'reader']) {
     demoUiTest(`${name}: ${role} sees only their company's seeded tasks`, async ({ page, signIn }) => {
       await signIn(`${role}@${slug}.example`);
-      await expect(page.getByRole('combobox', { name: 'Current tenant' })).toHaveText(name);
-      await expect(page.getByRole('combobox', { name: 'Current legal entity' })).toHaveText(`${name} s.r.o.`);
+      await expect(contextSwitch(page)).toHaveText(new RegExp(`${name}/?${name} s\\.r\\.o\\.$`, 'u'));
       await openTasks(page);
 
       const table = page.getByRole('table');

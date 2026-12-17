@@ -30,6 +30,8 @@ export type { FieldChoice } from './kit-fields.ts';
 export { ComboboxField, MultiComboboxField } from './kit-fields-combobox.ts';
 export { SwitchField } from './kit-fields-switch.ts';
 export { FileField } from './kit-fields-file.ts';
+export { CardChoiceField } from './kit-fields-card-choice.ts';
+export type { CardChoice } from './kit-fields-card-choice.ts';
 export { ClearableChoiceField } from './kit-fields-clearable-select.ts';
 export { SelectTemplateField } from './kit-fields-select-template.ts';
 export { DateField, DateRangeField } from './kit-fields-date.ts';

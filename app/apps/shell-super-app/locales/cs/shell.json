@@ -523,7 +523,7 @@
         "welcomeKicker": "Pracovní prostor",
         "welcomeTitle": "Vítejte",
         "welcomeCompany": "Pracujete ve společnosti {{company}}",
-        "welcomeHint": "Agendy, ke kterým máte přístup, najdete v levém menu.",
+        "welcomeHint": "Agendy, ke kterým máte přístup, najdete v levém menu. Mezi aplikacemi přepínáte v jeho horní části.",
         "start": "Začít: {{destination}}",
         "areas": "Vaše agendy",
         "noAreas": "Zatím nemáte přiřazenou žádnou roli — požádejte správce firmy.",
@@ -539,14 +539,14 @@
       },
       "legalEntity": {
         "tenantContext": "Bez vybrané firmy",
-        "tenantContextActive": "Není vybraná firma. Pro práci s jejími daty vyberte firmu v nabídce vlevo.",
+        "tenantContextActive": "Není vybraná firma. Pro práci s jejími daty vyberte firmu v horní liště.",
         "accessBlocked": "Pro tento účet není dostupný žádný právní subjekt.",
         "accessibleLabel": "Aktuální právní subjekt",
-        "failed": "Přepnutí právního subjektu selhalo. Zkuste to znovu.",
-        "pending": "Přepínám právní subjekt…",
-        "placeholder": "Vyberte právní subjekt",
+        "failed": "Přepnutí firmy selhalo. Zkuste to znovu.",
+        "pending": "Přepínám firmu…",
+        "placeholder": "Vyberte firmu",
         "selectionRequired": "Před použitím modulů vyberte jeden právní subjekt.",
-        "unavailable": "Výběr právních subjektů je dočasně nedostupný. Znovu načtěte stránku a zkuste to znovu."
+        "unavailable": "Výběr firem je dočasně nedostupný. Znovu načtěte stránku a zkuste to znovu."
       },
       "navigation": {
         "home": "Domů",
@@ -563,10 +563,12 @@
           "team": "Lidé a úkoly",
           "settings": "Nastavení",
           "other": "Další moduly"
-        }
+        },
+        "workspace": "Pracovní prostor"
       },
       "sidebar": {
-        "label": "Postranní panel přehledu"
+        "label": "Postranní panel přehledu",
+        "resize": "Změnit šířku nebo sbalit navigaci"
       },
       "tenant": {
         "accessibleLabel": "Organizace",
@@ -579,6 +581,20 @@
       "breadcrumb": {
         "label": "Drobečková navigace",
         "home": "Hlavní přehled"
+      },
+      "apps": {
+        "label": "Aplikace",
+        "recent": "Nedávné",
+        "recentLabel": "Nedávno použité aplikace",
+        "accessHint": "Role, lidé a schvalování přístupů"
+      },
+      "contextSwitch": {
+        "label": "Organizace a firma",
+        "tenants": "Organizace",
+        "companies": "Firmy",
+        "companiesOf": "Firmy – {{tenant}}",
+        "search": "Najít firmu…",
+        "noMatch": "Hledání „{{query}}“ neodpovídá žádná firma."
       }
     },
     "hero": {

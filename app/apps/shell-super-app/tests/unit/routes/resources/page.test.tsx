@@ -223,6 +223,7 @@ it.effect.each([
       expect(screen.queryByRole('region', { name: 'Media' })).toBeNull();
       expect(screen.queryByRole('complementary')).toBeNull();
       expect(screen.queryByRole('combobox')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^shell\.dashboard\.contextSwitch\.label/u })).toBeNull();
       expect(runs).not.toHaveBeenCalled();
     }),
 );
@@ -298,7 +299,7 @@ it.effect.each(closedStates)(
       );
       expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
       expect(billingLink().getAttribute('aria-current')).toBeNull();
-      expect(screen.getByRole('combobox', { name: 'shell.dashboard.tenant.accessibleLabel' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^shell\.dashboard\.contextSwitch\.label/u })).toBeTruthy();
       expect(runs).not.toHaveBeenCalled();
     }),
 );

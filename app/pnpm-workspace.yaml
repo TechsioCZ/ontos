@@ -4,7 +4,7 @@ catalog:
   '@app/shared-contracts': workspace:*
   '@app/work-tasks': workspace:*
   '@lucas-barake/effect-form': 1.1.1
-  '@techsio/ui-kit': 0.70.1
+  '@techsio/ui-kit': 0.73.0
 catalogMode: strict
 
 catalogs:
@@ -132,9 +132,6 @@ patchedDependencies:
   # perf (ours): `is` keeps each class's entity kinds in a set, so a chunk that is not of the asked kind is answered
   # without walking its class chain; Core Search's structured statements ask it thousands of times per search.
   drizzle-orm@1.0.0-rc.5-ab785fc: patches/drizzle-orm-rc5-declarations.patch
-  # upstream: https://github.com/TechsioCZ/new-engine/blob/master/libs/ui/src/molecules/tabs.tsx
-  # Defer focus reconciliation beyond the React effect phase; Zag focusedValue updates use flushSync.
-  '@techsio/ui-kit@0.70.1': patches/@techsio__ui-kit@0.70.1.patch
   # upstream: https://github.com/oxc-project/oxc/blob/main/napi/parser/src-js/visit/visitor.js (unfixed in 0.147.0 and 0.148.0; no upstream issue yet):
   # the `Visitor` class never resets its shared `{ enter, exit }` cache, so every visit function and its closure
   # live for the whole process; repository proofs that build visitors per file exhaust the heap.

@@ -1,9 +1,13 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { appNavigation, showApp } from '../support/shell-frame-page';
 import { demoUiTest } from './session';
 
 const openNavigation = (page: Page, name: string) =>
-  page.getByRole('navigation', { name: 'Dashboard navigation' }).getByRole('link', { exact: true, name }).click();
+  demoUiTest.step(`Open ${name}`, async () => {
+    await showApp(page, 'Sales and CRM');
+    await appNavigation(page).getByRole('link', { exact: true, name }).click();
+  });
 
 demoUiTest.beforeEach(async ({ signIn }) => {
   await signIn('operator@local-demo.example');

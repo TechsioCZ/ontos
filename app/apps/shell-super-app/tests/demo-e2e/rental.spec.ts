@@ -1,27 +1,25 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page';
 import { demoUiTest } from './session';
 
-const openNavigation = (page: Page, name: string) =>
+const openNavigation = (page: Page, app: string, name: string) =>
   demoUiTest.step(`Open ${name}`, async () => {
-    await page
-      .getByRole('navigation', { name: 'Dashboard navigation' })
-      .getByRole('link', { exact: true, name })
-      .click();
+    await showApp(page, app);
+    await appNavigation(page).getByRole('link', { exact: true, name }).click();
   });
 
 demoUiTest.beforeEach(async ({ page, signIn }) => {
   await signIn('management@najempark.demo');
-  const company = page.getByRole('combobox', { name: 'Current legal entity' });
-  await company.click();
-  await page.getByRole('option', { exact: true, name: 'Nájempark' }).click();
-  await expect(company).toHaveText('Nájempark');
+  await contextSwitch(page).click();
+  await contextSwitchPanel(page).getByRole('option', { name: 'Nájempark' }).click();
+  await expect(contextSwitch(page)).toHaveText(/Nájempark$/u);
 });
 
 const prospect = 'Kavárna Na Nábřeží s.r.o.';
 
 demoUiTest('finds the rental prospect and reads its space requirements and primary contact', async ({ page }) => {
-  await openNavigation(page, 'Clients');
+  await openNavigation(page, 'Sales and CRM', 'Clients');
   const main = page.getByRole('main');
   await main.getByRole('searchbox', { exact: true, name: 'Search' }).fill('91000211');
   await main.getByRole('cell', { name: /^Kavárna Na Nábřeží s\.r\.o\./u }).click();
@@ -33,7 +31,7 @@ demoUiTest('finds the rental prospect and reads its space requirements and prima
 });
 
 demoUiTest('reads the R101 viewing and floor-plan email and opens the linked prospect', async ({ page }) => {
-  await openNavigation(page, 'Activities');
+  await openNavigation(page, 'Sales and CRM', 'Activities');
   const history = page.getByRole('table', { name: 'Communication history' });
   const viewing = history
     .getByRole('row')
@@ -50,7 +48,7 @@ demoUiTest('reads the R101 viewing and floor-plan email and opens the linked pro
 });
 
 demoUiTest('finds facility equipment assigned to Riverside R101', async ({ page }) => {
-  await openNavigation(page, 'Operations overview');
+  await openNavigation(page, 'Facility operations', 'Operations overview');
   await page
     .getByRole('main')
     .getByRole('link', { name: /^Assets and depreciation/u })
@@ -65,7 +63,7 @@ demoUiTest('finds facility equipment assigned to Riverside R101', async ({ page 
 });
 
 demoUiTest('keeps the rental open pipeline unchanged when the reporting period changes', async ({ page }) => {
-  await openNavigation(page, 'Statistics');
+  await openNavigation(page, 'Sales and CRM', 'Statistics');
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Open pipeline' })).toBeVisible();
   const stages = main.locator('dl[aria-label="Open pipeline by stage"]');
@@ -82,7 +80,7 @@ demoUiTest('keeps the rental open pipeline unchanged when the reporting period c
 });
 
 demoUiTest('opens Riverside unit R101 and retains its capacity on reload', async ({ page }) => {
-  await openNavigation(page, 'Properties');
+  await openNavigation(page, 'Real estate and leases', 'Properties');
   const portfolio = page.getByRole('region', { name: 'Properties' });
   await portfolio.getByRole('button', { exact: true, name: 'Riverside Office Park' }).click();
   const hierarchy = portfolio.getByRole('navigation', { name: 'Properties and units' });

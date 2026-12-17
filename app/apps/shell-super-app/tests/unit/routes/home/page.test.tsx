@@ -47,7 +47,9 @@ const copy = {
   'shell.auth.logout.action': 'Logout',
   'shell.auth.logout.failed': 'Logout failed',
   'shell.dashboard.account.label': 'Account menu',
+  'shell.dashboard.apps.label': 'App',
   'shell.dashboard.brand': 'OntOS',
+  'shell.dashboard.contextSwitch.label': 'Tenant and company',
   'shell.dashboard.header.label': 'Dashboard header',
   'shell.dashboard.home.noAreas': 'You have not been assigned a role yet — ask your company administrator.',
   'shell.dashboard.home.title': 'Home',
@@ -277,16 +279,31 @@ it.effect('keeps the hydrated document pinned when another release is rendered',
 it.effect('a disabled module affordance stays non-interactive text', () =>
   Effect.gen(function* disabledModule() {
     yield* renderHome(authenticatedModel({ moduleEnabled: false }));
-    expect(screen.queryByRole('link', { name: 'Inventory' })).toBeNull();
+    for (const affordance of screen.queryAllByRole('link', { name: /^Inventory/u })) {
+      expect(affordance.getAttribute('aria-disabled')).toBe('true');
+      expect(affordance.hasAttribute('href')).toBe(false);
+    }
     expect(screen.getAllByText('Inventory').length).toBeGreaterThan(0);
     expect(document.querySelector('a[href="/en/modules/inventory.stock"]')).toBeNull();
   }),
 );
 
+const contextSwitch = () => screen.getByRole('button', { name: /^Tenant and company/u });
+/** Opens the tenant and company switcher of the breadcrumb and picks one of its choices. */
+const switchContext = (
+  user: ReturnType<typeof userEvent.setup>,
+  choice: { readonly name: string; readonly role: 'button' | 'option' },
+) =>
+  Effect.promise(async () => {
+    await user.click(contextSwitch());
+    const panel = within(await screen.findByRole('dialog', { name: 'Tenant and company' }));
+    await user.click(panel.getByRole(choice.role, { name: new RegExp(RegExp.escape(choice.name), 'u') }));
+  });
+
 it.effect('authenticated home renders server-composed navigation and selected legal context', () =>
   Effect.gen(function* authenticatedHome() {
     yield* renderHome(authenticatedModel());
-    expect(screen.getByRole('link', { name: 'Inventory' }).getAttribute('href')).toBe('/en/modules/inventory.stock');
+    expect(screen.getByRole('link', { name: /^Inventory/u }).getAttribute('href')).toBe('/en/modules/inventory.stock');
     expect(screen.getByText('Read only')).toBeTruthy();
     expect(screen.getAllByText('Alpha company').length).toBeGreaterThan(0);
     expect(screen.queryByText(legalEntityId1)).toBeNull();
@@ -301,9 +318,7 @@ it.live('successful tenant switch performs a full document reload', () => {
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome(authenticatedModel());
     const boundary = sessionBoundary();
-    yield* Effect.promise(() => user.click(screen.getByRole('combobox', { name: 'Current tenant' })));
-    const tenantOption = yield* Effect.promise(() => screen.findByRole('option', { name: 'Zeta tenant' }));
-    yield* Effect.promise(() => user.click(tenantOption));
+    yield* switchContext(user, { name: 'Zeta tenant', role: 'button' });
     expect(yield* nextNavigation).toEqual({ reloadDocument: true, to: '.' });
     yield* networkIdle;
     expect(sent(bff, 'switchTenant')).toEqual([{ acceptLanguage: 'en', body: { tenantId: tenantId2 } }]);
@@ -317,9 +332,7 @@ it.live('successful legal-entity switch performs a full document reload', () => 
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome(authenticatedModel());
     const boundary = sessionBoundary();
-    yield* Effect.promise(() => user.click(screen.getByRole('combobox', { name: 'Current legal entity' })));
-    const legalEntityOption = yield* Effect.promise(() => screen.findByRole('option', { name: 'Beta company' }));
-    yield* Effect.promise(() => user.click(legalEntityOption));
+    yield* switchContext(user, { name: 'Beta company', role: 'option' });
     expect(yield* nextNavigation).toEqual({ reloadDocument: true, to: '.' });
     yield* networkIdle;
     expect(sent(bff, 'switchLegalEntity')).toEqual([{ acceptLanguage: 'en', body: { legalEntityId: legalEntityId2 } }]);
@@ -512,11 +525,10 @@ const legalEntityAccessForbidden = Schema.decodeUnknownSync(LegalEntityAccessFor
 });
 
 interface SwitchFailureCase {
-  readonly comboboxName: string;
+  readonly choice: { readonly name: string; readonly role: 'button' | 'option' };
   readonly endpoint: 'switchLegalEntity' | 'switchTenant';
   readonly failedText: string;
   readonly name: string;
-  readonly optionName: string;
   readonly pendingText: string;
   readonly reloads: boolean;
   readonly script: ShellBffScript;
@@ -524,41 +536,37 @@ interface SwitchFailureCase {
 
 const switchFailureCases: SwitchFailureCase[] = [
   {
-    comboboxName: 'Current tenant',
+    choice: { name: 'Zeta tenant', role: 'button' },
     endpoint: 'switchTenant',
     failedText: 'Tenant switching failed',
     name: 'a forbidden tenant switch',
-    optionName: 'Zeta tenant',
     pendingText: 'Switching tenant',
     reloads: false,
     script: { switchTenant: () => Effect.fail(tenantAccessForbidden) },
   },
   {
-    comboboxName: 'Current legal entity',
+    choice: { name: 'Beta company', role: 'option' },
     endpoint: 'switchLegalEntity',
     failedText: 'Legal entity switching failed',
     name: 'a forbidden legal-entity switch',
-    optionName: 'Beta company',
     pendingText: 'Switching legal entity',
     reloads: false,
     script: { switchLegalEntity: () => Effect.fail(legalEntityAccessForbidden) },
   },
   {
-    comboboxName: 'Current tenant',
+    choice: { name: 'Zeta tenant', role: 'button' },
     endpoint: 'switchTenant',
     failedText: 'Tenant switching failed',
     name: 'an unauthenticated tenant switch',
-    optionName: 'Zeta tenant',
     pendingText: 'Switching tenant',
     reloads: true,
     script: { switchTenant: () => Effect.fail(tenantAuthenticationRequired) },
   },
   {
-    comboboxName: 'Current legal entity',
+    choice: { name: 'Beta company', role: 'option' },
     endpoint: 'switchLegalEntity',
     failedText: 'Legal entity switching failed',
     name: 'an unauthenticated legal-entity switch',
-    optionName: 'Beta company',
     pendingText: 'Switching legal entity',
     reloads: true,
     script: { switchLegalEntity: () => Effect.fail(tenantAuthenticationRequired) },
@@ -566,21 +574,19 @@ const switchFailureCases: SwitchFailureCase[] = [
 ];
 
 it.live.each(switchFailureCases)(
-  'settles $name into its own selector without leaving it pending',
-  ({ comboboxName, endpoint, failedText, optionName, pendingText, reloads, script }) => {
+  'settles $name in the switcher without leaving it pending',
+  ({ choice, endpoint, failedText, pendingText, reloads, script }) => {
     const bff = switchingBff(script);
-    return Effect.gen(function* settlesTheSwitchFailureIntoItsOwnSelector() {
+    return Effect.gen(function* settlesTheSwitchFailure() {
       const user = userEvent.setup();
       const { navigations, nextNavigation } = yield* renderHome(authenticatedModel());
       const boundary = sessionBoundary();
 
-      yield* Effect.promise(() => user.click(screen.getByRole('combobox', { name: comboboxName })));
-      const option = yield* Effect.promise(() => screen.findByRole('option', { name: optionName }));
-      yield* Effect.promise(() => user.click(option));
+      yield* switchContext(user, choice);
       if (reloads) {
         expect(yield* nextNavigation).toEqual({ reloadDocument: true, to: '.' });
       } else {
-        yield* Effect.promise(() => screen.findByText(failedText));
+        yield* Effect.promise(() => screen.findAllByText(failedText));
       }
       // The switch is over once it no longer shows as pending: that is its last step.
       yield* Effect.promise(() => waitFor(() => expect(screen.queryByText(pendingText)).toBeNull()));
@@ -595,7 +601,12 @@ it.live.each(switchFailureCases)(
         expect(navigations).not.toHaveBeenCalled();
       }
 
-      expect(screen.getByRole('combobox', { name: comboboxName }).hasAttribute('disabled')).toBe(false);
+      // The same choice can be tried again.
+      yield* Effect.promise(() => user.click(contextSwitch()));
+      const retry = yield* Effect.promise(() =>
+        screen.findByRole(choice.role, { name: new RegExp(RegExp.escape(choice.name), 'u') }),
+      );
+      expect(retry.hasAttribute('disabled') || retry.getAttribute('aria-disabled') === 'true').toBe(false);
     }).pipe(Effect.provide(bff.browser));
   },
 );
@@ -613,7 +624,7 @@ it.effect('keeps an admitted company selectable with a clear empty state when no
         unavailableDeployments: [],
       },
     });
-    expect(screen.getByRole('combobox', { name: 'Current legal entity' }).textContent).toContain('Alpha company');
+    expect(contextSwitch().textContent).toContain('Alpha company');
     expect(screen.getByText('You have not been assigned a role yet — ask your company administrator.')).toBeDefined();
     expect(screen.queryByText('No legal entity is available for this account.')).toBeNull();
   }),
@@ -757,8 +768,7 @@ it.live('offers explicit tenant scope only when admitted and reloads after selec
       legalEntities: tenantScopeLegalEntities,
     });
     const boundary = sessionBoundary();
-    yield* Effect.promise(() => user.click(screen.getByRole('combobox', { name: 'Current legal entity' })));
-    yield* Effect.promise(() => user.click(screen.getByRole('option', { name: 'Organization (no company)' })));
+    yield* switchContext(user, { name: 'Organization (no company)', role: 'option' });
     expect(yield* nextNavigation).toEqual({ reloadDocument: true, to: '.' });
     yield* networkIdle;
     expect(sent(bff, 'switchToTenantContext')).toEqual([{ acceptLanguage: 'en' }]);
@@ -771,8 +781,9 @@ it.live('does not expose tenant scope from company access alone', () =>
   Effect.gen(function* companyOnlyScope() {
     const user = userEvent.setup();
     yield* renderHome(authenticatedModel());
-    yield* Effect.promise(() => user.click(screen.getByRole('combobox', { name: 'Current legal entity' })));
-    expect(screen.queryByRole('option', { name: 'Organization (no company)' })).toBeNull();
+    yield* Effect.promise(() => user.click(contextSwitch()));
+    yield* Effect.promise(() => screen.findByRole('option', { name: /Alpha company/u }));
+    expect(screen.queryByRole('option', { name: /no company/u })).toBeNull();
   }),
 );
 
@@ -784,9 +795,7 @@ it.effect('renders persisted tenant scope without a selected company', () =>
       contextState: 'tenant_authenticated',
       legalEntities: tenantScopeLegalEntities,
     });
-    expect(screen.getByRole('combobox', { name: 'Current legal entity' }).textContent).toContain(
-      'Organization (no company)',
-    );
+    expect(contextSwitch().textContent).toContain('Organization (no company)');
     expect(screen.getByText('Organization scope is active')).toBeDefined();
   }),
 );

@@ -1,17 +1,19 @@
-import { ChoiceField, FormBuilder, FormReact, FormRoot, useAtomSet, useAtomSubscribe } from '@app/core-runtime/ui/form';
+import { CardChoiceField, FormBuilder, FormReact, FormRoot, useAtomSet } from '@app/core-runtime/ui/form';
 import { Helmet } from '@modern-js/runtime/head';
 import { Link as LocalizedLink, useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useRouter, useRouterState } from '@modern-js/plugin-tanstack/runtime';
+import { ActionIcon } from '@techsio/ui-kit/atoms/action-icon';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import type { IconType } from '@techsio/ui-kit/atoms/icon';
-import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { NavigationProgress } from '@techsio/ui-kit/atoms/navigation-progress';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
+import { Breadcrumb } from '@techsio/ui-kit/molecules/breadcrumb';
 import { Menu } from '@techsio/ui-kit/molecules/menu';
 import type { MenuItem } from '@techsio/ui-kit/molecules/menu';
+import { VerticalNavigation } from '@techsio/ui-kit/molecules/vertical-navigation';
 import { useDocumentTitle } from '@app/admin-ui';
 import { Header } from '@techsio/ui-kit/organisms/header';
 import { Sidebar } from '@techsio/ui-kit/organisms/sidebar';
@@ -20,8 +22,6 @@ import { useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { Effect, Schema } from 'effect';
-import { AsyncResult } from 'effect/reactivity';
-import type { Atom } from 'effect/reactivity';
 
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { withoutRecordedPageReads } from './browser-request-cache.ts';
@@ -38,6 +38,9 @@ import { guideWidthCss, useDemoGuideOpen, useDemoGuideWidth } from '../demo-guid
 import { navigationHrefFromPath, usePendingNavigationPath } from './use-pending-navigation.ts';
 import { StaffRoutePreloadContext, useIdleRoutePreload } from './use-idle-route-preload.ts';
 import { useHydratedMarker } from './use-hydrated.ts';
+import { ShellContextSwitcher } from './shell-context-switcher.tsx';
+import type { ShellContextSwitcherProps } from './shell-context-switcher.tsx';
+import { rememberApp, useRecentApps } from './shell-recent-apps.ts';
 import { ShellSearchBar } from './shell-search-bar.tsx';
 import { useShellSearchSuggestions } from './shell-search-suggestions.ts';
 
@@ -378,217 +381,6 @@ export const buildShellNavigation = (
   };
 };
 
-const selectorStatus = (failed: boolean, unavailable: boolean): 'default' | 'error' | 'warning' => {
-  if (failed) {
-    return 'error';
-  }
-  return unavailable ? 'warning' : 'default';
-};
-
-const selectorStatusText = (
-  pending: boolean,
-  failed: boolean,
-  unavailable: boolean,
-  messages: {
-    readonly failed: string;
-    readonly pending: string;
-    readonly unavailable: string;
-  },
-): string | null => {
-  if (pending) {
-    return messages.pending;
-  }
-  if (failed) {
-    return messages.failed;
-  }
-  return unavailable ? messages.unavailable : null;
-};
-
-/**
- * A one-field switch form per session choice: picking another value submits it at once, and the
- * Shell controls switch the session to it. The form shows the session's choice again whenever a
- * switch starts or settles.
- */
-const tenantSwitchForm = FormReact.make(FormBuilder.empty.addField('tenantId', Schema.String), {
-  fields: { tenantId: ChoiceField },
-  mode: { autoSubmit: true, validation: 'onChange' },
-  onSubmit: (_submit, { decoded }) => Effect.succeed(decoded.tenantId),
-  runtime: browserAtomRuntime,
-});
-
-const legalEntitySwitchForm = FormReact.make(FormBuilder.empty.addField('legalEntityId', Schema.String), {
-  fields: { legalEntityId: ChoiceField },
-  mode: { autoSubmit: true, validation: 'onChange' },
-  onSubmit: (_submit, { decoded }) => Effect.succeed(decoded.legalEntityId),
-  runtime: browserAtomRuntime,
-});
-
-/** Hands a submitted choice to the Shell controls, unless it is the session's current one. */
-const useSwitchOnSubmit = (
-  submit: Atom.Atom<AsyncResult.AsyncResult<string, unknown>>,
-  currentValue: string | undefined,
-  onChange: (value: string) => void,
-) =>
-  useAtomSubscribe(submit, (result) => {
-    if (AsyncResult.isSuccess(result) && !result.waiting && result.value !== '' && result.value !== currentValue) {
-      onChange(result.value);
-    }
-  });
-
-const SelectorStatus = ({
-  id,
-  status,
-  text,
-}: {
-  readonly id: string;
-  readonly status: 'default' | 'error' | 'warning';
-  readonly text: string | null;
-}) =>
-  text === null ? null : (
-    <StatusText aria-live="polite" id={id} showIcon status={status}>
-      {text}
-    </StatusText>
-  );
-
-/** The small uppercase caption the navigation foot gives each switcher. */
-const SelectorLabel = ({ children }: { readonly children: string }) => (
-  <span className="font-medium text-fg-secondary text-xs uppercase tracking-wide">{children}</span>
-);
-
-const DashboardTenantSelector = ({
-  currentTenantId,
-  onTenantChange,
-  tenantChoices,
-  tenantState,
-  tenantSwitchFailed,
-  tenantSwitchPending,
-}: DashboardContextSelectorsProps) => {
-  const { t } = useModernI18n();
-  const tenantItems = tenantChoices.map(({ name, tenantId }) => ({ label: name, value: tenantId }));
-  const tenantUnavailable = tenantState === 'unavailable';
-  const unavailableText = t('shell.dashboard.tenant.unavailable');
-  const statusId = 'tenant-switch-status';
-  const statusText = selectorStatusText(tenantSwitchPending, tenantSwitchFailed, tenantUnavailable, {
-    failed: t('shell.dashboard.tenant.failed'),
-    pending: t('shell.dashboard.tenant.pending'),
-    unavailable: unavailableText,
-  });
-  useSwitchOnSubmit(tenantSwitchForm.submit, currentTenantId, onTenantChange);
-  const showTenant = useAtomSet(tenantSwitchForm.setValues);
-  // The form stays mounted, so the sidebar keeps its layout and scroll position; once a switch
-  // settles, the select shows the session's tenant again.
-  useEffect(() => {
-    if (!tenantSwitchPending) {
-      showTenant({ tenantId: currentTenantId });
-    }
-  }, [currentTenantId, showTenant, tenantSwitchPending]);
-
-  return (
-    <FormRoot
-      defaultValues={{ tenantId: currentTenantId }}
-      form={tenantSwitchForm}
-      translateMessage={(message) => t(message, { defaultValue: t('shell.dashboard.tenant.failed') })}
-    >
-      <tenantSwitchForm.tenantId
-        describedBy={statusText === null ? undefined : statusId}
-        disabled={
-          tenantUnavailable || tenantSwitchPending || !tenantItems.some((item) => item.value !== currentTenantId)
-        }
-        invalid={tenantSwitchFailed}
-        items={tenantItems}
-        label={<SelectorLabel>{t('shell.dashboard.tenant.accessibleLabel')}</SelectorLabel>}
-        placeholder={unavailableText}
-      />
-      <SelectorStatus id={statusId} status={selectorStatus(tenantSwitchFailed, tenantUnavailable)} text={statusText} />
-    </FormRoot>
-  );
-};
-
-/** The legal-entity choice that leaves the session in its tenant with no company selected. */
-const tenantContextChoice = 'tenant';
-
-const DashboardLegalEntitySelector = ({
-  currentLegalEntityId,
-  legalEntityChoices,
-  legalEntityState,
-  legalEntitySwitchFailed,
-  legalEntitySwitchPending,
-  onLegalEntityChange,
-  onTenantContextChange,
-  tenantContextActive,
-  tenantContextAvailable,
-}: DashboardContextSelectorsProps) => {
-  const { t } = useModernI18n();
-  const legalEntityItems = [
-    ...(tenantContextAvailable === true
-      ? [{ label: t('shell.dashboard.legalEntity.tenantContext'), value: tenantContextChoice }]
-      : []),
-    ...legalEntityChoices.map(({ legalEntityId, legalName }) => ({ label: legalName, value: legalEntityId })),
-  ];
-  const currentValue = tenantContextActive === true ? tenantContextChoice : (currentLegalEntityId ?? '');
-  const legalEntityUnavailable = legalEntityState === 'unavailable';
-  const statusId = 'legal-entity-switch-status';
-  const statusText = selectorStatusText(legalEntitySwitchPending, legalEntitySwitchFailed, legalEntityUnavailable, {
-    failed: t('shell.dashboard.legalEntity.failed'),
-    pending: t('shell.dashboard.legalEntity.pending'),
-    unavailable: t('shell.dashboard.legalEntity.unavailable'),
-  });
-  useSwitchOnSubmit(legalEntitySwitchForm.submit, currentValue, (value) => {
-    if (value === tenantContextChoice) {
-      onTenantContextChange?.();
-    } else {
-      onLegalEntityChange(value);
-    }
-  });
-  const showLegalEntity = useAtomSet(legalEntitySwitchForm.setValues);
-  useEffect(() => {
-    if (!legalEntitySwitchPending) {
-      showLegalEntity({ legalEntityId: currentValue });
-    }
-  }, [currentValue, legalEntitySwitchPending, showLegalEntity]);
-
-  return (
-    <FormRoot
-      defaultValues={{ legalEntityId: currentValue }}
-      form={legalEntitySwitchForm}
-      translateMessage={(message) => t(message, { defaultValue: t('shell.dashboard.legalEntity.failed') })}
-    >
-      <legalEntitySwitchForm.legalEntityId
-        describedBy={statusText === null ? undefined : statusId}
-        disabled={legalEntityUnavailable || legalEntitySwitchPending}
-        invalid={legalEntitySwitchFailed}
-        items={legalEntityItems}
-        label={<SelectorLabel>{t('shell.dashboard.legalEntity.accessibleLabel')}</SelectorLabel>}
-        placeholder={t('shell.dashboard.legalEntity.placeholder')}
-      />
-      <SelectorStatus
-        id={statusId}
-        status={selectorStatus(legalEntitySwitchFailed, legalEntityUnavailable)}
-        text={statusText}
-      />
-    </FormRoot>
-  );
-};
-
-type DashboardContextSelectorsProps = Pick<
-  AuthenticatedDashboardLayoutProps,
-  | 'currentLegalEntityId'
-  | 'currentTenantId'
-  | 'legalEntityChoices'
-  | 'legalEntityState'
-  | 'legalEntitySwitchFailed'
-  | 'legalEntitySwitchPending'
-  | 'onLegalEntityChange'
-  | 'onTenantChange'
-  | 'tenantChoices'
-  | 'tenantContextActive'
-  | 'tenantContextAvailable'
-  | 'onTenantContextChange'
-  | 'tenantState'
-  | 'tenantSwitchFailed'
-  | 'tenantSwitchPending'
->;
-
 /**
  * A header button shows its name next to its icon from a breakpoint up (`md:inline`, `lg:inline`). Below it the button
  * is icon-only and names itself in a tooltip on hover and keyboard focus, like the navigation toggle.
@@ -637,14 +429,6 @@ const HeaderButtonTooltip = ({
     </Tooltip>
   );
 };
-
-/** Tenant and legal-entity switchers; the shell keeps them at the foot of the navigation. */
-const DashboardContextSelectors = (props: DashboardContextSelectorsProps) => (
-  <div className="grid gap-100">
-    <DashboardTenantSelector {...props} />
-    <DashboardLegalEntitySelector {...props} />
-  </div>
-);
 
 const ModeSettingSchema = Schema.Literals(['light', 'dark', 'system']);
 const isModeSetting = Schema.is(ModeSettingSchema);
@@ -737,125 +521,390 @@ const DashboardAccountMenu = ({
   );
 };
 
-/** Workspace identity: brand mark, product name and the workspace it serves. */
-const DashboardBrand = () => {
+const accessAppKey = 'access';
+
+/** The text colour each app's icon tints itself from, in the app switch and among the recent apps. */
+const appTints = new Map([
+  ['realEstate', 'text-tag-orange'],
+  ['facility', 'text-tag-yellow'],
+  ['finance', 'text-tag-green'],
+  ['sales', 'text-tag-purple'],
+  ['commerce', 'text-tag-blue'],
+  ['team', 'text-tag-pink'],
+  [accessAppKey, 'text-tag-red'],
+]);
+const appTint = (key: string): string => appTints.get(key) ?? 'text-fg-secondary';
+const describedSections = new Set(navigationSections.map(({ key }) => key));
+const appDescriptionKey = (key: string): string | undefined => {
+  if (key === accessAppKey) {
+    return 'shell.dashboard.apps.accessHint';
+  }
+  return describedSections.has(key) ? `shell.dashboard.home.groupHints.${key}` : undefined;
+};
+
+/**
+ * Access administration is tenant work, so it is offered whether or not a company is selected. It is a Shell-owned app
+ * beside the module sections, not a module contribution. It lists only the pages the gate lets the person open, and is
+ * not offered at all to a person who may open none.
+ */
+const accessAdministrationApp = (
+  pages: readonly AccessAdministrationPage[],
+  current: { readonly page: AccessAdministrationPage | undefined; readonly pendingHref: string | undefined },
+  t: Translate,
+): readonly ShellNavigationGroup[] => {
+  const allowed = new Set(pages);
+  const offered = AccessAdministrationPageSchema.literals.filter((page) => allowed.has(page));
+  if (offered.length === 0) {
+    return [];
+  }
+  return [
+    {
+      icon: 'icon-[mdi--shield-account-outline]',
+      key: accessAppKey,
+      label: t('shell.accessAdmin.navigation.label'),
+      links: offered.map((page) => {
+        const href = `/access/${page}`;
+        return {
+          current: current.pendingHref === undefined ? current.page === page : current.pendingHref === href,
+          enabled: true,
+          href,
+          icon: accessAdministrationIcons[page],
+          key: `access-${page}`,
+          label: t(`shell.accessAdmin.navigation.${page}`),
+          notice: null,
+          state: 'active' as const,
+        };
+      }),
+    },
+  ];
+};
+
+const currentLinkOf = (app: ShellNavigationGroup) => app.links.find((link) => link.current);
+/** The page an app opens with. */
+const firstHrefOf = (app: ShellNavigationGroup) => app.links.find((link) => link.enabled && link.href !== null)?.href;
+
+const recentAppsShown = 4;
+
+/**
+ * Which app's menu the sidebar shows: the one picked on this page, else the app of the current page, else the app the
+ * person used last. A page outside every app (Home, search) keeps the menu the person came with.
+ */
+const useShellApps = (
+  apps: readonly ShellNavigationGroup[],
+  page: { readonly access: boolean; readonly href: string; readonly pending: boolean },
+  principalId: string | undefined,
+) => {
+  const recentKeys = useRecentApps(principalId);
+  const [picked, setPicked] = useState<{ readonly href: string; readonly key: string }>();
+  // An access administration page belongs to its app even when the app does not list it for this person.
+  const current =
+    apps.find((app) => currentLinkOf(app) !== undefined) ??
+    (page.access && !page.pending ? apps.find((app) => app.key === accessAppKey) : undefined);
+  const settledKey = page.pending ? undefined : current?.key;
+  useEffect(() => {
+    if (principalId !== undefined && settledKey !== undefined) {
+      rememberApp(principalId, settledKey);
+    }
+  }, [principalId, settledKey]);
+
+  const recentApps = recentKeys.flatMap((key) => apps.filter((app) => app.key === key));
+  const pickedApp = picked?.href === page.href ? apps.find((app) => app.key === picked.key) : undefined;
+  const shown = pickedApp ?? current ?? recentApps[0] ?? apps[0];
+  return {
+    current,
+    pick: (key: string) => setPicked({ href: page.href, key }),
+    recent: recentApps.filter((app) => app !== shown).slice(0, recentAppsShown),
+    shown,
+  };
+};
+
+/** Where am I: the tenant and company I work in, then the app and destination of the current page. */
+const DashboardTrail = ({
+  context,
+  current,
+}: {
+  /** Absent once sign-out has started; only the brand stays. */
+  readonly context: Omit<ShellContextSwitcherProps, 'collapsed'> | undefined;
+  readonly current: ShellNavigationGroup | undefined;
+}) => {
   const { t } = useModernI18n();
+  const link = current === undefined ? undefined : currentLinkOf(current);
+  const appHref = current === undefined ? undefined : firstHrefOf(current);
   return (
-    <span className="flex min-w-0 items-center gap-150">
-      <span className="flex size-icon-control-lg shrink-0 items-center justify-center rounded-md bg-primary text-fg-primary">
-        <Icon icon="icon-[mdi--hexagon-multiple-outline]" size="md" />
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate font-semibold text-sm">{t('shell.dashboard.brand')}</span>
-        <span className="truncate text-fg-secondary text-xs">{t('shell.dashboard.workspace')}</span>
-      </span>
-    </span>
+    <Breadcrumb
+      aria-label={t('shell.dashboard.breadcrumb.label')}
+      className="min-w-0 bg-transparent"
+      size="md"
+      truncate
+    >
+      {/* Brand, app and page wait for the desktop width; on a tablet they would run under the search field. */}
+      {/* Links and the switcher shorten their own text; an item that clips would also cut their focus ring. */}
+      <Breadcrumb.List>
+        <Breadcrumb.Item className="hidden shrink-0 overflow-visible lg:flex">
+          {/* The brand is not a navigation item: the router would mark it current on every page. */}
+          <Breadcrumb.Link
+            aria-current={false}
+            aria-label={`${t('shell.dashboard.brand')} – ${t('shell.dashboard.breadcrumb.home')}`}
+            as={ShellRouteLink}
+            to="/"
+          >
+            <span className="flex size-icon-control-lg shrink-0 items-center justify-center rounded-md bg-primary text-fg-primary">
+              <Icon icon="icon-[mdi--hexagon-multiple-outline]" size="md" />
+            </span>
+          </Breadcrumb.Link>
+        </Breadcrumb.Item>
+        {context === undefined ? null : (
+          <>
+            <Breadcrumb.Separator className="hidden lg:flex">/</Breadcrumb.Separator>
+            <Breadcrumb.Item className="overflow-visible">
+              <Sidebar.Context>
+                {(sidebar) => <ShellContextSwitcher {...context} collapsed={!sidebar.isDesktop} />}
+              </Sidebar.Context>
+            </Breadcrumb.Item>
+          </>
+        )}
+        {context === undefined || current === undefined || link === undefined ? null : (
+          <>
+            <Breadcrumb.Separator className="hidden lg:flex">/</Breadcrumb.Separator>
+            <Breadcrumb.Item className="hidden overflow-visible lg:flex">
+              {appHref === undefined || appHref === null ? (
+                <span className="truncate">{current.label}</span>
+              ) : (
+                <Breadcrumb.Link aria-current={false} as={ShellRouteLink} to={appHref}>
+                  {current.label}
+                </Breadcrumb.Link>
+              )}
+            </Breadcrumb.Item>
+            <Breadcrumb.Separator className="hidden lg:flex">/</Breadcrumb.Separator>
+            <Breadcrumb.Item className="hidden overflow-visible lg:flex">
+              <Breadcrumb.CurrentLink>{link.label}</Breadcrumb.CurrentLink>
+            </Breadcrumb.Item>
+          </>
+        )}
+      </Breadcrumb.List>
+    </Breadcrumb>
   );
 };
 
-/** Where am I: group and destination of the current page, shown in the top bar. */
-const DashboardTrail = ({ model }: { readonly model: ShellNavigationModel }) => {
+/** A destination as a real link; an unavailable one stays visible with its reason. */
+const DashboardMenuLink = ({
+  collapsed,
+  link,
+  onNavigate,
+}: {
+  readonly collapsed: boolean;
+  readonly link: ShellNavigationLink;
+  readonly onNavigate: () => void;
+}) => {
   const { t } = useModernI18n();
-  if (model.current === undefined) {
+  const content = (
+    <>
+      <VerticalNavigation.Icon icon={link.icon} />
+      <VerticalNavigation.Label>{link.label}</VerticalNavigation.Label>
+      {link.state === 'read_only' || link.state === 'deprecated' ? (
+        <VerticalNavigation.Trailing>
+          <Badge severity="warning" size="sm">
+            {t(link.state === 'read_only' ? 'shell.modules.state.readOnly' : 'shell.modules.state.deprecated')}
+          </Badge>
+        </VerticalNavigation.Trailing>
+      ) : null}
+    </>
+  );
+  return (
+    <VerticalNavigation.Item>
+      {link.enabled && link.href !== null ? (
+        <VerticalNavigation.Link
+          as={ShellRouteLink}
+          current={link.current}
+          // Below the breakpoint the navigation is a drawer; choosing a destination dismisses it.
+          onClick={onNavigate}
+          to={link.href}
+          tooltip={link.label}
+        >
+          {content}
+        </VerticalNavigation.Link>
+      ) : (
+        <VerticalNavigation.Link disabled tooltip={link.notice === null ? link.label : `${link.label}: ${link.notice}`}>
+          {content}
+        </VerticalNavigation.Link>
+      )}
+      {link.notice === null || collapsed ? null : (
+        <StatusText className="ps-150" showIcon size="sm" status="warning">
+          {link.notice}
+        </StatusText>
+      )}
+    </VerticalNavigation.Item>
+  );
+};
+
+const appSwitchForm = FormReact.make(FormBuilder.empty.addField('app', Schema.String), {
+  fields: { app: CardChoiceField },
+  onSubmit: () => Effect.void,
+  runtime: browserAtomRuntime,
+});
+
+/** The app switch on top of the navigation; everything below it belongs to the shown app. */
+const DashboardAppSwitch = ({
+  apps,
+  collapsed,
+  desktop,
+  onPick,
+  shown,
+}: {
+  readonly apps: readonly ShellNavigationGroup[];
+  readonly collapsed: boolean;
+  readonly desktop: boolean;
+  readonly onPick: (key: string) => void;
+  readonly shown: ShellNavigationGroup;
+}) => {
+  const { t } = useModernI18n();
+  const showApp = useAtomSet(appSwitchForm.setValues);
+  // The shown app also changes without a choice: another page, a recent app or another company's navigation.
+  useEffect(() => {
+    showApp({ app: shown.key });
+  }, [showApp, shown.key]);
+  return (
+    <FormRoot className="min-w-0 flex-1" defaultValues={{ app: shown.key }} form={appSwitchForm} translateMessage={t}>
+      <appSwitchForm.app
+        collapsed={collapsed}
+        items={apps.map((app) => {
+          const descriptionKey = appDescriptionKey(app.key);
+          return {
+            description: descriptionKey === undefined ? undefined : t(descriptionKey),
+            icon: app.icon,
+            iconClassName: appTint(app.key),
+            label: app.label,
+            value: app.key,
+          };
+        })}
+        label={t('shell.dashboard.apps.label')}
+        onChoose={onPick}
+        placement={desktop ? 'right-start' : 'bottom-start'}
+      />
+    </FormRoot>
+  );
+};
+
+/** One click back to an app the person used before. */
+const DashboardRecentApps = ({
+  collapsed,
+  onPick,
+  recent,
+}: {
+  readonly collapsed: boolean;
+  readonly onPick: (key: string) => void;
+  readonly recent: readonly ShellNavigationGroup[];
+}) => {
+  const { t } = useModernI18n();
+  return recent.length === 0 ? null : (
+    <section
+      aria-label={t('shell.dashboard.apps.recentLabel')}
+      className={`flex items-center gap-50 ${collapsed ? 'flex-col' : ''}`}
+    >
+      {collapsed ? null : <span className="me-50 text-fg-secondary text-xs">{t('shell.dashboard.apps.recent')}</span>}
+      {recent.map((app) => (
+        <Tooltip content={app.label} key={app.key} placement={collapsed ? 'right' : 'bottom'} size="sm">
+          <ActionIcon
+            aria-label={app.label}
+            className={appTint(app.key)}
+            icon={app.icon}
+            onClick={() => onPick(app.key)}
+            size={collapsed ? 'md' : 'sm'}
+          />
+        </Tooltip>
+      ))}
+    </section>
+  );
+};
+
+/** The app switch and the shown app's menu: resizable on desktop, an icon rail when collapsed, a drawer below lg. */
+const DashboardSidebar = ({
+  apps,
+  home,
+  onOpenApp,
+  recent,
+  shown,
+}: {
+  readonly apps: readonly ShellNavigationGroup[];
+  readonly home: ShellNavigationLink;
+  readonly onOpenApp: (key: string, desktop: boolean) => void;
+  readonly recent: readonly ShellNavigationGroup[];
+  readonly shown: ShellNavigationGroup | undefined;
+}) => {
+  const { t } = useModernI18n();
+  return (
+    <Sidebar.Panel aria-label={t('shell.dashboard.sidebar.label')} side="start">
+      <Sidebar.Context>
+        {(sidebar) => {
+          const collapsed = sidebar.isDesktop && !sidebar.isExpanded('start');
+          const closeDrawer = () => sidebar.closeMobile();
+          const pick = (key: string) => onOpenApp(key, sidebar.isDesktop);
+          return (
+            <>
+              <Sidebar.Header>
+                <div className="flex items-center gap-100">
+                  {shown === undefined ? null : (
+                    <DashboardAppSwitch
+                      apps={apps}
+                      collapsed={collapsed}
+                      desktop={sidebar.isDesktop}
+                      onPick={pick}
+                      shown={shown}
+                    />
+                  )}
+                  <Sidebar.CloseTrigger aria-label={t('shell.dashboard.navigation.close')} />
+                </div>
+                <DashboardRecentApps collapsed={collapsed} onPick={pick} recent={recent} />
+              </Sidebar.Header>
+              <Sidebar.Content>
+                {shown === undefined ? null : (
+                  <VerticalNavigation
+                    aria-label={t('shell.dashboard.navigation.label')}
+                    collapsed={collapsed}
+                    key={shown.key}
+                    size="sm"
+                  >
+                    <VerticalNavigation.List>
+                      {shown.links.map((link) => (
+                        <DashboardMenuLink collapsed={collapsed} key={link.key} link={link} onNavigate={closeDrawer} />
+                      ))}
+                    </VerticalNavigation.List>
+                  </VerticalNavigation>
+                )}
+              </Sidebar.Content>
+              <Sidebar.Footer>
+                <VerticalNavigation
+                  aria-label={t('shell.dashboard.navigation.workspace')}
+                  collapsed={collapsed}
+                  size="sm"
+                >
+                  <VerticalNavigation.List>
+                    <DashboardMenuLink collapsed={collapsed} link={home} onNavigate={closeDrawer} />
+                  </VerticalNavigation.List>
+                </VerticalNavigation>
+              </Sidebar.Footer>
+            </>
+          );
+        }}
+      </Sidebar.Context>
+      <Sidebar.Rail aria-label={t('shell.dashboard.sidebar.resize')} resizable />
+    </Sidebar.Panel>
+  );
+};
+
+/** A switch that failed after its menu closed says so on the page; the breadcrumb switcher announces it. */
+const ContextSwitchFailure = ({
+  legalEntitySwitchFailed,
+  tenantSwitchFailed,
+}: Pick<AuthenticatedDashboardLayoutProps, 'legalEntitySwitchFailed' | 'tenantSwitchFailed'>) => {
+  const { t } = useModernI18n();
+  if (!tenantSwitchFailed && !legalEntitySwitchFailed) {
     return null;
   }
   return (
-    <nav
-      aria-label={t('shell.dashboard.breadcrumb.label')}
-      className="hidden min-w-0 items-center gap-100 text-fg-secondary text-sm lg:flex"
-    >
-      <span className="truncate">{model.current.group.label}</span>
-      <Icon icon="icon-[mdi--chevron-right]" size="sm" />
-      <span aria-current="page" className="truncate font-medium text-fg-primary">
-        {model.current.link.label}
-      </span>
-    </nav>
-  );
-};
-
-/** Navigation destination as a real link; unavailable destinations stay visible with their reason. */
-const DashboardNavigationLink = ({
-  collapsedSide,
-  link,
-}: {
-  /** Show a tooltip with the label when the icon rail is collapsed. */
-  readonly collapsedSide?: boolean;
-  readonly link: ShellNavigationLink;
-}) => {
-  const { t } = useModernI18n();
-  const badge =
-    link.state === 'read_only' || link.state === 'deprecated' ? (
-      <Badge severity="warning" size="sm">
-        {t(link.state === 'read_only' ? 'shell.modules.state.readOnly' : 'shell.modules.state.deprecated')}
-      </Badge>
-    ) : null;
-  const destination =
-    link.enabled && link.href !== null ? (
-      <Sidebar.Context>
-        {(sidebar) => (
-          <LinkButton
-            aria-current={link.current ? 'page' : undefined}
-            as={ShellRouteLink}
-            block
-            className={link.current ? 'justify-start font-semibold' : 'justify-start hover:bg-overlay'}
-            icon={link.icon}
-            // Below the breakpoint the navigation is a drawer; choosing a destination dismisses it.
-            onClick={() => sidebar.closeMobile()}
-            size="sm"
-            {...(link.current ? { appearance: 'subtle' as const } : { unstyled: true })}
-            severity={link.current ? 'primary' : 'secondary'}
-            to={link.href}
-          >
-            <Sidebar.Label className="min-w-0 flex-1 truncate text-start">{link.label}</Sidebar.Label>
-          </LinkButton>
-        )}
-      </Sidebar.Context>
-    ) : (
-      <span className="flex h-form-control-sm items-center gap-button-sm p-button-sm text-button-sm text-fg-secondary">
-        <Icon icon={link.icon} size="sm" />
-        <Sidebar.Label className="min-w-0 flex-1 truncate">{link.label}</Sidebar.Label>
-      </span>
-    );
-  const content =
-    badge === null && link.notice === null ? (
-      destination
-    ) : (
-      <div className="grid gap-50">
-        {destination}
-        <Sidebar.Expanded className="flex flex-wrap items-center gap-100 ps-150">
-          {badge}
-          {link.notice === null ? null : (
-            <StatusText showIcon size="sm" status="warning">
-              {link.notice}
-            </StatusText>
-          )}
-        </Sidebar.Expanded>
-      </div>
-    );
-  if (collapsedSide !== true) {
-    return content;
-  }
-  return (
-    <Sidebar.Context>
-      {(api) =>
-        !api.isDesktop || api.isExpanded('start') ? (
-          content
-        ) : (
-          // The label sits close to the rail and closes as soon as the pointer leaves the icon, so it covers as
-          // little of the page as possible.
-          <Tooltip
-            closeDelay={0}
-            content={link.label}
-            interactive={false}
-            offset={{ crossAxis: 0, mainAxis: 8 }}
-            placement="right"
-            size="sm"
-          >
-            {content}
-          </Tooltip>
-        )
-      }
-    </Sidebar.Context>
+    <StatusText showIcon status="error">
+      {t(tenantSwitchFailed ? 'shell.dashboard.tenant.failed' : 'shell.dashboard.legalEntity.failed')}
+    </StatusText>
   );
 };
 
@@ -952,105 +1001,6 @@ const DashboardHeaderSearch = ({
   );
 };
 
-/**
- * Access administration is tenant work, so it is offered whether or not a company is selected. It is
- * a Shell-owned destination group beside the module navigation, not a module contribution. It lists only the
- * pages the gate lets the person open, and is not shown at all to a person who may open none.
- */
-const AccessAdministrationNavigation = ({
-  currentPage,
-  pages,
-}: {
-  readonly currentPage: AccessAdministrationPage | undefined;
-  readonly pages: readonly AccessAdministrationPage[];
-}) => {
-  const { t } = useModernI18n();
-  const label = t('shell.accessAdmin.accessible.navigation');
-  const allowed = new Set(pages);
-  const offered = AccessAdministrationPageSchema.literals.filter((page) => allowed.has(page));
-  if (offered.length === 0) {
-    return null;
-  }
-
-  return (
-    <section aria-label={label} className="flex flex-col gap-150">
-      <Sidebar.Expanded>
-        <Sidebar.GroupLabel>{t('shell.accessAdmin.navigation.label')}</Sidebar.GroupLabel>
-      </Sidebar.Expanded>
-      <nav aria-label={label}>
-        <Sidebar.Menu>
-          {offered.map((page) => (
-            <Sidebar.Item key={page}>
-              <DashboardNavigationLink
-                collapsedSide
-                link={{
-                  current: currentPage === page,
-                  enabled: true,
-                  href: `/access/${page}`,
-                  icon: accessAdministrationIcons[page],
-                  key: `access-${page}`,
-                  label: t(`shell.accessAdmin.navigation.${page}`),
-                  notice: null,
-                  state: 'active',
-                }}
-              />
-            </Sidebar.Item>
-          ))}
-        </Sidebar.Menu>
-      </nav>
-    </section>
-  );
-};
-
-/** Grouped navigation panel: labelled groups on desktop, icon rail when collapsed, drawer below lg. */
-const GroupedSidebarPanel = ({
-  accessNavigation,
-  model,
-  selectors,
-}: {
-  readonly accessNavigation: ReactNode;
-  readonly model: ShellNavigationModel;
-  readonly selectors: ReactNode;
-}) => {
-  const { t } = useModernI18n();
-  return (
-    <Sidebar.Panel aria-label={t('shell.dashboard.sidebar.label')} side="start">
-      <Sidebar.Content>
-        <div className="flex justify-end">
-          <Sidebar.CloseTrigger aria-label={t('shell.dashboard.navigation.close')} />
-        </div>
-        <nav aria-label={t('shell.dashboard.navigation.label')} className="grid gap-150">
-          <Sidebar.Menu>
-            <Sidebar.Item>
-              <DashboardNavigationLink collapsedSide link={model.home} />
-            </Sidebar.Item>
-          </Sidebar.Menu>
-          {model.groups.map((group) => (
-            <Sidebar.Group key={group.key}>
-              <Sidebar.Expanded>
-                <Sidebar.GroupLabel>{group.label}</Sidebar.GroupLabel>
-              </Sidebar.Expanded>
-              <Sidebar.GroupContent>
-                <Sidebar.Menu>
-                  {group.links.map((link) => (
-                    <Sidebar.Item key={link.key}>
-                      <DashboardNavigationLink collapsedSide link={link} />
-                    </Sidebar.Item>
-                  ))}
-                </Sidebar.Menu>
-              </Sidebar.GroupContent>
-            </Sidebar.Group>
-          ))}
-        </nav>
-        {accessNavigation}
-      </Sidebar.Content>
-      <Sidebar.Footer>
-        <Sidebar.Expanded>{selectors}</Sidebar.Expanded>
-      </Sidebar.Footer>
-    </Sidebar.Panel>
-  );
-};
-
 /** Mounted once per route (keyed by pathname): closes the drawer when the route it was mounted for appears. */
 const CloseDrawerOnMount = ({ onClose }: { readonly onClose: () => void }) => {
   const closeDrawer = useEffectEvent(() => onClose());
@@ -1138,13 +1088,12 @@ const frameTitle = (title: string | undefined, model: ShellNavigationModel, t: T
   title ?? model.current?.link.label ?? t('shell.dashboard.home.title');
 
 /**
- * Admin frame: a compact full-width top bar (brand, search, current trail, account) above a collapsible,
- * grouped navigation Sidebar. Below the Sidebar breakpoint the same panel opens as a drawer from the top bar.
+ * Admin frame: a compact full-width top bar (brand, tenant and company, current trail, search, account) above a
+ * resizable Sidebar with the app switch and the shown app's menu. Below the Sidebar breakpoint the same panel opens as a drawer from the top bar.
  * Routed content renders in `<main>` with token spacing and no max width, so dense tables use the full column.
  */
 export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayoutProps) => {
   const { language, t } = useModernI18n();
-  const { tenantSwitchFailed } = props;
   const pageLanguage = language ?? '';
   const searchScopeKey = shellSearchScopeKey({
     compositionRevision: props.compositionRevision,
@@ -1163,6 +1112,15 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   });
   const model = buildShellNavigation({ ...props, currentHref, language: pageLanguage, pendingHref }, t);
   const accessPages = useAccessAdministrationPages(props.identity.principalId, props.currentTenantId);
+  const apps = [
+    ...model.groups,
+    ...accessAdministrationApp(accessPages, { page: props.currentAccessPage, pendingHref }, t),
+  ];
+  const shellApps = useShellApps(
+    apps,
+    { access: props.currentAccessPage !== undefined, href: currentHref, pending: pendingHref !== undefined },
+    props.identity.principalId,
+  );
   // A record's page names the tab after the record; other pages after their destination.
   const recordTitle = useDocumentTitle();
   const preload = useDashboardRoutePreload(props);
@@ -1170,6 +1128,18 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   // Back after sign-out or a tenant switch can restore this page from the back/forward cache with the old session's
   // navigation on screen. Hide it before the browser paints and load the document again, so the server decides.
   const navigate = useNavigate();
+  /**
+   * On desktop picking an app also opens its first page, unless the current page already belongs to it. The drawer
+   * only shows the app's menu: opening a page would close it before the person chose one.
+   */
+  const openApp = (key: string, desktop: boolean) => {
+    shellApps.pick(key);
+    const app = apps.find((candidate) => candidate.key === key);
+    const href = app === undefined || currentLinkOf(app) !== undefined ? undefined : firstHrefOf(app);
+    if (desktop && href !== undefined && href !== null) {
+      void navigate({ href: `/${pageLanguage}${href}` });
+    }
+  };
   const reloadDocument = useEffectEvent(() => {
     void navigate({ reloadDocument: true, to: '.' });
   });
@@ -1184,12 +1154,6 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
     return () => window.removeEventListener('pageshow', reloadRestoredPage);
   }, []);
 
-  useEffect(() => {
-    if (tenantSwitchFailed) {
-      document.querySelector('#tenant-switch-status')?.scrollIntoView({ block: 'nearest' });
-    }
-  }, [tenantSwitchFailed]);
-
   // The server renders expanded; the saved choice is read on the client without an effect-driven state copy.
   const collapsed = useSyncExternalStore(subscribeSidebarChoice, readSidebarCollapsed, serverSidebarCollapsed);
   const expandedSides = collapsed ? collapsedSides : expandedSidesByDefault;
@@ -1201,9 +1165,9 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   const guideWidth = useDemoGuideWidth();
   const hydrated = useHydratedMarker();
   const guideVisible = guide !== undefined && guideOpen && !props.logoutPending;
-  // The saved width is re-fitted to the current screen by CSS, next to the expanded or icon-only sidebar.
+  // The saved width is re-fitted to the current screen by CSS, next to the widest expanded or the icon-only sidebar.
   useFrameLayoutVariables(
-    guideWidthCss(guideWidth, collapsed ? 'var(--width-sidebar-icon)' : 'var(--width-sidebar-expanded)'),
+    guideWidthCss(guideWidth, collapsed ? 'var(--width-sidebar-icon)' : 'var(--width-sidebar-max)'),
   );
 
   return (
@@ -1219,6 +1183,9 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
         collapsible={{ start: 'icon' }}
         expanded={expandedSides}
         onExpandedChange={handleSidebarExpandedChange}
+        {...(props.identity.principalId === undefined
+          ? {}
+          : { widthStorageKey: `ontos.shell.sidebar-width:${props.identity.principalId}` })}
       >
         <DrawerRouteSync />
         <Header
@@ -1227,19 +1194,46 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
           size="sm"
         >
           <Header.Container
-            className="flex w-auto shrink-0 flex-nowrap items-center gap-200 lg:min-w-0 lg:shrink"
+            className="flex w-auto shrink-0 flex-nowrap items-center gap-100 lg:min-w-0 lg:shrink"
             position="start"
           >
             {/* Once sign-out has started, navigation, search and the page are hidden; only the account stays. */}
             {props.logoutPending ? null : (
               <Sidebar.Trigger aria-label={t(navigationToggleKey)} side="start" tooltip={t(navigationToggleKey)} />
             )}
-            {/* The brand is not a navigation item: the router would mark it current on every page. Brand, trail and
-                account name wait for the desktop width; on a tablet they would run under the search field. */}
-            <ShellRouteLink aria-current={false} className="hidden no-underline lg:flex" to="/">
-              <DashboardBrand />
-            </ShellRouteLink>
-            {props.logoutPending ? null : <DashboardTrail model={model} />}
+            <DashboardTrail
+              context={
+                props.logoutPending
+                  ? undefined
+                  : {
+                      currentLegalEntityId: props.currentLegalEntityId,
+                      currentTenantId: props.currentTenantId,
+                      legalEntityChoices: props.legalEntityChoices,
+                      legalEntityState: props.legalEntityState,
+                      legalEntitySwitchFailed: props.legalEntitySwitchFailed,
+                      legalEntitySwitchPending: props.legalEntitySwitchPending,
+                      onLegalEntityChange: (value) => {
+                        preload.suspend();
+                        props.onLegalEntityChange(value);
+                      },
+                      onTenantChange: (value) => {
+                        preload.suspend();
+                        props.onTenantChange(value);
+                      },
+                      onTenantContextChange: () => {
+                        preload.suspend();
+                        props.onTenantContextChange?.();
+                      },
+                      tenantChoices: props.tenantChoices,
+                      tenantContextActive: props.tenantContextActive,
+                      tenantContextAvailable: props.tenantContextAvailable,
+                      tenantState: props.tenantState,
+                      tenantSwitchFailed: props.tenantSwitchFailed,
+                      tenantSwitchPending: props.tenantSwitchPending,
+                    }
+              }
+              current={shellApps.current}
+            />
           </Header.Container>
           {props.search === true ? (
             <DashboardHeaderSearch
@@ -1274,41 +1268,12 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
           </Header.Container>
         </Header>
         <div className={props.logoutPending ? 'hidden' : 'flex min-h-0 flex-1'}>
-          <GroupedSidebarPanel
-            accessNavigation={
-              <AccessAdministrationNavigation currentPage={props.currentAccessPage} pages={accessPages} />
-            }
-            model={model}
-            selectors={
-              <DashboardContextSelectors
-                currentTenantId={props.currentTenantId}
-                legalEntityChoices={props.legalEntityChoices}
-                legalEntityState={props.legalEntityState}
-                legalEntitySwitchFailed={props.legalEntitySwitchFailed}
-                legalEntitySwitchPending={props.legalEntitySwitchPending}
-                onLegalEntityChange={(value) => {
-                  preload.suspend();
-                  props.onLegalEntityChange(value);
-                }}
-                onTenantChange={(value) => {
-                  preload.suspend();
-                  props.onTenantChange(value);
-                }}
-                onTenantContextChange={() => {
-                  preload.suspend();
-                  props.onTenantContextChange?.();
-                }}
-                tenantChoices={props.tenantChoices}
-                tenantContextActive={props.tenantContextActive}
-                tenantContextAvailable={props.tenantContextAvailable}
-                tenantState={props.tenantState}
-                tenantSwitchFailed={props.tenantSwitchFailed}
-                tenantSwitchPending={props.tenantSwitchPending}
-                {...(props.currentLegalEntityId === undefined
-                  ? {}
-                  : { currentLegalEntityId: props.currentLegalEntityId })}
-              />
-            }
+          <DashboardSidebar
+            apps={apps}
+            home={model.home}
+            onOpenApp={openApp}
+            recent={shellApps.recent}
+            shown={shellApps.shown}
           />
           {/* On desktop the open guide docks beside the page instead of covering it. */}
           <Sidebar.Inset
@@ -1321,6 +1286,10 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
               <NavigationProgress aria-label={t('shell.dashboard.navigation.pending')} />
             )}
             <div aria-busy={pendingHref !== undefined} className="isolate flex min-w-0 flex-1 flex-col gap-250 p-250">
+              <ContextSwitchFailure
+                legalEntitySwitchFailed={props.legalEntitySwitchFailed}
+                tenantSwitchFailed={props.tenantSwitchFailed}
+              />
               {props.title === undefined ? null : <h1 className="font-semibold text-xl">{props.title}</h1>}
               {props.children}
             </div>
