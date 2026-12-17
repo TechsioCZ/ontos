@@ -2859,9 +2859,31 @@
                 "product": "commerce.catalog.api.customer-product-detail",
                 "visibility": "commerce.assortment.api.storefront-product-visibility"
               },
+              "variantAxes": [
+                {
+                  "axisId": "44444444-4444-4444-8444-444444444444",
+                  "values": [
+                    {
+                      "items": [
+                        {
+                          "kind": "controlled",
+                          "valueId": "55555555-5555-4555-8555-555555555555"
+                        }
+                      ],
+                      "key": "9f2c4c1d5b7a3e8f0d6b2a4c8e1f3a5b7c9d0e2f4a6b8c1d3e5f7a9b0c2d4e6f"
+                    }
+                  ]
+                }
+              ],
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
+                  "axisValues": [
+                    {
+                      "axisId": "44444444-4444-4444-8444-444444444444",
+                      "key": "9f2c4c1d5b7a3e8f0d6b2a4c8e1f3a5b7c9d0e2f4a6b8c1d3e5f7a9b0c2d4e6f"
+                    }
+                  ],
                   "name": "Velká",
                   "unitId": "33333333-3333-4333-8333-333333333333",
                   "unitLabel": "ks"

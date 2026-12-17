@@ -1,6 +1,7 @@
 import { CustomerProductDetailResponseSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import { CustomerProductSummarySchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
+import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -63,6 +64,110 @@ describe('Anonymous Product projection', () => {
       variants: [{ name: 'Dub', unitId, unitLabel: 'ks', variantId }, { variantId: untranslated }],
       visibilityContext: 'PUBLIC',
     });
+  });
+
+  it('passes on the Variant Axes of the listed Variants field by field, with labels only where Catalog gave them', () => {
+    const axisId = '5a1eaf07-ec5d-4fa8-a0cd-8e1e5e8bef66';
+    const valueId = '6b2fb018-fd6e-4ab9-b1de-9f2f6f9cc077';
+    const oak = 'a'.repeat(64);
+    const ash = 'b'.repeat(64);
+    const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      locale: 'cs-CZ',
+      name: 'Židle',
+      productId: shown,
+      translationStatus: 'PRESENT',
+      variantAxes: [
+        {
+          axisId,
+          label: 'Dřevo',
+          values: [
+            { items: [{ kind: 'CONTROLLED', label: 'Dub', valueId }], key: oak },
+            {
+              items: [
+                { amount: '42.5', kind: 'MEASUREMENT', unit: 'mm' },
+                { kind: 'SPECIAL', state: 'NOT_APPLICABLE' },
+                { kind: 'TEXT' },
+              ],
+              key: ash,
+            },
+          ],
+        },
+      ],
+      variants: [
+        { axisValues: [{ axisId, key: oak }], unitId, variantId },
+        { axisValues: [{ axisId, key: ash }], variantId: untranslated },
+      ],
+    });
+    const projected = projectProductDetail(view);
+    expect(projected.variantAxes).toStrictEqual([
+      {
+        axisId,
+        label: 'Dřevo',
+        values: [
+          { items: [{ kind: 'controlled', label: 'Dub', valueId }], key: oak },
+          {
+            items: [
+              { amount: '42.5', kind: 'measurement', unit: 'mm' },
+              { kind: 'special', state: 'NOT_APPLICABLE' },
+              { kind: 'text' },
+            ],
+            key: ash,
+          },
+        ],
+      },
+    ]);
+    expect(projected.variants).toStrictEqual([
+      { axisValues: [{ axisId, key: oak }], unitId, variantId },
+      { axisValues: [{ axisId, key: ash }], variantId: untranslated },
+    ]);
+    expect(
+      Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' })._tag,
+    ).toBe('Success');
+  });
+
+  it('refuses, at Catalog and at the edge, an axis value that no listed Variant carries', () => {
+    const axisId = '5a1eaf07-ec5d-4fa8-a0cd-8e1e5e8bef66';
+    const listed = 'a'.repeat(64);
+    const hidden = 'c'.repeat(64);
+    const answer = {
+      locale: 'cs-CZ',
+      name: 'Židle',
+      productId: shown,
+      translationStatus: 'PRESENT',
+      variantAxes: [
+        {
+          axisId,
+          values: [
+            { items: [{ kind: 'TEXT' }], key: listed },
+            { items: [{ kind: 'TEXT' }], key: hidden },
+          ],
+        },
+      ],
+      variants: [{ axisValues: [{ axisId, key: listed }], variantId }],
+    };
+    // A Catalog answer the owner contract refuses is the owner's data being unavailable, never a narrower answer.
+    expect(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(answer)._tag).toBe('Failure');
+    expect(
+      Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)({
+        ...answer,
+        channel: 'B2C',
+        notices: [],
+        provenance: {
+          product: 'commerce.catalog.api.customer-product-detail',
+          visibility: 'commerce.assortment.api.storefront-product-visibility',
+        },
+        variantAxes: [
+          {
+            axisId,
+            values: [
+              { items: [{ kind: 'text' }], key: listed },
+              { items: [{ kind: 'text' }], key: hidden },
+            ],
+          },
+        ],
+        visibilityContext: 'PUBLIC',
+      })._tag,
+    ).toBe('Failure');
   });
 
   it('answers a Product with no recorded Variant as an empty list, not as an outage', () => {

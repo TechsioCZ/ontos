@@ -40,13 +40,21 @@ import {
   StorefrontProductVariantPurchaseQuerySchema,
   StorefrontProductVariantPriceResponseSchema,
   StorefrontProductVariantAvailabilityResponseSchema,
+  storefrontVariantAxesCheck,
 } from './product-model.ts';
 
 export {
   STOREFRONT_PRODUCT_PAGE_MAXIMUM,
   STOREFRONT_PRODUCT_PAGE_DEFAULT,
+  STOREFRONT_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM,
+  STOREFRONT_PRODUCT_VARIANT_AXIS_MAXIMUM,
   STOREFRONT_PRODUCT_VARIANT_MAXIMUM,
   storefrontPurchaseSelectors,
+  storefrontVariantAxesDescribeVariants,
+  StorefrontVariantAxisSchema,
+  type StorefrontVariantAxis,
+  StorefrontVariantAxisValueItemSchema,
+  type StorefrontVariantAxisValueItem,
   StorefrontProductsListQuerySchema,
   type StorefrontProductsListQuery,
   ProductDestinationSchema,
@@ -97,7 +105,9 @@ export const StorefrontProductDetailInputSchema = Schema.Struct({
 );
 export type StorefrontProductDetailInput = typeof StorefrontProductDetailInputSchema.Type;
 export const StorefrontProductDetailResultSchema = Schema.Union([
-  Schema.Struct({ ...StorefrontProductsDetailResponseSchema.fields, ...StorefrontResourceUrlFields }),
+  Schema.Struct({ ...StorefrontProductsDetailResponseSchema.fields, ...StorefrontResourceUrlFields }).check(
+    storefrontVariantAxesCheck,
+  ),
   LocalizedProductResponseSchema,
 ]);
 export type StorefrontProductDetailResult = typeof StorefrontProductDetailResultSchema.Type;

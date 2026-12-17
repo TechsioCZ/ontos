@@ -4944,6 +4944,90 @@
           "required": false,
           "type": "string"
         },
+        "200.product.variantAxes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[].values[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].values[].items": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[].values[].items[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].values[].items[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].kind": {
+          "enum": [
+            "controlled",
+            "measurement",
+            "special",
+            "text"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].unit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.product.variants": {
           "enum": [],
           "required": false,
@@ -4953,6 +5037,26 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.product.variants[].axisValues": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variants[].axisValues[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variants[].axisValues[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variants[].axisValues[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.product.variants[].name": {
           "enum": [],
@@ -5373,6 +5477,90 @@
           "required": false,
           "type": "string"
         },
+        "200.variantAxes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[].values[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[].values[].items[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].kind": {
+          "enum": [
+            "controlled",
+            "measurement",
+            "special",
+            "text"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.variantId": {
           "enum": [],
           "required": false,
@@ -5392,6 +5580,26 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.variants[].axisValues": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variants[].axisValues[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variants[].axisValues[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variants[].axisValues[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.variants[].name": {
           "enum": [],

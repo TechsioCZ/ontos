@@ -6,7 +6,7 @@
 import type { CustomerProductDetailResponse } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
-import { Option } from 'effect';
+import { Match, Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { mapAvailabilityDecision } from './owner-outcome-mapping.ts';
@@ -18,6 +18,8 @@ import type {
   StorefrontProductVariantPriceResponse,
   StorefrontProductsDetailResponse,
   StorefrontProductsListResponse,
+  StorefrontVariantAxis,
+  StorefrontVariantAxisValueItem,
 } from '@app/commerce-storefront-api-contracts/products';
 
 /** A missing translation is a notice; no other language is substituted. */
@@ -136,18 +138,50 @@ export const projectProductPrice = (
   };
 };
 
-export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
-  ...projectProduct(view),
-  channel: 'B2C',
-  provenance: {
-    product: STOREFRONT_OWNER_CAPABILITIES.product,
-    visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
-  },
-  variants: view.variants.map(({ name, unitId, unitLabel, variantId }) => {
-    const listed = { variantId };
-    const named = name === undefined ? listed : { ...listed, name };
-    const unit = unitId === undefined ? named : { ...named, unitId };
-    return unitLabel === undefined ? unit : { ...unit, unitLabel };
-  }),
-  visibilityContext: 'PUBLIC',
-});
+type CatalogAxis = NonNullable<CustomerProductDetailResponse['variantAxes']>[number];
+type CatalogAxisItem = CatalogAxis['values'][number]['items'][number];
+
+/** One axis value item, field by field; a label is passed on only where Catalog gave one. */
+const projectAxisItem = (item: CatalogAxisItem): StorefrontVariantAxisValueItem =>
+  Match.value(item).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      CONTROLLED: ({ label, valueId }) =>
+        label === undefined
+          ? { kind: 'controlled' as const, valueId }
+          : { kind: 'controlled' as const, label, valueId },
+      MEASUREMENT: ({ amount, unit }) => ({ amount, kind: 'measurement' as const, unit }),
+      SPECIAL: ({ state }) => ({ kind: 'special' as const, state }),
+      TEXT: () => ({ kind: 'text' as const }),
+    }),
+  );
+
+/** The axes exactly as Catalog stated them for the Variants it listed, which are the Variants this answer lists. */
+const projectAxis = ({ axisId, label, values }: CatalogAxis): StorefrontVariantAxis => {
+  const axis = {
+    axisId,
+    values: values.map(({ items, key }) => ({ items: items.map(projectAxisItem), key })),
+  };
+  return label === undefined ? axis : { ...axis, label };
+};
+
+export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => {
+  const detail = {
+    ...projectProduct(view),
+    channel: 'B2C' as const,
+    provenance: {
+      product: STOREFRONT_OWNER_CAPABILITIES.product,
+      visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
+    },
+    variants: view.variants.map(({ axisValues, name, unitId, unitLabel, variantId }) => {
+      const listed = { variantId };
+      const named = name === undefined ? listed : { ...listed, name };
+      const unit = unitId === undefined ? named : { ...named, unitId };
+      const labelled = unitLabel === undefined ? unit : { ...unit, unitLabel };
+      return axisValues === undefined
+        ? labelled
+        : { ...labelled, axisValues: axisValues.map(({ axisId, key }) => ({ axisId, key })) };
+    }),
+    visibilityContext: 'PUBLIC' as const,
+  };
+  return view.variantAxes === undefined ? detail : { ...detail, variantAxes: view.variantAxes.map(projectAxis) };
+};
