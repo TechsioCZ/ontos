@@ -50,11 +50,12 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
     readonly lease_status: string | null;
     readonly observed_at_ms: number;
     readonly projection_revision: string | null;
+    readonly rebuild_pending: boolean;
     readonly request_settlement: string | null;
     readonly request_status: string;
   }>`
     with observation as materialized (
-      select clock_timestamp() as observed_at
+      select clock_timestamp() as observed_at, ${watermark}::timestamptz as watermark
     ), governed_deliveries as (
       select d.outbox_delivery_id, d.status, d.available_at, i.action_invocation_id,
         lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text as runner_key
@@ -94,7 +95,7 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
       (extract(epoch from date_trunc('milliseconds', o.observed_at)) * 1000)::float8 as observed_at_ms,
       coalesce(
         h.status = 'pending' and h.available_at > o.observed_at
-        and h.started_at > ${watermark}::timestamptz and h.finished_at >= h.started_at and h.settlement = 'deferred'
+        and h.started_at > o.watermark and h.finished_at >= h.started_at and h.settlement = 'deferred'
         -- runDiscoveryProjection also defers unfinished work, but never for more than one second.
         and h.available_at > h.finished_at + interval '1 second'
         and r.lease_expires_at = '-infinity'::timestamptz
@@ -105,7 +106,21 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
           select 1 from jsonb_array_elements(r.requested) entry
           where entry->>'kind' is distinct from 'RECOVER_FENCE_RECEIPT'
         ), false
-      ) as idle
+      ) as idle,
+      -- A cancelled replacement keeps the exact governed request for a short retry. It cannot be idle
+      -- until the fixture has checked the old serving lane and released its lock.
+      coalesce(
+        h.outbox_delivery_id = q.outbox_delivery_id and h.status = 'pending'
+        and h.started_at > o.watermark and h.finished_at >= h.started_at and h.settlement = 'deferred'
+        and h.available_at > o.observed_at and h.available_at <= h.finished_at + interval '1 second'
+        and r.lease_expires_at = '-infinity'::timestamptz
+        and jsonb_typeof(r.requested) = 'array'
+        and (
+          select jsonb_agg(entry) from jsonb_array_elements(r.requested) entry
+          where entry->>'kind' is distinct from 'RECOVER_FENCE_RECEIPT'
+        ) = jsonb_build_array(jsonb_build_object('requestId', q.action_invocation_id::text, 'request', retry.request)),
+        false
+      ) as rebuild_pending
     from settlements q
     cross join observation o
     left join commerce_search.projection_runners r on r.tenant_id = ${input.tenantId}
@@ -136,6 +151,10 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
           where candidate.tenant_id = s.tenant_id and candidate.slice_id = s.slice_id and b.status = 'RUNNING'
         )
     ) lane on true
+    cross join (select jsonb_build_object(
+      'kind', 'REBUILD', 'languageTag', ${input.languageTag}::text,
+      'marketId', ${input.marketId}::text, 'storefrontAppId', ${input.storefrontAppId}::text
+    ) as request) retry
     where q.action_invocation_id = ${input.requestId}
   `;
 };
@@ -153,7 +172,7 @@ const readDelivery = (input: DiscoveryDeliveryInput, watermark: string) =>
     ),
   );
 
-type Delivery = Effect.Success<ReturnType<typeof readDelivery>>[number];
+type Delivery = Omit<Effect.Success<ReturnType<typeof readDelivery>>[number], 'rebuild_pending'>;
 const deliveryStatuses = Schema.is(Schema.Literals(['pending', 'processing', 'done', 'dead', 'released']));
 const deliverySettlements = Schema.is(
   Schema.Literals([
@@ -181,7 +200,7 @@ const runnerFailure = (reason: 'deadline' | 'duplicate' | 'terminal', row?: Deli
     `Discovery runner ${reason}: request=${boundedStatus(row?.request_status)}/${boundedSettlement(row?.request_settlement)}, lease=${boundedStatus(row?.lease_status)}/${boundedSettlement(row?.lease_settlement)}`,
   );
 
-const observeIdle = <D extends Delivery, A extends object, E, R>(
+const observeDelivery = <D extends Delivery, A extends object, E, R>(
   read: Effect.Effect<readonly D[], E, R>,
   waitMs: number,
   observeLane: (delivery: D, deliveryId: string) => A | null,
@@ -197,7 +216,7 @@ const observeIdle = <D extends Delivery, A extends object, E, R>(
       if (terminalStatus(delivery?.request_status) || terminalStatus(delivery?.lease_status)) {
         return yield* Effect.fail(runnerFailure('terminal', delivery));
       }
-      if (delivery?.idle === true && delivery.lease_delivery_id !== null) {
+      if (delivery !== undefined && delivery.lease_delivery_id !== null) {
         const observation = observeLane(delivery, delivery.lease_delivery_id);
         if (observation !== null) {
           return observation;
@@ -215,8 +234,8 @@ const observeIdle = <D extends Delivery, A extends object, E, R>(
   });
 
 export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery[], E, R>, waitMs: number) =>
-  observeIdle(read, waitMs, ({ projection_revision }, deliveryId) =>
-    servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
+  observeDelivery(read, waitMs, ({ idle, projection_revision }, deliveryId) =>
+    idle && servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
   );
 
 type UnservedDelivery = Delivery & { readonly catalog_basis: { readonly nextBoundary?: StoredCatalogBoundary } | null };
@@ -225,8 +244,27 @@ export const observeDiscoveryUnservedIdle = <E, R>(
   read: Effect.Effect<readonly UnservedDelivery[], E, R>,
   waitMs: number,
 ) =>
-  observeIdle(read, waitMs, ({ catalog_basis, projection_revision }, deliveryId) =>
-    catalog_basis === null && projection_revision === null ? { deliveryId } : null,
+  observeDelivery(read, waitMs, ({ catalog_basis, idle, projection_revision }, deliveryId) =>
+    idle && catalog_basis === null && projection_revision === null ? { deliveryId } : null,
+  ).pipe(Effect.asVoid);
+
+export const observeDiscoveryRebuildRetry = <E, R>(
+  read: Effect.Effect<readonly (UnservedDelivery & { readonly rebuild_pending: boolean })[], E, R>,
+  waitMs: number,
+  deliveryId: string,
+) =>
+  observeDelivery(read, waitMs, (row, id) =>
+    row.rebuild_pending &&
+    !row.idle &&
+    id === deliveryId &&
+    row.request_status === 'pending' &&
+    row.lease_status === 'pending' &&
+    row.request_settlement === 'deferred' &&
+    row.lease_settlement === 'deferred' &&
+    row.catalog_basis === null &&
+    row.projection_revision === null
+      ? { deliveryId }
+      : null,
   ).pipe(Effect.asVoid);
 
 /** The host has committed the governed request. Only a fresh, settled continuation proves the runner got idle. */
@@ -267,14 +305,7 @@ export const runDiscoveryReplacementCycle = <S extends { readonly deliveryId: st
     Effect.gen(function* replacement() {
       const stage = yield* interrupt;
       const read = discoveryDeliveryStatement(input, watermark);
-      yield* observeIdle(read, waitMs, (row, id) =>
-        id === stage.deliveryId &&
-        row.request_settlement === 'deferred' &&
-        row.projection_revision === null &&
-        row.catalog_basis === null
-          ? { deliveryId: id }
-          : null,
-      );
+      yield* observeDiscoveryRebuildRetry(read, waitMs, stage.deliveryId);
       yield* check(stage);
       const resumed = yield* observeDiscoveryIdle(readDelivery(input, watermark), waitMs);
       if (resumed.deliveryId !== stage.deliveryId) {
