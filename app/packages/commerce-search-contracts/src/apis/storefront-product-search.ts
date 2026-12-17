@@ -94,8 +94,9 @@ export const RetailListingPricingSchema = Schema.Struct({
   catalog: CatalogRetailSearchPricingResponseSchema.members[0],
   context: SignedInStorefrontDiscoveryContextSchema,
   /**
-   * Present exactly when the listing asked for a price range or price order: per roster Product, in roster order, the
-   * selections whose prices make its metric under the effective policies. The edge orders only after Pricing answers.
+   * Present exactly when the listing asked for a price range or price order, or for facets where the storefront offers
+   * the Price facet: per roster Product, in roster order, the selections whose prices make its metric under the
+   * effective policies. The edge orders and bounds only after Pricing answers.
    */
   priceCohorts: Schema.optionalKey(Schema.Array(RetailPriceCohortSchema)),
   publication: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),

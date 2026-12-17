@@ -17,7 +17,7 @@ import {
   STOREFRONT_SEARCH_SUGGESTIONS,
   STOREFRONT_WORKLOAD_PERMISSION,
 } from './endpoint-facts.ts';
-import { StorefrontPriceSchema } from './price.ts';
+import { StorefrontCurrencyCodeSchema, StorefrontPriceSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 /*
@@ -405,6 +405,8 @@ const facetKey = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('brand') }),
   Schema.Struct({ attributeId, kind: Schema.Literal('attribute') }),
 ]);
+/** The key of a facet group Search counts: every group but the Price facet's range. */
+export type StorefrontSearchFacetKey = typeof facetKey.Type;
 export const StorefrontSearchFacetValueSchema = Schema.Union([
   Schema.Struct({ categoryId, kind: Schema.Literal('category') }),
   Schema.Struct({ brandId, kind: Schema.Literal('brand') }),
@@ -412,9 +414,12 @@ export const StorefrontSearchFacetValueSchema = Schema.Union([
 ]);
 export type StorefrontSearchFacetValue = typeof StorefrontSearchFacetValueSchema.Type;
 
+const priceFacetDescription =
+  'Signed-in B2C listings with `retail.pricing: "one_unit"` only, where the storefront offers the Price facet. The lowest and highest Product price the answer holds under every other filter, in the price basis `filters.price` compares: the lowest comparable one-unit pre-tax price of each Product\'s relevant Variants and packages, in one currency and Unit. Products without such a price are not in it. Absent when no Product of the answer has such a price or their prices share no currency and Unit.';
+
 /**
- * One facet group: the values with the number of Products the answer would have with each added, or the range of one
- * measured attribute in one unit. An unknown value is never zero.
+ * One facet group: the values with the number of Products the answer would have with each added, the range of one
+ * measured attribute in one unit, or the Product price range of a priced answer. An unknown value is never zero.
  */
 export const StorefrontSearchFacetSchema = Schema.Union([
   Schema.Struct({
@@ -423,6 +428,16 @@ export const StorefrontSearchFacetSchema = Schema.Union([
     values: Schema.Array(Schema.Struct({ count, value: StorefrontSearchFacetValueSchema })),
   }),
   Schema.Struct({ key: facetKey, kind: Schema.Literal('range'), max: decimal, min: decimal, unitId }),
+  Schema.Struct({
+    currencyCode: StorefrontCurrencyCodeSchema,
+    key: Schema.Struct({ kind: Schema.Literal('price') }),
+    kind: Schema.Literal('range'),
+    max: priceBound,
+    min: priceBound,
+    unitId,
+  })
+    .annotate({ description: priceFacetDescription })
+    .check(Schema.makeFilter(({ max, min }) => compareDecimals(min, max) <= 0)),
 ]);
 export type StorefrontSearchFacet = typeof StorefrontSearchFacetSchema.Type;
 
@@ -457,6 +472,11 @@ export const StorefrontProductSearchResultsSchema = Schema.Struct({
         items.every(pricedSelectionMatches) &&
         items.reduce((sum, { prices }) => sum + (prices?.length ?? 0), 0) <= listingPriceMaximum),
   ),
+  // Only a complete priced answer states a price range, once at most.
+  Schema.makeFilter(({ facets, items }) => {
+    const groups = facets?.state === 'ready' ? facets.items.filter(({ key }) => key.kind === 'price').length : 0;
+    return groups === 0 || (groups === 1 && items.length > 0 && items.every(({ prices }) => prices !== undefined));
+  }),
 );
 export type StorefrontProductSearchResults = typeof StorefrontProductSearchResultsSchema.Type;
 

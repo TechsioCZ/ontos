@@ -29674,6 +29674,66 @@
                                           "unitId"
                                         ],
                                         "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "currencyCode": {
+                                            "type": "string",
+                                            "pattern": "^[A-Z]{3}$"
+                                          },
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "price"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "range"
+                                            ]
+                                          },
+                                          "max": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "min": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "unitId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "currencyCode",
+                                          "key",
+                                          "kind",
+                                          "max",
+                                          "min",
+                                          "unitId"
+                                        ],
+                                        "additionalProperties": false,
+                                        "description": "Signed-in B2C listings with `retail.pricing: \"one_unit\"` only, where the storefront offers the Price facet. The lowest and highest Product price the answer holds under every other filter, in the price basis `filters.price` compares: the lowest comparable one-unit pre-tax price of each Product's relevant Variants and packages, in one currency and Unit. Products without such a price are not in it. Absent when no Product of the answer has such a price or their prices share no currency and Unit."
                                       }
                                     ]
                                   }

@@ -150,6 +150,10 @@ describe('Storefront Product listing selection', () => {
 });
 
 const listing = <Item>(item: Item) => ({ items: [item], sort: 'RELEVANCE', state: 'results', total: 1 });
+const answer = <Item>(item: Item, ...groups: readonly unknown[]) => ({
+  ...listing(item),
+  facets: { items: groups, state: 'ready' },
+});
 
 describe('Product listing display prices', () => {
   // ADR-0041: every hit states its verified link or why there is none.
@@ -257,6 +261,31 @@ describe('Product listing display prices', () => {
       { packageId: 'unknown' },
     ]) {
       expect(Option.isNone(decode(listing({ ...product, prices: [{ ...price, ...change }] })))).toBe(true);
+    }
+  });
+
+  it('states one Price facet range only on a complete priced answer, never inverted or signed', () => {
+    const range = {
+      currencyCode: 'CZK',
+      key: { kind: 'price' },
+      kind: 'range',
+      max: '900',
+      min: '100',
+      unitId: price.unitId,
+    };
+    const priced = { ...product, prices: [price] };
+    for (const accepted of [answer(priced, range), answer(priced, { ...range, max: '100.0' })]) {
+      expect(Option.isSome(decode(accepted))).toBe(true);
+    }
+    for (const refused of [
+      answer(product, range),
+      answer(priced, range, range),
+      answer(priced, { ...range, max: '99.9' }),
+      answer(priced, { ...range, min: '-1' }),
+      answer(priced, { ...range, currencyCode: 'czk' }),
+      answer(priced, { ...range, key: { kind: 'brand' } }),
+    ]) {
+      expect(Option.isNone(decode(refused))).toBe(true);
     }
   });
 

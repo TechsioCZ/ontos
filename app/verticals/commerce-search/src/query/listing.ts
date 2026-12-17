@@ -27,7 +27,7 @@ import type { MatchReason } from '@app/commerce-search-contracts/domain/match-re
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
-import { buildCoreQuery } from './core-query.ts';
+import { buildCoreQuery, facetSelection } from './core-query.ts';
 import {
   CompleteListingPlanner,
   readVerifiedDiscoveryPage,
@@ -618,7 +618,11 @@ export const runProductListing: <E, R>(
       if (retailPricing === undefined || response.state !== 'results') {
         return response;
       }
-      return asksForPrice(intent)
+      // The Price facet states the range of the same metric a price range compares, so it needs the same cohorts.
+      const pricedFacet =
+        intent.facets === 'include' &&
+        facetSelection(binding.configuration.options.facetSelections, { kind: 'PRICE' })?.enabled === true;
+      return asksForPrice(intent) || pricedFacet
         ? {
             ...response,
             retailPricing: {

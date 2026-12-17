@@ -34,6 +34,7 @@ import type {
   StorefrontSearchContent,
   StorefrontSearchExactTarget,
   StorefrontSearchFacet,
+  StorefrontSearchFacetKey,
   StorefrontSearchFacetValue,
   StorefrontSearchFacets,
   StorefrontSearchLink,
@@ -351,7 +352,7 @@ const projectProductPage = ({ hits, next, total }: ProductPage, channel: SearchP
     })),
   );
 
-const projectFacetKey: (key: FacetKey) => StorefrontSearchFacet['key'] = Match.type<FacetKey>().pipe(
+const projectFacetKey: (key: FacetKey) => StorefrontSearchFacetKey = Match.type<FacetKey>().pipe(
   Match.discriminatorsExhaustive('kind')({
     attribute: ({ definitionRef, kind }) => ({ attributeId: definitionRef.resourceId, kind }),
     brand: ({ kind }) => ({ kind }),

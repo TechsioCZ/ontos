@@ -47,14 +47,16 @@ const results = (sort: StorefrontProductSearchResults['sort']): StorefrontProduc
   total: 3,
 });
 const facets = { items: [], state: 'ready' } as const;
+const priceRange = (min: string, max: string) =>
+  ({ currencyCode: 'CZK', key: { kind: 'price' }, kind: 'range', max, min, unitId: piece.resourceId }) as const;
 const ids = (answer: StorefrontProductSearchResults | undefined) => answer?.items.map(({ productId }) => productId);
 const idsOf = (...products: (typeof drill)[]) => products.map(({ resourceId }) => resourceId);
 
 it('orders a complete priced answer by the same Product minimum both ways, unpriced Products last', () => {
   const ascending = orderRetailPrices({ ...results('PRICE_ASC'), facets }, cohorts, pairs, { sort: 'PRICE_ASC' });
   expect(ids(ascending)).toEqual(idsOf(drill, saw, lamp));
-  // A price order keeps the counted facet groups: it removes no Product.
-  expect(ascending?.facets).toEqual(facets);
+  // A price order keeps the counted facet groups, as it removes no Product, and adds the Price facet's range.
+  expect(ascending?.facets).toEqual({ items: [priceRange('100', '150')], state: 'ready' });
   expect(ascending?.total).toBe(3);
   const descending = orderRetailPrices(results('PRICE_DESC'), cohorts, pairs, { sort: 'PRICE_DESC' });
   expect(ids(descending)).toEqual(idsOf(saw, drill, lamp));
@@ -88,4 +90,31 @@ it('refuses rather than guesses without cohorts, past a cursor, on another order
   expect(orderRetailPrices(results('PRICE_ASC'), cohorts.slice(1), pairs, asked)).toBeUndefined();
   const mixed = [...pairs, pair(lampOnly, '120', ref('product-unit', '8'))];
   expect(orderRetailPrices(results('PRICE_ASC'), cohorts, mixed, asked)).toBeUndefined();
+});
+
+it('states the Price facet range of the whole answer before any range, and only where Search named the cohorts', () => {
+  const asked = { ...results('RELEVANCE'), facets };
+  // Drill's 900 is not its minimum and the unpriced Lamp adds nothing: the range is 100 to 150, in Search's order.
+  const bounded = orderRetailPrices(asked, cohorts, pairs, {});
+  expect(bounded?.facets).toEqual({ items: [priceRange('100', '150')], state: 'ready' });
+  expect(ids(bounded)).toEqual(idsOf(lamp, drill, saw));
+  // Without cohorts the storefront offers no Price facet; without counted groups there is nowhere to state it.
+  expect(orderRetailPrices(asked, undefined, pairs, {})).toBe(asked);
+  const uncounted = { ...results('RELEVANCE'), facets: { state: 'unavailable' } } as const;
+  expect(orderRetailPrices(uncounted, cohorts, pairs, {})).toEqual(uncounted);
+  // No provable minimum, or minima in two Units: no single range, so no Price facet, and the Products still answer.
+  const unpriced = [cohort(lamp, lampOnly), cohort(drill), cohort(saw)];
+  expect(orderRetailPrices(asked, unpriced, pairs, {})).toEqual(asked);
+  const mixed = [...pairs, pair(lampOnly, '120', ref('product-unit', '8'))];
+  expect(orderRetailPrices(asked, cohorts, mixed, {})).toEqual(asked);
+});
+
+it('refuses bounds over cohorts that are not exactly the answer or prices stated twice', () => {
+  const asked = { ...results('RELEVANCE'), facets };
+  expect(orderRetailPrices(asked, cohorts.slice(1), pairs, {})).toBeUndefined();
+  expect(orderRetailPrices({ ...asked, nextCursor: 'more' }, cohorts, pairs, {})).toBeUndefined();
+  expect(orderRetailPrices({ ...asked, total: 4 }, cohorts, pairs, {})).toBeUndefined();
+  const foreign = [cohort(ref('product', '5'), lampOnly), ...cohorts.slice(1)];
+  expect(orderRetailPrices(asked, foreign, pairs, {})).toBeUndefined();
+  expect(orderRetailPrices(asked, cohorts, [...pairs, pair(sawOnly, '1')], {})).toBeUndefined();
 });

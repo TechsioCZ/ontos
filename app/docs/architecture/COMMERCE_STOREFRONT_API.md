@@ -1420,8 +1420,13 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   Product id. Minima in more than one Unit or currency, or a nonempty answer in which no Product has a minimum, are
   refused (`CUSTOMER_DATA_UNAVAILABLE`), never labelled as a price order. A range answers `facets: unavailable` and
   `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
-  the member keys Core matched. The Price facet setting only admits the range: it never turns the storefront's other
-  facet counts off. A priced question with no match answers empty results without asking Pricing; one with more
+  the member keys Core matched. The Price facet setting admits the range and never turns the storefront's other
+  facet counts off. With `facets: true` it also makes Search name the cohorts, and the edge adds to counted groups
+  one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode, unitId }` group (`retailPriceBounds`): the
+  lowest and highest Product minimum of the complete answer before any price range, in the one basis they share,
+  so a range control can be drawn. Unknown minima add nothing; no known minimum, or minima in more than one basis,
+  state no group, and the Products still answer. Under a range the groups stay `unavailable`: counts of other
+  values would need prices of Products outside the answer. A priced question with no match answers empty results without asking Pricing; one with more
   matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every

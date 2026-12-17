@@ -1,4 +1,4 @@
-import { orderRetailListingByPrice } from '@app/commerce-search-contracts/domain/retail-price-order';
+import { orderRetailListingByPrice, retailPriceBounds } from '@app/commerce-search-contracts/domain/retail-price-order';
 import type { RetailPriceCohort } from '@app/commerce-search-contracts/domain/retail-price-order';
 import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type {
@@ -130,10 +130,47 @@ const releasedPrices = (pairs: readonly ReleasedPrice[]) => {
 };
 
 /**
- * A price range or price order of a priced Retail answer, applied once Pricing released every price of the complete
- * answer (E-PRICE-BASIS/A). Search named each Product's relevant selections; the order compares only those released
- * prices and states none of its own. A range keeps the facet groups from counting Products it removed, so they answer
- * `unavailable`. `undefined` when the answer cannot be ordered in one price basis: never a partial or guessed order.
+ * The Price facet of a complete priced answer whose facet groups Search counted: the range of the Product minima, in
+ * the one basis they share. No group when no single range can be stated; `undefined` for a malformed price input.
+ */
+const withPriceBounds = (
+  answer: StorefrontProductSearchResults,
+  cohorts: readonly RetailPriceCohort[],
+  prices: NonNullable<ReturnType<typeof releasedPrices>>,
+): StorefrontProductSearchResults | undefined => {
+  const { facets } = answer;
+  if (facets?.state !== 'ready') {
+    return answer;
+  }
+  const bounds = retailPriceBounds({ cohorts, prices });
+  if (bounds.kind === 'malformed') {
+    return undefined;
+  }
+  if (bounds.kind === 'none') {
+    return answer;
+  }
+  const { currencyCode, max, min, unitId } = bounds;
+  const group = { currencyCode, key: { kind: 'price' }, kind: 'range', max, min, unitId } as const;
+  return { ...answer, facets: { ...facets, items: [...facets.items, group] } };
+};
+
+/** Search named one cohort per Product of the complete answer, and none of another. */
+const coversAnswer = (
+  cohorts: readonly RetailPriceCohort[],
+  byProduct: ReadonlyMap<string, unknown>,
+  total: number | undefined,
+) =>
+  cohorts.length === byProduct.size &&
+  total === byProduct.size &&
+  cohorts.every(({ productRef }) => byProduct.has(productRef.resourceId));
+
+/**
+ * A price range, price order or Price facet of a priced Retail answer, applied once Pricing released every price of
+ * the complete answer (E-PRICE-BASIS/A). Search named each Product's relevant selections, and names them only when the
+ * question needs a price; the order compares only those released prices and states none of its own. A range keeps the
+ * facet groups from counting Products it removed, so they answer `unavailable`; otherwise the Price facet states the
+ * range of the Product minima before any range narrows them. `undefined` when the answer cannot be ordered or bounded
+ * in one price basis: never a partial or guessed order.
  */
 export const orderRetailPrices = (
   results: StorefrontProductSearchResults,
@@ -143,8 +180,9 @@ export const orderRetailPrices = (
 ): StorefrontProductSearchResults | undefined => {
   const range = filters?.price;
   const priceSort = sort === 'PRICE_ASC' || sort === 'PRICE_DESC' ? sort : undefined;
-  // A verified answer without Products has nothing to price; its order and range are trivially its own.
-  if ((range === undefined && priceSort === undefined) || (results.items.length === 0 && results.total === 0)) {
+  const asked = range !== undefined || priceSort !== undefined;
+  // A verified answer without Products has nothing to price; its order, range and bounds are trivially its own.
+  if ((!asked && cohorts === undefined) || (results.items.length === 0 && results.total === 0)) {
     return results;
   }
   if (cohorts === undefined || results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
@@ -154,9 +192,15 @@ export const orderRetailPrices = (
   if (prices === null) {
     return undefined;
   }
-  const order = orderRetailListingByPrice({ cohorts, prices, range, sort: priceSort });
   const byProduct = new Map(results.items.map((item) => [item.productId, item]));
-  if (order.kind !== 'ordered' || cohorts.length !== byProduct.size) {
+  if (!coversAnswer(cohorts, byProduct, results.total)) {
+    return undefined;
+  }
+  if (!asked) {
+    return withPriceBounds(results, cohorts, prices);
+  }
+  const order = orderRetailListingByPrice({ cohorts, prices, range, sort: priceSort });
+  if (order.kind !== 'ordered') {
     return undefined;
   }
   const items = order.productIds.flatMap((productId) => byProduct.get(productId) ?? []);
@@ -164,8 +208,11 @@ export const orderRetailPrices = (
     return undefined;
   }
   const answer = { ...results, items, total: items.length };
-  if (range === undefined || answer.facets === undefined) {
+  if (answer.facets === undefined) {
     return answer;
   }
-  return { ...answer, facets: { state: 'unavailable' } };
+  if (range !== undefined) {
+    return { ...answer, facets: { state: 'unavailable' } };
+  }
+  return withPriceBounds(answer, cohorts, prices);
 };
