@@ -5,6 +5,7 @@ import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { B2bProjectionMarketTupleOutcomeSchema } from '@app/commerce-market-catalog/api/b2b-projection-market-tuple';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -15,7 +16,10 @@ import type { B2bProjectionOwnerPorts } from '../../src/integrations/b2b-project
 import {
   b2bProjectionBasisEntrypoint,
   b2bProjectionOperationRequirements,
+  b2bProjectionWorkloadCalls,
   guestProjectionJobKey,
+  guestProjectionOperationRequirements,
+  guestProjectionWorkloadCalls,
 } from '../../src/integrations/guest-projection-requirements.ts';
 import {
   assessB2bDiscoveryBasis,
@@ -143,24 +147,118 @@ it.effect('issues a B2B basis only for owner facts of the exact B2B tuple, keyed
 
 const RegistryOutcomeSchema = Schema.Literals(['CHANNEL_NOT_ALLOWED', 'CURRENT', 'NOT_FOUND', 'UNAVAILABLE']);
 type RegistryOutcome = typeof RegistryOutcomeSchema.Type;
+const MarketAnswerSchema = Schema.Literals([
+  'CURRENT',
+  'NOT_ELIGIBLE',
+  'OTHER_STOREFRONT',
+  'OTHER_TENANT',
+  'UNAVAILABLE',
+]);
+type MarketAnswer = typeof MarketAnswerSchema.Type;
 
-const registryHarness = (outcome: RegistryOutcome) => {
+const otherTenantId = '88888888-8888-4888-8888-888888888888';
+const marketBoundary = '2099-02-01T00:00:00.000Z';
+const marketInstantAfterRegistry = { milliseconds: 3 };
+
+/** Market Catalog's B2B projection answer, decoded as the client decodes it, for the exact request or a foreign one. */
+const marketAnswer = (
+  answer: MarketAnswer,
+  marketRequest: Parameters<B2bProjectionOwnerPorts['b2bMarket']>[0],
+  instant: string,
+) => {
+  const tenant = answer === 'OTHER_TENANT' ? otherTenantId : marketRequest.storefrontRef.tenantId;
+  const appId = answer === 'OTHER_STOREFRONT' ? 'other-b2b-shop' : marketRequest.storefrontRef.appId;
+  const inTenant = <A extends { readonly tenantId: string }>(ref: A) => ({ ...ref, tenantId: tenant });
+  // A foreign answer is internally consistent: its tuple is the one its own predicate names.
+  const answered = {
+    ...marketRequest,
+    marketRef: inTenant(marketRequest.marketRef),
+    sellingLegalEntityRef: inTenant(marketRequest.sellingLegalEntityRef),
+    storefrontRef: { appId, tenantId: tenant },
+  };
+  const stamp = {
+    completenessEvidence: {
+      nextApplicabilityBoundary: marketBoundary,
+      observedAt: instant,
+      ownerRevision: 'market-snapshot-3',
+      scope: {
+        kind: 'EXACT_PREDICATE',
+        predicateRef: `market-eligibility:v1:${tenant}:${appId}:B2B:${instant}:${marketRequest.sellingLegalEntityRef.resourceId}:guest-or-unrestricted:none:none`,
+      },
+    },
+    effectiveAt: instant,
+    evaluatedAt: instant,
+    nextApplicabilityBoundary: marketBoundary,
+  };
+  const answers = {
+    CURRENT: {
+      ...stamp,
+      outcome: 'B2B_PROJECTION_MARKET_TUPLE_CURRENT',
+      tuple: {
+        ...answered,
+        associationRef: {
+          moduleId: 'commerce.market-catalog',
+          resourceId: '10000000-0000-4000-8000-000000000001',
+          resourceType: 'commerce.market-catalog.storefront-association',
+          tenantId: tenant,
+        },
+        associationRevision: 4,
+        channel: 'B2B',
+        marketDefinitionRevisionRef: {
+          moduleId: 'commerce.market-catalog',
+          resourceId: '20000000-0000-4000-8000-000000000002',
+          resourceType: 'commerce.market-catalog.market-definition-revision',
+          tenantId: tenant,
+        },
+      },
+    },
+    NOT_ELIGIBLE: {
+      ...stamp,
+      cause: 'ASSOCIATION_MISSING',
+      outcome: 'B2B_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE',
+      selection: { languageTag: marketRequest.languageTag, marketRef: marketRequest.marketRef },
+    },
+    UNAVAILABLE: {
+      outcome: 'B2B_PROJECTION_MARKET_TUPLE_UNAVAILABLE',
+      reason: 'SNAPSHOT_NOT_FOR_REQUEST',
+      retryable: true,
+    },
+  };
+  return Schema.decodeUnknownSync(B2bProjectionMarketTupleOutcomeSchema)(
+    answer === 'OTHER_STOREFRONT' || answer === 'OTHER_TENANT' ? answers.CURRENT : answers[answer],
+  );
+};
+
+const ownerHarness = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT') => {
   const requests: unknown[] = [];
+  const marketRequests: unknown[] = [];
   const assertions: unknown[] = [];
+  let firstRegistryInstant = '';
   const ports: B2bProjectionOwnerPorts = {
     acquire: (assertion) =>
       Effect.sync(() => {
         assertions.push(assertion);
         return {
-          apiBaseUrl: 'https://storefront-registry.example',
+          apiBaseUrl: `https://${assertion.audience}.example`,
           authorization: 'Bearer assertion-1' as const,
           compositionRevision,
           expiresAt: 4_102_444_800,
         };
       }),
+    b2bMarket: (payload) =>
+      Effect.sync(() => {
+        marketRequests.push(payload);
+        const instant = DateTime.formatIso(
+          DateTime.add(DateTime.makeUnsafe(firstRegistryInstant), marketInstantAfterRegistry),
+        );
+        return marketAnswer(market, payload, instant);
+      }),
     registry: (payload) =>
       Effect.sync(() => {
         requests.push(payload);
+        if (firstRegistryInstant === '') {
+          firstRegistryInstant = payload.effectiveAt;
+        }
         const common = { ...payload, ownerRevision: 'registry-revision-9' };
         const answers = {
           CHANNEL_NOT_ALLOWED: {
@@ -185,11 +283,14 @@ const registryHarness = (outcome: RegistryOutcome) => {
         return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(answers[outcome]);
       }),
   };
-  return { assertions, ports, requests };
+  return { assertions, marketRequests, ports, requests };
 };
 
-const runWith = (outcome: RegistryOutcome) => {
-  const harness = registryHarness(outcome);
+const underRequirement = (operationRequirementKey: string) =>
+  expect.objectContaining({ subject: expect.objectContaining({ operationRequirementKey }) });
+
+const runWith = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT') => {
+  const harness = ownerHarness(outcome, market);
   return runB2bDiscoverySliceBasis(request, { scope: verified() }, (caller, requested) =>
     readB2bProjectionOwnerFacts(caller, requested, harness.ports),
   ).pipe(Effect.map(({ result }) => ({ ...harness, result })));
@@ -198,31 +299,87 @@ const runWith = (outcome: RegistryOutcome) => {
 it.effect('refuses the basis for a storefront the Registry does not enrol for B2B', () =>
   Effect.gen(function* notEnrolled() {
     for (const outcome of ['CHANNEL_NOT_ALLOWED', 'NOT_FOUND'] as const) {
-      const { requests, result } = yield* runWith(outcome);
+      const { marketRequests, requests, result } = yield* runWith(outcome);
       expect(result).toEqual({ outcome: 'NOT_APPLICABLE' });
       expect(requests).toEqual([
         expect.objectContaining({ requestedChannel: 'B2B', storefrontAppId: request.storefrontAppId, tenantId }),
       ]);
+      // A storefront without a B2B slice never asks Market about one.
+      expect(marketRequests).toEqual([]);
     }
   }),
 );
 
-it.effect('stays unavailable for an enrolled B2B storefront until Market attests the B2B tuple', () =>
+it.effect('B2B-registered storefront -> basis', () =>
   Effect.gen(function* enrolled() {
-    const current = yield* runWith('CURRENT');
-    expect(current.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-    // Only the Registry is asked, under the B2B basis requirement; no Guest Market tuple stands in for B2B.
-    expect(current.assertions).toEqual([
-      expect.objectContaining({
-        audience: 'storefront-registry',
-        subject: expect.objectContaining({
-          operationRequirementKey: 'commerce.customer-context.requirement.b2b-projection-storefront',
-        }),
-      }),
+    const { assertions, marketRequests, requests, result } = yield* runWith('CURRENT');
+    expect(result).toEqual({
+      basis: {
+        basisKey: expect.stringMatching(/^v1:[0-9a-f]{64}$/u),
+        interval: { validUntil: DateTime.makeUnsafe(marketBoundary) },
+        revisions: {
+          marketAssociationId: '10000000-0000-4000-8000-000000000001',
+          marketAssociationRevision: 4,
+          marketDefinitionRevisionId: '20000000-0000-4000-8000-000000000002',
+          registryOwnerRevision: 'registry-revision-9',
+        },
+        storefrontApplicationId,
+        tuple,
+      },
+      outcome: 'ELIGIBLE_PROJECTION_BASIS',
+    });
+    if (result.outcome === 'ELIGIBLE_PROJECTION_BASIS') {
+      expect(result.basis.basisKey).toBe(yield* guestMaterialBasisKey(result.basis));
+    }
+    // The Registry is read for B2B before and after Market, and Market is asked for the exact B2B tuple of the
+    // verified Tenant and seller under the B2B basis requirements only.
+    expect(requests).toEqual([
+      expect.objectContaining({ requestedChannel: 'B2B' }),
+      expect.objectContaining({ requestedChannel: 'B2B' }),
     ]);
-    expect((yield* runWith('UNAVAILABLE')).result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+    expect(marketRequests).toEqual([
+      {
+        languageTag: 'cs-CZ',
+        marketRef: {
+          moduleId: 'commerce.market-catalog',
+          resourceId: request.marketId,
+          resourceType: 'commerce.market-catalog.market',
+          tenantId,
+        },
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: seller,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+        storefrontRef: { appId: request.storefrontAppId, tenantId },
+      },
+    ]);
+    expect(assertions).toEqual([
+      underRequirement('commerce.customer-context.requirement.b2b-projection-storefront'),
+      underRequirement('commerce.customer-context.requirement.b2b-projection-market-tuple'),
+      underRequirement('commerce.customer-context.requirement.b2b-projection-storefront'),
+    ]);
   }),
 );
+
+it.effect('answers not applicable when Market records no B2B association, and unavailable when unverifiable', () =>
+  Effect.gen(function* unverifiable() {
+    expect((yield* runWith('CURRENT', 'NOT_ELIGIBLE')).result).toEqual({ outcome: 'NOT_APPLICABLE' });
+    // Market unsure, Market evidence for another Storefront or Tenant, or a Registry outage: never a basis.
+    for (const [registry, market] of [
+      ['CURRENT', 'UNAVAILABLE'],
+      ['CURRENT', 'OTHER_STOREFRONT'],
+      ['CURRENT', 'OTHER_TENANT'],
+      ['UNAVAILABLE', 'CURRENT'],
+    ] as const) {
+      expect((yield* runWith(registry, market)).result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+    }
+  }),
+);
+
+const declarations = (requirements: readonly { readonly callers: readonly { readonly declarationKey: string }[] }[]) =>
+  requirements.flatMap(({ callers }) => callers.map(({ declarationKey }) => declarationKey));
 
 const neverRead = () => Effect.die('The owner facts must not be read');
 
@@ -241,14 +398,25 @@ it.effect('answers only a seller-scoped discovery build worker admitted for the 
       declarationKey: 'commerce.customer-context.guest-discovery-slice-basis.read',
       entrypointKey: 'commerce.customer-context.api.guest-discovery-slice-basis',
     });
-    const harness = registryHarness('CURRENT');
+    const harness = ownerHarness('CURRENT');
     const refused = yield* Effect.flip(readB2bProjectionOwnerFacts(guestCaller, tuple, harness.ports));
     expect(Schema.is(GuestProjectionSourceRefused)(refused)).toBe(true);
     expect(harness.requests).toEqual([]);
+    expect(harness.marketRequests).toEqual([]);
+    // Another Tenant's or seller's tuple is refused before any owner is asked.
+    for (const foreign of [
+      { ...tuple, tenantId: otherTenantId },
+      { ...tuple, sellingLegalEntityId: otherTenantId },
+    ]) {
+      const other = ownerHarness('CURRENT');
+      const failure = yield* Effect.flip(readB2bProjectionOwnerFacts(verified(), foreign, other.ports));
+      expect(Schema.is(GuestProjectionSourceRefused)(failure)).toBe(true);
+      expect([...other.requests, ...other.marketRequests]).toEqual([]);
+    }
   }),
 );
 
-it('takes only the B2B storefront tuple on the wire and declares only a Registry requirement', () => {
+it('takes only the B2B storefront tuple on the wire and declares the Registry and B2B Market requirements', () => {
   const decode = Schema.decodeUnknownOption(B2bDiscoverySliceBasisRequestSchema, { onExcessProperty: 'error' });
   expect(Option.getOrUndefined(decode(request))).toEqual(request);
   for (const invalid of [
@@ -272,5 +440,23 @@ it('takes only the B2B storefront tuple on the wire and declares only a Registry
       'commerce.customer-context.requirement.b2b-projection-storefront',
       'commerce.storefront-registry',
     ],
+    [
+      'commerce.customer-context.api.b2b-discovery-slice-basis',
+      'commerce.customer-context.requirement.b2b-projection-market-tuple',
+      'commerce.market-catalog',
+    ],
+  ]);
+  // A Guest B2C basis caller holds no B2B Market requirement or call, and the B2B basis no Guest Market one.
+  const b2bMarketDeclaration = 'commerce.market-catalog.b2b-projection-market-tuple.read';
+  expect(declarations(guestProjectionOperationRequirements)).not.toContain(b2bMarketDeclaration);
+  expect(guestProjectionWorkloadCalls.map(({ declarationKey }) => declarationKey)).not.toContain(b2bMarketDeclaration);
+  expect(declarations(b2bProjectionOperationRequirements)).not.toContain(
+    'commerce.market-catalog.guest-projection-market-tuple.read',
+  );
+  expect(
+    b2bProjectionWorkloadCalls.map(({ declarationKey, sourceWorkloadKey }) => [declarationKey, sourceWorkloadKey]),
+  ).toEqual([
+    [b2bMarketDeclaration, assortment],
+    [b2bMarketDeclaration, search],
   ]);
 });

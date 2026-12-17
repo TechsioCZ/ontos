@@ -38,6 +38,11 @@ const marketTuple = {
   legalEntityScope: required,
   workloadKey: customerContextBuildFacts,
 } as const;
+const b2bMarketTuple = {
+  ...marketTuple,
+  declarationKey: 'commerce.market-catalog.b2b-projection-market-tuple.read',
+  entrypointKey: 'commerce.market-catalog.api.b2b-projection-market-tuple',
+} as const;
 const currentApplication = {
   audience: 'storefront-registry',
   declarationKey: 'commerce.storefront-registry.storefront-application.read-current',
@@ -84,6 +89,7 @@ const reviewedSearchTuples = {
   ],
   [customerContextApp]: [searchBuildSource, assortmentBuildFacts].flatMap((source) => [
     delegated(marketTuple, source),
+    delegated(b2bMarketTuple, source),
     delegated(currentApplication, source),
   ]),
   [searchApp]: [

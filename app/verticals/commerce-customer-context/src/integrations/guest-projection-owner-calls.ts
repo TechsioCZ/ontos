@@ -2,7 +2,12 @@ import {
   GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
   GuestProjectionTupleSchema,
 } from '@app/commerce-customer-context-contracts/guest-projection-basis';
-import type { GuestProjectionMarketTupleOutcome } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
+import type { B2bProjectionMarketTuple } from '@app/commerce-market-catalog/api/b2b-projection-market-tuple';
+import { executeB2bProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/b2b-projection-market-tuple-client';
+import type {
+  GuestProjectionMarketTuple,
+  GuestProjectionMarketTupleRequest,
+} from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import {
   GuestProjectionMarketTupleExchangeSchema,
   GuestProjectionMarketTupleRequestSchema,
@@ -58,9 +63,53 @@ const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new
 
 export const ownerPorts = {
   acquire: acquireDelegatedGatewayContext,
+  b2bMarket: executeB2bProjectionMarketTupleWithAuthorization,
   market: executeGuestProjectionMarketTupleWithAuthorization,
   registry: executeCurrentStorefrontApplicationWithAuthorization,
 };
+
+export type GuestProjectionOwnerPorts = Pick<typeof ownerPorts, 'acquire' | 'market' | 'registry'>;
+
+/** The owner instant and exclusive end of a Market projection answer. */
+interface MarketStamp {
+  readonly effectiveAt: DateTime.Utc;
+  readonly nextApplicabilityBoundary?: DateTime.Utc;
+}
+
+/**
+ * A Market projection answer of either Channel that Market's own published exchange already proved to be evidence for
+ * the exact request: its stamped predicate, one owner instant and end, and the requested Market, seller, Storefront
+ * and language. An unavailable or unproven answer never becomes one.
+ */
+export type ProjectionMarketAnswer =
+  | { readonly kind: 'NOT_ELIGIBLE'; readonly stamp: MarketStamp }
+  | {
+      readonly kind: 'CURRENT';
+      readonly stamp: MarketStamp;
+      readonly tuple: B2bProjectionMarketTuple | GuestProjectionMarketTuple;
+    };
+
+/** The exact Market projection request of a slice: Tenant and seller from the verified caller, never a payload. */
+export const marketProjectionRequestInput = (
+  tuple: Pick<GuestProjectionRequestedTuple, 'languageTag' | 'marketId' | 'storefrontAppId'>,
+  tenantId: string,
+  legalEntityId: string,
+) => ({
+  languageTag: tuple.languageTag,
+  marketRef: {
+    moduleId: marketModule,
+    resourceId: tuple.marketId,
+    resourceType: `${marketModule}.market`,
+    tenantId,
+  },
+  sellingLegalEntityRef: {
+    moduleId: 'core.identity',
+    resourceId: legalEntityId,
+    resourceType: 'core.identity.legal-entity',
+    tenantId,
+  },
+  storefrontRef: { appId: tuple.storefrontAppId, tenantId },
+});
 
 /** The seller-scoped build worker that called exactly `entrypointKey` for the requested Tenant and seller. */
 export const verifyProjectionSource = (
@@ -100,10 +149,8 @@ export const verifyProjectionSource = (
 };
 
 /** The tuple of a Current answer the exchange schema already proved to be the exact requested one. */
-const mapEligibleMarket = (
-  market: Extract<GuestProjectionMarketTupleOutcome, { outcome: 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT' }>,
-) => {
-  const { effectiveAt } = market;
+const mapEligibleMarket = (market: Extract<ProjectionMarketAnswer, { readonly kind: 'CURRENT' }>) => {
+  const { effectiveAt } = market.stamp;
   const selected = market.tuple;
   const fact: Extract<GuestProjectionMarketFact, { kind: 'ELIGIBLE' }> & { unchangedUntil?: DateTime.Utc } = {
     associationId: selected.associationRef.resourceId,
@@ -118,8 +165,8 @@ const mapEligibleMarket = (
     supportedLocales: [selected.languageTag],
     tenantId: selected.storefrontRef.tenantId,
   };
-  if (market.nextApplicabilityBoundary !== undefined) {
-    fact.unchangedUntil = market.nextApplicabilityBoundary;
+  if (market.stamp.nextApplicabilityBoundary !== undefined) {
+    fact.unchangedUntil = market.stamp.nextApplicabilityBoundary;
   }
   return fact;
 };
@@ -189,10 +236,10 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
   tuple: GuestProjectionRequestedTuple,
   answeredAt: DateTime.Utc,
   before: CurrentStorefrontApplicationResponse,
-  market: Exclude<GuestProjectionMarketTupleOutcome, { outcome: 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE' }>,
+  market: ProjectionMarketAnswer,
   after: CurrentStorefrontApplicationResponse,
 ) {
-  const { effectiveAt } = market;
+  const { effectiveAt } = market.stamp;
   if (
     before.outcome !== after.outcome ||
     ('ownerRevision' in before ? before.ownerRevision : undefined) !==
@@ -200,8 +247,7 @@ const mapOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.map')(function* mapFa
   ) {
     return yield* unavailable('Registry applicability changed around the Market read');
   }
-  const marketFact =
-    market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_NOT_ELIGIBLE' ? notApplicable : mapEligibleMarket(market);
+  const marketFact = market.kind === 'NOT_ELIGIBLE' ? notApplicable : mapEligibleMarket(market);
   if (after.outcome !== current || before.outcome !== current) {
     if (after.outcome === 'NOT_FOUND' || after.outcome === 'NOT_CURRENT' || after.outcome === 'CHANNEL_NOT_ALLOWED') {
       return {
@@ -309,10 +355,74 @@ export const registryReader = (
     return registry;
   });
 
+type OwnerAuthorization = Effect.Success<ReturnType<ReturnType<typeof ownerCredential>>>;
+
+/** One Channel's Market projection read of the exact request, under its own registered call. */
+export interface ProjectionMarketLeg {
+  readonly call: ProjectionOwnerCall;
+  readonly read: (
+    authorization: OwnerAuthorization,
+  ) => Effect.Effect<ProjectionMarketAnswer, GuestProjectionOwnerFactsUnavailable>;
+}
+
+export const marketReadFailed = (cause: unknown) =>
+  new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Market projection facts' });
+export const marketNotAttested = () => unavailable('Market could not attest the requested projection tuple');
+export const marketNotEstablished = () =>
+  unavailable('Market answer does not establish the requested projection tuple');
+
+/** The Guest B2C Market leg: Market's Guest projection read and its published exchange check. */
+const guestMarketLeg = (
+  request: GuestProjectionMarketTupleRequest,
+  port: GuestProjectionOwnerPorts['market'],
+): ProjectionMarketLeg => ({
+  call: guestProjectionMarketCall,
+  read: (authorization) =>
+    port(request, ...authorization).pipe(
+      Effect.mapError(marketReadFailed),
+      Effect.flatMap((market) => {
+        if (market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE') {
+          return Effect.fail(marketNotAttested());
+        }
+        // Market's published exchange decides whether this answer is evidence for this exact request: its stamped
+        // Guest predicate, one owner instant and end, and the requested Market, seller, Storefront and language.
+        if (!Schema.is(GuestProjectionMarketTupleExchangeSchema)({ request, response: market })) {
+          return Effect.fail(marketNotEstablished());
+        }
+        return Effect.succeed<ProjectionMarketAnswer>(
+          market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_CURRENT'
+            ? { kind: 'CURRENT', stamp: market, tuple: market.tuple }
+            : { kind: 'NOT_ELIGIBLE', stamp: market },
+        );
+      }),
+    ),
+});
+
+/**
+ * The Market leg of one slice, fenced by the Registry: the first Registry read fences its revision and horizon, the
+ * Market leg is read under its own registered call, and the Registry is read again at the Market-owned instant. That
+ * second read is the Registry fact the basis evaluator uses.
+ */
+export const readMarketBetweenRegistryReads = Effect.fn('ProjectionOwnerFacts.marketLeg')(function* readMarketLeg(
+  tuple: GuestProjectionRequestedTuple,
+  before: CurrentStorefrontApplicationResponse,
+  issue: ReturnType<typeof ownerCredential>,
+  readRegistry: ReturnType<typeof registryReader>,
+  leg: ProjectionMarketLeg,
+) {
+  const market = yield* leg.read(yield* issue(leg.call));
+  const after = yield* readRegistry(market.stamp.effectiveAt);
+  const answeredAt = yield* DateTime.now;
+  if (hasExpired(market.stamp.nextApplicabilityBoundary, answeredAt)) {
+    return yield* unavailable('Market projection facts expired before the answer');
+  }
+  return yield* mapOwnerFacts(tuple, answeredAt, before, market, after);
+});
+
 export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFacts.read')(function* readFacts(
   scope: OperationalScope,
   request: GuestProjectionRequestedTuple,
-  ports: typeof ownerPorts = ownerPorts,
+  ports: GuestProjectionOwnerPorts = ownerPorts,
 ) {
   const { compositionRevision, legalEntityId, tenantId } = yield* verifyProjectionSource(
     scope,
@@ -325,22 +435,7 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
     ),
   );
   const marketRequest = yield* Schema.decodeUnknownEffect(GuestProjectionMarketTupleRequestSchema)(
-    {
-      languageTag: tuple.languageTag,
-      marketRef: {
-        moduleId: marketModule,
-        resourceId: tuple.marketId,
-        resourceType: `${marketModule}.market`,
-        tenantId,
-      },
-      sellingLegalEntityRef: {
-        moduleId: 'core.identity',
-        resourceId: legalEntityId,
-        resourceType: 'core.identity.legal-entity',
-        tenantId,
-      },
-      storefrontRef: { appId: tuple.storefrontAppId, tenantId },
-    },
+    marketProjectionRequestInput(tuple, tenantId, legalEntityId),
     strict,
   ).pipe(
     Effect.mapError(
@@ -360,30 +455,11 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
   if (before.outcome === 'STALE' || before.outcome === 'UNAVAILABLE' || before.outcome === 'UNVERIFIABLE') {
     return yield* unavailable('Registry could not attest the requested Storefront');
   }
-  const marketAuthorization = yield* issue(guestProjectionMarketCall);
-  const market = yield* ports
-    .market(marketRequest, ...marketAuthorization)
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new GuestProjectionOwnerFactsUnavailable({ cause, reason: 'Could not read Market projection facts' }),
-      ),
-    );
-  if (market.outcome === 'GUEST_PROJECTION_MARKET_TUPLE_UNAVAILABLE') {
-    return yield* unavailable('Market could not attest the requested projection tuple');
-  }
-  // Market's published exchange decides whether this answer is evidence for this exact request: its stamped
-  // Guest predicate, one owner instant and end, and the requested Market, seller, Storefront and language.
-  if (!Schema.is(GuestProjectionMarketTupleExchangeSchema)({ request: marketRequest, response: market })) {
-    return yield* unavailable('Market answer does not establish the requested projection tuple');
-  }
-  const { effectiveAt } = market;
-  // Re-read the Registry at the Market-owned instant. The first read fences its revision
-  // and horizon; the second is the Registry fact used by the basis evaluator.
-  const after = yield* readRegistry(effectiveAt);
-  const answeredAt = yield* DateTime.now;
-  if (hasExpired(market.nextApplicabilityBoundary, answeredAt)) {
-    return yield* unavailable('Market projection facts expired before the answer');
-  }
-  return yield* mapOwnerFacts(tuple, answeredAt, before, market, after);
+  return yield* readMarketBetweenRegistryReads(
+    tuple,
+    before,
+    issue,
+    readRegistry,
+    guestMarketLeg(marketRequest, ports.market),
+  );
 });
