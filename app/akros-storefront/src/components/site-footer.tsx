@@ -37,7 +37,7 @@ const customerLinks = (cs: Dictionary) =>
     { href: "/obchodni-podminky", label: cs.header.terms },
     { href: "/reklamace", label: cs.footer.claims },
     { href: "/gdpr", label: cs.footer.privacy },
-    { href: "/faq", label: cs.footer.downloads },
+    { href: "/faq", label: cs.footer.faq },
     { href: "/kontakty", label: cs.footer.substitutePerformance },
   ] as const;
 

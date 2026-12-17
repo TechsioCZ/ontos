@@ -1,3 +1,4 @@
+import { lineGrossMinor as savedMaterialGrossMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
@@ -35,8 +36,19 @@ export const formatOrderMoney =
       currencySymbols[order.market?.currency ?? 'CZK']
     }`;
 
-export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
-  Math.round(line.quantity * line.unitPriceMinor * (order.pricesIncludeVat === true ? 1 : 1 + line.vatRate / 100));
+export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number => {
+  const { cut } = line;
+  if (cut === undefined) {
+    return Math.round(
+      line.quantity * line.unitPriceMinor * (order.pricesIncludeVat === true ? 1 : 1 + line.vatRate / 100),
+    );
+  }
+  const materialGrossMinor =
+    cut.materialNetMinor === undefined
+      ? savedMaterialGrossMinor(line, order.pricesIncludeVat)
+      : savedMaterialGrossMinor({ quantity: 1, unitPriceMinor: cut.materialNetMinor, vatRate: line.vatRate });
+  return materialGrossMinor + cut.cuttingGrossMinor;
+};
 
 const layout = (brand: string, color: string, title: string, bodyHtml: string, footerHtml: string): string =>
   `<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +
@@ -77,17 +89,17 @@ export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEv
     Match.exhaustive,
   );
 
-const subjectOf = (event: AkrosOrderEmailEvent, number: string, pickup: boolean): string =>
+const subjectOf = (event: AkrosOrderEmailEvent, number: string, pickup: boolean, brand: string): string =>
   Match.value(event).pipe(
-    Match.when('ORDER_CREATED', () => `ŠroubShop – přijali jsme vaši objednávku ${number}`),
-    Match.when('CONFIRMED', () => `ŠroubShop – objednávka ${number} se zpracovává`),
+    Match.when('ORDER_CREATED', () => `${brand} – přijali jsme vaši objednávku ${number}`),
+    Match.when('CONFIRMED', () => `${brand} – objednávka ${number} se zpracovává`),
     Match.when('SHIPPED', () =>
       pickup
-        ? `ŠroubShop – objednávka ${number} je připravena k vyzvednutí`
-        : `ŠroubShop – objednávka ${number} byla předána dopravci`,
+        ? `${brand} – objednávka ${number} je připravena k vyzvednutí`
+        : `${brand} – objednávka ${number} byla předána dopravci`,
     ),
-    Match.when('DELIVERED', () => `ŠroubShop – objednávka ${number} je dokončená`),
-    Match.when('CANCELLED', () => `ŠroubShop – objednávka ${number} byla stornována`),
+    Match.when('DELIVERED', () => `${brand} – objednávka ${number} je dokončená`),
+    Match.when('CANCELLED', () => `${brand} – objednávka ${number} byla stornována`),
     Match.exhaustive,
   );
 
@@ -114,12 +126,17 @@ const leadOf = (event: AkrosOrderEmailEvent, number: string, shippingLabel: stri
 export const akrosOrderEmail = (
   order: AkrosOrderInput,
   event: AkrosOrderEmailEvent,
-  options: { readonly reason?: string; readonly storefrontUrl: string },
+  options: {
+    readonly reason?: string | undefined;
+    readonly storefrontName?: 'AKROS' | 'ŠroubShop';
+    readonly storefrontUrl: string;
+  },
 ): RenderedEmail => {
   const { number } = order;
   const pickup = isPickupOrder(order);
   const shippingLabel = customerShippingLabel(order);
-  const subject = subjectOf(event, number, pickup);
+  const brand = options.storefrontName ?? 'ŠroubShop';
+  const subject = subjectOf(event, number, pickup, brand);
   const { reason } = options;
   const reasonSuffix = event === 'CANCELLED' && reason !== undefined && reason !== '' ? ` Důvod: ${reason}` : '';
   const lead = `${leadOf(event, number, shippingLabel, pickup)}${reasonSuffix}`;
@@ -130,7 +147,10 @@ export const akrosOrderEmail = (
     return {
       name: hasVariant ? `${line.productName} – ${line.variantName}` : line.productName,
       price: money(lineGrossMinor(order, line)),
-      quantity: line.quantity.toLocaleString('cs-CZ'),
+      quantity:
+        line.cut === undefined
+          ? line.quantity.toLocaleString('cs-CZ')
+          : `${line.cut.pieceCount.toLocaleString('cs-CZ')} × ${line.cut.cutLengthMm.toLocaleString('cs-CZ')} mm`,
     };
   });
   const shippingPrice = money(order.shipping?.priceMinor ?? 0);
@@ -146,8 +166,8 @@ export const akrosOrderEmail = (
     ['Shrnutí objednávky', ...lines.map((l) => `${l.name}\nMnožství: ${l.quantity}\n${l.price}`)].join('\n\n'),
     `Doprava – ${shippingLabel}: ${shippingPrice}\nCelkem vč. DPH: ${total}\nz toho DPH: ${vat}`,
     ...(address === undefined ? [] : [`Doručovací adresa\n${address.street}\n${address.postalCode} ${address.city}`]),
-    'S pozdravem\nTým e-shopu ŠroubShop',
-    `${demoNote}\nObchod ŠroubShop: ${storefrontUrl}`,
+    `S pozdravem\nTým e-shopu ${brand}`,
+    `${demoNote}\nObchod ${brand}: ${storefrontUrl}`,
   ].join('\n\n');
 
   const rows = lines
@@ -176,12 +196,12 @@ export const akrosOrderEmail = (
     `</tr></thead><tbody>${rows}</tbody></table>` +
     `<p style="margin:12px 0 0">Doprava – ${escapeHtml(shippingLabel)}: ${escapeHtml(shippingPrice)}<br>` +
     `Celkem vč. DPH: <strong>${escapeHtml(total)}</strong><br>` +
-    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ŠroubShop</p>`;
+    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ${brand}</p>`;
   const footer =
     `<p style="margin:0 0 8px">${escapeHtml(demoNote)}</p>` +
-    `<p style="margin:0">Obchod ŠroubShop: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
+    `<p style="margin:0">Obchod ${brand}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
-  return { html: layout('ŠroubShop', '#c8102e', subject, body, footer), subject, text };
+  return { html: layout(brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer), subject, text };
 };
 
 /** Display name of the issuing company: legal name without the „(demo)“ suffix. */

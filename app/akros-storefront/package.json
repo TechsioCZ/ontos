@@ -30,6 +30,7 @@
     "test:addresses": "node tests/browser/address-autocomplete-live.mjs"
   },
   "dependencies": {
+    "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/merchandise": "workspace:*",
     "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/pricing-contracts": "workspace:*",

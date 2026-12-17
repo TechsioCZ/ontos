@@ -24,7 +24,7 @@
 .sf-faq-categories button:hover,
 .sf-faq-categories button[aria-current="page"] {
   --font-weight-button: var(--font-weight-bold);
-  --color-button-fg-secondary-borderless: var(--color-primary);
+  --color-button-fg-secondary-borderless: var(--color-fg-primary);
   --color-button-bg-borderless-base: var(--color-button-bg-borderless-hover);
 }
 

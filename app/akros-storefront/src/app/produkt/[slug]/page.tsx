@@ -396,36 +396,38 @@ const ProductHeading = ({ data }: { data: ProductPageData }) => {
   return (
     <header className="sf-product-detail__heading">
       <h1 id="product-title">{product.name}</h1>
-      {product.isRecommended && (
-        <Badge severity="primary" size="md">
-          {cs.product.tags.recommended}
-        </Badge>
-      )}
-      {product.isSale && (
-        <Badge severity="discount" size="md">
-          {cs.product.tags.sale}
-        </Badge>
-      )}
-      {product.isAction && (
-        <Badge severity="discount" size="md">
-          {cs.product.tags.action}
-        </Badge>
-      )}
-      {product.isNew && (
-        <Badge severity="secondary" size="md">
-          {cs.product.tags.new}
-        </Badge>
-      )}
-      {hasMultipleVariants && (
-        <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
-          {cs.product.moreVariants}
-        </Badge>
-      )}
-      {singleVariant && (
-        <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
-          {cs.product.oneVariant}
-        </Badge>
-      )}
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-(--dimension-8) empty:hidden">
+        {product.isRecommended && (
+          <Badge severity="primary" size="md">
+            {cs.product.tags.recommended}
+          </Badge>
+        )}
+        {product.isSale && (
+          <Badge severity="discount" size="md">
+            {cs.product.tags.sale}
+          </Badge>
+        )}
+        {product.isAction && (
+          <Badge severity="discount" size="md">
+            {cs.product.tags.action}
+          </Badge>
+        )}
+        {product.isNew && (
+          <Badge severity="secondary" size="md">
+            {cs.product.tags.new}
+          </Badge>
+        )}
+        {hasMultipleVariants && (
+          <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
+            {cs.product.moreVariants}
+          </Badge>
+        )}
+        {singleVariant && (
+          <Badge className="sf-product-detail__variant-badge" severity="secondary" size="md">
+            {cs.product.oneVariant}
+          </Badge>
+        )}
+      </div>
     </header>
   );
 };

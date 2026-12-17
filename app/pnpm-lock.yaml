@@ -578,6 +578,9 @@ importers:
 
   akros-storefront:
     dependencies:
+      '@app/commerce-storefront-api-contracts':
+        specifier: workspace:*
+        version: link:../packages/commerce-storefront-api-contracts
       '@app/merchandise':
         specifier: workspace:*
         version: link:../verticals/merchandise

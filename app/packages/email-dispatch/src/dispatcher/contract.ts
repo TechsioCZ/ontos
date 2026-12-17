@@ -8,6 +8,8 @@ export { isTestRecipient } from './recipients.ts';
 
 export const DEMO_TENANT_ID = '70000000-0000-4000-8000-000000000020';
 export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
+export const AKROS_CUSTOMER_TENANT_ID = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';
+export const AKROS_CUSTOMER_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
 
 export const EmailDeliverySourceSchema = Schema.Literals([
   'akros-order',
@@ -169,6 +171,14 @@ export const AkrosOrderInputSchema = Schema.Struct({
   id: Schema.String.pipe(Schema.brand('EmailOrderId')),
   lines: Schema.Array(
     Schema.Struct({
+      cut: Schema.optionalKey(
+        Schema.Struct({
+          cutLengthMm: Schema.Int,
+          cuttingGrossMinor: Schema.Int,
+          materialNetMinor: Schema.optionalKey(Schema.Int),
+          pieceCount: Schema.Int,
+        }),
+      ),
       productName: Schema.String,
       quantity: Schema.Finite,
       sku: Schema.String,

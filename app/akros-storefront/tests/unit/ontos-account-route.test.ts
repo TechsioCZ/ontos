@@ -8,6 +8,8 @@ import { ERROR_BYTES, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "@/app/api/ontos/account/route";
+import { POST as postAddress } from "@/app/api/ontos/account/addresses/route";
+import { readCheckoutAddressBook } from "@/ontos/address-book";
 import { GET as verifyEmail } from "@/app/commerce-customer-context-api/api/portal-auth/verify-email/route";
 import { portalCookie, registrationInput } from "@/ontos/account";
 import { nextRequest } from "../support/next-request";
@@ -928,5 +930,85 @@ describe("account messages follow the market language", () => {
     const response = await submitIn(locale, { operation: "nope" });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ message });
+  });
+});
+
+describe("checkout address book transport", () => {
+  const postalAddress = {
+    addressLine1: "Javorová 18",
+    city: "Praha",
+    countryCode: "CZ",
+    postalCode: "102 00",
+  };
+
+  it("uses the customer's session and projects only usable address fields", async () => {
+    ownerAnswer = () =>
+      Response.json({
+        addresses: [
+          {
+            addressId: "address-1",
+            postalAddress,
+            purposes: ["DELIVERY"],
+            revision: 1,
+            source: "STOREFRONT",
+          },
+          { addressId: "party-address", purposes: ["BILLING"], revision: 1, source: "PARTY" },
+        ],
+        defaults: { revision: 1 },
+      });
+    const context = nextRequest(origin, {
+      headers: new Headers({
+        cookie: "staff.session=private; commerce-portal.session_token=customer",
+        host: "localhost:3070",
+      }),
+    });
+    try {
+      expect(await context.run(readCheckoutAddressBook)).toEqual([
+        {
+          city: "Praha",
+          country: "CZ",
+          id: "address-1",
+          postalCode: "102 00",
+          purposes: ["DELIVERY"],
+          street: "Javorová 18",
+        },
+      ]);
+      const sent = requestAt(ownerRequests);
+      expect(new URL(sent.url).pathname).toBe(`${ownerBase}/portal-account/addresses`);
+      expect(sent.headers.get("cookie")).toBe("commerce-portal.session_token=customer");
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("forwards the stable intent and leaves profile selection to the owner", async () => {
+    ownerAnswer = () => Response.json({ outcome: "SAVED" });
+    const response = await callRoute(
+      postAddress,
+      new Request(`${origin}/api/ontos/account/addresses`, {
+        body: JSON.stringify({
+          operationId: requestId,
+          postalAddress,
+          profileId: "foreign-profile",
+          purpose: "BILLING",
+        }),
+        headers: {
+          "content-type": "application/json",
+          cookie: "commerce-portal.session_token=customer",
+          origin,
+        },
+        method: "POST",
+      }),
+    );
+    expect(response.status).toBe(204);
+    const sent = requestAt(ownerRequests);
+    expect(new URL(sent.url).pathname).toBe(`${ownerBase}/portal-account/address-book/commands`);
+    expect(sent.headers.get("idempotency-key")).toBe(requestId);
+    expect(await sent.json()).toEqual({
+      operation: "add",
+      operationId: requestId,
+      postalAddress,
+      purposes: ["BILLING"],
+    });
   });
 });

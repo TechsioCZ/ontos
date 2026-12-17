@@ -10,6 +10,7 @@ import type {
 import {
   AGENDA_MANDATORY_EMAIL_CATEGORIES,
   AGENDA_OPTIONAL_EMAIL_CATEGORIES,
+  AKROS_CUSTOMER_LEGAL_ENTITY_ID,
   AKROS_LEGAL_ENTITY_ID,
 } from './contract.ts';
 import type { AkrosOrderEmailEvent } from './templates.ts';
@@ -96,13 +97,11 @@ export const planAkrosOrderEmails = (
     return [];
   }
   return orderEmailEvents(order).map((e) => {
-    const rendered = akrosOrderEmail(
-      order,
-      e.event,
-      e.reason === undefined
-        ? { storefrontUrl: options.storefrontUrl }
-        : { reason: e.reason, storefrontUrl: options.storefrontUrl },
-    );
+    const rendered = akrosOrderEmail(order, e.event, {
+      reason: e.reason,
+      storefrontName: options.legalEntityId === AKROS_CUSTOMER_LEGAL_ENTITY_ID ? 'AKROS' : 'ŠroubShop',
+      storefrontUrl: options.storefrontUrl,
+    });
     return {
       dedupeKey: `akros-order:${order.id}:${e.event}`,
       event: e.event,
