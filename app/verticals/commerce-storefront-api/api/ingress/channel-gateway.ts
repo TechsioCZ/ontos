@@ -103,10 +103,12 @@ import type { OwnerCause } from './owner-outcome-mapping.ts';
 import {
   ChannelRequestIdentity,
   annotateWithRequestIdentity,
+  asOwnWork,
   channelHeaderRedaction,
   channelTracePropagation,
   resolveChannelRequestIdentity,
 } from './request-identity-seam.ts';
+import type { OwnWork } from './request-identity-seam.ts';
 
 const AUDIENCE = 'commerce-storefront-api' as const;
 const principalVerifier = bindGatewayPrincipalVerifier(AUDIENCE, ultramodernApiMarker);
@@ -438,6 +440,8 @@ interface DelegationInput {
   readonly discovery: 'guest' | 'retail' | undefined;
   readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
+  /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
+  readonly renewal: OwnWork;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
   readonly token: VerifiedToken;
@@ -520,8 +524,8 @@ const ownerDelegation = (
 
 /**
  * The delegation input of the renewal of a shared search answer, which runs in the background and may outlive the
- * request that started it: one owner attempt of its own and a record of its own, so nothing of it is charged to,
- * named on or stated in the answer of that request.
+ * request that started it: one owner attempt of its own and a record of its own, so nothing of it is charged to or
+ * stated in the answer of that request. It runs as `renewal`, so nothing of it is named on that request either.
  */
 const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationInput) {
   const detached: DelegationInput = {
@@ -539,7 +543,8 @@ const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationI
  */
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
-  const { correlationId } = yield* ChannelRequestIdentity;
+  // This request's identity, for its own exchanges; a renewal it starts exchanges under one of its own (`renewal`).
+  const identity = Context.make(ChannelRequestIdentity, yield* ChannelRequestIdentity);
   const shares = yield* SearchReadShares;
   // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
   // here, so no client can make two of its requests share one (the correlation may be the client's own).
@@ -555,7 +560,8 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
-    const issue = Effect.fnUntraced(function* issueDelegation(issuing: DelegationInput) {
+    const issue = Effect.fnUntraced(function* issueDelegation(issuing: DelegationInput, shellRequest: string) {
+      const { correlationId } = yield* ChannelRequestIdentity;
       const exchangeId = yield* crypto.uuidV4();
       const issued = yield* issueDelegatedGatewayContext(
         {
@@ -569,7 +575,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
           apiKey: configuration.apiKey,
           baseUrl: configuration.shellBaseUrl,
           requestCorrelation: correlationId,
-          storefrontRequest,
+          storefrontRequest: shellRequest,
           storefrontSearchRead: searchRead,
         },
       ).pipe(
@@ -587,11 +593,15 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
       return yield* shares.searchDelegation(
         searchDelegationKey(token),
         yield* Clock.currentTimeMillis,
-        issue(input),
-        detachedFrom(input).pipe(Effect.flatMap(issue)),
+        issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
+        input.renewal(
+          Effect.gen(function* renewSearchDelegation() {
+            return yield* issue(yield* detachedFrom(input), yield* crypto.uuidV4());
+          }),
+        ),
       );
     }
-    return (yield* issue(input)).delegation;
+    return (yield* issue(input, storefrontRequest).pipe(Effect.provideContext(identity))).delegation;
   });
 });
 
@@ -728,23 +738,25 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
- * The Current application asked again for a Guest search's shared answer, in the background: with a credential and a
- * record of its own (`detachedFrom`), so its owner call and any refusal stay off the request that started it.
+ * The Current application asked again for a Guest search's shared answer, in the background: with a credential, a
+ * record and an identity of its own (`detachedFrom`, `renewal`), so its owner calls, its correlation and any refusal
+ * stay off the request that started it.
  */
-const renewCurrentApplication = Effect.fnUntraced(function* renewCurrentApplication(
-  channel: StorefrontChannelRequestContext,
-  delegation: DelegationInput,
-) {
-  const detached = yield* detachedFrom(delegation);
-  const state = {
-    answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
-    owners: detached.owners,
-    retryAfter: detached.retryAfter,
-  };
-  return yield* askCurrentApplication({ ...channel, delegate: yield* makeDelegate(detached) }).pipe(
-    Effect.provideContext(Context.make(ChannelRequestState, state)),
+const renewCurrentApplication = (channel: StorefrontChannelRequestContext, delegation: DelegationInput) =>
+  delegation.renewal(
+    Effect.gen(function* renewApplication() {
+      const { correlationId } = yield* ChannelRequestIdentity;
+      const detached = yield* detachedFrom(delegation);
+      const state = {
+        answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
+        owners: detached.owners,
+        retryAfter: detached.retryAfter,
+      };
+      return yield* askCurrentApplication({ ...channel, correlationId, delegate: yield* makeDelegate(detached) }).pipe(
+        Effect.provideContext(Context.make(ChannelRequestState, state)),
+      );
+    }),
   );
-});
 
 /**
  * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
@@ -910,6 +922,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
+  // The host's transport, before this request's trace is put on it: a renewal it starts traces on its own.
+  const renewal = asOwnWork(yield* FetchHttpClient.Fetch, yield* SecureRandom.SecureRandom);
   const question = isQuestionRoute(routeKey)
     ? { start: yield* Clock.monotonicTimeNanos, timings: yield* Ref.make<SearchTimings>({}) }
     : undefined;
@@ -964,7 +978,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         requestOwnerAttempts(routeKey, limits.maxOwnerAttempts, request.url),
         fail,
       );
-      const delegation = { claimAttempt, discovery, owners, refuse: fail, retryAfter, token };
+      const delegation = { claimAttempt, discovery, owners, refuse: fail, renewal, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,

@@ -1,5 +1,6 @@
 import { CurrentStorefrontApplicationCurrentSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Deferred, Effect, Fiber, Redacted, Schema, Scope } from 'effect';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
+import { Deferred, Effect, Fiber, Option, Redacted, Schema, Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -122,6 +123,59 @@ it.effect('makes only a cold key wait for Storefront Registry, and renews a held
     expect(late.pollUnsafe()).toBeUndefined();
     yield* registry.open(3);
     expect((yield* Fiber.join(late)).ownerRevision).toBe('r3');
+  }),
+);
+
+it.effect('bounds a renewal by the answer it renews, never by the search that started it', () =>
+  Effect.gen(function* renewalBound() {
+    const shares = yield* makeShares;
+    const registry = yield* makeRegistry;
+    const deadlines: (number | undefined)[] = [];
+    const renew = RequestDeadline.pipe(
+      Effect.tap((deadline) => Effect.sync(() => deadlines.push(Option.getOrUndefined(deadline)))),
+      Effect.andThen(registry.ask),
+    );
+    const at = (nowMillis: number) => shares.currentApplication(scope, nowMillis, registry.ask, renew);
+    /** A search with a route deadline of its own, cut off at it once it was answered. */
+    const searchCutOff = Effect.fnUntraced(function* searchCutOff(nowMillis: number, deadlineMillis: number) {
+      const search = yield* Effect.forkChild(
+        at(nowMillis).pipe(
+          Effect.andThen(Effect.never),
+          Effect.updateService(RequestDeadline, () => Option.some(deadlineMillis)),
+        ),
+      );
+      yield* settle;
+      yield* Fiber.interrupt(search);
+    });
+
+    const cold = yield* Effect.forkChild(at(0));
+    yield* settle;
+    yield* registry.open(1);
+    yield* Fiber.join(cold);
+
+    // A renewal states the end of the answer it renews as its deadline, not the deadline of the search that started it.
+    yield* TestClock.adjust(2600);
+    yield* searchCutOff(2600, 3400);
+    expect(registry.asks).toBe(2);
+    expect(deadlines).toEqual([5000]);
+
+    // Owners still silent at that end make the renewal an outage there: the next search asks itself, not waiting on it.
+    yield* TestClock.adjust(2400);
+    yield* settle;
+    const late = yield* Effect.forkChild(at(5000));
+    yield* settle;
+    expect(registry.asks).toBe(3);
+    yield* registry.open(3);
+    expect((yield* Fiber.join(late)).ownerRevision).toBe('r3');
+
+    // A renewal that answers after the search that started it was cut off still replaces the held answer.
+    yield* TestClock.adjust(2600);
+    yield* searchCutOff(7600, 8400);
+    yield* TestClock.adjust(1000);
+    yield* registry.open(4);
+    expect((yield* at(8600)).ownerRevision).toBe('r4');
+    expect(deadlines).toEqual([5000, 10_000]);
+    expect(registry.asks).toBe(4);
   }),
 );
 

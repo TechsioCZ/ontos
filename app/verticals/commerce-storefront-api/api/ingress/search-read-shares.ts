@@ -12,7 +12,8 @@
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Predicate } from 'effect';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
+import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Option, Predicate } from 'effect';
 import type { Scope } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
@@ -29,6 +30,9 @@ const SWEEP_SIZE = 1024;
 const isOutage = <Failure>(failure: Failure): boolean =>
   Predicate.hasProperty(failure, 'status') && Predicate.isNumber(failure.status) && failure.status >= 500;
 
+/** A renewal still unanswered when the answer it renews ends: the edge got no answer in time, an outage. */
+const renewalOutlivedHold = { _tag: 'RenewalOutlivedHold', status: 504 } as const;
+
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
@@ -43,9 +47,10 @@ interface Held<Value> {
  * being asked, and each asks itself only when that one failed: only a cold key (the first request, or the first after
  * a whole hold without a request) makes a request wait for an owner. While one is held, every request takes it, and
  * the first in the second half of its hold starts its renewal in the background (`renew`), which no request waits
- * for: a renewal outlives the request that started it, so it takes nothing of that request's own. A renewed success
- * replaces the held answer; a refusal drops it, so the next request asks and is answered the refusal; an outage keeps
- * it until its end. A failure is never kept, and nothing is served past the end its ask gave it.
+ * for: a renewal outlives the request that started it, so it takes nothing of that request's own, and it ends with the
+ * answer it renews at the latest. A renewed success replaces the held answer; a refusal drops it, so the next request
+ * asks and is answered the refusal; an outage keeps it until its end. A failure is never kept, and nothing is served
+ * past the end its ask gave it.
  */
 const makeShelf = <Value>(renewals: Scope.Scope) => {
   const held = new Map<string, Held<Value>>();
@@ -85,14 +90,30 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
       Effect.ensuring(Effect.sync(() => asking.delete(key)).pipe(Effect.andThen(Deferred.succeed(answered, true)))),
     );
   };
-  /** A renewal in the background: its failure is no request's answer; an outage is logged, without its cause. */
+  /**
+   * A renewal in the background, bounded by the end of the answer it renews (`heldUntilMillis`), which is also the
+   * deadline it states onward: past that end the next request asks itself instead of waiting for it. One that has not
+   * answered by then is an outage. Its failure is no request's answer; an outage is logged, without its cause.
+   */
   const renewAlone = <Failure, Requirements>(
     key: string,
     askedAtMillis: number,
+    heldUntilMillis: number,
     renew: Effect.Effect<Value, Failure, Requirements>,
     endOf: (value: Value) => number,
   ) =>
-    askAlone(key, askedAtMillis, renew, endOf).pipe(
+    askAlone(
+      key,
+      askedAtMillis,
+      renew.pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(Math.max(0, heldUntilMillis - askedAtMillis)),
+          orElse: () => Effect.fail(renewalOutlivedHold),
+        }),
+        Effect.updateService(RequestDeadline, () => Option.some(heldUntilMillis)),
+      ),
+      endOf,
+    ).pipe(
       Effect.tapError((failure) =>
         isOutage(failure)
           ? Effect.logWarning('A shared storefront search answer could not be renewed; the held one serves to its end')
@@ -113,7 +134,7 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
       if (entry !== undefined && now < entry.endsAtMillis) {
         if (now >= entry.renewAtMillis && !asking.has(key)) {
           // Registered before the fork returns, so the next request already sees the renewal in flight.
-          yield* Effect.forkIn(renewAlone(key, now, renew, endOf), renewals);
+          yield* Effect.forkIn(renewAlone(key, now, entry.endsAtMillis, renew, endOf), renewals);
         }
         return entry.value;
       }

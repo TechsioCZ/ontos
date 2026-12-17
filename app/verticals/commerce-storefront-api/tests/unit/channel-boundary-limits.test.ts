@@ -228,6 +228,10 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
       }
     },
     state,
+    /** Answers further delegations again; the ones already held stay held. */
+    stopHolding: () => {
+      state.holding = false;
+    },
     /** The outbound transport of the edge under test. */
     transport: Layer.succeed(FetchHttpClient.Fetch, fetch),
     /** Waits until `count` further delegations are held. */
@@ -1573,6 +1577,39 @@ describe('Commerce Storefront Guest search shares', () => {
         ownersCalled: ['storefront-registry'],
       });
       expect(registryReads(edge.owners.calls)).toBe(2);
+    }),
+  );
+
+  it.effect('renews under a correlation of its own, and gives a renewal up at the end of the answer it renews', () =>
+    Effect.gen(function* renewalOwnWork() {
+      const edge = yield* makeEdge();
+      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+      const outages = () =>
+        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
+          .length;
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      const cold = edge.owners.calls.length;
+
+      // The search that starts the renewal is answered while the renewal waits at Shell, which it asks under a
+      // correlation no search has.
+      edge.owners.hold();
+      yield* TestClock.adjust(3000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* edge.owners.waitingFor(1);
+      const searches = new Set(records().map((record) => record['correlationId']));
+      expect(searches.size).toBe(2);
+      const renewalCorrelation = edge.owners.calls[cold]?.[1].get('x-correlation-id');
+      expect(renewalCorrelation).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
+      expect(searches.has(renewalCorrelation)).toBe(false);
+
+      // Shell is still silent at the end of the held answer: the renewal gives up there as an outage, and the next
+      // search asks for itself instead of waiting on it.
+      edge.owners.stopHolding();
+      yield* TestClock.adjust(2000);
+      yield* eventually(() => outages() === 1);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect([edge.owners.state.delegations, registryReads(edge.owners.calls)]).toEqual([3, 2]);
+      expect(records().at(-1)).toMatchObject({ ownersCalled: ['storefront-registry'] });
     }),
   );
 });
