@@ -79,7 +79,12 @@ import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privac
 import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-stage-workloads.mts';
 import { DemoSeedError } from './seed-client.mts';
-import { ensureSymmyDemoPrivacyAuthority, SymmyDemoPrivacyAuthorityError } from './symmy-demo-privacy-authority.mts';
+import {
+  ensureSymmyDemoPrivacyAuthority,
+  symmyDemoCustomerPrivacyAuthority,
+  symmyDemoMembershipPrivacyAuthority,
+  SymmyDemoPrivacyAuthorityError,
+} from './symmy-demo-privacy-authority.mts';
 import type { SeedClient, SeedWriteCheckpoint } from './seed-client.mts';
 import {
   AssignLegalBasisPayloadSchema,
@@ -108,6 +113,15 @@ export const SYMMY_DEMO_GROUPS_SOURCE_ROUTE = '5a6fb39a-c26e-4186-9dc2-5e410210d
 export const SYMMY_DEMO_MEMBERSHIP_POLICY_ID = 'akros-symmy-memberships';
 const issuer = 'symmy-akros';
 const namespace = 'akros-erp';
+/**
+ * The source of the AKROS group memberships: the namespace reserved for ERP memberships (`erp-membership-v1:`), whose
+ * orders the Symmy ledger issues, for the customers of `akros-erp`. Symmy's public membership body names a customer by
+ * its ERP customer id; only a route of this namespace admits it (`SYMMY_ERP_MEMBERSHIP_CONTRACT`).
+ */
+export const SYMMY_DEMO_MEMBERSHIP_NAMESPACE = `erp-membership-v1:${namespace}`;
+const erpMembershipDecisionScope = 'commerce.customer-context.erp-membership-decision.v1';
+/** Enrollment records of the membership routes the database materializes for a new AKROS group. */
+const membershipRouteAttribution = 'symmy-demo-source-binding';
 const revision = 'v1';
 const recordType = 'CUSTOMER';
 const sourceReader = 'commerce.customer-context.source-read';
@@ -123,6 +137,8 @@ const commerceModule = 'commerce.customer-context';
 const stageOnlyReason = 'Customer authority bootstrap is restricted to stage';
 const routeAttribution = 'ontos:stage:symmy-demo-customer-authority:v1';
 const routeReason = 'Standing-approved AKROS stage customer route brought to the operations its plans need';
+const membershipRouteReason =
+  'Owner decision 2026-12-17: the AKROS customer group route admits the ERP memberships Symmy sends by customer id';
 const enrollmentDatabaseConfig = 'enrollment-database-config';
 const customerReceiverWorkloads = [
   partyReaderWorkload,
@@ -195,7 +211,8 @@ export class SymmyDemoCustomerAuthorityError extends Schema.TaggedError<SymmyDem
 ) {}
 const fail = (message: string) => new SymmyDemoCustomerAuthorityError({ reason: message });
 export const symmyDemoDiscoveryFailure =
-  (phase: 'integration-route' | 'party-writer' | 'commerce-writer' | 'party-reader') => () =>
+  (phase: 'integration-route' | 'party-writer' | 'commerce-writer' | 'party-reader' | 'membership-decision-key') =>
+  () =>
     fail(phase);
 const tenantId = TenantIdSchema.make(SYMMY_DEMO_CUSTOMER_TENANT);
 const legalEntityId = LegalEntityIdSchema.make(SYMMY_DEMO_CUSTOMER_COMPANY);
@@ -583,6 +600,7 @@ const configuration = (
   logicalRouteId: string,
   entityKind: string,
   operations: readonly ReturnType<typeof operation>[],
+  sourceNamespace: string = namespace,
 ) => ({
   items: [
     {
@@ -591,7 +609,7 @@ const configuration = (
       source: {
         entityKind,
         issuerId: issuer,
-        sourceNamespace: namespace,
+        sourceNamespace,
         sourceRecordId: 'ENROLLMENT_TEMPLATE',
       },
     },
@@ -644,6 +662,49 @@ export const symmyDemoRouteConfigurationExtends = (
     })
   );
 };
+
+const membershipWrite = operation(commerceModule, 'commerce.customer-context.apply-customer-group-membership-source');
+const membershipSelector = ({ groupId, recordId }: Pick<Group, 'groupId' | 'recordId'>) => ({
+  kind: 'CUSTOMER_GROUP',
+  source: {
+    entityKind: 'CUSTOMER_GROUP',
+    issuerId: issuer,
+    route: { integrationRouteId: SYMMY_DEMO_GROUPS_SOURCE_ROUTE, tenantId },
+    sourceNamespace: namespace,
+    sourceRecordId: recordId,
+  },
+  target: {
+    moduleId: commerceModule,
+    resourceId: groupId,
+    resourceType: 'commerce.customer-context.customer-group',
+    tenantId,
+  },
+});
+
+/**
+ * The ERP membership route of one AKROS group, as the route template enables one (`symmyManagedRouteConfiguration`):
+ * the membership record kind in the reserved namespace, the current customer read the Shell makes of each customer id
+ * and the membership write. The selector names the group by its own `akros-erp` source. The database materializes the
+ * same configuration for a group created later (`materialize_demo_group_membership_route`).
+ */
+export const symmyDemoMembershipConfiguration = (group: Pick<Group, 'groupId' | 'recordId'>) => ({
+  ...configuration(
+    SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+    'CUSTOMER_GROUP_MEMBERSHIP',
+    [operation(commerceModule, 'commerce.customer-context.api.customer-profile-source'), membershipWrite],
+    SYMMY_DEMO_MEMBERSHIP_NAMESPACE,
+  ),
+  selector: membershipSelector(group),
+});
+
+/**
+ * The membership route an earlier release enrolled (and the database materialized) for a group: the internal membership
+ * write of the group's own source, which admits no public membership body. Such a route is brought to the ERP route.
+ */
+export const symmyDemoLegacyMembershipConfiguration = (group: Pick<Group, 'groupId' | 'recordId'>) => ({
+  ...configuration(SYMMY_DEMO_GROUPS_SOURCE_ROUTE, 'CUSTOMER_GROUP', [membershipWrite]),
+  selector: membershipSelector(group),
+});
 
 const DEMO_RETENTION_MS = 2_592_000_000;
 
@@ -712,27 +773,7 @@ export const buildSymmyDemoCustomerRoutes = (principalId: string, groups: readon
         tenantId,
       },
       ...groups.map(({ code, groupId, recordId }) => ({
-        configuration: {
-          ...configuration(SYMMY_DEMO_GROUPS_SOURCE_ROUTE, 'CUSTOMER_GROUP', [
-            operation(commerceModule, 'commerce.customer-context.apply-customer-group-membership-source'),
-          ]),
-          selector: {
-            kind: 'CUSTOMER_GROUP',
-            source: {
-              entityKind: 'CUSTOMER_GROUP',
-              issuerId: issuer,
-              route: { integrationRouteId: SYMMY_DEMO_GROUPS_SOURCE_ROUTE, tenantId },
-              sourceNamespace: namespace,
-              sourceRecordId: recordId,
-            },
-            target: {
-              moduleId: commerceModule,
-              resourceId: groupId,
-              resourceType: 'commerce.customer-context.customer-group',
-              tenantId,
-            },
-          },
-        },
+        configuration: symmyDemoMembershipConfiguration({ groupId, recordId }),
         legalEntityId,
         lifecyclePolicy: { policyId: SYMMY_DEMO_MEMBERSHIP_POLICY_ID, revision },
         mappingVersion: revision,
@@ -772,6 +813,7 @@ const PartyBindingsJsonSchema = Schema.fromJsonString(Schema.Array(PartyBindingS
 /** Additive owner configuration. The parent publishes this to Party, never to another Tenant's owner scope. */
 export const symmyDemoCustomerEnvironment = (
   identities: EnvironmentIdentities,
+  erpMembershipDecisionKey: string,
   existing: readonly (typeof PartyBindingSchema.Encoded)[] = [],
 ) => {
   const additions = [
@@ -807,10 +849,24 @@ export const symmyDemoCustomerEnvironment = (
   }
   const encodedBindings = Result.getOrThrow(Schema.encodeResult(PartyBindingsJsonSchema)([...entries.values()]));
   return {
+    ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: erpMembershipDecisionKey,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: encodedBindings,
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: 'true' as const,
   };
 };
+
+/**
+ * Commerce signs each ERP membership decision with a key only the database and the Commerce receiver hold; the
+ * membership write refuses a decision it cannot verify. The key is derived from the database's own trust secret.
+ */
+export const readSymmyDemoErpMembershipDecisionKey = Effect.gen(function* readDecisionKey() {
+  const sql = yield* PgClient.PgClient;
+  const [row] = yield* sql`select trust.scope_mac(${erpMembershipDecisionScope}) as key`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ key: Schema.NonEmptyString })]))),
+    Effect.mapError(symmyDemoDiscoveryFailure('membership-decision-key')),
+  );
+  return row.key;
+});
 
 /** The administrator connection the pre-migration discovery reads through; it builds none of Core's writers. */
 export const SymmyDemoCustomerDiscoveryLive = Layer.unwrap(
@@ -1049,7 +1105,8 @@ export const readSymmyDemoCustomerEnvironment = Effect.gen(function* readEnviron
     Schema.fromJsonString(Schema.Array(PartyBindingSchema)),
     'ONTOS_PARTY_CLIENT_SOURCE_BINDINGS',
   ).pipe(Config.withDefault([]));
-  return { environment: symmyDemoCustomerEnvironment(identities, configuredBindings), identities };
+  const decisionKey = yield* readSymmyDemoErpMembershipDecisionKey;
+  return { environment: symmyDemoCustomerEnvironment(identities, decisionKey, configuredBindings), identities };
 });
 
 /** Admin bootstrap only; authentic principal IDs come from Core's actual enrolled system workloads. */
@@ -1321,10 +1378,23 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
             ${issuer},${namespace},${commerce.principalId},true,
             ARRAY[${existing.principalId},${receiverIdentities.commerceReaderId}]::uuid[])
           on conflict do nothing`;
+          // The membership source is the ERP's: its manager is the reserved membership namespace. The membership source
+          // an earlier release recorded for the group's own namespace, which no public body could use, is brought to it
+          // in place; one an operator changed through the Commerce route Action (a history row) is never touched.
+          yield* sql`update commerce_customer_context.customer_group_membership_source_routes
+            set source_namespace=${SYMMY_DEMO_MEMBERSHIP_NAMESPACE}, generation=generation+1
+            where tenant_id=${tenantId} and legal_entity_id=${legalEntityId}
+              and route_id=${SYMMY_DEMO_GROUPS_SOURCE_ROUTE} and route_revision=${revision} and issuer=${issuer}
+              and source_namespace=${namespace} and principal_id=${commerce.principalId} and active
+              and allow_complete=false and completeness_contract_ref is null
+              and completeness_contract_revision is null and completeness_contract_coverage is null
+              and not exists(select 1 from commerce_customer_context.customer_source_route_history h
+                where h.tenant_id=${tenantId} and h.legal_entity_id=${legalEntityId} and h.route_kind='MEMBERSHIP'
+                  and h.route_id=${SYMMY_DEMO_GROUPS_SOURCE_ROUTE})`;
           yield* sql`insert into commerce_customer_context.customer_group_membership_source_routes
           (tenant_id,legal_entity_id,route_id,route_revision,issuer,source_namespace,principal_id,active,allow_complete)
           values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},
-            ${issuer},${namespace},${commerce.principalId},true,false) on conflict do nothing`;
+            ${issuer},${SYMMY_DEMO_MEMBERSHIP_NAMESPACE},${commerce.principalId},true,false) on conflict do nothing`;
         }
         for (const [kind, id, table] of [
           ['PROFILE', SYMMY_DEMO_CUSTOMERS_ROUTE, sql`commerce_customer_context.customer_profile_source_routes`],
@@ -1381,7 +1451,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
           and record_type=${recordType} and principal_id=${commerce.principalId} and active=true) as address,
         exists(select 1 from commerce_customer_context.customer_group_membership_source_routes
           where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${SYMMY_DEMO_GROUPS_SOURCE_ROUTE}
-          and route_revision=${revision} and issuer=${issuer} and source_namespace=${namespace}
+          and route_revision=${revision} and issuer=${issuer} and source_namespace=${SYMMY_DEMO_MEMBERSHIP_NAMESPACE}
           and principal_id=${commerce.principalId} and active=true and allow_complete=false) as membership`;
         yield* Schema.decodeUnknownEffect(
           Schema.Tuple([
@@ -1419,6 +1489,58 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         Effect.flatMap(Schema.decodeUnknownEffect(StoredRetentionSchema)),
         Effect.map((stored) => stored.map(({ policy }) => policy)),
       );
+    /**
+     * Brings one group's internal-only membership route (enrolled by an earlier release of this bootstrap or
+     * materialized by the database for a new group, with exactly that configuration) to its ERP membership route, in
+     * place at the stored change token, with a replace record. A route any operator enrolled or changed is never touched.
+     */
+    const upgradeLegacyMembershipRoute = Effect.fn('SymmyDemoCustomerAuthority.upgradeLegacyMembershipRoute')(
+      function* upgradeLegacyMembershipRoute(
+        routeId: string,
+        route: {
+          readonly encoded: unknown;
+          readonly fixtureIds: readonly string[];
+          readonly legacy: unknown;
+          readonly policy: unknown;
+          readonly routeCode: string | null;
+        },
+      ) {
+        const storedRows = yield* sql`select change_token as "changeToken" from symmy_integration.job_routes
+          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and principal_id=${existing.principalId}
+            and route_id=${routeId} and route_key='customerGroupCustomersBatch'
+            and route_code is not distinct from ${route.routeCode}::text
+            and route_revision=${revision} and mapping_version=${revision} and active=true
+            and fixture_ids=array['INTERNAL_C14']::text[] and fixture_plan=${sql.json(route.legacy)}::jsonb
+            and lifecycle_policy is not distinct from ${route.policy === null ? null : sql.json(route.policy)}::jsonb
+            and not exists(select 1 from symmy_integration.route_enrollment_records r
+              where r.tenant_id=job_routes.tenant_id and r.route_id=job_routes.route_id
+                and r.stated_operator_ref not in (${routeAttribution},${membershipRouteAttribution}))
+          for update`;
+        const [stored] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ changeToken: Schema.Int })))(
+          storedRows,
+        );
+        if (stored === undefined) {
+          return yield* Effect.void;
+        }
+        const updated = yield* sql`update symmy_integration.job_routes
+          set fixture_ids=${route.fixtureIds}::text[], fixture_plan=${sql.json(route.encoded)}
+          where tenant_id=${tenantId} and route_id=${routeId} and change_token=${stored.changeToken} and active=true
+          returning change_token as "changeToken"`;
+        const [written] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ changeToken: Schema.Int })]))(
+          updated,
+        ).pipe(Effect.mapError(() => fail('A customer group membership route was not brought to its ERP route')));
+        if (written.changeToken === stored.changeToken) {
+          return yield* fail('The customer group membership route epoch did not advance');
+        }
+        yield* sql`insert into symmy_integration.route_enrollment_records
+          (tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,change,
+            previous_change_token,previous_revision,stated_operator_ref,reason)
+          select tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,'replace',
+            ${stored.changeToken},route_revision,${routeAttribution},${membershipRouteReason}
+          from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${routeId}`;
+        return yield* Effect.void;
+      },
+    );
     const receipts: { outcome: string; routeId: string; routeKey: string }[] = [];
     for (const request of routes) {
       const inventory = symmyRouteInventoryOf(request.routeKey);
@@ -1434,6 +1556,17 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
       const planned = symmyPlannedRouteRow(request);
       const encoded = yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(request.configuration);
       const policy = request.lifecyclePolicy ?? null;
+      const { selector } = request.configuration;
+      // The internal-only membership route an earlier release enrolled, or the database materialized, for this group.
+      const legacyMembership =
+        request.routeKey === 'customerGroupCustomersBatch' && selector?.target !== undefined
+          ? yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(
+              symmyDemoLegacyMembershipConfiguration({
+                groupId: selector.target.resourceId,
+                recordId: selector.source.sourceRecordId,
+              }),
+            ).pipe(Effect.flatMap(Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)))
+          : undefined;
       yield* sql.withTransaction(
         Effect.gen(function* initializeRoute() {
           yield* sql`select pg_advisory_xact_lock(hashtextextended(
@@ -1509,6 +1642,15 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
                 ${stored.changeToken},route_revision,${routeAttribution},${routeReason}
               from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${request.routeId}`;
             }
+            if (legacyMembership !== undefined) {
+              yield* upgradeLegacyMembershipRoute(request.routeId, {
+                encoded,
+                fixtureIds: planned.fixtureIds,
+                legacy: legacyMembership,
+                policy,
+                routeCode: planned.routeCode,
+              });
+            }
           }
           const retentionRefusals = symmyRetentionRefusals(request, yield* storedRetention(request.routeId));
           if (retentionRefusals.length > 0) {
@@ -1537,7 +1679,11 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
       Schema.fromJsonString(Schema.Array(PartyBindingSchema)),
       'ONTOS_PARTY_CLIENT_SOURCE_BINDINGS',
     ).pipe(Config.withDefault([]));
-    const environment = symmyDemoCustomerEnvironment(identities, configuredBindings);
+    const environment = symmyDemoCustomerEnvironment(
+      identities,
+      yield* readSymmyDemoErpMembershipDecisionKey,
+      configuredBindings,
+    );
     const contexts = yield* Config.schema(
       Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema)),
       'ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS',
@@ -1549,8 +1695,9 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         context.request.source?.routeRef === SYMMY_DEMO_CUSTOMERS_ROUTE,
     );
     // A person (and a contact or address of any customer) is admitted only as a Privacy subject under a standing
-    // source-processing authorization of the customers route. The owner decided this processing is authorized on
-    // every environment (2026-12-17), so the bootstrap records that authorization; a boot that cannot fails.
+    // source-processing authorization of the customers route, and a group member under one of the membership source.
+    // The owner decided this processing is authorized on every environment (2026-12-17), so the bootstrap records both
+    // authorizations; a boot that cannot fails.
     const [tenantOwner] = yield* sql`select principal_id as "principalId" from core.access_memberships
       where tenant_id=${tenantId} and kind='owner' and status='active'
       order by valid_from, principal_id limit 1`.pipe(
@@ -1559,22 +1706,30 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
     if (tenantOwner === undefined) {
       return yield* fail('The AKROS tenant has no active owner to record the customer Privacy authorization');
     }
-    const privacyAuthority = yield* ensureSymmyDemoPrivacyAuthority(
-      {
-        governancePrincipalId: tenantOwner.principalId,
-        integrationPrincipalId: existing.principalId,
+    const privacyInput = {
+      commerceWriterPrincipalId: commerce.principalId,
+      governancePrincipalId: tenantOwner.principalId,
+      integrationPrincipalId: existing.principalId,
+      legalEntityId,
+      privacyReceiverPrincipalId: identities.privacyReceiverId,
+      tenantId,
+    };
+    const ensurePrivacy = (spec: Parameters<typeof ensureSymmyDemoPrivacyAuthority>[1]) =>
+      ensureSymmyDemoPrivacyAuthority(privacyInput, spec, mode).pipe(
+        Effect.mapError((failure) =>
+          Schema.is(SymmyDemoPrivacyAuthorityError)(failure) ? fail(failure.reason) : failure,
+        ),
+      );
+    const privacyAuthority = yield* ensurePrivacy(
+      symmyDemoCustomerPrivacyAuthority({ ...privacyInput, issuer, namespace, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE }),
+    );
+    const membershipPrivacyAuthority = yield* ensurePrivacy(
+      symmyDemoMembershipPrivacyAuthority({
+        ...privacyInput,
         issuer,
-        legalEntityId,
-        namespace,
-        privacyReceiverPrincipalId: identities.privacyReceiverId,
-        routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
-        tenantId,
-      },
-      mode,
-    ).pipe(
-      Effect.mapError((failure) =>
-        Schema.is(SymmyDemoPrivacyAuthorityError)(failure) ? fail(failure.reason) : failure,
-      ),
+        namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE,
+        routeId: SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+      }),
     );
     // The boot self-check: the questions the runtime asks of every documented customer, through its own rules. Any
     // answer that would refuse one fails this stage by its gate, and the release with it (`app-boot-stages.sh verify`).
@@ -1621,6 +1776,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
       environment,
       exactPersonalDataContexts: personalContexts.length,
       identities,
+      membershipPrivacyAuthority,
       privacyAuthority,
       readyForSourceSync: true,
       receipts,
@@ -1639,6 +1795,7 @@ const EnrollmentOutputSchema = Schema.fromJsonString(
 );
 const EnvironmentOutputSchema = Schema.fromJsonString(
   Schema.Struct({
+    ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: Schema.String,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: Schema.String,
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: Schema.Literal('true'),
   }),
@@ -1662,6 +1819,7 @@ const command = Command.make(
     return bootstrapSymmyDemoCustomerAuthority(mode).pipe(
       Effect.flatMap((result) =>
         Console.log({
+          membershipPrivacyAuthority: result.membershipPrivacyAuthority,
           mode,
           privacyAuthority: result.privacyAuthority,
           routes: result.receipts.map(({ outcome, routeId, routeKey }) => ({ outcome, routeId, routeKey })),

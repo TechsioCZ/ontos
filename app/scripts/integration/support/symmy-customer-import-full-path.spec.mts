@@ -38,7 +38,10 @@ import {
   SymmyDemoCustomerAuthorityLive,
 } from '../../demo/symmy-demo-customer-authority.mts';
 import { settleDeadSymmyJobs } from '../../demo/symmy-demo-dead-job-settlement.mts';
-import { planSymmyDemoPrivacyAuthority } from '../../demo/symmy-demo-privacy-authority.mts';
+import {
+  planSymmyDemoPrivacyAuthority,
+  symmyDemoCustomerPrivacyAuthority,
+} from '../../demo/symmy-demo-privacy-authority.mts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../../application-composition-authority-publication.mts';
 import {
   SourceProcessingAuthorizationSchema,
@@ -322,16 +325,23 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
     yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
       values(${ids.bindingId},${ids.bindingIncarnation},${tenantId},${integrationPrincipalId},${workloadKey},'active')`;
   }
-  const planned = yield* planSymmyDemoPrivacyAuthority({
+  const privacyInput = {
+    commerceWriterPrincipalId: ownerId,
     governancePrincipalId: ownerId,
     integrationPrincipalId,
-    issuer: 'symmy-akros',
     legalEntityId,
-    namespace: 'akros-erp',
     privacyReceiverPrincipalId: ownerId,
-    routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
     tenantId,
-  });
+  };
+  const planned = yield* planSymmyDemoPrivacyAuthority(
+    privacyInput,
+    symmyDemoCustomerPrivacyAuthority({
+      ...privacyInput,
+      issuer: 'symmy-akros',
+      namespace: 'akros-erp',
+      routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+    }),
+  );
   const operatorAuthorizationId = yield* uuid;
   const operatorAuthorization = yield* Schema.encodeEffect(SourceProcessingAuthorizationSchema)({
     ...planned.authorization,

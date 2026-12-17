@@ -1,0 +1,576 @@
+/**
+ * Symmy's documented public bodies through the full request path (Shell Symmy ingress, governed dispatch, owner job
+ * admission, the Symmy worker and the owners) after the REAL AKROS customer authority bootstrap
+ * (`scripts/demo/symmy-demo-customer-authority.mts`), on the AKROS tenant and company the bootstrap is pinned to:
+ *
+ * - a fresh database: the original Symmy enrollment only (the integration's customer group route);
+ * - a database shaped like STABLE's history: the records the previous release's bootstrap wrote (the customers route
+ *   before the Party name update, the internal membership source of the group's own namespace, the first generation
+ *   of the customers route's Privacy authorization) and a group whose membership route the database materialized in
+ *   the internal form, which refuses Symmy's documented membership body until the bootstrap ran.
+ *
+ * In both, the customers batch admits a PERSON, an ORGANIZATION with contacts and a name-only ORGANIZATION, and the
+ * group membership batch admits a person member and a company member; every job completes all of its items.
+ */
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
+import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
+import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { PgClient } from '@effect/sql-pg';
+import { assert, expect, it } from 'effect-rstest';
+import { Config, ConfigProvider, Duration, Effect, Redacted, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
+
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
+import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from '../demo/register-stage-workloads.mts';
+import {
+  bootstrapSymmyDemoCustomerAuthority,
+  buildSymmyDemoCustomerRoutes,
+  readSymmyDemoCustomerEnvironment,
+  SYMMY_DEMO_CUSTOMER_COMPANY,
+  SYMMY_DEMO_CUSTOMER_TENANT,
+  SYMMY_DEMO_CUSTOMERS_ROUTE,
+  SYMMY_DEMO_GROUPS_ROUTE,
+  SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+  SYMMY_DEMO_MEMBERSHIP_NAMESPACE,
+  SymmyDemoCustomerAuthorityLive,
+  SymmyDemoCustomerDiscoveryLive,
+  symmyDemoMembershipRouteId,
+} from '../demo/symmy-demo-customer-authority.mts';
+import {
+  ensureSymmyDemoPrivacyAuthority,
+  symmyDemoCustomerPrivacyAuthority,
+  symmyDemoIntakeGrant,
+} from '../demo/symmy-demo-privacy-authority.mts';
+import { SymmyRouteSettingsSchema } from '../../verticals/symmy-integration/shared/actions/manage-symmy-routes.ts';
+import { symmyManagedRouteConfiguration } from '../../verticals/symmy-integration/src/ops/symmy-route-templates.ts';
+import {
+  collectFixtureDiagnostics,
+  describeFixtureDiagnostics,
+  encodeFixtureOwnerDiagnostics,
+  fixtureDiagnosticTail,
+} from './support/fixture-diagnostics.mts';
+import { customerFixtureServices } from './support/symmy-c14-customer-assignment-fixture.mts';
+import {
+  bindCustomerFixtureProviderKey as bindProviderKey,
+  customerFixtureUuid as uuid,
+  seedCustomerFixtureProviderPrincipal as seedPrincipal,
+} from './support/symmy-c14-customer-native-authority.mts';
+import {
+  SymmyC14ProductFixtureUnavailable,
+  buildProductOwner,
+  buildProductWorker,
+  encodeProductComposition,
+  nativePorts,
+  productComposition,
+  startProductOwner,
+  startProductWorker,
+} from './support/symmy-c14-product-runtime.mts';
+import { recordSymmyRetentionPolicies } from './support/symmy-route-data-fixture.mts';
+
+const tenantId = SYMMY_DEMO_CUSTOMER_TENANT;
+const legalEntityId = SYMMY_DEMO_CUSTOMER_COMPANY;
+const issuer = 'symmy-akros';
+const namespace = 'akros-erp';
+const revision = 'v1';
+const symmyAppId = 'symmy-integration';
+const commerceAppId = 'commerce-customer-context';
+const appIds = ['party-registry', commerceAppId, 'privacy', symmyAppId] as const;
+const ownerAppIds = appIds.filter((appId) => appId !== symmyAppId);
+const prefixes = {
+  [commerceAppId]: '/commerce-customer-context-api',
+  'party-registry': '/party-registry-api',
+  privacy: '/privacy-api',
+  [symmyAppId]: '/symmy-integration-api',
+} as const;
+const executorKey = 'integration.symmy.execute-symmy-job';
+/**
+ * The native system workloads the Symmy executor holds in the AKROS company, as one enrolled system principal (the
+ * customer conformance fixtures' executor): the owners' source writers and readers and the Privacy checks.
+ */
+const executorWorkloads = [
+  executorKey,
+  'party.registry.source-write',
+  'party.registry.source-read',
+  'commerce.customer-context.source-write',
+  'commerce.customer-context.source-read',
+  'commerce.customer-context.source-profile-proof',
+  'commerce.customer-context.organization-ico-facts.read',
+  'privacy.core.source-processing-check',
+  'privacy.core.organization-business-check',
+  'privacy.core.organization-profile-ico-check',
+  'integration.symmy.source-organization-facts.read',
+  'pricing.price-group-catalog.source-read',
+] as const;
+const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
+
+/** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
+const person = { customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' } as const;
+const company = {
+  businessName: 'AKROS partner s.r.o.',
+  contacts: [
+    { preferred: true, type: 'EMAIL', value: 'objednavky@partner.example.test' },
+    { preferred: false, type: 'PHONE', value: '+420777123456' },
+  ],
+  customerId: 'ABRA-COMPANY-1',
+  kind: 'ORGANIZATION',
+} as const;
+const nameOnly = { businessName: 'AKROS partner', customerId: 'ABRA-NAME-1', kind: 'ORGANIZATION' } as const;
+const group = (code: string, businessCode: string, name: string) => ({
+  businessCode,
+  code,
+  description: `${name} zákazníci AKROS`,
+  meaningKey: `akros.${code.toLowerCase()}-customers`,
+  membershipCriteria: `Zákazníci, kterým AKROS ERP přiřadil skupinu ${businessCode}`,
+  name,
+  purpose: `${name} ceny a podmínky AKROS řízené z ERP`,
+});
+const retailGroup = group('MALOOBCHOD', 'MO', 'Maloobchod');
+const wholesaleGroup = group('VELKOOBCHOD', 'VO', 'Velkoobchod');
+
+const AcceptedSchema = Schema.Struct({
+  jobId: Schema.String.pipe(Schema.brand('SymmyDemoJobId')),
+  status: Schema.Literal('queued'),
+});
+/** A documented public request body: customers, customer groups or a group's members. */
+interface SymmyPublicBody {
+  readonly customerGroups?: readonly (typeof retailGroup)[];
+  readonly customers?: readonly object[];
+}
+const membersBody = (customerId: string): SymmyPublicBody => ({ customers: [{ customerId }] });
+const JobSchema = Schema.Struct({ status: Schema.String });
+const terminal: ReadonlySet<string> = new Set([
+  'completed_all',
+  'completed_partial',
+  'completed_none',
+  'indeterminate',
+]);
+
+/** The records the previous release's bootstrap wrote: what STABLE holds before this release boots. */
+const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease')(function* seedPreviousRelease(
+  admin: PgClient.PgClient,
+  identities: { readonly executorId: string; readonly governanceId: string; readonly integrationId: string },
+) {
+  const { executorId, governanceId, integrationId } = identities;
+  for (const key of ['integration.symmy-admit', 'integration.symmy-poll', 'privacy.core.source-processing-intake']) {
+    const ids = stageWorkloadBindingIds(tenantId, integrationId, key);
+    const companyIds = stageWorkloadCompanyIds(tenantId, ids.bindingId, legalEntityId);
+    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+      values(${ids.bindingId},${ids.bindingIncarnation},${tenantId},${integrationId},${key},'active')`;
+    yield* admin`insert into core.access_workload_company_bindings
+      (company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
+      values(${companyIds.companyBindingId},${companyIds.companyIncarnation},${tenantId},${ids.bindingId},
+        ${legalEntityId},'active')`;
+  }
+  // The customers route as an earlier release enrolled it, before its organization plan needed the Party name update.
+  const customers = (yield* buildSymmyDemoCustomerRoutes(integrationId, [])).find(
+    ({ routeKey }) => routeKey === 'customersBatch',
+  );
+  assert.isDefined(customers);
+  const current = yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(customers.configuration);
+  const earlier = {
+    ...current,
+    items: current.items.map((item) => ({
+      ...item,
+      effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+    })),
+  };
+  yield* admin`insert into symmy_integration.job_routes
+    (tenant_id,legal_entity_id,principal_id,route_id,route_key,route_revision,mapping_version,
+      fixture_ids,fixture_plan,lifecycle_policy,active)
+    values(${tenantId},${legalEntityId},${integrationId},${SYMMY_DEMO_CUSTOMERS_ROUTE},'customersBatch',${revision},
+      ${revision},array['INTERNAL_C14'],${admin.json(earlier)},${admin.json(customers.lifecyclePolicy ?? null)},true)`;
+  // The owner source routes the previous bootstrap recorded; the membership source named the group's own namespace.
+  yield* admin`insert into commerce_customer_context.customer_profile_source_routes
+    (tenant_id,legal_entity_id,route_id,route_revision,mapping_revision,issuer,namespace,record_type,
+      principal_id,active,source_reader_principal_ids)
+    values(${tenantId},${legalEntityId},${SYMMY_DEMO_CUSTOMERS_ROUTE},${revision},${revision},${issuer},${namespace},
+      'CUSTOMER',${executorId},true,ARRAY[${executorId}]::uuid[])`;
+  yield* admin`insert into commerce_customer_context.saved_address_source_routes
+    (tenant_id,legal_entity_id,route_ref,route_revision,mapping_revision,issuer,namespace,record_type,principal_id,active)
+    values(${tenantId},${legalEntityId},${SYMMY_DEMO_CUSTOMERS_ROUTE},${revision},${revision},${issuer},${namespace},
+      'CUSTOMER',${executorId},true)`;
+  yield* admin`insert into commerce_customer_context.customer_group_definition_source_routes
+    (tenant_id,legal_entity_id,route_id,route_revision,mapping_revision,issuer,namespace,
+      principal_id,active,source_reader_principal_ids)
+    values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},${revision},${issuer},${namespace},
+      ${executorId},true,ARRAY[${integrationId},${executorId}]::uuid[])`;
+  yield* admin`insert into commerce_customer_context.customer_group_membership_source_routes
+    (tenant_id,legal_entity_id,route_id,route_revision,issuer,source_namespace,principal_id,active,allow_complete)
+    values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},${issuer},${namespace},
+      ${executorId},true,false)`;
+  // The first generation of the customers route's Privacy authorization: the integration's customer intake alone.
+  const input = {
+    commerceReaderPrincipalId: executorId,
+    commerceWriterPrincipalId: executorId,
+    governancePrincipalId: governanceId,
+    integrationPrincipalId: integrationId,
+    legalEntityId,
+    tenantId,
+  };
+  const spec = symmyDemoCustomerPrivacyAuthority({ ...input, issuer, namespace, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE });
+  const first = yield* ensureSymmyDemoPrivacyAuthority(
+    input,
+    {
+      ...spec,
+      earlierGenerations: [],
+      generation: spec.earlierGenerations[0] ?? '',
+      grants: [symmyDemoIntakeGrant],
+      principals: [{ authMethod: 'api_key', principalId: integrationId }],
+    },
+    'apply',
+  ).pipe(Effect.provideService(PgClient.PgClient, admin));
+  expect(first.outcome).toBe('created');
+});
+
+const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(history: 'fresh' | 'stable') {
+  const ports = yield* nativePorts(appIds);
+  const { contracts, snapshot } = yield* productComposition(
+    Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`])),
+  );
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: snapshot,
+    databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
+    mode: 'schema-only',
+    purpose: 'implementation-1096-registered-workload-gateway',
+  });
+  const runtime = yield* PgClient.make({ url: Redacted.make(isolated.connections.runtime.connectionString) });
+  const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
+  const shell = yield* makeApiKeyGatewayNativeFixture({
+    additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),
+    ownedDatabase: isolated,
+    productionGate: true,
+    relaySource: { sourceAppId: symmyAppId },
+    snapshotJson: yield* encodeProductComposition(snapshot),
+  });
+
+  // The AKROS tenant and company, its human owner and the Symmy integration, as every environment has them.
+  yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale)
+    values(${tenantId},'AKROS','akros','active','cs')`;
+  yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+    values(${legalEntityId},${tenantId},'AKROS s.r.o.','CZ','AKROS_BOOTSTRAP_FIXTURE','active')`;
+  const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
+  const executorId = yield* uuid;
+  const governanceId = yield* uuid;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values(${executorId},${tenantId},'system','active','AKROS Symmy executor',${executorKey}),
+      (${governanceId},${tenantId},'human','active','AKROS owner',null)`;
+  for (const module of snapshot.composition.modules) {
+    yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+      values(${tenantId},${module.moduleId},'active') on conflict do nothing`;
+  }
+  yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+    values(${tenantId},'core.identity','active') on conflict do nothing`;
+  yield* testCoreDatabase.pipe(
+    Effect.provideService(PgClient.PgClient, runtime),
+    Effect.flatMap((core) =>
+      writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId: governanceId, tenantId }),
+    ),
+  );
+  const [tenantScope] = yield* admin<{ scopeId: string }>`select scope_id as "scopeId" from core.access_scopes
+    where tenant_id=${tenantId} and legal_entity_id is null limit 1`;
+  assert.isDefined(tenantScope);
+  yield* admin`insert into core.access_memberships
+    (membership_id,tenant_id,scope_id,principal_id,recorded_by,kind,status,valid_from)
+    values(${yield* uuid},${tenantId},${tenantScope.scopeId},${governanceId},${governanceId},'owner','active',
+      clock_timestamp() - interval '1 minute')`;
+  yield* provisionFixtureStaffSearch({
+    principalId: executorId,
+    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+    snapshot,
+    tenantId,
+  });
+  for (const workload of executorWorkloads) {
+    const bindingId = yield* uuid;
+    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+      values(${bindingId},${yield* uuid},${tenantId},${executorId},${workload},'active')`;
+    yield* admin`insert into core.access_workload_company_bindings
+      (company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
+      values(${yield* uuid},${yield* uuid},${tenantId},${bindingId},${legalEntityId},'active')`;
+  }
+  // The integration's original customer group route: the Symmy enrollment every AKROS environment starts from.
+  const groupsSettings = yield* Schema.decodeUnknownEffect(SymmyRouteSettingsSchema)({
+    retentionDays: 30,
+    source: { issuerId: issuer, sourceNamespace: namespace },
+  });
+  const groupsConfiguration = {
+    ...symmyManagedRouteConfiguration(
+      { legalEntityId, principalId: integration.principalId, tenantId },
+      'customerGroupsBatch',
+      groupsSettings,
+    ),
+    sourceRouteId: SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+  };
+  const groupsPolicy = { policyId: 'akros-symmy-customer-groups', revision };
+  yield* admin`insert into symmy_integration.job_routes
+    (tenant_id,legal_entity_id,principal_id,route_id,route_key,route_revision,mapping_version,
+      fixture_ids,fixture_plan,lifecycle_policy,active)
+    values(${tenantId},${legalEntityId},${integration.principalId},${SYMMY_DEMO_GROUPS_ROUTE},'customerGroupsBatch',
+      ${revision},${revision},array['INTERNAL_C14'],${admin.json(groupsConfiguration)},${admin.json(groupsPolicy)},true)`;
+  yield* recordSymmyRetentionPolicies(admin, [
+    {
+      ...groupsPolicy,
+      governanceLegalEntityId: legalEntityId,
+      retentionMs: Duration.toMillis(Duration.days(30)),
+      routeId: SYMMY_DEMO_GROUPS_ROUTE,
+      targetLegalEntityId: legalEntityId,
+      tenantId,
+    },
+  ]);
+  if (history === 'stable') {
+    yield* seedPreviousRelease(admin, { executorId, governanceId, integrationId: integration.principalId });
+  }
+
+  // The App Host: discovery before the owners start (their environment), the boot stages after the migrations.
+  const boot = ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+      DATABASE_URL: isolated.connections.runtime.connectionString,
+      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+    }),
+  );
+  const discovered = yield* readSymmyDemoCustomerEnvironment.pipe(
+    Effect.provide(SymmyDemoCustomerDiscoveryLive),
+    Effect.provide(boot),
+  );
+  const bootstrap = bootstrapSymmyDemoCustomerAuthority('apply').pipe(
+    Effect.provide(SymmyDemoCustomerAuthorityLive),
+    Effect.provide(boot),
+  );
+
+  const key = yield* shell.issueFixtureProviderKey(integration);
+  yield* bindProviderKey(admin, integration, key.providerKeyId);
+  yield* key.acknowledgeBinding;
+  const moduleKeys = new Map<string, Redacted.Redacted>([[symmyAppId, (yield* shell.provisionRelaySource()).secret]]);
+  for (const appId of ownerAppIds) {
+    moduleKeys.set(appId, (yield* shell.provisionModuleSource(appId)).secret);
+  }
+  const ownerUrl = (variable: string) =>
+    Config.Redacted(variable).pipe(
+      Effect.map((configured) => {
+        const url = new URL(Redacted.value(configured));
+        url.pathname = `/${isolated.connections.runtime.database}`;
+        url.hostname = isolated.connections.runtime.host;
+        url.port = String(isolated.connections.runtime.port);
+        return url.href;
+      }),
+    );
+  const { ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: decisionKey, ...sharedEnvironment } = discovered.environment;
+  const environment = {
+    ...sharedEnvironment,
+    APP_ENV_PATH: '/dev/null',
+    DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+    DATABASE_URL: isolated.connections.runtime.connectionString,
+    ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
+    ONTOS_C14_TRACE_PROBLEMS: 'true',
+    ONTOS_GATEWAY_ISSUER: shell.issuer,
+    ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
+    ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
+    PARTY_REGISTRY_DATABASE_URL: yield* ownerUrl('PARTY_REGISTRY_DATABASE_URL'),
+    PARTY_REGISTRY_WORKER_DATABASE_URL: yield* ownerUrl('PARTY_REGISTRY_WORKER_DATABASE_URL'),
+  };
+  const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
+  for (const appId of appIds) {
+    const contract = contracts.find(({ deployment }) => deployment.appId === appId);
+    const port = ports.get(appId);
+    const moduleKey = moduleKeys.get(appId);
+    if (contract === undefined || port === undefined || moduleKey === undefined) {
+      return yield* unavailable(`The ${appId} owner contract, port or module key is missing`);
+    }
+    const receiver = yield* startProductOwner({
+      artifacts: yield* buildProductOwner(contract),
+      contract,
+      // Only the Commerce receiver holds the key it signs its ERP membership decision with (App Host OWNED_KEYS).
+      environment:
+        appId === commerceAppId
+          ? { ...environment, ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: decisionKey }
+          : environment,
+      moduleKey,
+      port,
+      prefix: prefixes[appId],
+    });
+    ownerDiagnostics.set(appId, receiver.diagnostic);
+  }
+  const symmy = contracts.find(({ deployment }) => deployment.appId === symmyAppId);
+  const symmyKey = moduleKeys.get(symmyAppId);
+  if (symmy === undefined || symmyKey === undefined) {
+    return yield* unavailable('The Symmy contract or module key is missing');
+  }
+  const worker = yield* startProductWorker(
+    yield* buildProductWorker(symmy),
+    { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: `AKROS_BOOTSTRAP_${history.toUpperCase()}` },
+    symmyKey,
+  );
+
+  const client = yield* HttpClient.HttpClient;
+  const headers = { 'x-api-key': Redacted.value(key.secret) };
+  const diagnostics = Effect.gen(function* diagnostics() {
+    const owners = yield* collectFixtureDiagnostics(ownerDiagnostics).pipe(
+      Effect.flatMap(encodeFixtureOwnerDiagnostics),
+    );
+    const gateway = yield* describeFixtureDiagnostics(shell.gatewayDiagnostics());
+    const effects = yield* admin`select e.effect_key as "effectKey", e.state, e.outcome->>'status' as outcome,
+        e.effect #>> '{ref,operation,entrypointKey}' as operation
+      from symmy_integration.job_effects e where e.tenant_id=${tenantId} order by e.job_id, e.effect_key`;
+    return `owners: ${owners}; gateway: ${gateway}; worker: ${fixtureDiagnosticTail(yield* worker.diagnostic)}; effects: ${JSON.stringify(effects)}`;
+  });
+  const submit = (path: string, idempotencyKey: string, body: SymmyPublicBody) =>
+    Effect.gen(function* submitPublicBody() {
+      return yield* client.post(`${shell.baseUrl}/api/symmy/v1${path}`, {
+        body: yield* HttpBody.json(body),
+        headers: { ...headers, 'idempotency-key': idempotencyKey },
+      });
+    });
+  /** Submits a durable job and reads `GET /jobs/{id}` until it ends; every item must have succeeded. */
+  const completeJob = Effect.fn('SymmyDemoMemberships.completeJob')(function* completeJob(
+    label: string,
+    path: string,
+    body: SymmyPublicBody,
+  ) {
+    const response = yield* submit(path, `AKROS_${history.toUpperCase()}_${label}`, body);
+    if (response.status !== 202) {
+      return yield* unavailable(
+        `${history}: ${label} returned ${response.status}: ${fixtureDiagnosticTail(yield* response.text)}; ${yield* diagnostics}`,
+      );
+    }
+    const accepted = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(AcceptedSchema)));
+    for (let attempt = 0; attempt < 2400; attempt += 1) {
+      const read = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${accepted.jobId}`, { headers });
+      const text = yield* read.text;
+      const job = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(JobSchema))(text).pipe(
+        Effect.mapError(() =>
+          unavailable(`${history}: ${label} job read ${read.status}: ${fixtureDiagnosticTail(text)}`),
+        ),
+      );
+      if (terminal.has(job.status)) {
+        if (job.status !== 'completed_all') {
+          return yield* unavailable(
+            `${history}: ${label} ended ${job.status}: ${fixtureDiagnosticTail(text)}; ${yield* diagnostics}`,
+          );
+        }
+        return accepted.jobId;
+      }
+      yield* Effect.sleep(Duration.millis(50));
+    }
+    return yield* unavailable(`${history}: ${label} job did not settle; ${yield* diagnostics}`);
+  });
+  const createGroups = Effect.fn('SymmyDemoMemberships.createGroups')(function* createGroups(
+    label: string,
+    groups: readonly (typeof retailGroup)[],
+  ) {
+    const response = yield* submit('/customer-groups/batch', `AKROS_${history.toUpperCase()}_${label}`, {
+      customerGroups: groups,
+    });
+    const text = yield* response.text;
+    if (response.status !== 200) {
+      return yield* unavailable(
+        `${history}: customer groups returned ${response.status}: ${fixtureDiagnosticTail(text)}; ${yield* diagnostics}`,
+      );
+    }
+    expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text)).toMatchObject({
+      items: groups.map(({ code }) => ({ code, outcome: 'accepted' })),
+    });
+    return yield* Effect.void;
+  });
+  const membershipRoute = (code: string) =>
+    admin<{
+      fixtureIds: readonly string[];
+      namespace: string;
+      routeId: string;
+    }>`select route_id as "routeId", fixture_ids as "fixtureIds",
+        fixture_plan #>> '{items,0,source,sourceNamespace}' as namespace
+      from symmy_integration.job_routes
+      where tenant_id=${tenantId} and route_key='customerGroupCustomersBatch' and route_code=${code} and active`;
+
+  if (history === 'stable') {
+    // STABLE before this release's boot stages: a group created by Symmy gets the internal membership route, which
+    // refuses Symmy's documented body (the reported 403).
+    yield* createGroups('GROUP_BEFORE_BOOT', [retailGroup]);
+    const [legacy] = yield* membershipRoute(retailGroup.code);
+    expect(legacy).toMatchObject({ fixtureIds: ['INTERNAL_C14'], namespace });
+    const refused = yield* submit(
+      `/customer-groups/${retailGroup.code}/customers/batch`,
+      'AKROS_STABLE_MEMBERS_BEFORE_BOOT',
+      membersBody(person.customerId),
+    );
+    expect(refused.status).toBe(403);
+  }
+
+  // The release's boot stage: the real bootstrap, twice (a second boot only verifies).
+  const first = yield* bootstrap;
+  expect(first.membershipPrivacyAuthority.outcome).toBe('created');
+  expect(first.privacyAuthority.outcome).toBe(history === 'stable' ? 'upgraded' : 'created');
+  const second = yield* bootstrap;
+  expect(second.privacyAuthority.outcome).toBe('verified');
+  expect(second.membershipPrivacyAuthority.outcome).toBe('verified');
+  expect(
+    yield* admin`select source_namespace as namespace from commerce_customer_context.customer_group_membership_source_routes
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId}`,
+  ).toEqual([{ namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE }]);
+  expect(
+    yield* admin`select source_namespace as namespace from privacy.source_processing_authorizations
+      where tenant_id=${tenantId} and lifecycle='ACTIVE' order by source_namespace`,
+  ).toEqual([{ namespace }, { namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE }]);
+  if (history === 'stable') {
+    const [binding] = yield* admin<{ groupId: string }>`select customer_group_id as "groupId"
+      from commerce_customer_context.customer_group_definition_source_bindings
+      where tenant_id=${tenantId} and source_code=${retailGroup.code}`;
+    assert.isDefined(binding);
+    expect(yield* membershipRoute(retailGroup.code)).toEqual([
+      {
+        fixtureIds: ['ERP_MEMBERSHIP_V1'],
+        namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE,
+        routeId: symmyDemoMembershipRouteId(binding.groupId),
+      },
+    ]);
+  }
+
+  // Symmy's documented customers: a person, a company with contacts and a name-only company.
+  yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, company, nameOnly] });
+  // The groups Symmy sends now get the ERP membership route at once.
+  yield* createGroups('GROUPS_AFTER_BOOT', history === 'stable' ? [wholesaleGroup] : [retailGroup, wholesaleGroup]);
+  for (const code of [retailGroup.code, wholesaleGroup.code]) {
+    const [route] = yield* membershipRoute(code);
+    expect(route).toMatchObject({ fixtureIds: ['ERP_MEMBERSHIP_V1'], namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE });
+  }
+  // Symmy's documented membership body: a person member and a company member.
+  yield* completeJob(
+    'RETAIL_MEMBERS',
+    `/customer-groups/${retailGroup.code}/customers/batch`,
+    membersBody(person.customerId),
+  );
+  yield* completeJob(
+    'WHOLESALE_MEMBERS',
+    `/customer-groups/${wholesaleGroup.code}/customers/batch`,
+    membersBody(company.customerId),
+  );
+  expect(
+    yield* admin`select b.source_code as code, p.profile_kind as "profileKind",
+        m.management #>> '{manager,sourceNamespace}' as manager
+      from commerce_customer_context.customer_group_memberships m
+      join commerce_customer_context.customer_profiles p
+        on p.tenant_id=m.tenant_id and p.customer_profile_id=m.customer_profile_id
+      join commerce_customer_context.customer_group_definition_source_bindings b
+        on b.tenant_id=m.tenant_id and b.customer_group_id=m.customer_group_id
+      where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' order by b.source_code`,
+  ).toEqual([
+    { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
+    { code: wholesaleGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'COUNTERPARTY' },
+  ]);
+  yield* worker.child.kill();
+  return yield* Effect.void;
+});
+
+it.live(
+  'after the real bootstrap on a fresh database Symmy imports customers, groups and group memberships',
+  () => runWorld('fresh').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
+  600_000,
+);
+
+it.live(
+  'after the real bootstrap on a STABLE-shaped database Symmy imports customers, groups and memberships',
+  () => runWorld('stable').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
+  600_000,
+);
