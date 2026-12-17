@@ -14,7 +14,7 @@ import {
   substitutedSeeds,
   substitutionsOfFixtures,
 } from '../support/storefront-acceptance/fixtures.ts';
-import { madeBy } from '../support/storefront-acceptance/callers.ts';
+import { localizedRead, madeBy } from '../support/storefront-acceptance/callers.ts';
 import {
   PLAYWRIGHT_RESULT_FILE,
   browserTestName,
@@ -437,16 +437,33 @@ it.effect('a homepage cannot stand in for another resource or expose a routing s
         page: { ...homepage.page, texts: [{ content: { ...content, title }, contentScope: 'TENANT' }] },
       });
     const qualified = withText('Intro');
-    expect(declaredContentIds(identity.tenantId, 'homepage', qualified)).toEqual([identity.tenantId]);
-    expect(declaredContentIds(identity.tenantId, 'homepage', withText(identity.tenantId))).toEqual([]);
-    expect(declaredContentIds(identity.applicationUuid, 'homepage', qualified)).toEqual([]);
-    expect(declaredContentIds(identity.tenantId, 'articles', qualified)).toEqual([]);
+    expect(declaredContentIds(identity.tenantId, 'contents', qualified)).toEqual([identity.tenantId]);
+    expect(declaredContentIds(identity.tenantId, 'contents', withText(identity.tenantId))).toEqual([]);
+    expect(declaredContentIds(identity.applicationUuid, 'contents', qualified)).toEqual([]);
+    expect(declaredContentIds(identity.tenantId, 'contents/%2Fcs%2Farticle', qualified)).toEqual([]);
     expect(
-      declaredContentIds(identity.tenantId, 'homepage', JSON.stringify({ ...homepage, tenantId: identity.tenantId })),
+      declaredContentIds(identity.tenantId, 'contents', JSON.stringify({ ...homepage, tenantId: identity.tenantId })),
     ).toEqual([]);
-    expect(resourceAnswer('homepage', body)).toEqual(homepage);
-    expect(resourceAnswer('articles', body)).toBeNull();
-    expect(resourceAnswer('product-details', body)).toBeNull();
-    expect(resourceAnswer('homepage', JSON.stringify({ ...homepage, binding: { hosts: [] } }))).toBeNull();
+    expect(resourceAnswer('contents', body)).toEqual(homepage);
+    expect(resourceAnswer('contents/%2Fcs%2Farticle', body)).toBeNull();
+    expect(resourceAnswer('products/%2Fcs%2Fproduct', body)).toBeNull();
+    expect(resourceAnswer('contents', JSON.stringify({ ...homepage, binding: { hosts: [] } }))).toBeNull();
+  }),
+);
+
+it.effect('one public path is carried by the resource key or by the scoped content collection', () =>
+  Effect.sync(() => {
+    const base = '/commerce-storefront-api-api/storefront/v1';
+    const host = 'host=shop.example.test';
+    const publicPath = '/cs/produkt/čaj';
+    for (const resource of ['products', 'contents']) {
+      const read = `${base}/${resource}/${encodeURIComponent(publicPath)}?${host}`;
+      expect(localizedRead(read)?.address).toBe(publicPath);
+      expect(localizedRead(`${read}&path=/cs`)).toBeNull();
+      expect(localizedRead(`${base}/${resource}/%2Fcs%ZZ?${host}`)).toBeNull();
+    }
+    const collection = `${base}/contents?${host}&path=%2Fcs&uses=TENANT%3Aabout-us`;
+    expect(localizedRead(collection)?.address).toBe('/cs');
+    expect(localizedRead(`${collection}&resource=homepage`)).toBeNull();
   }),
 );

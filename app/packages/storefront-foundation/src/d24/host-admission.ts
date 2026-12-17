@@ -6,22 +6,6 @@ import { StorefrontDeployment } from '../host/deployment.ts';
 import { HostAdmissionUnavailableError } from '../host/host-admission-unavailable-error.ts';
 import { HostAdmission } from '../host/host-admission.ts';
 import { isApprovedHost } from '../host/host-binding.ts';
-import type { StorefrontDeploymentProfile } from '../host/profile.ts';
-
-/** Select the presentation template. Only the API decides what this address actually serves. */
-export const resourceOperation = (profile: StorefrontDeploymentProfile, path: string) => {
-  const [, first, second] = path.split('/');
-  const prefixed = profile.languages.find(({ language, urlSegment }) => (urlSegment ?? language) === first);
-  const namespace = prefixed === undefined ? first : second;
-  const routes = prefixed === undefined ? profile.languages : [prefixed];
-  if (routes.some((route) => route.namespaces.product === namespace)) {
-    return 'products.localized';
-  }
-  if (routes.some((route) => route.namespaces.content === namespace)) {
-    return 'contents.localized';
-  }
-  return 'contents.homepage';
-};
 
 /** Only the host of this authenticated resource request was admitted. Never discover hosts or reuse admission. */
 export const D24HostAdmission = Layer.effect(

@@ -21,9 +21,9 @@ describe('Answer provenance', () => {
       expect(operationsOf(routeKey)).toEqual(expect.arrayContaining([price, priceQuantity, visibility]));
     }
     expect(operationsOf('products.availability')).toEqual(expect.arrayContaining([availability, visibility]));
-    expect(operationsOf('products.detail')).toEqual(expect.arrayContaining([product, visibility]));
-    expect(operationsOf('products.detail')).not.toEqual(expect.arrayContaining([availability]));
-    expect(operationsOf('products.detail')).not.toEqual(expect.arrayContaining([price]));
+    expect(operationsOf('products.detail')).toEqual(
+      expect.arrayContaining([product, visibility, availability, price, priceQuantity]),
+    );
   });
 
   it('requires the owners of the facts every Product answer states, and no other owner', () => {

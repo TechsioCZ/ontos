@@ -1332,11 +1332,11 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
 
 A B2C backend authenticates with OAuth 2.0 Client Credentials. Select the operation for the requested resource.
 
-| Intent            | Example request                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------- |
-| Product detail    | `GET /storefront/v1/product-details?host=obchod.example.cz&path=%2Fprodukt%2Fvrtacka` |
-| Published article | `GET /storefront/v1/articles?host=obchod.example.cz&path=%2Fclanky%2Fo-nas`           |
-| Homepage          | `GET /storefront/v1/homepage?host=obchod.example.cz&path=%2F`                         |
+| Intent            | Example request                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| Product detail    | `GET /storefront/v1/products/%2Fprodukt%2Fvrtacka?host=obchod.example.cz`            |
+| Published article | `GET /storefront/v1/contents/%2Fclanky%2Fo-nas?host=obchod.example.cz`               |
+| Homepage          | `GET /storefront/v1/contents?host=obchod.example.cz&path=%2F&uses=TENANT%3Aabout-us` |
 
 Each operation accepts its own selectors and returns only its declared resource type. A canonical path for a different type yields `UNKNOWN`.
 A verified alias outside the resource namespace returns only a `REDIRECT` with its approved destination, disposition, language and revision.
@@ -1344,7 +1344,11 @@ A verified alias outside the resource namespace returns only a `REDIRECT` with i
 The application operation in `api/application/read-page.ts` checks the current binding, selects the
 language from Registry configuration and resolves market, disclosure and translations under one deadline.
 It compares the binding snapshot across the Registry reads. A changed snapshot fails closed.
-A known resource can instead be read with its host, language and stable resource reference.
+A public path is an alternate key on the existing product and content item routes. Encode it as one path
+segment. A caller that knows the UUID or use key can supply that key directly with `host` and `language`.
+Known content identities also require the exact `contentId` and `contentScope`. The edge checks the
+Registry result against that identity before reading owner data. Without `host`, the catalog, content
+and paginated collection contracts retain their original selectors and response formats.
 The caller never needs to retrieve that reference from a discovery service.
 
 The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible

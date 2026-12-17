@@ -3,7 +3,7 @@ import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { registryRead, serviceKey } from '../support/storefront-acceptance/consumers.ts';
-import { StorefrontPageResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
+import { HomepageResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -34,7 +34,7 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  */
 
 const SECOND_APP = 'shop-eu';
-const LocalizedResponse = Schema.fromJsonString(StorefrontPageResponseSchema);
+const LocalizedResponse = Schema.fromJsonString(HomepageResponseSchema);
 
 const reserve = Effect.fn(function* reserve(
   world: World,
@@ -57,7 +57,7 @@ const homepageOf = Effect.fn(function* homepageOf(world: World, answer: Answer) 
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  const reply = Schema.decodeUnknownSync(LocalizedResponse)(answer.text);
+  const reply = Schema.decodeUnknownSync(LocalizedResponse)(answer.text, { onExcessProperty: 'error' });
   for (const field of ['binding', 'hosts', 'routing', 'tenantId', 'storefrontApplicationId']) {
     expect(answer.text).not.toContain(`"${field}"`);
   }
@@ -319,7 +319,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
       const firstToken = yield* world.accessToken(world.storefront);
       const secondToken = yield* world.accessToken(second);
       const ask = (bearer: string, host = 'obchod.example.cz') =>
-        world.storefrontCall({ bearer, path: `homepage?host=${host}&path=/` });
+        world.storefrontCall({ bearer, path: `contents?host=${host}&path=%2F&uses=TENANT%3Aabout-us` });
       // These hosts have no enabled language yet. Foreign bindings must fail before routing.
       yield* expectProblem(world, yield* ask(firstToken, 'shop-eu.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
       yield* expectProblem(world, yield* ask(secondToken), 403, 'STOREFRONT_NOT_CURRENT');

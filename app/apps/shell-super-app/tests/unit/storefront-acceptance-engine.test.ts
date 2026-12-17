@@ -173,15 +173,15 @@ it.effect('localized reads and Search count where the running services mount the
   Effect.gen(function* mounted() {
     const ingress = 'verticals/commerce-storefront-api/api/ingress';
     const resources = {
-      [`${ingress}/contents-ingress.ts`]: "publicRead({ routeKey: 'contents.localized' }, readArticle)",
-      [`${ingress}/products-ingress.ts`]: "publicRead({ routeKey: 'products.localized' }, readProductDetail)",
+      [`${ingress}/contents-ingress.ts`]: "publicRead({ routeKey: 'contents.read' }, readArticle)",
+      [`${ingress}/products-ingress.ts`]: "publicRead({ routeKey: 'products.detail' }, readProductDetail)",
     };
     expect(yield* present(resources)).toEqual([]);
     expect(
       yield* present({
         ...resources,
         [`${ingress}/contents-ingress.ts`]:
-          "publicRead({ routeKey: 'contents.localized' }, readArticle); publicRead({ routeKey: 'contents.homepage' }, readHomepage)",
+          "publicRead({ routeKey: 'contents.read' }, readArticle); publicRead({ routeKey: 'contents.list' }, readHomepage)",
       }),
     ).toEqual(['d1.public-lookup']);
     expect(

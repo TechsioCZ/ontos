@@ -30,6 +30,7 @@ const pageOwners = [
   'commerce.catalog.api.customer-product-page',
 ];
 
+const contentListOwners = [...pageOwners, 'commerce.content.api.published-content-set'];
 const localizedProductOwners = [
   ...pageOwners,
   'commerce.customer-context.api.storefront-purchasing-context',
@@ -40,10 +41,13 @@ const localizedProductOwners = [
 
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
-  if (routeKey === 'products.localized') {
+  if (routeKey === 'products.detail') {
     return localizedProductOwners.length;
   }
-  if (['contents.homepage', 'contents.localized'].includes(routeKey)) {
+  if (routeKey === 'contents.list') {
+    return contentListOwners.length;
+  }
+  if (routeKey === 'contents.read') {
     return pageOwners.length;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
@@ -57,9 +61,6 @@ const maximumOwnerCalls = (routeKey: string): number => {
   // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
   if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
     return 7;
-  }
-  if (routeKey === 'contents.read') {
-    return 5;
   }
   return 4;
 };
@@ -87,10 +88,9 @@ describe('Commerce Storefront route table', () => {
 
   it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
     expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
-    expect(channelRoutes['products.localized'].ownerCalls).toStrictEqual(localizedProductOwners);
-    for (const route of ['contents.homepage', 'contents.localized'] as const) {
-      expect(channelRoutes[route].ownerCalls).toStrictEqual(pageOwners);
-    }
+    expect(channelRoutes['products.detail'].ownerCalls).toStrictEqual(localizedProductOwners);
+    expect(channelRoutes['contents.list'].ownerCalls).toStrictEqual(contentListOwners);
+    expect(channelRoutes['contents.read'].ownerCalls).toStrictEqual(pageOwners);
     expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 

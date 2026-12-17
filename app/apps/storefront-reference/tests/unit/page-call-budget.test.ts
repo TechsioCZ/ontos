@@ -113,7 +113,7 @@ it.effect('measures what a Product page spends, and the formula of the budget is
       const calls = callsOf(done);
       spent[scenario.name] = calls;
       const expected = 2 + TARGET + (scenario.deep ? TARGET + 2 : 0) + scenario.uses.length;
-      expect(countOf(done.reads, '/product-details'), scenario.name).toBe(1);
+      expect(done.reads.filter(({ url }) => url.pathname.includes('/products/%2F')).length, scenario.name).toBe(1);
       expect({ calls, name: scenario.name }).toEqual({ calls: expected, name: scenario.name });
       // The deployment's own formula covers every scenario, and is exact for the fullest one.
       expect(fullProductPageCalls(done.profile)).toBeGreaterThanOrEqual(calls + 1);
@@ -215,9 +215,11 @@ it.effect('does not spend requests for enabled languages without assigned addres
       Effect.provide(world.layer),
     );
     expect(decision.kind === 'RENDER' && decision.view.page.head.alternates).toEqual([]);
-    const addresses = world.reads().filter(({ url }) => url.pathname.endsWith('/product-details'));
+    const addresses = world
+      .reads()
+      .filter(({ url }) => url.pathname.endsWith(`/products/${encodeURIComponent(world.productPath)}`));
     expect(addresses).toHaveLength(1);
-    expect(addresses[0]?.url.searchParams.get('path')).toBe(world.productPath);
+    expect(addresses[0]?.url.searchParams.has('path')).toBe(false);
   }),
 );
 
@@ -329,13 +331,29 @@ it.effect('serves framework assets without spending shared API calls', () => {
   }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
 });
 
+it.effect('refuses a plain product response to a localized request without retrying discovery', () => {
+  const world = productWorld({ plainProduct: true });
+  return Effect.gen(function* missingContext() {
+    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+    const app = new Hono();
+    app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
+    app.all('*', () => new Response('rendered'));
+    const response = yield* Effect.promise(
+      async () =>
+        await app.request(`https://shop.example.test${world.productPath}`, { headers: { host: 'shop.example.test' } }),
+    );
+    expect(response.status).toBe(503);
+    expect(world.reads()).toHaveLength(1);
+  }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+});
+
 for (const [kind, query, visitor, quantity] of [
-  ['product-details', '', 'guest', null],
-  ['product-details', `?${DEEP_LINK}`, 'guest', '1'],
-  ['product-details', `?${DEEP_LINK}`, 'purchase', '3'],
-  ['product-details', `?${DEEP_LINK}`, 'signed in', null],
+  ['product', '', 'guest', null],
+  ['product', `?${DEEP_LINK}`, 'guest', '1'],
+  ['product', `?${DEEP_LINK}`, 'purchase', '3'],
+  ['product', `?${DEEP_LINK}`, 'signed in', null],
   ['homepage', '', 'guest', null],
-  ['articles', '', 'guest', null],
+  ['article', '', 'guest', null],
 ] as const) {
   it.effect(
     `serves a localized ${kind}${query} for ${visitor} with a single authenticated read and no discovery`,
@@ -347,7 +365,7 @@ for (const [kind, query, visitor, quantity] of [
         app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
         app.use('*', async (context, next) => Option.getOrUndefined(await run(answerPurchase(context, next))));
         app.all('*', () => new Response('rendered'));
-        const path = { articles: world.articlePath, homepage: '/cs', 'product-details': world.productPath }[kind];
+        const path = { article: world.articlePath, homepage: '/cs', product: world.productPath }[kind];
         const headers = new Headers({ host: 'shop.example.test' });
         if (visitor === 'signed in') {
           headers.set('cookie', `${CUSTOMER_SESSION_COOKIE}=opaque-reference`);
@@ -366,15 +384,21 @@ for (const [kind, query, visitor, quantity] of [
           expect(facts).toContain('"quantity":"3"');
         }
         expect(world.reads()[0]?.url.searchParams.get('host')).toBe('shop.example.test');
-        expect(world.reads()[0]?.url.searchParams.get('path')).toBe(path);
+        expect(world.reads()[0]?.url.searchParams.get('path')).toBe(kind === 'homepage' ? path : null);
+        expect(world.reads()[0]?.url.searchParams.get('includeHomepage')).toBe(kind === 'homepage' ? null : 'true');
+        expect(world.reads()[0]?.url.searchParams.get('productUses')).toBe(kind === 'product' ? 'TENANT:note' : null);
+        const key = encodeURIComponent(path);
+        const endpoint = { article: `contents/${key}`, homepage: 'contents', product: `products/${key}` }[kind];
         expect(world.reads().map(({ url }) => url.pathname)).toEqual([
-          `/commerce-storefront-api-api/storefront/v1/${kind}`,
+          `/commerce-storefront-api-api/storefront/v1/${endpoint}`,
         ]);
         expect(world.reads()[0]?.url.searchParams.get('variantId')).toBe(query === '' ? null : variantId);
         expect(world.reads()[0]?.url.searchParams.get('quantity')).toBe(quantity);
         expect(world.reads()[0]?.headers['ontos-customer-session']).toBeUndefined();
         expect(world.reads()[0]?.headers['authorization']).toBe('Bearer token-1');
-        expect(world.reads()[0]?.url.searchParams.get('homepageUses')).toBe('TENANT:about-us,TENANT:news');
+        expect(world.reads()[0]?.url.searchParams.get(kind === 'homepage' ? 'uses' : 'homepageUses')).toBe(
+          'TENANT:about-us,TENANT:news',
+        );
       }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
     },
   );

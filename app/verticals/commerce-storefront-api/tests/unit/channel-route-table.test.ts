@@ -38,7 +38,7 @@ const keysOfForm = (form: string) =>
 describe('the route table the edge reads from the definition', () => {
   it('bounds page disclosure separately from Market context', () => {
     expect(requestOwnerAttempts('context.read', 49)).toBe(2);
-    for (const route of ['contents.homepage', 'contents.localized', 'products.localized'] as const) {
+    for (const route of ['contents.list', 'contents.read', 'products.detail'] as const) {
       expect(requestOwnerAttempts(route, 100)).toBe(51);
       expect(requestOwnerAttempts(route, 48)).toBe(48);
     }
@@ -46,7 +46,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(57);
+    expect(endpoints).toHaveLength(54);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -62,9 +62,7 @@ describe('the route table the edge reads from the definition', () => {
     // A question (ADR-0037, decision 8, proposed) is a guest read sent as POST; the table marks it, and only it.
     expect(keysOfForm('publicRead')).toStrictEqual([
       'contents.changes',
-      'contents.homepage',
       'contents.list',
-      'contents.localized',
       'contents.product-read',
       'contents.read',
       'contents.variant-read',
@@ -74,7 +72,6 @@ describe('the route table the edge reads from the definition', () => {
       'products.availability',
       'products.detail',
       'products.list',
-      'products.localized',
       'products.price',
       'search.full',
       'search.list',
@@ -96,15 +93,13 @@ describe('the route table the edge reads from the definition', () => {
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.list', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['contents.list', 11],
       ['contents.product-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['contents.read', 11],
       ['contents.variant-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],
       ['me.read', 2],
-      ['contents.homepage', 11],
-      ['contents.localized', 11],
-      ['products.localized', 12],
+      ['products.detail', 12],
       ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
     ]);
     for (const routeKey of channelRouteKeys) {
