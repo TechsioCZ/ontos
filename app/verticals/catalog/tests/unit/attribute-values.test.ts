@@ -25,7 +25,8 @@ const definition = Schema.decodeUnknownSync(AttributeDefinitionSchema)({
   specialStates: ['UNKNOWN'],
   valueKind: 'MEASUREMENT',
 });
-const centimeters = [{ denominator: 1, from: 'cm', numerator: 10, quantity: 'length', to: 'mm' }] as const;
+// Resolved by Catalog from the Tenant's own Unit revisions; a validator has no built-in table.
+const centimeters = [{ denominator: '1', from: 'cm', numerator: '10', quantity: 'length', to: 'mm' }] as const;
 
 describe('Attribute Definition and per-subject values', () => {
   it('keeps identity distinct from label and measured meaning', () => {
@@ -94,7 +95,6 @@ describe('Attribute Definition and per-subject values', () => {
     expect(
       validateAttributeValues(definition, [{ amount: 80, kind: 'MEASUREMENT', unit: 'cm' }], centimeters).normalized,
     ).toEqual([{ amount: 800, kind: 'MEASUREMENT', unit: 'mm' }]);
-    expect(validateAttributeValues(definition, [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }]).valid).toBe(false);
     expect(
       validateAttributeValues(
         definition,
@@ -102,20 +102,28 @@ describe('Attribute Definition and per-subject values', () => {
         [{ ...centimeters[0], quantity: 'mass' }],
       ).valid,
     ).toBe(false);
+  });
+
+  it('has no built-in cm and mm table: without the owner conversion even cm is not converted', () => {
+    expect(validateAttributeValues(definition, [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }]).reasons).toEqual([
+      'No evidenced compatible unit conversion',
+    ]);
+  });
+
+  it("converts a merchant's own unit exactly as the owner recorded it", () => {
+    const sheets = [{ denominator: '4', from: 'sheet', numerator: '1', quantity: 'length', to: 'mm' }] as const;
+    expect(validateAttributeValues(definition, [{ amount: 6, kind: 'MEASUREMENT', unit: 'sheet' }], sheets)).toEqual({
+      normalized: [{ amount: 1.5, kind: 'MEASUREMENT', unit: 'mm' }],
+      reasons: [],
+      valid: true,
+    });
+    const inches = [{ denominator: '10', from: 'inch', numerator: '254', quantity: 'length', to: 'mm' }] as const;
     expect(
-      validateAttributeValues(
-        definition,
-        [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }],
-        [{ ...centimeters[0], numerator: 1 }],
-      ).reasons,
-    ).toContain('No evidenced compatible unit conversion');
-    expect(
-      validateAttributeValues(
-        definition,
-        [{ amount: 8, kind: 'MEASUREMENT', unit: 'inch' }],
-        [{ denominator: 10, from: 'inch', numerator: 254, quantity: 'length', to: 'mm' }],
-      ).valid,
-    ).toBe(false);
+      validateAttributeValues(definition, [{ amount: 2, kind: 'MEASUREMENT', unit: 'inch' }], inches).normalized,
+    ).toEqual([{ amount: 50.8, kind: 'MEASUREMENT', unit: 'mm' }]);
+    expect(validateAttributeValues(definition, [{ amount: 2, kind: 'MEASUREMENT', unit: 'inch' }], sheets).valid).toBe(
+      false,
+    );
   });
 
   it('checks exact range and decimal precision after conversion, without rounding', () => {
@@ -129,17 +137,14 @@ describe('Attribute Definition and per-subject values', () => {
     expect(
       validateAttributeValues(definition, [{ amount: 1000.01, kind: 'MEASUREMENT', unit: 'mm' }]).reasons,
     ).toContain('Measurement is outside its valid range');
+    const thirds = [{ denominator: '3', from: 'third', numerator: '1', quantity: 'length', to: 'mm' }] as const;
     expect(
-      validateAttributeValues(
-        definition,
-        [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }],
-        [{ ...centimeters[0], denominator: 0 }],
-      ).reasons,
-    ).toContain('Invalid unit conversion');
+      validateAttributeValues(definition, [{ amount: 1, kind: 'MEASUREMENT', unit: 'third' }], thirds).reasons,
+    ).toContain('Measurement loses required precision');
   });
 
-  it('accepts equivalent exact ratios and exponent input but rejects a nearby untrusted ratio', () => {
-    const equivalent = [{ ...centimeters[0], denominator: 2, numerator: 20 }];
+  it('accepts equivalent exact ratios and exponent input but no malformed or zero ratio', () => {
+    const equivalent = [{ ...centimeters[0], denominator: '2', numerator: '20' }];
     expect(
       validateAttributeValues(definition, [{ amount: 1e-3, kind: 'MEASUREMENT', unit: 'cm' }], equivalent),
     ).toEqual({
@@ -147,13 +152,19 @@ describe('Attribute Definition and per-subject values', () => {
       reasons: [],
       valid: true,
     });
-    expect(
-      validateAttributeValues(
-        definition,
-        [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
-        [{ ...centimeters[0], numerator: 10.000000000000002 }],
-      ).reasons,
-    ).toContain('No evidenced compatible unit conversion');
+    for (const ratio of [
+      { denominator: '0', numerator: '10' },
+      { denominator: '1', numerator: '-10' },
+      { denominator: '1', numerator: '1e1' },
+    ]) {
+      expect(
+        validateAttributeValues(
+          definition,
+          [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
+          [{ ...centimeters[0], ...ratio }],
+        ).reasons,
+      ).toContain('No evidenced compatible unit conversion');
+    }
   });
 
   it('rejects exact decimal values that cannot be represented safely after scaling', () => {

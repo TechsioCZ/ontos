@@ -27,7 +27,7 @@ const current = Schema.decodeUnknownSync(AttributeDefinitionSchema)({
   valueKind: 'MEASUREMENT',
 });
 const proposed = { ...current, measurement: { canonicalUnit: 'mm', decimalPlaces: 2, quantity: 'length' } };
-const conversions = [{ denominator: 1, from: 'cm', numerator: 10, quantity: 'length', to: 'mm' }] as const;
+const conversions = [{ denominator: '1', from: 'cm', numerator: '10', quantity: 'length', to: 'mm' }] as const;
 const original = { amount: 80, kind: 'MEASUREMENT', unit: 'cm' } as const;
 const evidenced = (value: AttributeValue | null, valueOrdinal = 0): EvidencedAttributeValue => ({
   original: value,
@@ -114,9 +114,9 @@ describe('Catalog Attribute unit revision assessment', () => {
     ).toBe('NEW_DEFINITION_REQUIRED');
   });
 
-  it('requires remediation for untrusted ratios and precision loss', () => {
+  it('requires remediation without an owner conversion and on precision loss', () => {
     expect(assess(current, proposed, recorded, []).kind).toBe('REMEDIATION_REQUIRED');
-    expect(assess(current, proposed, recorded, [{ ...conversions[0], numerator: 1 }]).kind).toBe(
+    expect(assess(current, proposed, recorded, [{ ...conversions[0], quantity: 'mass' }]).kind).toBe(
       'REMEDIATION_REQUIRED',
     );
     const imprecise = { ...proposed, measurement: { ...proposed.measurement, decimalPlaces: 0 } };

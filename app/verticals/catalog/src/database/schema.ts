@@ -449,6 +449,10 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
     effectiveTo: timestamp('effective_to', { withTimezone: true }),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
+    baseUnitId: uuid('base_unit_id'),
+    baseUnitRevision: integer('base_unit_revision'),
+    baseNumerator: text('base_numerator'),
+    baseDenominator: text('base_denominator'),
     actionInvocationId: uuid('action_invocation_id').notNull(),
     actingPrincipalId: uuid('acting_principal_id').notNull(),
     recordedAt: recordedAt(),
@@ -478,6 +482,19 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
       sql`${table.dimension} = btrim(${table.dimension}) and length(${table.dimension}) between 1 and 160`,
     ),
     check('catalog_configuration_unit_revisions_lifecycle_ck', sql`${table.lifecycleState} in ('ACTIVE', 'RETIRED')`),
+    foreignKey({
+      columns: [table.tenantId, table.baseUnitId, table.baseUnitRevision],
+      foreignColumns: [table.tenantId, table.unitId, table.revision],
+      name: 'catalog_configuration_unit_revisions_base_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_configuration_unit_revisions_base_ck',
+      sql`(${table.baseUnitId} is null and ${table.baseUnitRevision} is null and ${table.baseNumerator} is null
+        and ${table.baseDenominator} is null) or (${table.baseUnitId} is not null and ${table.baseUnitId} <> ${table.unitId}
+        and ${table.baseUnitRevision} > 0
+        and ${table.baseNumerator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.baseNumerator} !~ '^0([.]0+)?$'
+        and ${table.baseDenominator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.baseDenominator} !~ '^0([.]0+)?$')`,
+    ),
     check(
       'catalog_configuration_unit_revisions_window_ck',
       sql`${table.effectiveTo} is null or ${table.effectiveTo} > ${table.effectiveFrom}`,

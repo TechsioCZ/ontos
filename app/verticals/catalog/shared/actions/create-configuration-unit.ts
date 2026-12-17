@@ -1,10 +1,15 @@
 import { Schema } from 'effect';
 
 import { ConfigurationUnitRefSchema } from '../resources/configuration-unit.ts';
-import { ConfigurationUnitEvidenceRefsSchema, ConfigurationUnitTextSchema } from './configuration-unit-contract.ts';
+import {
+  ConfigurationUnitBaseSchema,
+  ConfigurationUnitEvidenceRefsSchema,
+  ConfigurationUnitTextSchema,
+} from './configuration-unit-contract.ts';
 import { CatalogRevisionInstantSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 
 export const CreateConfigurationUnitPayloadSchema = Schema.Struct({
+  base: Schema.optionalKey(ConfigurationUnitBaseSchema),
   code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80), Schema.isTrimmed()),
   dimension: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160), Schema.isTrimmed()),
   effectiveFrom: CatalogRevisionInstantSchema,
