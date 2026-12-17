@@ -12,7 +12,10 @@ import type {
   PurchaseCurrencyPolicyContext,
   PurchaseCurrencyPolicyPortService,
 } from '../../shared/domain/purchase-currency-policy-port.ts';
-import { InconsistentPurchaseCurrencyPolicy } from '../../shared/domain/purchase-currency-resolution.ts';
+import {
+  InconsistentPurchaseCurrencyPolicy,
+  NoUsablePurchaseCurrency,
+} from '../../shared/domain/purchase-currency-resolution.ts';
 import type { CurrencyPolicyDecision } from '../../shared/domain/purchase-currency-resolution.ts';
 import type { CustomerCommercePolicyRepository } from '../persistence/customer-commerce-policy-persistence.ts';
 
@@ -101,7 +104,9 @@ export const composeCurrentPurchaseCurrencyPolicy = (
   observedAt: string,
 ): Effect.Effect<
   CurrencyPolicyDecision,
-  ReturnType<typeof conflict> | ReturnType<typeof unavailablePurchaseCurrencyDependency>
+  | ReturnType<typeof conflict>
+  | typeof NoUsablePurchaseCurrency.Type
+  | ReturnType<typeof unavailablePurchaseCurrencyDependency>
 > => {
   if (
     current.completeness.observedAt !== observedAt ||
@@ -117,12 +122,12 @@ export const composeCurrentPurchaseCurrencyPolicy = (
   }
 
   const candidates = current.candidates.filter(({ scope }) => scopeMatches(scope, context));
+  // A complete, Current set that configures nothing here is an answer, not an outage.
   if (candidates.length === 0) {
     return Effect.fail(
-      unavailablePurchaseCurrencyDependency(
-        'currency_policy_unavailable',
-        'No complete Current Purchase Currency policy exists for the purchasing context',
-      ),
+      NoUsablePurchaseCurrency.make({
+        reason: 'No Current Purchase Currency policy exists for the purchasing context',
+      }),
     );
   }
   if (
