@@ -165,9 +165,12 @@ const formatTime = (iso: string, locale: string) => {
 };
 
 export const LiveOrderStatus = ({
+  cardGateway,
   clientRequestId,
   orderId,
 }: {
+  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  cardGateway: boolean;
   clientRequestId: string;
   orderId: string;
 }) => {
@@ -184,7 +187,9 @@ export const LiveOrderStatus = ({
     state.kind === "ready" && state.status !== undefined ? statusLabels[state.status] : undefined;
 
   const paymentDue =
-    state.kind === "ready" && isOnlinePaymentDue({ payment: state.payment, status: state.status });
+    cardGateway &&
+    state.kind === "ready" &&
+    isOnlinePaymentDue({ payment: state.payment, status: state.status });
 
   return (
     <>

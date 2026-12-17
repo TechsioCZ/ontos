@@ -196,6 +196,7 @@ beforeEach(async () => {
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 
 afterEach(async () => {
@@ -222,6 +223,16 @@ describe("opening the demo gateway again for a placed order", () => {
       });
     },
   );
+
+  it("opens nothing where the demo gateway is switched off, not even for an unpaid card order", async () => {
+    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "");
+    held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      message: "Platba kartou není v tomto obchodě dostupná.",
+    });
+  });
 
   it("signs a fresh session for a signed-in customer's own unpaid card order", async () => {
     const response = await ask({ orderId }, portalSession);

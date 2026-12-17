@@ -2,6 +2,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import "server-only";
 import { readAccount } from "@/ontos/account";
+import { getConfig } from "@/ontos/config";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
@@ -29,6 +30,13 @@ const decodeStart = Schema.decodeUnknownOption(
 export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers({ "cache-control": "no-store" });
+  if (!getConfig().demoCardGateway) {
+    // Without the demo gateway there is no card payment to open again, whatever an older order says.
+    return Response.json(
+      { message: t.server.payment.unavailable },
+      { headers: responseHeaders, status: 404 },
+    );
+  }
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);

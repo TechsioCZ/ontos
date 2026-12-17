@@ -13,6 +13,7 @@ import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
 import { isCustomerProfile } from "@/ontos/profile-model";
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import type { CustomerProfile } from "@/ontos/profile-model";
 
 const isMessageResponse = Schema.is(Schema.Struct({ message: Schema.String }));
@@ -83,6 +84,7 @@ export const AccountProfilePage = ({
         method: "POST",
       });
       if (response.ok) {
+        resetCustomerData();
         router.replace(storeHref("/prihlaseni"));
         router.refresh();
       } else {

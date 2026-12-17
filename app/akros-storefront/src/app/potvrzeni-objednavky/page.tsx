@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { readRequestAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
+import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
 import { mockPaymentPath, verifyMockPaymentToken } from "@/ontos/mock-payment";
@@ -33,12 +34,13 @@ const OrderConfirmationPage = async ({
   if (id === undefined || id === "") {
     notFound();
   }
-  const gateway = gatewayOf(id, payment);
+  const cardGateway = getConfig().demoCardGateway;
+  const gateway = cardGateway ? gatewayOf(id, payment) : undefined;
   const forward = gateway === undefined ? null : <GatewayForward href={gateway} />;
   if (!account) {
     return (
       <StorefrontWideShell>
-        <GuestOrderConfirmation orderId={id} />
+        <GuestOrderConfirmation cardGateway={cardGateway} orderId={id} />
         {forward}
       </StorefrontWideShell>
     );
@@ -50,7 +52,7 @@ const OrderConfirmationPage = async ({
   }
   return (
     <StorefrontWideShell>
-      <OrderConfirmation order={order} />
+      <OrderConfirmation cardGateway={cardGateway} order={order} />
       {forward}
     </StorefrontWideShell>
   );

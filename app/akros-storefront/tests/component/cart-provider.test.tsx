@@ -8,6 +8,7 @@ import { browserAt, serveHttp } from "../support/http";
 
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import { cs } from "@/i18n/cs";
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
 
@@ -99,6 +100,59 @@ describe("CartProvider", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1");
     });
+  });
+
+  it("forgets every market's carts and the checkout when the customer changes, and stays empty", async () => {
+    const storage = window.localStorage;
+    storage.clear();
+    sessionStorage.clear();
+    const stored = JSON.stringify({
+      lines: [{ ...item, quantity: 2, yourPrice: true }],
+      version: 3,
+    });
+    storage.setItem("akros-demo-cart-v3:AKROS-CZ", stored);
+    storage.setItem("akros-demo-cart-v3:AKROS-SK", stored);
+    storage.setItem("akros-demo-carts-v1:AKROS-SK", "{}");
+    storage.setItem("akros-demo-cart-v3", stored);
+    storage.setItem("favorites", "kept");
+    sessionStorage.setItem("sf-checkout-v2:AKROS-CZ:default", "{}");
+    sessionStorage.setItem("sf-checkout-guest", "{}");
+    sessionStorage.setItem("akros-ontos-pending:AKROS-CZ:default", "{}");
+    sessionStorage.setItem("sf-guest-order", "{}");
+    sessionStorage.setItem("unrelated", "kept");
+
+    const { rerender } = render(
+      <CartProvider storage={storage} storageScope="AKROS-CZ">
+        <CartCount />
+      </CartProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1");
+    });
+
+    resetCustomerData();
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("0");
+    });
+    rerender(
+      <CartProvider storage={storage} storageScope="AKROS-CZ">
+        <CartCount />
+      </CartProvider>,
+    );
+    expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("0");
+    // The mounted provider saves its emptied carts; nothing of the other market or the checkout is left.
+    await waitFor(() => {
+      expect(JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "null")).toEqual({
+        lines: [],
+        version: 3,
+      });
+    });
+    expect(storage.getItem("akros-demo-cart-v3:AKROS-SK")).toBeNull();
+    expect(storage.getItem("akros-demo-carts-v1:AKROS-SK")).toBeNull();
+    expect(storage.getItem("akros-demo-cart-v3")).toBeNull();
+    expect(storage.getItem("favorites")).toBe("kept");
+    expect(Object.keys(sessionStorage)).toEqual(["unrelated"]);
   });
 
   it("restores a persisted decimal quantity", async () => {
