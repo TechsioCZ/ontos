@@ -25,6 +25,7 @@ const demoRoutes = {
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
   demoOrderErpImport: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-import', successStatus: 200 },
+  demoOrderErpState: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-state', successStatus: 200 },
   demoOrders: { method: 'GET', path: '/api/symmy/v1/orders', successStatus: 200 },
 } as const;
 const routeDefinitions = { ...SYMMY_ROUTES, ...demoRoutes };
@@ -131,6 +132,11 @@ After every import attempt, report its result with \`POST /orders/{id}/erp-impor
 order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
 any reported order, every order that is not cancelled and has no report is shown as waiting for the ERP, including
 orders placed before reporting started: report those too, or staff see them waiting.
+
+Once an order is imported, report what ABRA holds for it with \`POST /orders/{id}/erp-state\` every time its ABRA
+state changes: the order status, the amount ABRA holds as paid, shipments with tracking and the order's documents.
+This report is the only way ABRA changes an order in OntOS; \`erp-import\` never changes its status, payment or stock.
+A status change reaches the customer exactly like a staff change does, including the order e-mail.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
@@ -405,6 +411,77 @@ credential's company answers \`404\`. The report never changes the order itself,
     summary: 'Report the ERP import of one order',
     tag: 'Orders',
   },
+  demoOrderErpState: {
+    description: `Report what ABRA holds for an order already reported as imported with \`erp-import\`, by its owner ID
+\`{id}\`. Send \`erpDocument\` (\`id\`: the ABRA \`receivedorders\` id, \`number\`: the document number reported as
+imported) and \`observedAt\` (the UTC moment you read ABRA). Everything else is optional:
+
+- \`status\`: \`CONFIRMED\`, \`PACKING\`, \`SHIPPED\`, \`DELIVERED\` or \`CANCELLED\`. Status only moves forward and
+  may skip steps (\`NEW\` → \`SHIPPED\`); a status behind the order's answers \`409\`. \`CANCELLED\` is accepted until
+  the order is shipped and returns its stock.
+- \`abraStatus\`: the raw ABRA \`X_Status\` text, stored as reported for tracing.
+- \`payment\` {\`currencyCode\`, \`paidMinor\`, \`paidAt\`, \`documentNumber\`}: the amount ABRA holds as paid (the
+  \`paidamount\` of the deposit invoice or invoice) in the order's currency. Only bank transfer
+  (\`BANK_TRANSFER_ADVANCE\`) and cash on delivery (\`CASH_ON_DELIVERY\`) orders accept it. The payment becomes
+  \`PAID\` once \`paidMinor\` reaches the order total. A lower amount than one already reported, a payment on a
+  cancelled order and any payment on a card order answer \`409\`. A document existing is not a payment.
+- \`shipments[]\` {\`carrier\`, \`trackingNumber\`, \`trackingUrl\` (https), \`packageState\`, \`shippedAt\`}, at
+  most 20, and \`documents[]\` {\`kind\`: \`DEPOSIT_INVOICE\`, \`INVOICE\`, \`CREDIT_NOTE\` or \`DELIVERY_NOTE\`,
+  \`number\`, \`issuedAt\`, \`dueAt\`, \`totalMinor\`, \`paidMinor\`, \`variableSymbol\`}, at most 50: when sent they
+  replace the stored list (\`[]\` clears it); when left out the stored list stays. The customer sees shipments and
+  document numbers, never the ABRA ids or the raw status.
+
+The answer is \`orderId\`, \`revision\`, \`status\`, \`paymentStatus\` (absent for an order without a payment) and
+\`outcome\`: \`applied\`; \`unchanged\` when the order already holds this report; \`stale\` when \`observedAt\` is older
+than the stored report. Neither \`unchanged\` nor \`stale\` changes anything. The same \`observedAt\` with different
+content answers \`409\`.
+
+Use a new \`idempotency-key\` per report, for example \`erp-state-<receivedorders id>-<objversion>\`; reuse it only to
+retry the same body. An order that is not imported, a different \`erpDocument\` or a refused change answers \`409\`
+with the reason. An order outside the credential's company answers \`404\`.`,
+    requestExamples: {
+      paid: {
+        summary: 'Paid in full in ABRA',
+        value: {
+          erpDocument: { id: '2A00000101', number: 'OPP-47/2025' },
+          observedAt: '2026-12-18T07:30:00Z',
+          payment: {
+            currencyCode: 'CZK',
+            documentNumber: 'ZF-3/2025',
+            paidAt: '2026-12-18T07:00:00Z',
+            paidMinor: 65_701,
+          },
+          status: 'CONFIRMED',
+        },
+      },
+      shipped: {
+        summary: 'Handed to the carrier',
+        value: {
+          abraStatus: 'Expedováno',
+          erpDocument: { id: '2A00000101', number: 'OPP-47/2025' },
+          observedAt: '2026-12-18T08:00:00Z',
+          shipments: [
+            {
+              carrier: 'PPL',
+              trackingNumber: '40512345678',
+              trackingUrl: 'https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678',
+            },
+          ],
+          status: 'SHIPPED',
+        },
+      },
+    },
+    responseExample: {
+      orderId: '0b7c2a8e-5f0d-4b7a-9a43-6a1e2f3d4c5b',
+      outcome: 'applied',
+      ownerModuleId: 'demo.merchandise',
+      paymentStatus: 'UNPAID',
+      revision: 42,
+      status: 'SHIPPED',
+    },
+    summary: 'Report the ABRA state of one imported order',
+    tag: 'Orders',
+  },
   demoOrders: {
     description: `Read existing native Merchandise orders for the selected company. Page with \`limit\` (1 to 100) and
 \`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`.
@@ -654,6 +731,7 @@ const documentedOrder = [
   'demoOrders',
   'demoOrder',
   'demoOrderErpImport',
+  'demoOrderErpState',
 ] as const satisfies readonly (keyof typeof symmyDocumentedRoutes)[];
 
 const tags = [

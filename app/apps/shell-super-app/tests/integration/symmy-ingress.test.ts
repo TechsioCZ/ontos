@@ -3115,7 +3115,7 @@ it.effect('authenticates and admits the caller of every route before decoding or
     const routes = Object.values(ShellAuthenticationApi.groups.symmy.endpoints).map(
       ({ identifier, method, path }) => [identifier, { method, path }] as const,
     );
-    expect(routes).toHaveLength(22);
+    expect(routes).toHaveLength(23);
     expect(routes).toContainEqual([
       'adminCustomerExport',
       { method: 'GET', path: SYMMY_ROUTES.adminCustomerExport.path },
@@ -3127,6 +3127,7 @@ it.effect('authenticates and admits the caller of every route before decoding or
         'demoCategories',
         'demoMedia',
         'demoOrderErpImport',
+        'demoOrderErpState',
       ]),
     );
     for (const [, definition] of routes) {
