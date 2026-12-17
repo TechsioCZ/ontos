@@ -5,7 +5,12 @@ import type { ReactNode } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { useRouter } from "next/navigation";
-import { useDictionary, useStoreHref, useStorePathname } from "@/ontos/market-context";
+import {
+  useDictionary,
+  useMarketCountries,
+  useStoreHref,
+  useStorePathname,
+} from "@/ontos/market-context";
 import { Steps, useSteps } from "@techsio/ui-kit/molecules/steps";
 import { ProductGrid } from "@/components/product-grid";
 import type { ProductGridItem } from "@/components/product-grid";
@@ -228,6 +233,7 @@ const reachableCheckoutStep = (
   draft: ReturnType<typeof useCheckout>["draft"],
   methods: ReturnType<typeof useCheckout>["methods"] | null,
   paymentMethods: ReturnType<typeof useCheckout>["paymentMethods"],
+  countries: readonly string[],
 ): number | null => {
   if (!canCheckout || cart.lines.length === 0) {
     return 0;
@@ -235,7 +241,7 @@ const reachableCheckoutStep = (
   if (methods === null && step > 1) {
     return null;
   }
-  return getReachableStep(step, cart, draft, methods ?? [], paymentMethods);
+  return getReachableStep(step, cart, draft, methods ?? [], paymentMethods, countries);
 };
 
 export const CheckoutLayout = ({
@@ -246,6 +252,7 @@ export const CheckoutLayout = ({
   recommendations: ProductGridItem[];
 }) => {
   const cs = useDictionary();
+  const countries = useMarketCountries();
   const quote = useCartQuote();
   const pathname = useStorePathname();
   const router = useRouter();
@@ -281,6 +288,7 @@ export const CheckoutLayout = ({
     draft,
     methodsLoaded ? methods : null,
     paymentMethods,
+    countries,
   );
   const steps = useSteps({
     count: 4,
@@ -291,7 +299,9 @@ export const CheckoutLayout = ({
       router.push(
         storeHref(
           checkoutSteps[
-            canCheckout ? getReachableStep(next, cart, draft, methods, paymentMethods) : 0
+            canCheckout
+              ? getReachableStep(next, cart, draft, methods, paymentMethods, countries)
+              : 0
           ].href,
         ),
       );
@@ -330,7 +340,8 @@ export const CheckoutLayout = ({
                       sending ||
                       (!canCheckout && index > 0) ||
                       (index > step && !canAdvance) ||
-                      getReachableStep(index, cart, draft, methods, paymentMethods) !== index
+                      getReachableStep(index, cart, draft, methods, paymentMethods, countries) !==
+                        index
                     }
                   >
                     <Steps.Indicator>

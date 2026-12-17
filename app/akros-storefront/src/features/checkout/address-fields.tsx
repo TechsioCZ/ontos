@@ -1,13 +1,24 @@
 "use client";
-import Image from "next/image";
 import { FormInput, PhoneInputLabel } from "@/components/form-controls";
-import { PhoneInput } from "@techsio/ui-kit/molecules/phone-input";
+import { defaultPhoneInputCountries, PhoneInput } from "@techsio/ui-kit/molecules/phone-input";
+import type { PhoneInputCountry } from "@techsio/ui-kit/molecules/phone-input";
 import { CheckoutSelect } from "./checkout-select";
 import type { CheckoutAddress, CheckoutErrors } from "@/features/checkout/checkout-state";
 import { AddressAutocomplete } from "./address-autocomplete";
-import { useDictionary } from "@/ontos/market-context";
+import { formatCountry } from "./checkout-format";
+import { useDictionary, useMarket, useMarketCountries } from "@/ontos/market-context";
 
-const czechiaFlag = <Image alt="" height={40} src="/storefront/checkout/czechia.svg" width={40} />;
+/** Market countries are ISO 3166-1 alpha-2 codes (see `countriesOf` in market.ts), which the phone input supports. */
+const isPhoneCountry = (code: string): code is PhoneInputCountry["value"] =>
+  /^[A-Z]{2}$/u.test(code);
+
+/** The market's own countries first, then the phone input's usual ones: a shopper may use a foreign number. */
+const phoneCountriesOf = (countries: readonly string[], locale: string): PhoneInputCountry[] =>
+  [
+    ...new Set([...countries, ...defaultPhoneInputCountries.map((country) => country.value)]),
+  ].flatMap((value) =>
+    isPhoneCountry(value) ? [{ label: formatCountry(value, locale), value }] : [],
+  );
 
 export const AddressFields = ({
   address,
@@ -24,10 +35,16 @@ export const AddressFields = ({
   const {
     checkout: { fields },
   } = useDictionary();
-  const countries = [{ label: fields.czechia, value: "CZ" }];
-  const phoneCountries = [
-    { callingCode: "420", flag: czechiaFlag, label: fields.czechia, value: "CZ" as const },
-  ];
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
+  const marketCountries = useMarketCountries();
+  const countries = marketCountries.map((value) => ({
+    label: formatCountry(value, locale),
+    value,
+  }));
+  const phoneCountries = phoneCountriesOf(marketCountries, locale);
+  // The prefix follows the address country until the shopper picks another one or types a foreign number.
+  const phoneCountry =
+    phoneCountries.find((country) => country.value === address.country) ?? phoneCountries[0];
   return (
     <div className="sf-checkout-address-fields">
       {(
@@ -75,10 +92,14 @@ export const AddressFields = ({
       />
       <PhoneInput
         countries={phoneCountries}
-        defaultCountry="CZ"
+        defaultCountry={phoneCountry.value}
         id={`${prefix}-phone`}
+        key={phoneCountry.value}
         nativeValidation={false}
-        onValueChange={({ value }) => onChange({ ...address, phone: value })}
+        // A valid number is kept in E.164, so it names its own country on the order.
+        onValueChange={({ e164, value }) =>
+          onChange({ ...address, phone: e164 === "" ? value : e164 })
+        }
         required
         size="sm"
         validateStatus={errors[`${prefix}.phone`] ? "error" : "default"}
@@ -98,9 +119,7 @@ export const AddressFields = ({
 };
 
 export const AddressText = ({ address }: { address: CheckoutAddress }) => {
-  const {
-    checkout: { fields },
-  } = useDictionary();
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
   return (
     <address className="sf-checkout-compact-copy wrap-anywhere not-italic">
       <p>
@@ -110,7 +129,7 @@ export const AddressText = ({ address }: { address: CheckoutAddress }) => {
       <p>
         {address.postalCode} {address.city}
       </p>
-      <p>{fields.czechia}</p>
+      {address.country !== "" && <p>{formatCountry(address.country, locale)}</p>}
       <p>{address.phone}</p>
     </address>
   );

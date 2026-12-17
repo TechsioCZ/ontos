@@ -933,16 +933,68 @@ describe("account messages follow the market language", () => {
   });
 });
 
+/** The requests the portal answered, without the market reads. */
+const portalRequests = () =>
+  ownerRequests.filter((request) => new URL(request.url).pathname.includes("/portal-account"));
+
 describe("checkout address book transport", () => {
   const postalAddress = {
+    addressLine1: "Hlavná 1",
+    city: "Bratislava",
+    countryCode: "SK",
+    postalCode: "811 01",
+  };
+  const czechAddress = {
     addressLine1: "Javorová 18",
     city: "Praha",
     countryCode: "CZ",
     postalCode: "102 00",
   };
+  const slovakMarketId = "71000000-0000-4000-8000-000000000026";
+  /** The Slovak market as the market catalog and merchandise describe it; any other request is the portal's. */
+  const inSlovakMarket =
+    (portal: (request: Request) => Response) =>
+    (request: Request): Response => {
+      const { pathname } = new URL(request.url);
+      if (pathname === `${ownerBase}/catalog-reads/market-catalog`) {
+        const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
+        const marketRef = { resourceId: slovakMarketId };
+        const sellingLegalEntityRef = { resourceId: sellingLegalEntityId };
+        return Response.json({
+          associations: [
+            {
+              channel: "B2C",
+              effectivePeriod,
+              marketRef,
+              sellingLegalEntityRef,
+              storefrontRef: { appId: "akros-storefront", tenantId: "tenant" },
+            },
+          ],
+          markets: [
+            {
+              effectivePeriod,
+              jurisdictions: [{ code: "SK", kind: "COUNTRY" }],
+              lifecycle: "ACTIVE",
+              marketCode: "AKROS-SK",
+              marketRef,
+              sellingLegalEntityRef,
+              supportedLocales: ["sk"],
+            },
+          ],
+        });
+      }
+      if (pathname === `${ownerBase}/merchandise/records`) {
+        return Response.json({
+          market: { configured: true, currency: "EUR", marketId: slovakMarketId },
+          products: [],
+          revision: 1,
+        });
+      }
+      return portal(request);
+    };
 
-  it("uses the customer's session and projects only usable address fields", async () => {
-    ownerAnswer = () =>
+  it("uses the customer's session and projects only usable addresses in the market's countries", async () => {
+    ownerAnswer = inSlovakMarket(() =>
       Response.json({
         addresses: [
           {
@@ -952,28 +1004,37 @@ describe("checkout address book transport", () => {
             revision: 1,
             source: "STOREFRONT",
           },
+          {
+            addressId: "czech-address",
+            postalAddress: czechAddress,
+            purposes: ["DELIVERY"],
+            revision: 1,
+            source: "STOREFRONT",
+          },
           { addressId: "party-address", purposes: ["BILLING"], revision: 1, source: "PARTY" },
         ],
         defaults: { revision: 1 },
-      });
+      }),
+    );
     const context = nextRequest(origin, {
       headers: new Headers({
         cookie: "staff.session=private; commerce-portal.session_token=customer",
         host: "localhost:3070",
+        "x-akros-market-locale": "sk",
       }),
     });
     try {
       expect(await context.run(readCheckoutAddressBook)).toEqual([
         {
-          city: "Praha",
-          country: "CZ",
+          city: "Bratislava",
+          country: "SK",
           id: "address-1",
-          postalCode: "102 00",
+          postalCode: "811 01",
           purposes: ["DELIVERY"],
-          street: "Javorová 18",
+          street: "Hlavná 1",
         },
       ]);
-      const sent = requestAt(ownerRequests);
+      const sent = requestAt(portalRequests());
       expect(new URL(sent.url).pathname).toBe(`${ownerBase}/portal-account/addresses`);
       expect(sent.headers.get("cookie")).toBe("commerce-portal.session_token=customer");
     } finally {
@@ -981,14 +1042,13 @@ describe("checkout address book transport", () => {
     }
   });
 
-  it("forwards the stable intent and leaves profile selection to the owner", async () => {
-    ownerAnswer = () => Response.json({ outcome: "SAVED" });
-    const response = await callRoute(
+  const saveAddress = (address: typeof postalAddress) =>
+    callRoute(
       postAddress,
       new Request(`${origin}/api/ontos/account/addresses`, {
         body: JSON.stringify({
           operationId: requestId,
-          postalAddress,
+          postalAddress: address,
           profileId: "foreign-profile",
           purpose: "BILLING",
         }),
@@ -996,12 +1056,22 @@ describe("checkout address book transport", () => {
           "content-type": "application/json",
           cookie: "commerce-portal.session_token=customer",
           origin,
+          "x-akros-market-locale": "sk",
         },
         method: "POST",
       }),
     );
+  it("refuses to save an address outside the market's countries", async () => {
+    ownerAnswer = inSlovakMarket(() => Response.json({ outcome: "SAVED" }));
+    const response = await saveAddress(czechAddress);
+    expect(response.status).toBe(400);
+    expect(portalRequests()).toEqual([]);
+  });
+  it("forwards the stable intent and leaves profile selection to the owner", async () => {
+    ownerAnswer = inSlovakMarket(() => Response.json({ outcome: "SAVED" }));
+    const response = await saveAddress(postalAddress);
     expect(response.status).toBe(204);
-    const sent = requestAt(ownerRequests);
+    const sent = requestAt(portalRequests());
     expect(new URL(sent.url).pathname).toBe(`${ownerBase}/portal-account/address-book/commands`);
     expect(sent.headers.get("idempotency-key")).toBe(requestId);
     expect(await sent.json()).toEqual({

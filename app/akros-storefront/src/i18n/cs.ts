@@ -52,6 +52,7 @@ export const cs = {
       lineCount: "Počet položek",
       lines: "Objednané položky",
       lineTotal: "Celkem",
+      note: "Poznámka",
       orderState: orderStatusLabel,
       payment: "Platba",
       product: "Produkt",
@@ -499,6 +500,10 @@ export const cs = {
       guestIntro:
         "Vyplňte skutečné kontaktní a dodací údaje. Objednáváte bez registrace, potvrzení a změny stavu objednávky pošleme na zadaný e-mail.",
       next: orderSummary,
+      noCountries:
+        "Tento obchod zatím nemá nastavené země doručení, objednávku proto nelze dokončit.",
+      note: "Poznámka k objednávce (volitelné)",
+      noteTitle: "Poznámka k objednávce",
       save: "Uložit údaje",
       vatId: "DIČ (volitelné)",
       vatIdValue: (value: string) => `DIČ: ${value}`,
@@ -594,7 +599,6 @@ export const cs = {
     fields: {
       city: "Město",
       country: "Země",
-      czechia: "Česká republika",
       firstName: "Jméno",
       lastName: "Příjmení",
       phone: "Telefon",
@@ -723,12 +727,14 @@ export const cs = {
     },
     validation: {
       companyId: "IČ musí obsahovat 8 číslic.",
-      country: "Doručení je podporováno pouze v České republice.",
+      country: "Vyberte zemi, do které tento obchod prodává.",
       deliveryRequired: "Vyberte způsob dopravy z nabídky OntOS.",
       email: "Zadejte platný e-mail.",
+      note: (max: number) => `Poznámka může mít nejvýše ${max} znaků.`,
       paymentRequired: "Vyberte způsob platby z nabídky OntOS.",
-      phone: "Zadejte platné české telefonní číslo.",
-      postalCode: "Zadejte PSČ ve tvaru 123 45.",
+      phone: "Zadejte platné telefonní číslo.",
+      postalCode: (example: string) =>
+        example === "" ? "Zadejte platné PSČ." : `Zadejte PSČ ve tvaru ${example}.`,
       required: "Vyplňte toto pole.",
     },
     verifyingLogin: "Ověřuji přihlášení…",

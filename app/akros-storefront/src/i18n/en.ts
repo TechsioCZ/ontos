@@ -54,6 +54,7 @@ export const en: Dictionary = {
       lineCount: "Number of items",
       lines: "Ordered items",
       lineTotal: "Total",
+      note: "Note",
       orderState: orderStatusLabel,
       payment: "Payment",
       product: "Product",
@@ -502,6 +503,10 @@ export const en: Dictionary = {
       guestIntro:
         "Enter your real contact and delivery details. You are ordering without an account; we will send the confirmation and order status updates to the e-mail address you enter.",
       next: orderSummary,
+      noCountries:
+        "This shop has no delivery countries set up yet, so the order cannot be completed.",
+      note: "Order note (optional)",
+      noteTitle: "Order note",
       save: "Save details",
       vatId: "VAT number (optional)",
       vatIdValue: (value: string) => `VAT number: ${value}`,
@@ -596,7 +601,6 @@ export const en: Dictionary = {
     fields: {
       city: "Town/city",
       country: "Country",
-      czechia: "Czech Republic",
       firstName: "First name",
       lastName: "Surname",
       phone: "Phone",
@@ -724,12 +728,14 @@ export const en: Dictionary = {
     },
     validation: {
       companyId: "The company ID must have 8 digits.",
-      country: "Delivery is only available in the Czech Republic.",
+      country: "Choose a country this shop sells to.",
       deliveryRequired: "Choose a shipping method from the OntOS options.",
       email: "Enter a valid e-mail address.",
+      note: (max: number) => `The note can have at most ${max} characters.`,
       paymentRequired: "Choose a payment method from the OntOS options.",
-      phone: "Enter a valid Czech phone number.",
-      postalCode: "Enter the postcode in the format 123 45.",
+      phone: "Enter a valid phone number.",
+      postalCode: (example: string) =>
+        example === "" ? "Enter a valid postcode." : `Enter the postcode in the format ${example}.`,
       required: "Please fill in this field.",
     },
     verifyingLogin: "Verifying your sign-in…",

@@ -18,6 +18,7 @@ describe.each([
       <MarketProvider
         market={{
           configured: true,
+          countries: [],
           currency: "EUR",
           formatLocale: locale,
           live: [],

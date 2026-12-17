@@ -14,6 +14,7 @@ const live: ClientMarket["live"] = [
 ];
 const slovak: ClientMarket = {
   configured: true,
+  countries: ["SK"],
   currency: "EUR",
   formatLocale: "sk",
   live,

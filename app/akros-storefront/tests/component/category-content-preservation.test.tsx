@@ -204,6 +204,7 @@ const renderCategory = async (compact: boolean) => {
         <MarketProvider
           market={{
             configured: true,
+            countries: [],
             currency: "CZK",
             formatLocale: "cs-CZ",
             live: [],

@@ -43,6 +43,11 @@ const text = <Input>(value: Input): string =>
 
 /** One market this storefront is associated with (B2C, effective now), as the market catalog describes it. */
 export interface StorefrontMarketEntry {
+  /**
+   * The countries the market sells to: its COUNTRY jurisdictions (ISO 3166-1 alpha-2). A REGION jurisdiction (`EU`)
+   * names no country by itself: the market catalog defines no members for it.
+   */
+  countries: readonly string[];
   /** The market's primary locale for formatting (`cs`, `en-GB`, …). */
   formatLocale: string;
   /** Switcher label: the single country jurisdiction (`CZ`) or the locale (`EN`). */
@@ -71,6 +76,8 @@ export interface LiveMarket {
 export interface ActiveMarket {
   /** false: merchandise has no offer for this market yet (no products are sold). */
   configured: boolean;
+  /** Billing and delivery countries of the market's orders (see StorefrontMarketEntry). */
+  countries: readonly string[];
   currency: StoreCurrency;
   formatLocale: string;
   locale: string;
@@ -100,12 +107,17 @@ const effectiveAt = <Input>(period: Input, now: number): boolean => {
   return Number.isFinite(startsAt) && startsAt <= now && now < endsAt;
 };
 
-const labelOf = (market: OwnerRecord, locale: string): string => {
-  const countries = rows(market.jurisdictions).filter((entry) => entry.kind === "COUNTRY");
-  return countries.length === 1 && text(countries[0].code) !== ""
-    ? text(countries[0].code).toUpperCase()
-    : locale.toUpperCase();
-};
+const countriesOf = (market: OwnerRecord): string[] => [
+  ...new Set(
+    rows(market.jurisdictions).flatMap((entry) => {
+      const code = text(entry.code).toUpperCase();
+      return entry.kind === "COUNTRY" && /^[A-Z]{2}$/u.test(code) ? [code] : [];
+    }),
+  ),
+];
+
+const labelOf = (countries: readonly string[], locale: string): string =>
+  countries.length === 1 ? countries[0] : locale.toUpperCase();
 
 const marketRank = (entry: StorefrontMarketEntry) => (entry.lifecycle === "ACTIVE" ? 0 : 1);
 
@@ -154,9 +166,11 @@ export const storefrontMarkets = <Input>(
     );
     const [locale] = formatLocale.split("-");
     if (isLocaleSegment(locale)) {
+      const countries = countriesOf(market);
       const entry: StorefrontMarketEntry = {
+        countries,
         formatLocale,
-        label: labelOf(market, locale),
+        label: labelOf(countries, locale),
         lifecycle: market.lifecycle,
         locale,
         marketCode: text(market.marketCode),
@@ -205,6 +219,7 @@ export const hasMarketData = <Input>(
 export const UNMARKETED_LOCALE = "cs";
 const UNMARKETED_MARKET: ActiveMarket = {
   configured: true,
+  countries: ["CZ"],
   currency: "CZK",
   formatLocale: "cs-CZ",
   locale: UNMARKETED_LOCALE,
@@ -417,6 +432,7 @@ const resolveMarketEntry = async (
     kind: "live",
     market: {
       configured: offer.configured,
+      countries: entry.countries,
       currency: offer.currency,
       formatLocale: entry.formatLocale,
       locale: entry.locale,

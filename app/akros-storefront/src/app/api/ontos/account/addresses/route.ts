@@ -1,4 +1,5 @@
 import { createOperation } from "@ontos/storefront-runtime";
+import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { addCheckoutAddress } from "@/ontos/address-book";
 import {
   guard,
@@ -20,10 +21,12 @@ export const POST = async (request: Request) => {
     if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);
     }
+    const { countries } = await getActiveMarket(marketReadsFor(operation));
     const result = await addCheckoutAddress(
       {
         body: await jsonBody(request, t, operation),
         cookie: request.headers.get("cookie"),
+        countries,
         origin,
       },
       { operation, responseHeaders: headers },

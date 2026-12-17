@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
-import { useDictionary } from "@/ontos/market-context";
+import { useDictionary, useMarketCountries } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import type { CheckoutSavedAddress } from "@/ontos/address-book";
 import type { CheckoutAddress } from "./checkout-state";
@@ -25,6 +25,7 @@ export const SavedCheckoutAddress = ({
   purpose: "BILLING" | "DELIVERY";
 }): ReactNode => {
   const copy = useDictionary().checkout.address;
+  const countries = useMarketCountries();
   const router = useRouter();
   const [, startTransition] = useTransition();
   const id = `saved-address-${purpose.toLowerCase()}`;
@@ -112,7 +113,7 @@ export const SavedCheckoutAddress = ({
           !postalAddress.addressLine1 ||
           !postalAddress.city ||
           !postalAddress.postalCode ||
-          postalAddress.countryCode !== "CZ"
+          !countries.includes(postalAddress.countryCode)
         }
         onClick={() => startTransition(save)}
         severity="secondary"

@@ -36,7 +36,7 @@ import {
   getDeliveryAddress,
   parseCheckoutDraft,
 } from "@/features/checkout/checkout-state";
-import { useDictionary } from "@/ontos/market-context";
+import { useDictionary, useMarketCountries } from "@/ontos/market-context";
 import type { ReceiveCartQuote } from "@/ontos/cart-revalidation";
 import { isCartQuote } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
@@ -392,6 +392,8 @@ interface SubmitOrderInput {
   accountEmail: string | null;
   cart: CartState;
   checkoutDispatch: Dispatch<CheckoutAction>;
+  /** The market's countries an address must be in. */
+  countries: readonly string[];
   draft: CheckoutDraft;
   errors: CheckoutErrors;
   key: string;
@@ -514,8 +516,10 @@ const showRefusedTerms = async (
  * A new order is checked against the options OntOS returns now, never against the list on screen: "" when they
  * still offer the accepted terms, the shopper's error otherwise, null when the step itself is no longer reachable.
  */
-const presendError = async (input: PresendInput): Promise<string | null> => {
-  const { acceptedTerms, cart, draft, errors, refreshShippingOptions } = input;
+const presendError = async (
+  input: PresendInput & Pick<SubmitOrderInput, "countries">,
+): Promise<string | null> => {
+  const { acceptedTerms, cart, countries, draft, errors, refreshShippingOptions } = input;
   const current = await refreshShippingOptions();
   if (current === null) {
     return errors.methodsUnavailable;
@@ -529,7 +533,7 @@ const presendError = async (input: PresendInput): Promise<string | null> => {
     await requestCartQuote(cart, draft, input.receiveQuote).catch(() => null);
     return errors.termsChanged;
   }
-  return getReachableStep(3, cart, draft, current.methods, current.paymentMethods) === 3
+  return getReachableStep(3, cart, draft, current.methods, current.paymentMethods, countries) === 3
     ? ""
     : null;
 };
@@ -674,6 +678,7 @@ const submitOrder = async ({
   accountEmail,
   cart,
   checkoutDispatch,
+  countries,
   draft,
   errors,
   key,
@@ -721,6 +726,7 @@ const submitOrder = async ({
       const stop = await presendError({
         acceptedTerms,
         cart,
+        countries,
         draft,
         errors,
         receiveQuote,
@@ -807,6 +813,7 @@ const useCheckoutContextValue = ({
     submitted: false,
   }));
   const { errors } = useDictionary().checkout;
+  const countries = useMarketCountries();
   const { methodsStatus, options, refreshShippingOptions } = useCheckoutReads(checkoutDispatch);
   const storageRef = useRef<CheckoutStorage | null>(null);
   const completed = useRef<PlacedOrder | null>(null);
@@ -890,6 +897,7 @@ const useCheckoutContextValue = ({
       accountEmail,
       cart,
       checkoutDispatch,
+      countries,
       draft,
       errors,
       key: pendingKey,
