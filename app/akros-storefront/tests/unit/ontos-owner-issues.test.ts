@@ -193,11 +193,12 @@ const parseOrderResponse = Schema.decodeUnknownSync(
 
 describe("cart quote and order speak the market language for owner rejections", () => {
   const markets = [
-    testMarket,
+    { ...testMarket, jurisdiction: { code: "CZ", kind: "COUNTRY" } },
     {
       ...testMarket,
       currency: "EUR",
       formatLocale: "en-GB",
+      jurisdiction: { code: "EU", kind: "REGION" },
       locale: "en",
       marketCode: "AKROS-EU",
       marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c5",
@@ -205,6 +206,7 @@ describe("cart quote and order speak the market language for owner rejections", 
     {
       ...testMarket,
       formatLocale: "sk-SK",
+      jurisdiction: { code: "SK", kind: "COUNTRY" },
       locale: "sk",
       marketCode: "AKROS-SK",
       marketId: "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c6",
@@ -246,6 +248,7 @@ describe("cart quote and order speak the market language for owner rejections", 
                 })),
                 markets: markets.map((market) => ({
                   effectivePeriod,
+                  jurisdictions: [market.jurisdiction],
                   lifecycle: "ACTIVE",
                   marketCode: market.marketCode,
                   marketRef: { resourceId: market.marketId },
@@ -354,17 +357,30 @@ describe("cart quote and order speak the market language for owner rejections", 
         clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
         draft: {
           ...createCheckoutDraft(),
-          billing: {
-            city: "Brno",
-            country: "CZ",
-            firstName: "Guest",
-            lastName: "Test",
-            phone: "+420777123456",
-            postalCode: "60200",
-            street: "Test 1",
-          },
+          // An address in the market's own country: a market takes orders only to its countries.
+          billing:
+            locale === "sk"
+              ? {
+                  city: "Bratislava",
+                  country: "SK",
+                  firstName: "Guest",
+                  lastName: "Test",
+                  phone: "+421905123456",
+                  postalCode: "811 01",
+                  street: "Test 1",
+                }
+              : {
+                  city: "Brno",
+                  country: "CZ",
+                  firstName: "Guest",
+                  lastName: "Test",
+                  phone: "+420777123456",
+                  postalCode: "60200",
+                  street: "Test 1",
+                },
           deliveryId: "PPL",
           email: "guest@example.test",
+          paymentMethodId: "CASH_ON_DELIVERY",
         },
         terms: { paymentMinor: 0, shippingMinor: 12_900 },
       }),

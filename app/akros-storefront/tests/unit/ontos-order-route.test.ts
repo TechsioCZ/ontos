@@ -718,11 +718,27 @@ describe("real order boundary", () => {
       },
     });
   });
-  it("refuses every address on a market whose region names no countries", async () => {
+  it("places a German address on the EU market (/en) and refuses one outside the EU", async () => {
     marketLocale = "en";
-    const response = await submit("Company", "PPL");
-    expect(response.status).toBe(400);
+    const address = {
+      city: "Berlin",
+      firstName: "Kundin",
+      lastName: "Test",
+      phone: "+4930123456",
+      street: "Hauptstraße 1",
+    };
+    const swiss = await submit("Company", "PPL", {
+      billing: { ...address, country: "CH", postalCode: "8001" },
+    });
+    expect(swiss.status).toBe(400);
     expect(await actions()).toHaveLength(0);
+    const response = await submit("Company", "PPL", {
+      billing: { ...address, country: "DE", postalCode: "10115" },
+    });
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: { billingAddress: { city: "Berlin", country: "DE", postalCode: "10115" } },
+    });
   });
   it("queries customer orders using only session subject, ignoring a forged query subject", async () => {
     customerOrders = { orders: [], totalOrders: 0 };
