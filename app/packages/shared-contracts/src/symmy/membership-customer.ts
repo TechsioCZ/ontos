@@ -45,8 +45,7 @@ export const projectCurrentMembershipCustomer = <Fact>(
     profile.profileRef.tenantId !== tenantId ||
     partyRef.tenantId !== tenantId ||
     profile.subject.kind !== profile.profileRef.kind ||
-    // A source-sync item carries no ICO classification: Privacy's source-sync permit decided it for both kinds, and
-    // its membership is processed as the customer synchronisation, never as an organization business reference.
+    // A source-sync item carries no ICO classification: Privacy's source-sync permit decided it for both kinds.
     (profile.profileRef.kind === 'COUNTERPARTY' &&
       item.icoAuthority === undefined &&
       item.sourceProcessingMode !== 'SOURCE_SYNC')
@@ -56,9 +55,14 @@ export const projectCurrentMembershipCustomer = <Fact>(
   if (profile.state !== 'ACTIVE') {
     return { status: 'INACTIVE' } as const;
   }
+  // An organisation is never a Privacy subject: a source-sync counterparty is an organisation business reference,
+  // like an ICO-proved one, and never goes down the personal subject-admission path.
+  const organization =
+    item.icoAuthority === 'ORGANIZATION' ||
+    (profile.profileRef.kind === 'COUNTERPARTY' && item.sourceProcessingMode === 'SOURCE_SYNC');
   const fact = decodeFact({
     customerSource: source,
-    processingKind: item.icoAuthority === 'ORGANIZATION' ? 'ORG_BUSINESS_REFERENCE' : 'PERSONAL',
+    processingKind: organization ? 'ORG_BUSINESS_REFERENCE' : 'PERSONAL',
     profile: { profileKind: profile.profileRef.kind, profileRef: profile.profileRef },
   });
   return Option.isSome(fact) ? ({ fact: fact.value, status: 'CURRENT' } as const) : ({ status: 'INVALID' } as const);

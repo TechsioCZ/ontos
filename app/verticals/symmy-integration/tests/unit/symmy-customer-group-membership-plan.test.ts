@@ -654,15 +654,16 @@ describe('Current customer membership authority independent of delivery history'
           }),
         )(intent);
         expect(membership.payload.profile.profileKind).toBe('COUNTERPARTY');
-        if (kind === 'ORGANIZATION') {
+        // A source-sync counterparty is an organisation too: it is never planned as a personal membership.
+        if (kind === 'PERSONAL') {
+          expect(membership.payload.reason).toBeDefined();
+          expect(membership.payload.processingKind).not.toBe('ORG_BUSINESS_REFERENCE');
+        } else {
           expect(membership.payload).toMatchObject({
             processingKind: 'ORG_BUSINESS_REFERENCE',
             reasonCode: 'SOURCE_MEMBERSHIP_ASSERTED',
           });
           expect('reason' in membership.payload).toBe(false);
-        } else {
-          expect(membership.payload.reason).toBeDefined();
-          expect(membership.payload.processingKind).not.toBe('ORG_BUSINESS_REFERENCE');
         }
         expect(book.reserved).toHaveLength(1);
       }),
