@@ -91,7 +91,7 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
       }),
     );
   scheduled = true;
-  await assert.rejects(run('apply'), { reason: /scheduled change/ });
+  await assert.rejects(run('apply'), { message: /scheduled change/ });
   assert.equal(keys.size, 0);
   scheduled = false;
   reads = 0;
