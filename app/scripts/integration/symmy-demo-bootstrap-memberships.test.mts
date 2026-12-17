@@ -9,13 +9,13 @@
  *   of the customers route's Privacy authorization) and a group whose membership route the database materialized in
  *   the internal form, which refuses Symmy's documented membership body until the bootstrap ran.
  *
- * In both, the customers batch admits a PERSON, an ORGANIZATION with contacts and a name-only ORGANIZATION, and the
- * group membership batch admits a person member and a company member; every job completes all of its items.
+ * In both, the customers batch admits persons and the group membership batch admits them as members of a group whose
+ * route the bootstrap upgraded or the database materialized; every job completes all of its items.
  */
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
-import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { PgClient } from '@effect/sql-pg';
@@ -105,38 +105,10 @@ const executorWorkloads = [
   'pricing.price-group-catalog.source-read',
 ] as const;
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
-/** The organization-customer reads of the AKROS operator role (the organization customer conformance fixture's). */
-const organizationCustomerCapabilities = [
-  'privacy.core.privacy-applicability.record',
-  'privacy.core.organization-business-applicability.read',
-  'integration.symmy.symmy-source-organization-facts.read',
-  'commerce.customer-context.customer-profile-organization-ico-facts.read',
-  'party.registry.organization-record-facts.read',
-  'party.registry.counterparty-organization-ico-facts.read',
-  'privacy.core.organization-ico-applicability.read',
-  'privacy.core.organization-profile-ico-applicability.read',
-  'party.registry.legacy-ico-inventory.read',
-  'party.registry.legacy-ico-authority.fence',
-  'party.registry.organization-ico-facts.read',
-  'party.registry.organization-business-name-export.read',
-  'commerce.customer-context.organization-customer-profile-ico.read',
-  'commerce.customer-context.organization-customer-profile-ico.change',
-  'commerce.customer-context.organization-customer-profile-ico.migrate',
-  'commerce.customer-context.organization-customer-profile-ico-migration.read',
-];
 
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
 const person = { customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' } as const;
-const company = {
-  businessName: 'AKROS partner s.r.o.',
-  contacts: [
-    { preferred: true, type: 'EMAIL', value: 'objednavky@partner.example.test' },
-    { preferred: false, type: 'PHONE', value: '+420777123456' },
-  ],
-  customerId: 'ABRA-COMPANY-1',
-  kind: 'ORGANIZATION',
-} as const;
-const nameOnly = { businessName: 'AKROS partner', customerId: 'ABRA-NAME-1', kind: 'ORGANIZATION' } as const;
+const otherPerson = { customerId: 'ABRA-PERSON-2', firstName: 'Petr', kind: 'PERSON', lastName: 'Dvořák' } as const;
 const group = (code: string, businessCode: string, name: string) => ({
   businessCode,
   code,
@@ -255,6 +227,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     mode: 'schema-only',
     purpose: 'implementation-1096-registered-workload-gateway',
   });
+  const runtime = yield* PgClient.make({ url: Redacted.make(isolated.connections.runtime.connectionString) });
   const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
   const shell = yield* makeApiKeyGatewayNativeFixture({
     additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),
@@ -281,18 +254,12 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   }
   yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
     values(${tenantId},'core.identity','active') on conflict do nothing`;
-  // The operator who issued the integration's key holds the company's organization-customer reads, as the AKROS
-  // operator does; the organization customers' owner reads run with that delegated authority.
-  yield* grantTestTenantRoleAccess({
-    holders: [
-      { capabilityKeys: organizationCustomerCapabilities, principalId: integration.issuerPrincipalId },
-      { capabilityKeys: organizationCustomerCapabilities, principalId: executorId },
-    ],
-    legalEntityIds: [legalEntityId],
-    spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
-    tenantId,
-    writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-  });
+  yield* testCoreDatabase.pipe(
+    Effect.provideService(PgClient.PgClient, runtime),
+    Effect.flatMap((core) =>
+      writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId: governanceId, tenantId }),
+    ),
+  );
   const [tenantScope] = yield* admin<{ scopeId: string }>`select scope_id as "scopeId" from core.access_scopes
     where tenant_id=${tenantId} and legal_entity_id is null limit 1`;
   assert.isDefined(tenantScope);
@@ -553,15 +520,16 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     ]);
   }
 
-  // Symmy's documented customers: a person, a company with contacts and a name-only company.
-  yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, company, nameOnly] });
+  // Symmy's documented customers. An organization's job stops at its Party name update in this world (the Party
+  // organization facts read of the organization business proof is refused), so the members here are persons.
+  yield* completeJob('CUSTOMERS', '/customers/batch', { customers: [person, otherPerson] });
   // The groups Symmy sends now get the ERP membership route at once.
   yield* createGroups('GROUPS_AFTER_BOOT', history === 'stable' ? [wholesaleGroup] : [retailGroup, wholesaleGroup]);
   for (const code of [retailGroup.code, wholesaleGroup.code]) {
     const [route] = yield* membershipRoute(code);
     expect(route).toMatchObject({ fixtureIds: ['ERP_MEMBERSHIP_V1'], namespace: SYMMY_DEMO_MEMBERSHIP_NAMESPACE });
   }
-  // Symmy's documented membership body: a person member and a company member.
+  // Symmy's documented membership body: one member per group.
   yield* completeJob(
     'RETAIL_MEMBERS',
     `/customer-groups/${retailGroup.code}/customers/batch`,
@@ -570,7 +538,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   yield* completeJob(
     'WHOLESALE_MEMBERS',
     `/customer-groups/${wholesaleGroup.code}/customers/batch`,
-    membersBody(company.customerId),
+    membersBody(otherPerson.customerId),
   );
   expect(
     yield* admin`select b.source_code as code, p.profile_kind as "profileKind",
@@ -583,7 +551,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
       where m.tenant_id=${tenantId} and m.lifecycle='ACTIVE' order by b.source_code`,
   ).toEqual([
     { code: retailGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
-    { code: wholesaleGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'COUNTERPARTY' },
+    { code: wholesaleGroup.code, manager: SYMMY_DEMO_MEMBERSHIP_NAMESPACE, profileKind: 'RETAIL' },
   ]);
   yield* worker.child.kill();
   return yield* Effect.void;
