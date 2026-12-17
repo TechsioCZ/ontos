@@ -1248,7 +1248,7 @@ it.live(
       );
       const population = 3000;
       yield* populate(admin, tenant, population);
-      const epoch = yield* readsOf(
+      const epochNow = readsOf(
         runtime,
         scope,
         [],
@@ -1257,8 +1257,11 @@ it.live(
         step('read the source epoch'),
         Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)),
       );
-      const changes = sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint,
-        statement_timestamp() - interval '1 minute', 1000) as value`;
+      // Covered up to the current epoch, so no impact names a Category: only the edge scan can.
+      const changesAfter = (covered: string) =>
+        sql`select catalog.public_category_changes(${tenant}::uuid, ${covered}::bigint,
+          statement_timestamp() - interval '1 minute', 1000) as value`;
+      const changes = changesAfter(yield* epochNow);
       const gate = Effect.fnUntraced(function* gate(
         planner: Planner,
         read: { readonly allowed: number; readonly name: string; readonly statement: ReturnType<typeof sql> },
@@ -1291,18 +1294,20 @@ it.live(
         });
       }
 
-      // One Category grant takes effect inside the window: the edge scan reads it, still not the population.
+      // One Category grant takes effect inside the window: the edge scan reads it, still not the population. The
+      // epoch is read again after the decision, so its own impact cannot name the Category in the edge scan's place.
       const edged = yield* uuid;
       yield* addCategory(admin, tenant, edged, null).pipe(step('add the Category decided inside the window'));
       const recent = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 10 }));
       yield* addGrant(admin, tenant, categoryGrant(edged), recent).pipe(step('grant that Category inside the window'));
+      const edgeChanges = changesAfter(yield* epochNow);
       for (const planner of planners) {
         const answer = yield* gate(planner, {
           allowed: 10,
           name: 'public_category_changes edge scan',
-          statement: changes,
+          statement: edgeChanges,
         });
-        expect(answer).toMatchObject({ categoryIds: expect.arrayContaining([edged]) });
+        expect(answer).toMatchObject({ categoryIds: [edged] });
       }
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
