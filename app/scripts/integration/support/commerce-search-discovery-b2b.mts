@@ -83,6 +83,30 @@ interface Company {
   readonly profileId: string;
 }
 
+const refusedBinding =
+  /^Discovery fixture create-applicability-binding: HTTP (?:403|503) \(CreateApplicabilityBindingAction(?:Forbidden|Unavailable)Problem/u;
+
+/**
+ * #1693: Assortment accepts a company's own Binding only for a Current Counterparty of this seller, and only on B2B.
+ * A company Party Registry does not know is denied; a company's Binding on B2C has no proven path and is not accepted.
+ */
+const refusedBindings = Effect.fnUntraced(function* refusedBindings(
+  policy: Effect.Success<ReturnType<typeof seedDiscoveryCompanyPolicy>>,
+  products: { readonly beta: string; readonly shared: string },
+  company: { readonly counterpartyId: string },
+) {
+  yield* Effect.logInfo('D26 scenario #1693: Bindings for a stranger and for a company on B2C are refused');
+  const stranger = yield* Effect.flip(policy.allow(products.shared, 'B2B', randomUUID()));
+  if (!stranger.message.startsWith('Discovery fixture create-applicability-binding: HTTP 403')) {
+    return yield* Effect.fail(failure(`a Binding for a company that is no Counterparty answered: ${stranger.message}`));
+  }
+  const onB2c = yield* Effect.flip(policy.allow(products.beta, 'B2C', company.counterpartyId));
+  if (!refusedBinding.test(onB2c.message)) {
+    return yield* Effect.fail(failure(`a company's Binding on B2C answered: ${onB2c.message}`));
+  }
+  return yield* Effect.void;
+});
+
 const prepare = Effect.fnUntraced(function* prepare(host: Host) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
@@ -110,6 +134,7 @@ const prepare = Effect.fnUntraced(function* prepare(host: Host) {
   const a = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
   const b = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
   yield* policy.allow(beta, 'B2B', b.counterpartyId);
+  yield* refusedBindings(policy, { beta, shared }, b);
   const guest = {
     d24BaseUrl: ownerBaseUrl('commerce-storefront-api'),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
@@ -205,7 +230,7 @@ type Lanes = Effect.Success<ReturnType<typeof observeDiscoveryCompanyLanes>>;
 
 /** The started host, its prepared seller and the means to settle company indexes and to ask as a buyer or Guest. */
 const startJourney = Effect.fnUntraced(function* startJourney() {
-  const host = yield* startDiscoveryHost({ companyRoutes: true });
+  const host = yield* startDiscoveryHost({ companies: true });
   const prepared = yield* prepare(host);
   const { slice } = prepared;
   const { admin, legalEntityId, tenantId } = host;

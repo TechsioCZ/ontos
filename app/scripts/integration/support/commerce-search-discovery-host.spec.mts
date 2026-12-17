@@ -139,7 +139,9 @@ const owners = [
   search,
   edge,
 ] as const;
-type Owner = (typeof owners)[number];
+/** Party Registry answers whether a company is a Current Counterparty: only the business-buyer host needs it. */
+const parties = 'party-registry';
+type Owner = (typeof owners)[number] | typeof parties;
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const { languageTag } = facts.intent;
 
@@ -177,17 +179,22 @@ const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: 
 });
 
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
-  options: { readonly companyRoutes?: boolean } = {},
+  options: { readonly companies?: boolean } = {},
 ) {
+  const hostOwners: readonly Owner[] = options.companies === true ? [...owners, parties] : owners;
   // Native children inherit the parent environment, including workers and unrelated owners.
   if (Option.isSome(yield* Config.option(Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS')))) {
     return yield* Effect.fail(new Error('Discovery fixture: inherited preview keys are not allowed'));
   }
-  const ports = yield* nativePorts(owners);
+  const ports = yield* nativePorts(hostOwners);
   const backends = Object.fromEntries([...ports].map(([owner, port]) => [owner, `http://127.0.0.1:${port}/`]));
-  const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(owners), backends);
+  const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(hostOwners), backends);
   const ownerBaseUrl = (owner: Owner) => `${backends[owner]}${owner}-api`;
-  const authority = yield* makeDiscoveryAuthority(snapshot, new URL(ownerBaseUrl(customerContext)).origin);
+  const authority = yield* makeDiscoveryAuthority(
+    snapshot,
+    new URL(ownerBaseUrl(customerContext)).origin,
+    options.companies === true ? [parties] : [],
+  );
   const storefront = localStorefrontValues([]);
   const contextSettings = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
@@ -202,7 +209,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
   const edgeSettings =
-    options.companyRoutes === true
+    options.companies === true
       ? {
           ...localEdge,
           ONTOS_STOREFRONT_ROUTE_LIMITS: yield* companyRouteLimits(localEdge.ONTOS_STOREFRONT_ROUTE_LIMITS).pipe(
@@ -250,7 +257,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
   });
   const { buildMarker, environment } = yield* start(search);
   const worker = { buildMarker, environment };
-  for (const owner of owners) {
+  for (const owner of hostOwners) {
     if (owner !== search && owner !== edge) {
       yield* start(owner);
     }

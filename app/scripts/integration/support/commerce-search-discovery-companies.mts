@@ -8,6 +8,7 @@ import { BootstrapCounterpartyAccessAdministratorResultSchema } from '../../../v
 import { CreateCounterpartyPurchasingProfileResultSchema } from '../../../verticals/commerce-customer-context/shared/actions/create-counterparty-purchasing-profile.ts';
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../../../verticals/commerce-customer-context/src/api/create-counterparty-purchasing-profile-action-client.ts';
+import { counterpartyCreateWithAuthorization, createPartyWithAuthorization } from '@app/party-registry/api/client';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 /**
@@ -17,14 +18,15 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
  * Commerce Portal like any customer.
  */
 const customerContext = 'commerce-customer-context';
+const partyRegistry = 'party-registry';
 const reason = 'D26 business buyer discovery';
 
 export interface DiscoveryCompanyAccess {
   readonly compositionRevision: string;
   readonly legalEntityId: string;
-  readonly ownerBaseUrl: (appId: typeof customerContext) => string | URL;
+  readonly ownerBaseUrl: (appId: typeof customerContext | typeof partyRegistry) => string | URL;
   readonly signBuyer: (
-    audience: typeof customerContext,
+    audience: typeof customerContext | typeof partyRegistry,
     legalEntity: true,
   ) => Effect.Effect<Redacted.Redacted, unknown>;
   readonly tenantId: string;
@@ -64,12 +66,64 @@ const counterpartyRef = (access: DiscoveryCompanyAccess, counterpartyId: string)
     tenantId: access.tenantId,
   }) as const;
 
-/** Staff onboard one company of the seller and name its access administrator. */
+const partyFailure = (step: string) => new Error(`Discovery company ${step}: Party Registry refused`);
+
+/** Party Registry's real Actions: an organization Party, then that Party as a Counterparty of the selected seller. */
+const registerCounterparty = Effect.fnUntraced(function* registerCounterparty(access: DiscoveryCompanyAccess) {
+  const options = Effect.gen(function* options() {
+    const authorization = yield* access
+      .signBuyer(partyRegistry, true)
+      .pipe(Effect.mapError(() => new Error('Discovery company: Party Registry authorization unavailable')));
+    return [
+      Redacted.value(authorization),
+      {
+        baseUrl: access.ownerBaseUrl(partyRegistry),
+        compositionRevision: access.compositionRevision,
+        correlationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+      },
+    ] as const;
+  });
+  const party = yield* createPartyWithAuthorization(
+    {
+      candidate: {
+        businessName: `Ratanová dílna ${randomUUID()}`,
+        evidenceRefs: ['document:d26-business-buyer'],
+        officialIdentifiers: [],
+        partyType: 'ORGANIZATION',
+        provenance: { method: 'DOCUMENT', source: 'operator' },
+        validFrom: yield* DateTime.now,
+      },
+    },
+    ...(yield* options),
+  ).pipe(Effect.mapError(() => partyFailure('create-party')));
+  if (party.outcome !== 'CREATED') {
+    return yield* Effect.fail(partyFailure(`create-party ${party.outcome}`));
+  }
+  const counterparty = yield* counterpartyCreateWithAuthorization(
+    {
+      partyRef: party.partyRef,
+      provenance: {
+        evidenceReference: 'document:d26-business-buyer',
+        method: 'SIGNED_CONTRACT',
+        reason,
+        source: 'operator',
+      },
+    },
+    ...(yield* options),
+  ).pipe(Effect.mapError(() => partyFailure('counterparty-create')));
+  if (counterparty.legalEntityRef.resourceId !== access.legalEntityId) {
+    return yield* Effect.fail(partyFailure('counterparty-create of another seller'));
+  }
+  return counterparty.counterpartyRef.resourceId;
+});
+
+/** Staff register one company as a Counterparty of the seller, onboard its purchasing profile and name its administrator. */
 export const onboardDiscoveryCompany = Effect.fn('Discovery.onboardCompany')(function* onboardCompany(
   access: DiscoveryCompanyAccess,
   administratorPrincipalId: string,
 ) {
-  const counterpartyId = randomUUID();
+  const counterpartyId = yield* registerCounterparty(access);
   const create = 'create-counterparty-purchasing-profile';
   const profile = yield* runDiscoveryOwnerAction(
     create,

@@ -82,6 +82,9 @@ const capabilityKeys = [
   'commerce.search.search-configuration-current.read',
   'commerce.customer-context.counterparty-purchasing-profile.create',
   'commerce.customer-context.counterparty-access-administrator.bootstrap',
+  'party.registry.party.create',
+  'party.registry.counterparty.create',
+  'party.registry.counterparty-current.read',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',
   'commerce.catalog.product-type.create',
@@ -142,6 +145,8 @@ const unavailable = (step: string) => new Error(`Discovery fixture: ${step} unav
 export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function* makeAuthority(
   snapshot: ActiveApplicationCompositionSnapshot,
   providerOrigin: string,
+  /** Further owners started in this host, each with its own relay credential. */
+  extraOwners: readonly 'party-registry'[] = [],
 ) {
   const database = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -189,6 +194,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       { sourceAppId: 'assortment' },
       { sourceAppId: searchAudience },
       { sourceAppId: 'commerce-storefront-api' },
+      ...extraOwners.map((sourceAppId) => ({ sourceAppId })),
     ],
     commerceExternalIdentityDeployment,
     ownedDatabase: database,
