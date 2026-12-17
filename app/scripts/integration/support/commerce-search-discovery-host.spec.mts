@@ -186,11 +186,23 @@ const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: 
  */
 const partyDatabase = Effect.fnUntraced(function* partyDatabase(runtimeUrl: string) {
   const clone = new URL(runtimeUrl);
-  const party = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')));
-  party.pathname = clone.pathname;
-  party.hostname = clone.hostname;
-  party.port = clone.port;
-  return { PARTY_REGISTRY_DATABASE_URL: party.href };
+  // The CI environment names these identities on its own database; a child inherits them unless retargeted.
+  const retarget = (url: Redacted.Redacted) => {
+    const target = new URL(Redacted.value(url));
+    target.pathname = clone.pathname;
+    target.hostname = clone.hostname;
+    target.port = clone.port;
+    return target.href;
+  };
+  const request = yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL');
+  const worker = yield* Config.option(Config.Redacted('PARTY_REGISTRY_WORKER_DATABASE_URL'));
+  return Option.match(worker, {
+    onNone: () => ({ PARTY_REGISTRY_DATABASE_URL: retarget(request) }),
+    onSome: (url) => ({
+      PARTY_REGISTRY_DATABASE_URL: retarget(request),
+      PARTY_REGISTRY_WORKER_DATABASE_URL: retarget(url),
+    }),
+  });
 });
 
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
