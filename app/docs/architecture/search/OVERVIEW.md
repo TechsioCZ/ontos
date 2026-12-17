@@ -6,7 +6,9 @@ Search engine serves two consumers:
 - **OntOS Search**: staff search across MicroVerticals, inside the Shell.
 - **Commerce Search**: storefront search for Guests, through the Commerce Storefront API.
 
-How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md).
+How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md). Which owner provides each
+fact Commerce Search shows or decides on, and through which contract, is in
+[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md).
 
 ## One engine
 
