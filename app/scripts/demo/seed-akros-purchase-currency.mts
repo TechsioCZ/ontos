@@ -28,7 +28,7 @@ import {
   retainAgentOperatorSessionCookies,
 } from './agent-operator-session.mts';
 import { AgentProfileOperatorLive, authenticateAgentProfileOperator } from './agent-profile-operator.mts';
-import { observeCurrencyPolicy } from '../../verticals/commerce-customer-context/src/integrations/currency-observation.ts';
+import { observeCurrencyPolicy } from '../../apps/shell-super-app/api/market-currency/currency-plan.ts';
 import {
   akrosCopyDestination,
   akrosPlaygroundAccounts,
@@ -124,7 +124,7 @@ const observe = (client: Pick<SeedClient, 'call'>, markets: Effect.Success<Retur
       { at },
       PurchaseCurrencyPolicyCurrentResponseSchema,
     );
-    return yield* observeCurrencyPolicy(policy, markets, at, akrosCopyDestination.tenantId);
+    return yield* observeCurrencyPolicy(policy, markets, at);
   });
 const modes = ['apply', 'dry-run', 'verify'] as const;
 type Mode = (typeof modes)[number];

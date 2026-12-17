@@ -1,5 +1,5 @@
 import { currencyRequestCookie } from '../../apps/shell-super-app/api/market-currency/request.ts';
-import { strict as assert } from 'node:assert';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Effect, Exit } from 'effect';
 import { requireCurrencyAuthority } from '../../apps/shell-super-app/api/auth/currency-authority.ts';
@@ -44,7 +44,7 @@ const run = ({ company = seller, pricing = tenant, refuse, changeScope = false }
   );
   return { allowed: Exit.isSuccess(result), calls };
 };
-test('direct execution requires the two exact registered actions in their owner scopes', () => {
+await test('direct execution requires the two exact registered actions in their owner scopes', () => {
   assert.deepEqual(run(), {
     allowed: true,
     calls: [
@@ -53,10 +53,10 @@ test('direct execution requires the two exact registered actions in their owner 
     ],
   });
 });
-test('proposal-only and revoked execution fail closed for either owner', () => {
+await test('proposal-only and revoked execution fail closed for either owner', () => {
   for (const refuse of ['required', 'forbidden']) assert.equal(run({ refuse }).allowed, false);
 });
-test('tenant, session, actor, company and resolved scope drift fail before probing any action', () => {
+await test('tenant, session, actor, company and resolved scope drift fail before probing any action', () => {
   for (const change of [
     { tenantId: 'other' },
     { authContextRef: 'better-auth-session:two' },
@@ -72,10 +72,12 @@ test('tenant, session, actor, company and resolved scope drift fail before probi
   assert.deepEqual(run({ changeScope: true }), { allowed: false, calls: [] });
 });
 
-test('only a same-origin cookie is admitted; no forwarded identity headers', () => {
+await test('only a same-origin cookie is admitted; no forwarded identity headers', () => {
   const origin = 'https://shell.example';
   const request = { origin, cookie: 'session=test', 'x-principal-id': 'ignored' };
-  assert.deepEqual([...currencyRequestCookie(request, origin)], [['cookie', request.cookie]]);
+  const headers = currencyRequestCookie(request, origin);
+  assert.ok(headers);
+  assert.deepEqual([...headers], [['cookie', request.cookie]]);
   for (const invalid of [
     { origin },
     { cookie: 'test' },

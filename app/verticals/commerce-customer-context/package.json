@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    "./currency-observation": "./src/integrations/currency-observation.ts",
+    "./api/administer-purchase-currency-policy-action": "./shared/apis/administer-purchase-currency-policy-action.ts",
     "./actions/add-saved-address": "./shared/actions/add-saved-address.ts",
     "./actions/admit-customer-group-membership-snapshot": "./shared/actions/admit-customer-group-membership-snapshot.ts",
     "./actions/assign-counterparty-price-group": "./shared/actions/assign-counterparty-price-group.ts",

@@ -89,10 +89,11 @@ const network = browserNetwork(
   ),
 );
 
-const mount = (onAwaitingApproval: () => void = constVoid) =>
+const mount = (onAwaitingApproval: () => void = constVoid, currencyEligible = false) =>
   mountInRoute(
     <PriceListEditor
       canManage
+      currencyEligible={currencyEligible}
       market={market}
       onAwaitingApproval={onAwaitingApproval}
       refresh={Effect.void}
@@ -126,6 +127,22 @@ beforeEach(() => {
 afterEach(unmountAll);
 
 describe('price list editor', () => {
+  it.live('currency consent can be selected and withdrawn without sending a command', () =>
+    Effect.gen(function* toggleCurrencyConsent() {
+      yield* pinTestDocument;
+      yield* mount(constVoid, true);
+      const consent = Option.getOrThrow(
+        Option.fromNullOr(document.querySelector<HTMLElement>('#market-pricing-consent')),
+      );
+      expect(saveButton().disabled).toBe(true);
+      yield* acted(() => consent.click());
+      expect(saveButton().disabled).toBe(false);
+      yield* acted(() => consent.click());
+      expect(saveButton().disabled).toBe(true);
+      expect(commands).toHaveLength(0);
+    }).pipe(Effect.provide(network)),
+  );
+
   it.live('typing changes only the draft: nothing is sent while the user types or waits', () =>
     Effect.gen(function* typingSendsNothing() {
       yield* pinTestDocument;

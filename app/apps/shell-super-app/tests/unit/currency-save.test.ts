@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'effect-rstest';
-import { verifyCurrencySave, decodeCurrencyRequest } from '../../src/market-admin/currency-save.ts';
-import type { CurrencySaveIntent } from '../../src/market-admin/currency-save.ts';
+import { verifyCurrencySave, decodeCurrencyRequest } from '../../api/market-currency/currency-save.ts';
+import type { CurrencySaveIntent } from '../../api/market-currency/currency-save.ts';
 import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { Effect, Schema } from 'effect';
-import { configureIfChanged, saveWithCurrencyPolicy } from '../../src/market-admin/currency-save-flow.ts';
-import type { CurrencySaveBinding } from '../../src/market-admin/currency-save-flow.ts';
+import { configureIfChanged, saveWithCurrencyPolicy } from '../../api/market-currency/currency-save-flow.ts';
+import type { CurrencySaveBinding } from '../../api/market-currency/currency-save-flow.ts';
 
 const marketId = Schema.decodeUnknownSync(MarketIdSchema)('30ef3aa2-1879-42aa-9e22-70d59ed01f95');
 const intent: CurrencySaveIntent = {

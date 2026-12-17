@@ -1,48 +1,15 @@
-import type { MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
-import type { CurrentMarketCatalogResponse } from '../../shared/apis/current-market-catalog.ts';
-import { Schema } from 'effect';
-import {
-  normalizeExchangeRate,
-  MarketIdSchema,
-  MarketCodeSchema,
-  MarketCurrencySchema,
-  ExchangeRateSchema,
-  MarketOfferModeSchema,
-  RoundingMinorSchema,
-} from '@app/merchandise-storefront-contracts/market-offers';
+import { type Effect, Schema } from 'effect';
+import { CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
+import type { executeCurrentMarketCatalogWithAuthorization } from '@app/commerce-market-catalog/api/client';
+import { normalizeExchangeRate, type MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 
-// Only the AKROS playground has opted into this cross-owner operation.
-export const currencyTarget = {
-  tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
-  legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
-  storefrontId: 'akros-storefront',
-} as const;
-const revision = Schema.Int.check(Schema.isGreaterThan(0));
-export const CurrencyRequest = Schema.Struct({
-  consent: Schema.Literal('extend-tenant-support-and-reconcile-seller'),
-  command: Schema.TaggedStruct('ConfigureMarket', {
-    marketId: MarketIdSchema,
-    marketCode: MarketCodeSchema,
-    currency: MarketCurrencySchema,
-    exchangeRate: ExchangeRateSchema,
-    expectedRevision: revision,
-    roundingMinor: RoundingMinorSchema,
-    offerMode: MarketOfferModeSchema,
-  }),
-});
+type CurrentMarketCatalogResponse = Effect.Success<ReturnType<typeof executeCurrentMarketCatalogWithAuthorization>>;
 export const decodeCurrencyRequest = Schema.decodeUnknownEffect(CurrencyRequest, { onExcessProperty: 'error' });
-export const CurrencyResponse = Schema.Union([
-  Schema.Struct({ status: Schema.Literals(['verified', 'incomplete']), revision }),
-  Schema.Struct({ status: Schema.Literal('reload') }),
-  Schema.Struct({ status: Schema.Literal('proposed') }),
-]);
-export interface CurrencySaveIntent {
+export type CurrencySaveIntent = typeof CurrencyRequest.Type & {
   readonly tenantId: string;
   readonly legalEntityId: string;
   readonly marketId: string;
-  readonly command: typeof CurrencyRequest.Type.command;
-  readonly consent: 'extend-tenant-support-and-reconcile-seller';
-}
+};
 
 export interface CurrencySaveEvidence {
   readonly intent: CurrencySaveIntent;

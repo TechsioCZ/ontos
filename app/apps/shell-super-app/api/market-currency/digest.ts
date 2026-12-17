@@ -1,7 +1,17 @@
-import { Effect } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
+import { WebCrypto } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
-export const digest = (value: unknown) =>
-  Effect.tryPromise({
-    try: () => globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value))),
-    catch: () => new Error('Currency request digest failed'),
-  }).pipe(Effect.map((bytes) => Hex.encode(new Uint8Array(bytes))));
+
+class CurrencyDigestFailed extends Schema.TaggedError<CurrencyDigestFailed>()('CurrencyDigestFailed', {
+  cause: Schema.Redacted(Schema.Unknown),
+}) {}
+const encodeKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+export const digest = Effect.fn('Currency.digest')(function* digest(parts: readonly unknown[]) {
+  const json = yield* encodeKey(parts);
+  const crypto = yield* WebCrypto.WebCrypto;
+  const bytes = yield* Effect.tryPromise({
+    catch: (cause) => new CurrencyDigestFailed({ cause: Redacted.make(cause) }),
+    try: crypto.subtle.digest.bind(crypto.subtle, 'SHA-256', new TextEncoder().encode(json)),
+  }).pipe(Effect.timeout('5 seconds'));
+  return Hex.encode(new Uint8Array(bytes));
+});

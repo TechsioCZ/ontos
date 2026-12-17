@@ -10,12 +10,20 @@ import {
   useUnsavedChangesGuard,
 } from '@app/admin-ui';
 import type { DraftSaveResult, SaveOutcome } from '@app/admin-ui';
-import { FormReact, FormRoot, useAtomSet, useAtomSubscribe, useAtomValue } from '@app/core-runtime/ui/form';
+import {
+  CheckboxField,
+  FormReact,
+  FormRoot,
+  useAtomSet,
+  useAtomSubscribe,
+  useAtomValue,
+} from '@app/core-runtime/ui/form';
 import type { MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 import type { executeRecords } from '@app/merchandise/apis/records/client';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Effect, Option, Predicate, Schema } from 'effect';
+import type { HttpClient } from 'effect/http';
 import { useEffect, useRef, useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { commandOutcome, offerCommand, sameSectionDraft, saveSectionEffect } from './assortment-save.ts';
@@ -27,7 +35,6 @@ import { LiveChecks, PricingFields, pricingControls, pricingFields } from './mar
 import { MarketPricingFormSchema, configureMarketCommand, pricingFormOf, pricingIssues } from './market-form.ts';
 import type { MarketPricingForm } from './market-form.ts';
 import { failureText, useMarketText } from './market-ui.tsx';
-import { currencyTarget } from './currency-save.ts';
 import { currencyPolicyOwner } from './currency-policy-owner.ts';
 import { marketExceptionsData } from './page-data.ts';
 import { PriceListSetup } from './price-list-setup.tsx';
@@ -36,6 +43,7 @@ import type { ExceptionsInput, MarketInput, WriteFailure, WriteOutcome } from '.
 export { priceListSaveResult } from './assortment-save.ts';
 
 interface AssortmentSectionProps {
+  readonly currencyEligible: boolean;
   readonly input: MarketInput;
   readonly market: CurrentMarket;
   /** A change was parked for approval: nothing changed yet. */
@@ -57,6 +65,7 @@ export interface ExceptionsSpec {
 
 interface PriceListEditorProps {
   readonly canManage: boolean;
+  readonly currencyEligible?: boolean;
   readonly exceptions?: ExceptionsSpec | undefined;
   readonly market: CurrentMarket;
   readonly onAwaitingApproval: () => void;
@@ -73,16 +82,15 @@ const isSaveOutcome = Schema.is(SaveOutcomeSchema);
  * The price list as the section's form shows it. Typing changes only the section's draft; its Save sends it, so the
  * form itself is never submitted.
  */
-const priceListForm = FormReact.make(pricingFields, {
-  fields: pricingControls,
+const priceListForm = FormReact.make(pricingFields.addField('consent', Schema.Boolean), {
+  fields: { ...pricingControls, consent: CheckboxField },
   onSubmit: () => Effect.void,
   runtime: browserAtomRuntime,
 });
 
-type PriceListValues = typeof priceListForm.schema.Encoded;
-
 const decodePricing = Schema.decodeUnknownOption(MarketPricingFormSchema);
 
+type PriceListValues = Omit<typeof priceListForm.schema.Encoded, 'consent'>;
 const samePricing = (values: PriceListValues, pricing: MarketPricingForm): boolean =>
   values.currency === pricing.currency &&
   values.exchangeRate === pricing.exchangeRate &&
@@ -95,10 +103,12 @@ const samePricing = (values: PriceListValues, pricing: MarketPricingForm): boole
  * started.
  */
 const PricingDraft = ({
+  consent,
   onPricing,
   pricing,
 }: {
-  readonly onPricing: (pricing: MarketPricingForm) => void;
+  readonly consent: boolean;
+  readonly onPricing: (pricing: MarketPricingForm, consent: boolean) => void;
   readonly pricing: MarketPricingForm;
 }) => {
   const values = useAtomValue(priceListForm.values);
@@ -108,22 +118,22 @@ const PricingDraft = ({
     (next) => {
       // The choices offer only the currencies and offer modes a price list takes.
       const shown = next.pipe(Option.flatMap(decodePricing));
-      if (Option.isSome(shown)) {
-        onPricing(shown.value);
+      if (Option.isSome(shown) && Option.isSome(next)) {
+        onPricing(shown.value, next.value.consent);
       }
     },
     { immediate: false },
   );
-  const shownDraft = useRef(pricing);
+  const shownDraft = useRef({ consent, pricing });
   useEffect(() => {
-    if (shownDraft.current === pricing) {
+    if (shownDraft.current.pricing === pricing && shownDraft.current.consent === consent) {
       return;
     }
-    shownDraft.current = pricing;
-    if (Option.exists(values, (shown) => !samePricing(shown, pricing))) {
-      setValues(pricing);
+    shownDraft.current = { consent, pricing };
+    if (Option.exists(values, (shown) => shown.consent !== consent || !samePricing(shown, pricing))) {
+      setValues({ ...pricing, consent });
     }
-  }, [pricing, setValues, values]);
+  }, [consent, pricing, setValues, values]);
   return null;
 };
 
@@ -137,6 +147,7 @@ const outcomeOf = (result: DraftSaveResult<SectionDraft>): SaveOutcome | number 
  */
 export const PriceListEditor = ({
   canManage,
+  currencyEligible,
   exceptions,
   market,
   onAwaitingApproval,
@@ -160,10 +171,11 @@ export const PriceListEditor = ({
     value: SectionDraft,
     confirmed: SectionDraft,
     expectedRevision: number,
-  ): Effect.Effect<DraftSaveResult<SectionDraft>> => {
+  ): Effect.Effect<DraftSaveResult<SectionDraft>, never, HttpClient.HttpClient> => {
     const input = exceptions?.input;
     if (
-      !input ||
+      input === undefined ||
+      currencyEligible !== true ||
       input.marketId !== marketId ||
       market.marketRef.tenantId !== input.tenantId ||
       market.sellingLegalEntityRef.tenantId !== input.tenantId ||
@@ -171,8 +183,9 @@ export const PriceListEditor = ({
       market.lifecycle !== 'ACTIVE' ||
       !canManage ||
       Object.keys(value.offers).length > 0
-    )
+    ) {
       return Effect.succeed('failed');
+    }
     const command = configureMarketCommand({
       expectedRevision,
       form: value.pricing,
@@ -188,15 +201,20 @@ export const PriceListEditor = ({
         },
         onSuccess: (result): DraftSaveResult<SectionDraft> => {
           setFailure(null);
-          if (result.status === 'proposed') return 'proposed';
+          if (result.status === 'proposed') {
+            return 'proposed';
+          }
           setIncomplete(result.status !== 'verified');
-          if (result.status === 'reload') return 'conflict';
-          if (result.status === 'incomplete')
+          if (result.status === 'reload') {
+            return 'conflict';
+          }
+          if (result.status === 'incomplete') {
             return {
               confirmed: { ...confirmed, pricing: value.pricing },
-              revision: result.revision,
               outcome: 'failed',
+              revision: result.revision,
             };
+          }
           return result.revision;
         },
       }),
@@ -230,7 +248,7 @@ export const PriceListEditor = ({
         onDone?.(text('detail.assortment.saved', { code: market.marketCode }));
       }
     });
-  const record = useRecordDraft<SectionDraft, never>({
+  const record = useRecordDraft<SectionDraft, HttpClient.HttpClient>({
     equals: sameSectionDraft,
     isValid: (value, confirmed) =>
       pricingIssues(value.pricing).length === 0 &&
@@ -242,9 +260,9 @@ export const PriceListEditor = ({
     revision: settings.revision,
     runtime: browserRuntime,
     save: (value, expectedRevision, confirmed) =>
-      (Boolean(value.currencyRequest) !== Boolean(confirmed.currencyRequest)
-        ? saveCurrencies(value, confirmed, expectedRevision)
-        : saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision)
+      (Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest)
+        ? saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision)
+        : saveCurrencies(value, confirmed, expectedRevision)
       ).pipe(Effect.tap(announce)),
     server: { offers: {}, pricing: pricingFormOf(settings) },
   });
@@ -302,37 +320,40 @@ export const PriceListEditor = ({
   const handleSave = record.save;
   return (
     <div className="flex flex-col gap-150">
-      <FormRoot defaultValues={record.draft.pricing} form={priceListForm} translateMessage={(message) => text(message)}>
+      <FormRoot
+        defaultValues={{ ...record.draft.pricing, consent: requested }}
+        form={priceListForm}
+        translateMessage={(message) => text(message)}
+      >
         <PricingDraft
-          onPricing={(pricing) =>
-            record.setDraft((current) => (samePricing(pricing, current.pricing) ? current : { ...current, pricing }))
+          consent={requested}
+          onPricing={(pricing, consent) =>
+            record.setDraft((current) =>
+              samePricing(pricing, current.pricing) && consent === requested
+                ? current
+                : { ...current, currencyRequest: consent !== Boolean(base.currencyRequest), pricing },
+            )
           }
           pricing={record.draft.pricing}
         />
         {/* An invalid price list names its fields at once. */}
         <LiveChecks checking form={priceListForm} />
         <PricingFields form={priceListForm} prefix="market-pricing" size="sm" />
-      </FormRoot>
-      {market.lifecycle === 'ACTIVE' &&
-        exceptions?.input.tenantId === currencyTarget.tenantId &&
-        exceptions.input.legalEntityId === currencyTarget.legalEntityId && (
-          <label>
-            <input
-              type="checkbox"
-              checked={requested}
-              disabled={
-                record.status === 'saving' ||
-                record.status === 'proposed' ||
-                (!requested && Object.keys(record.draft.offers).length > 0)
-              }
-              onChange={() => record.setDraft((current) => ({ ...current, currencyRequest: !current.currencyRequest }))}
-            />
-            {text('detail.assortment.currencyConsent', {
+        {currencyEligible === true && (
+          <priceListForm.consent
+            disabled={
+              record.status === 'saving' ||
+              record.status === 'proposed' ||
+              (!requested && Object.keys(record.draft.offers).length > 0)
+            }
+            id="market-pricing-consent"
+            label={text('detail.assortment.currencyConsent', {
               code: market.marketCode,
               currency: record.draft.pricing.currency,
             })}
-          </label>
+          />
         )}
+      </FormRoot>
       {incomplete && <StatusText status="error">{text('detail.assortment.currencyIncomplete')}</StatusText>}
       {exceptionsView}
       <SaveBar
@@ -348,6 +369,7 @@ export const PriceListEditor = ({
 };
 interface PriceListProps {
   readonly canManage: boolean;
+  readonly currencyEligible: boolean;
   readonly exceptions: ExceptionsSpec | undefined;
   readonly market: CurrentMarket;
   readonly onAwaitingApproval: () => void;
@@ -359,6 +381,7 @@ interface PriceListProps {
 
 const PriceList = ({
   canManage,
+  currencyEligible,
   exceptions,
   market,
   onAwaitingApproval,
@@ -383,6 +406,7 @@ const PriceList = ({
   return (
     <PriceListEditor
       canManage={editable}
+      currencyEligible={currencyEligible}
       exceptions={exceptions}
       key={market.marketRef.resourceId}
       market={market}
@@ -396,6 +420,7 @@ const PriceList = ({
 };
 
 export const AssortmentSection = ({
+  currencyEligible,
   input,
   market,
   onAwaitingApproval,
@@ -426,6 +451,7 @@ export const AssortmentSection = ({
     <SectionCard title={text('detail.assortment.title')}>
       <PriceList
         canManage={canManage}
+        currencyEligible={currencyEligible}
         exceptions={exceptions}
         market={market}
         onAwaitingApproval={onAwaitingApproval}

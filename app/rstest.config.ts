@@ -26,6 +26,8 @@ const elsewhere = [...operatorTests, ...ownedClusterTests].map((file) => `!${fil
 
 // These use Node's test context (including t.mock), and run through the demo matrix's native CI row.
 export const nativeScriptTests = [
+  'scripts/demo/akros-currency-authority.test.mjs',
+  'scripts/demo/akros-currency-preflight.test.mjs',
   'scripts/demo/symmy-demo-source-policies.test.mts',
   'scripts/ops/stage-symmy-full-function-proof.test.mts',
   'scripts/ops/stage-symmy-negative-proof.test.mts',

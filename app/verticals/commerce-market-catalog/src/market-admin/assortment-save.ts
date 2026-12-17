@@ -130,7 +130,7 @@ const partlySaved = (
   revision: number,
 ): PartlySaved<SectionDraft> => ({
   confirmed: {
-    ...(value.currencyRequest ? { currencyRequest: true } : {}),
+    currencyRequest: value.currencyRequest === true,
     offers: Object.fromEntries(
       Object.entries(value.offers).map(([productId, edit]) => [
         productId,

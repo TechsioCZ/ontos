@@ -1,13 +1,17 @@
 import type { OperationalScope, TrustedPrincipalContext } from '@app/core-runtime';
 import type { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
+import { SecureRandom } from 'effect/crypto';
 import type { OperationalScopeResolver } from '@app/core-runtime/operations/context';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
+
+class CurrencyAuthorityDenied extends Schema.TaggedError<CurrencyAuthorityDenied>()('CurrencyAuthorityDenied', {}) {}
 
 export const currencyActions = Object.freeze({
   pricing: 'commerce.pricing.set-supported-currencies',
   seller: 'commerce.customer-context.administer-purchase-currency-policy',
 } as const);
-const denied = () => Effect.fail(new Error('Direct currency authority unavailable'));
+const hasIdentity = Schema.is(Schema.NonEmptyString);
+const denied = () => Effect.fail(new CurrencyAuthorityDenied());
 
 // A binding identifies a login method, not a session. Never send the Better Auth reference to a client.
 const matches = (pin: TrustedPrincipalContext, current: TrustedPrincipalContext, company?: string) =>
@@ -19,42 +23,51 @@ const matches = (pin: TrustedPrincipalContext, current: TrustedPrincipalContext,
   current.tenantId === pin.tenantId &&
   current.legalEntityId === company;
 
-export const requireCurrencyAuthority = (
-  resolver: (typeof OperationalScopeResolver)['Service'],
-  authority: Pick<(typeof ActionAuthority)['Service'], 'checkActionAuthorities'>,
-  seller: TrustedPrincipalContext,
-  pricing: TrustedPrincipalContext,
-  pin: TrustedPrincipalContext = seller,
-) =>
-  Effect.gen(function* () {
+export const requireCurrencyAuthority = Effect.fn('Currency.requireCurrencyAuthority')(
+  function* requireCurrencyAuthority(
+    resolver: Pick<(typeof OperationalScopeResolver)['Service'], 'resolve'>,
+    authority: Pick<(typeof ActionAuthority)['Service'], 'checkActionAuthorities'>,
+    seller: TrustedPrincipalContext,
+    pricing: TrustedPrincipalContext,
+    pin: TrustedPrincipalContext = seller,
+  ) {
     if (
-      !pin.legalEntityId ||
-      !pin.tenantId ||
-      !pin.principalId ||
-      !pin.authBindingId ||
-      !pin.authContextRef ||
+      !hasIdentity(pin.legalEntityId) ||
+      !hasIdentity(pin.tenantId) ||
+      !hasIdentity(pin.principalId) ||
+      !hasIdentity(pin.authBindingId) ||
+      !hasIdentity(pin.authContextRef) ||
       !matches(pin, seller, pin.legalEntityId) ||
       !matches(pin, pricing)
-    )
+    ) {
       return yield* denied();
+    }
+    const correlationId = Effect.sync(() => SecureRandom.uuidV4Unsafe());
     const company = yield* resolver.resolve({
-      principal: seller,
+      correlationId: yield* correlationId,
       legalEntityScope: 'required',
-      correlationId: globalThis.crypto.randomUUID(),
+      principal: seller,
     });
+    if (!matches(pin, company, pin.legalEntityId)) {
+      return yield* denied();
+    }
     const tenant = yield* resolver.resolve({
-      principal: pricing,
+      correlationId: yield* correlationId,
       legalEntityScope: 'forbidden',
-      correlationId: globalThis.crypto.randomUUID(),
+      principal: pricing,
     });
-    if (!matches(pin, company, pin.legalEntityId) || !matches(pin, tenant)) return yield* denied();
-    const check = (scope: OperationalScope, actionKey: string) =>
-      Effect.gen(function* () {
-        const rows = yield* authority.checkActionAuthorities({ scope, actionKeys: [actionKey] });
-        if (rows.length !== 1 || rows[0]?.actionKey !== actionKey || rows[0].execute !== 'allowed')
-          return yield* denied();
-      });
+    if (!matches(pin, tenant)) {
+      return yield* denied();
+    }
+    const check = Effect.fn('Currency.check')(function* check(scope: OperationalScope, actionKey: string) {
+      const rows = yield* authority.checkActionAuthorities({ actionKeys: [actionKey], scope });
+      if (rows.length !== 1 || rows[0]?.actionKey !== actionKey || rows[0].execute !== 'allowed') {
+        return yield* denied();
+      }
+      return scope;
+    });
     yield* check(company, currencyActions.seller);
     yield* check(tenant, currencyActions.pricing);
-    return { seller, pricing, authBindingId: pin.authBindingId };
-  });
+    return { authBindingId: pin.authBindingId, pricing, seller };
+  },
+);
