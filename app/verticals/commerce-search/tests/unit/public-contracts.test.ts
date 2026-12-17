@@ -115,6 +115,13 @@ const effectiveDefaults = {
 const currentView = { ...effectiveDefaults, draftVersion: 0, options: discoveryDefaultsV1.options, provenance: {} };
 const toggles = [false, true];
 const nonNegative = { minimum: 0 };
+const suggestionBound = { maximum: 24, minimum: 0 };
+const suggestionBounds = {
+  categories: suggestionBound,
+  content: suggestionBound,
+  products: suggestionBound,
+  total: { maximum: 72, minimum: 0 },
+};
 const capabilityView = {
   ...effectiveDefaults,
   capabilitiesRevision: commerceSearchCapabilitiesRevision,
@@ -122,7 +129,7 @@ const capabilityView = {
   installed: commerceSearchCapabilityStates,
   supported: {
     autocompleteEnabled: toggles,
-    autocompleteLimits: nonNegative,
+    autocompleteLimits: suggestionBounds,
     classWeights: { maximum: 1000, minimum: 0 },
     facetSelections: { enabled: toggles, order: nonNegative },
     fields: { enabled: toggles, typo: toggles, weightClasses: WeightClassSchema.literals },
@@ -178,7 +185,7 @@ describe('Commerce Search public contracts', () => {
     expect(decodedPages([1, 24])).toEqual([true, true, true, true]);
     expect(decodedPages([0, 25, 1.5]).some(Boolean)).toBe(false);
     expect(Option.isNone(full({ ...request, tenantId: 'another tenant' }))).toBe(true);
-    expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
+    expect(Option.isNone(listing({ ...request, sort: 'RATING' }))).toBe(true);
     expect(Option.isSome(listing({ ...request, sort: 'TITLE_ASC' }))).toBe(true);
     const suggest = Schema.decodeUnknownOption(StorefrontSuggestionsRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     expect(Option.isSome(suggest(request))).toBe(true);
@@ -447,6 +454,15 @@ describe('Commerce Search public contracts', () => {
         }),
       ),
     ).toBe(true);
+    for (const autocompleteLimits of [
+      { ...suggestionBounds, products: { maximum: 25, minimum: 0 } },
+      { ...suggestionBounds, total: { maximum: 73, minimum: 0 } },
+      nonNegative,
+    ]) {
+      expect(
+        Option.isNone(decode({ ...capabilityView, supported: { ...capabilityView.supported, autocompleteLimits } })),
+      ).toBe(true);
+    }
   });
 
   it('reports requested lanes without runs and the reconciliation schedule independently of the heartbeat', () => {
