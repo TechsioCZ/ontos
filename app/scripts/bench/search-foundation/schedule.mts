@@ -97,6 +97,11 @@ const namedGroup = (expected: {
   readonly requiredContentIds?: readonly string[];
 }) => hasIds(expected.requiredCategoryIds) || hasIds(expected.requiredContentIds);
 
+type ListingFilters = Extract<CapacityQuestion, { readonly class: 'storefront.listing' }>['request']['filters'];
+/** Only a named Category, Brand or attribute filter browses; a price range alone names nothing. */
+const namesFilter = (filters: ListingFilters) =>
+  (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
+
 // Diagnostic probes stay in the mixed run. A sustained sample must require an independently named hit:
 // an empty page or a ready facet container alone does not establish that the operation was performed.
 const sustainedQuestion = (question: CapacityQuestion) => {
@@ -118,8 +123,7 @@ const sustainedQuestion = (question: CapacityQuestion) => {
   const { expect } = question;
   return (
     facets === true &&
-    filters !== undefined &&
-    Object.values(filters).some((values) => values.length > 0) &&
+    namesFilter(filters) &&
     expect.state === 'results' &&
     hasIds(expect.requiredProductIds) &&
     expect.total !== undefined &&
