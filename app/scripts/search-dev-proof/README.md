@@ -80,6 +80,13 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
      answer with no hit and an explicit zero total. A declared 503 meanwhile is waited out and counted; a no-results
      question still unavailable at the bound FAILs as unavailable. A 5xx without a declared retryable problem, or a
      lost answer, FAILs; a run that saw no 503 reports the unavailable side BLOCKED.
+   - **Question bounds** (`questions.mts`, #1642), on each route: whitespace of any kind (tab, newline, no-break and
+     ideographic space) must answer `empty_query`; a question of 201 characters, one with a NUL and one with an
+     unpaired surrogate must each answer a 400 problem, never a question cut down and searched; the longest legal
+     question (200 characters of words starting with `nula<token>`) must answer a complete HTTP 200 with no hit and an
+     explicit zero total. No answer may carry internal metadata (`partial`, `omittedCount`, `degraded`, `indexTotal`,
+     `complete`, `hiddenProducts` …), and no problem may carry result members (`items`, `total`, `groups` …)
+     (`disclosure.mts`, #1630). A declared 503 meanwhile is waited out and counted like the outcomes.
    - **Result links** (`links.mts`): the run Product's full search and suggestion hits must carry an available https
      link, which is opened anonymously (no token, redirects reported, never followed). The page must head with the
      hit's name and offer the Product's own Variant, with none marked current; an exact-Variant link must open with
@@ -109,5 +116,14 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    the live answer to the freshness bound for the change. The restore always runs once anything changed, also on a
    failure or interruption: it saves the original layer again, validates it and rolls back to the original
    activation, then requires the original effective options, fingerprint, draft head and live answer.
+
+8. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+   run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
+   serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
+   second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
+   passes. Three checks: every 5xx is a declared retryable 503/504 problem and every question is answered (a run that
+   saw no 503 reports this BLOCKED: DEV stayed available); no complete answer (no next page, an explicit total) leaves
+   out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
+   metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
 
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.

@@ -8,6 +8,7 @@ import { FetchHttpClient } from 'effect/http';
 import { runToken } from '../search-local/seed-data.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
+import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
 import type { ProofPhase, ProofRunId } from './report.mts';
 import {
@@ -21,7 +22,7 @@ import {
   record,
 } from './report.mts';
 import { runStaffProof, signInAll } from './staff.mts';
-import { runStorefrontProof } from './storefront.mts';
+import { openGuestReader, runStorefrontProof } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -111,6 +112,15 @@ const runProof = (
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
       runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Last, so the rebuild it brings about runs under no timed read and no configuration change.
+    enter('storefront');
+    yield* runOutageProof({
+      product: storefront.pipe(Option.map(({ productId, query }) => ({ productId, query }))),
+      read: Option.isSome(storefront) ? yield* openGuestReader(config, storefront.value.client) : Option.none(),
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });

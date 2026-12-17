@@ -36,6 +36,7 @@ import { runLeakSuite } from './leak.mts';
 import { runLinkChecks } from './links.mts';
 import { runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
+import { runQuestionBoundChecks } from './questions.mts';
 import { typedPrefix } from './staff.mts';
 
 /*
@@ -495,7 +496,7 @@ const proveHidden = (
     }
   });
 
-/** Once the Product is served: blank, invalid and no-results questions, then every hit's link. */
+/** Once the Product is served: blank, invalid, no-results and bound questions, then every hit's link. */
 const proveServed = (
   guest: Option.Option<GuestRead>,
   token: string,
@@ -506,6 +507,7 @@ const proveServed = (
   Effect.gen(function* served() {
     if (Option.isSome(guest)) {
       yield* runOutcomeChecks(guest.value, token, timeout);
+      yield* runQuestionBoundChecks(guest.value, token, timeout);
       yield* runLinkChecks(guest.value, {
         marker: product.marker,
         productId: product.productId,
