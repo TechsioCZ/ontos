@@ -606,4 +606,22 @@ it('uses the enrolled logical group source and refuses the physical transport ro
       scope,
     ),
   ).toBe(false);
+  // The reserved ERP membership namespace of the same source is the same membership synchronisation; another
+  // source's reserved namespace, or a customer read under it, is not.
+  const erp = { ...membershipSource, namespace: `erp-membership-v1:${policy.namespace}` };
+  expect(sourceSyncProcessingPolicyMatches(policy, { ...membership, source: erp }, scope)).toBe(true);
+  for (const namespace of ['erp-membership-v1:another-source', `erp-membership-v2:${policy.namespace}`]) {
+    expect(
+      sourceSyncProcessingPolicyMatches(policy, { ...membership, source: { ...membershipSource, namespace } }, scope),
+    ).toBe(false);
+  }
+  const customerRead = (namespace: string) =>
+    Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      ...request,
+      consumerModuleId: 'commerce.customer-context',
+      operation: 'customer-profile-source.read',
+      source: { ...source, namespace },
+    });
+  expect(sourceSyncProcessingPolicyMatches(policy, customerRead(policy.namespace), scope)).toBe(true);
+  expect(sourceSyncProcessingPolicyMatches(policy, customerRead(erp.namespace), scope)).toBe(false);
 });
