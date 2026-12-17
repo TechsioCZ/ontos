@@ -131,7 +131,9 @@ They do not create an invoice, push an order into ABRA, or confirm an ERP import
 After every import attempt, report its result with \`POST /orders/{id}/erp-import\`: the ABRA document number when the
 order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
 any reported order, every order that is not cancelled and has no report is shown as waiting for the ERP, including
-orders placed before reporting started: report those too, or staff see them waiting.
+orders placed before reporting started: report those too, or staff see them waiting. An order still waiting 30 minutes
+after it was placed is shown as overdue. Send \`rejected\` only for a real ABRA refusal.
+An order reported \`imported\` can no longer be edited in OntOS. A \`rejected\` one can; import it again after the edit.
 
 Once an order is imported, report what ABRA holds for it with \`POST /orders/{id}/erp-state\` every time its ABRA
 state changes: the order status, the amount ABRA holds as paid, shipments with tracking and the order's documents.
@@ -140,6 +142,8 @@ A status change reaches the customer exactly like a staff change does, including
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
+\`contact.email\` is lower case. Match a returning guest to an ABRA firm case-insensitively by e-mail, or by IČO when
+\`billingCompany\` is present.
 AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
@@ -150,10 +154,24 @@ dobírka: the carrier collects the money when it delivers \`shipping.method\`, n
 \`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
 \`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
 \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
-settled in ABRA; map only its \`method\`.
+settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
 Older orders may omit it or its status; cash on delivery and bank transfer are not recorded as paid at order placement.
+They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
+reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
 Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
-a display text frozen when the order was placed.
+a display text frozen when the order was placed. AKROS fills in the ABRA ids:
+
+| \`shipping.method\` | ABRA \`transportationtype_id\` |
+| --- | --- |
+| \`ZASILKOVNA\` | |
+| \`PPL\` | |
+| \`CESKA_POSTA\` | |
+| \`OSOBNI_ODBER\` | |
+
+| \`payment.method\` | ABRA \`paymenttype_id\` |
+| --- | --- |
+| \`BANK_TRANSFER_ADVANCE\` | |
+| \`CASH_ON_DELIVERY\` | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
@@ -192,10 +210,14 @@ no ABRA price list or dealer discount on top. A line with \`customerGroupPrice\`
 order, is likewise already inside \`unitPriceMinor\`.
 
 Each order names the rule of its amounts in \`amountRule\`. \`NET_FIRST\`: \`unitPriceMinor\` is the net unit price and
-a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shipping.netMinor\` is the shipping's net, its
-gross \`priceMinor\` / (1 + \`vatRate\`) rounded once; a payment fee is a row at 0 % VAT. VAT is computed once per rate on
-the sum of every net of the document at that rate, goods and shipping together, and rounded once. \`vatSummary\` is
-that VAT recap, one row per rate; its net and VAT add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`.
+a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shipping.priceMinor\` is the gross tariff and
+\`shipping.netMinor\` the net in it, \`priceMinor\` / (1 + \`vatRate\` / 100) rounded half-up; every order with
+shipping carries it. A payment fee is a net at 0 % VAT. VAT is computed once per rate on the sum of every net of the
+document at that rate, goods and shipping together, rounded half-up: what ABRA computes for a document with net
+prices. \`vatSummary\` is that VAT recap, one row per rate (\`netMinor\`, \`vatMinor\`, \`vatRate\`), ascending by rate;
+its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`, so the gross total can differ from goods gross
+plus tariff by 0,01. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
+\`vatSummary\` [{ netMinor: 231961, vatMinor: 48712, vatRate: 21 }] and \`totalMinor\` 280673.
 \`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before 2026-12-17: their
 stored totals are the only amounts and they have no \`vatSummary\`.
 
@@ -492,7 +514,9 @@ After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = th
 again.
 
 An imported order stays imported: a different document number or a later refusal answers \`409\`. An order outside the
-credential's company answers \`404\`. The report never changes the order itself, its status or its stock.`,
+credential's company answers \`404\`. \`erp-import\` records only the import: it never changes the order's status,
+payment or stock. An imported order can no longer be edited in OntOS; a rejected one can. Report what ABRA holds
+afterwards, its status, payment, shipments and documents, with \`POST /orders/{id}/erp-state\`.`,
     requestExamples: {
       imported: { summary: 'Imported into ABRA', value: { documentNumber: 'OPP-37/2025', outcome: 'imported' } },
       rejected: {
@@ -749,15 +773,22 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   is \`{"type": "erpId"}\` with the ERP grouping key, the variant's \`{"type": "variantId"}\` with the ABRA
   \`storecards.id\` (for example \`OC60000101\`), never the item code. They never change: the same identifier sent again
   is the same product or variant. Until AKROS defines how store cards group into products, one store card is one
-  product with one variant and its \`erpId\` is also the \`storecards.id\`.
+  product with one variant and its \`erpId\` is also the \`storecards.id\`. Within one request each product
+  identifier may appear once, and within one product each variant identifier once; otherwise the request is refused
+  (\`400\`).
 - \`name\`: required. It is written when the product is created; send the same name on every later request.
-- \`localized\`: the texts the shop shows. Send locale \`cs\`. \`localized[cs].description\` is the shop description:
-  sending it changes it, and a \`cs\` entry without \`description\` clears it. The top-level \`description\` is used only
-  when the product is created.
+- \`localized\`: the texts the shop shows. Send locale \`cs\`. The shop shows only \`localized[cs].description\`: send it
+  on every sync, a changed text replaces the shop text, and a \`cs\` entry without \`description\` clears it. The
+  top-level \`description\` is never shown in the shop for \`ACTIVE\` products; do not rely on it.
 - \`variants[].sku\`: the ERP item number, the trimmed ABRA \`storecards.code\`. It is unique in OntOS, and a replaced
   number can never be used again.
 - \`attributes\` and \`media\` are not written to the shop yet and are reported as unsupported parts; do not send them.
+  \`attributes\`, \`productType\`, \`brand\`, \`manufacturer\`, \`relationships\` and \`sizes\` are reported as
+  unsupported branches (\`AttributeHint\`, \`ClassificationHint\`) in \`GET /jobs/{id}\`; they do not hold back
+  activation or prices.
 - \`variants[].prices\`: the price before VAT as a decimal text, for example \`"125.50"\`, with \`currencyCode\` \`CZK\`.
+  The shop sells in whole haléře: a price with more than 2 decimals (for example \`"0.364"\`) is not rounded, the
+  product goes off sale in the shop until an exact price arrives.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
