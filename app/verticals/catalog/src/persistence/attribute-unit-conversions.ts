@@ -67,8 +67,9 @@ export const readCurrentUnitRevisions = Effect.fn('Catalog.readCurrentUnitRevisi
 
 /**
  * Exact conversions from each stored symbol to the definition's canonical symbol. A symbol counts
- * only through its BOUND Unit revision; a symbol without a binding, a Unit of another dimension or
- * a pair the merchant recorded no conversion path for converts nothing.
+ * only through the Unit revision its binding names, BOUND or RETIRED: whether Search publishes a
+ * symbol does not decide whether Catalog converts it. A symbol without a binding, a Unit of another
+ * dimension or a pair with no recorded conversion path converts nothing.
  */
 export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnitConversions')(function* read(
   transaction: ScopedTransaction,
@@ -83,7 +84,6 @@ export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnit
   }
   const bindings = yield* transaction
     .select({
-      state: discoveryUnitBindingRevisions.state,
       unitId: discoveryUnitBindingRevisions.unitId,
       unitRevision: discoveryUnitBindingRevisions.unitRevision,
       unitSymbol: discoveryUnitBindings.unitSymbol,
@@ -104,9 +104,7 @@ export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnit
       ),
     );
   const bound = new Map(
-    bindings.flatMap(({ state, unitId, unitRevision, unitSymbol }) =>
-      state === 'BOUND' ? [[unitSymbol, { revision: unitRevision, unitId }] as const] : [],
-    ),
+    bindings.map(({ unitId, unitRevision, unitSymbol }) => [unitSymbol, { revision: unitRevision, unitId }] as const),
   );
   const target = bound.get(canonicalUnit);
   if (target === undefined) {

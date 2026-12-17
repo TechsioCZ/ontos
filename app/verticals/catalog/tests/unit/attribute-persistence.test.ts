@@ -25,6 +25,8 @@ import {
   attributeValueItems,
   attributeValueRevisions,
   attributeValueSets,
+  configurationUnitRevisions,
+  discoveryUnitBindings,
 } from '../../src/database/schema.ts';
 import type {
   productTypeRevisionAttributes,
@@ -294,6 +296,8 @@ const populationWith = (selectionIds: readonly string[]): CartOpenSelectionPopul
   });
 
 type FixtureTable =
+  | typeof configurationUnitRevisions
+  | typeof discoveryUnitBindings
   | typeof attributeDefinitionRevisions
   | typeof attributeDefinitions
   | typeof attributeValueItems
@@ -305,6 +309,7 @@ type FixtureTable =
   | typeof productVariants;
 
 interface RevisionScenarioOptions {
+  readonly bindings?: readonly object[];
   readonly definition?: DefinitionFixture;
   readonly missingPort?: boolean;
   readonly populationRead?: Effect.Effect<CartOpenSelectionPopulationEvidence, CartOpenSelectionPopulationUnavailable>;
@@ -313,6 +318,7 @@ interface RevisionScenarioOptions {
 }
 
 interface RevisionStores {
+  readonly bindings: readonly object[];
   readonly definition: DefinitionFixture;
   readonly definitionRevisions: object[];
   readonly deletes: FixtureTable[];
@@ -320,8 +326,38 @@ interface RevisionStores {
   readonly migratedInvocationIds: string[];
   readonly revisions: object[];
   readonly sets: object[];
+  readonly units: readonly object[];
   readonly updates: [FixtureTable, object][];
 }
+
+// The Tenant's recorded Units: cm = 1/100 m and mm = 1/1000 m, the cm and mm symbols bound to them.
+const unitIds = {
+  cm: 'c0a80101-0000-4000-8000-0000000000c1',
+  m: 'c0a80101-0000-4000-8000-0000000000c0',
+  mm: 'c0a80101-0000-4000-8000-0000000000c2',
+};
+const unitRevision = (unitId: string, base?: { readonly denominator: string; readonly unitId: string }) => ({
+  baseDenominator: base?.denominator ?? null,
+  baseNumerator: base === undefined ? null : '1',
+  baseUnitId: base?.unitId ?? null,
+  baseUnitRevision: base === undefined ? null : 1,
+  dimension: 'length',
+  effectiveFrom: new Date(0),
+  effectiveTo: null,
+  lifecycleState: 'ACTIVE',
+  revision: 1,
+  tenantId,
+  unitId,
+});
+const standardUnits = [
+  unitRevision(unitIds.m),
+  unitRevision(unitIds.cm, { denominator: '100', unitId: unitIds.m }),
+  unitRevision(unitIds.mm, { denominator: '1000', unitId: unitIds.m }),
+];
+const standardBindings = [
+  { unitId: unitIds.cm, unitRevision: 1, unitSymbol: 'cm' },
+  { unitId: unitIds.mm, unitRevision: 1, unitSymbol: 'mm' },
+];
 
 type FixtureWrite =
   | typeof attributeValueItems.$inferInsert
@@ -348,7 +384,10 @@ const buildTransaction = (stores: RevisionStores) => {
     if (table === attributeValueItems) {
       return stores.items;
     }
-    return [];
+    if (table === configurationUnitRevisions) {
+      return stores.units;
+    }
+    return table === discoveryUnitBindings ? stores.bindings : [];
   };
   const sliceRows = (table: FixtureTable, count: number) =>
     Effect.sync(() => {
@@ -365,8 +404,12 @@ const buildTransaction = (stores: RevisionStores) => {
       {
         for: () => ({ limit: (count: number) => sliceRows(table, count) }),
         limit: (count: number) => sliceRows(table, count),
+        orderBy: () => Effect.sync(() => rowsFor(table)),
       },
     );
+  const where = (table: FixtureTable) => () => terminal(table);
+  // The bindings read joins each head to its current decision; the fixture answers the joined rows.
+  const filtered = (table: FixtureTable) => ({ innerJoin: () => ({ where: where(table) }), where: where(table) });
   return {
     delete: (table: FixtureTable) => ({
       where: () => {
@@ -387,7 +430,7 @@ const buildTransaction = (stores: RevisionStores) => {
         return Effect.void;
       },
     }),
-    select: () => ({ from: (table: FixtureTable) => ({ where: () => terminal(table) }) }),
+    select: () => ({ from: (table: FixtureTable) => filtered(table) }),
     update: (table: FixtureTable) => ({
       set: (fields: FixtureUpdate) => ({
         where: () => {
@@ -420,6 +463,7 @@ const revisionInput = (
 const revisionScenario = (options: RevisionScenarioOptions = {}) =>
   Effect.gen(function* revisionScenarioEffect() {
     const stores: RevisionStores = {
+      bindings: options.bindings ?? standardBindings,
       definition: options.definition ?? measurementDefinition(),
       definitionRevisions: [],
       deletes: [],
@@ -427,6 +471,7 @@ const revisionScenario = (options: RevisionScenarioOptions = {}) =>
       migratedInvocationIds: [],
       revisions: [...(options.revisions ?? [measurementRevision(setId)])],
       sets: [...(options.sets ?? [valueSet(productId, setId)])],
+      units: standardUnits,
       updates: [],
     };
     const transaction = buildTransaction(stores);
@@ -489,6 +534,16 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.items).toEqual([]);
       expect(stores.revisions).toHaveLength(1);
       expect(stores.definitionRevisions).toEqual([]);
+      expect(stores.updates).toEqual([]);
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+  );
+
+  it.effect('converts cm to mm only along the Units the cm and mm symbols are bound to', () =>
+    Effect.gen(function* unboundConversion() {
+      const { persistence, stores } = yield* revisionScenario({ bindings: [standardBindings[0] ?? {}] });
+      const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
+      expect(failure).toMatchObject({ conflict: 'REMEDIATION_REQUIRED' });
+      expect(stores.items).toEqual([]);
       expect(stores.updates).toEqual([]);
     }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
