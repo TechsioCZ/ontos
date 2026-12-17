@@ -291,7 +291,10 @@ describe('effective policy readiness', () => {
     Effect.gen(function* checkPolicy() {
       const policy = yield* resolve();
       const { requirements } = yield* effectiveCapabilityRequirements(policy);
-      const validation = validateCapabilityRequirements(commerceSearchCapabilityStates, requirements);
+      const validation = validateCapabilityRequirements(
+        { ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } },
+        requirements,
+      );
       expect(policy.options.fullSearch).toStrictEqual({ categories: true, content: true, products: true });
       expect(requirements).toContainEqual({
         capability: 'catalog.category-public',
@@ -300,6 +303,10 @@ describe('effective policy readiness', () => {
       expect(requirements).toContainEqual({ capability: 'content.publication', path: ['fullSearch', 'content'] });
       expect(requirements).not.toContainEqual({ capability: 'semantic.text-embedding', path: ['semanticEnabled'] });
       expect(validation.outcome).toBe('BLOCKED');
+      // The shipped registry installs every owner the shipped defaults need, listing prices included.
+      expect(validateCapabilityRequirements(commerceSearchCapabilityStates, requirements)).toEqual({
+        outcome: 'READY',
+      });
     }),
   );
 
@@ -469,7 +476,10 @@ describe('effective policy readiness', () => {
         code: 'CAPABILITY_NOT_INSTALLED',
         path: ['priceAvailabilityPolicy'],
       };
-      const notInstalled = validateCapabilityRequirements(commerceSearchCapabilityStates, requirements);
+      const notInstalled = validateCapabilityRequirements(
+        { ...commerceSearchCapabilityStates, 'pricing.listing-price': { kind: 'not_installed' } },
+        requirements,
+      );
       expect(notInstalled.outcome === 'BLOCKED' ? notInstalled.problems : []).toContainEqual(problem);
       const installed = validateCapabilityRequirements(
         {
@@ -505,7 +515,11 @@ describe('effective policy readiness', () => {
         { code: 'UNSUPPORTED_SORT', path: ['allowedSorts', 'NEWEST'] },
       ]);
       const validation = validateCapabilityRequirements(
-        { ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } },
+        {
+          ...commerceSearchCapabilityStates,
+          'content.publication': { kind: 'not_installed' },
+          'pricing.listing-price': { kind: 'not_installed' },
+        },
         requirements,
       );
       expect(validation.outcome === 'BLOCKED' ? validation.problems : []).toEqual(
@@ -525,7 +539,7 @@ describe('effective policy readiness', () => {
 const problemsOf = (options: SearchOptionsPatch) =>
   resolve([{ kind: 'TENANT', options }]).pipe(
     Effect.flatMap(effectiveCapabilityRequirements),
-    Effect.map(({ problems }) => problems),
+    Effect.map(({ activationProblems }) => activationProblems),
   );
 
 describe('effective policy combinations', () => {

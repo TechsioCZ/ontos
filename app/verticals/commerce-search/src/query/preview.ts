@@ -65,6 +65,7 @@ const profileMatcher = Effect.fnUntraced(function* profileMatcher(
   metrics: readonly string[],
   scope: OperationalScope,
   capabilities: CommerceSearchCapabilityStates,
+  purpose: Parameters<typeof effectivePolicyProblems>[3],
 ) {
   const registry = yield* CommerceSearchCapabilities;
   const facts = Option.getOrUndefined(registry.scopeEvidence(configuration.scope));
@@ -72,7 +73,7 @@ const profileMatcher = Effect.fnUntraced(function* profileMatcher(
   if (facts === undefined || (language !== 'cs' && language !== 'en')) {
     return yield* unavailable();
   }
-  const problems = yield* effectivePolicyProblems(configuration, capabilities, facts.catalog);
+  const problems = yield* effectivePolicyProblems(configuration, capabilities, facts.catalog, purpose);
   if (problems.length > 0) {
     return yield* unavailable();
   }
@@ -183,8 +184,8 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
         const [matchesLive, matchesProposed] = yield* Effect.all(
           [
-            profileMatcher(configuration, metrics, scope, capabilities),
-            profileMatcher(proposed, metrics, scope, capabilities),
+            profileMatcher(configuration, metrics, scope, capabilities, 'SERVE'),
+            profileMatcher(proposed, metrics, scope, capabilities, 'ACTIVATE'),
           ],
           { concurrency: 1 },
         );

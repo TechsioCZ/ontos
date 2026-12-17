@@ -390,7 +390,7 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   if (options.priceAvailabilityPolicy === 'MATCHING_SELECTIONS') {
     requirements.push(requirement(listingPrice, 'priceAvailabilityPolicy'));
   }
-  const problems = [...groupProblems, ...fieldProblems, ...collectSortRequirements(options.allowedSorts, requirements)];
+  const problems = [...fieldProblems, ...collectSortRequirements(options.allowedSorts, requirements)];
   if (options.morphologyEnabled && scope.languageTag.split('-')[0] === 'cs') {
     requirements.push(requirement('morphology.cs', 'morphologyEnabled'));
   }
@@ -400,10 +400,13 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       requirements.push(requirement('semantic.rerank', 'membershipMode'));
     }
   }
-  return { catalogUses, problems, requirements };
+  return { activationProblems: groupProblems, catalogUses, problems, requirements };
 };
 
-/** Installation, owner authorization and unsupported options are independent readiness checks. */
+/**
+ * Installation, owner authorization and unsupported options are independent readiness checks. `activationProblems` are
+ * shapes a revision may no longer go live with; a revision already active with one keeps serving as it did.
+ */
 export const effectiveCapabilityRequirements = Effect.fn('CommerceSearch.effectiveCapabilityRequirements')(
   (policy: EffectivePolicy) => Effect.sync(() => collectRequirements(policy)),
 );

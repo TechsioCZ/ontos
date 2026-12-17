@@ -196,6 +196,8 @@ interface Settings {
   readonly live?: 'expired' | 'retired' | 'deadline';
   readonly noMatch?: boolean;
   readonly ownerChange?: 'catalog' | 'classification' | 'policy' | 'slice';
+  /** A configuration activation now refuses, on the active revision (activated before the rule) or on the draft. */
+  readonly refused?: { readonly rule: 'UNSUPPORTED_LIMIT' | 'UNMATCHABLE_GROUP'; readonly side: 'live' | 'draft' };
   readonly reread?: 'live-retired' | 'promoted' | 'retired' | 'revision';
   readonly reuse?: boolean;
   readonly revoked?: string;
@@ -319,6 +321,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.draftCondition === undefined ? pin : { ...pin, condition: settings.draftCondition },
   );
   const draftSort = settings.draft === 'scheduled' ? 'RELEVANCE' : 'TITLE_DESC';
+  const refusedRule = (selected: string) =>
+    settings.refused !== undefined && (settings.refused.side === 'draft') === (selected === revisionId)
+      ? settings.refused.rule
+      : undefined;
   const standIn = makeExecutionStandIn<PreviewReads, typeof calls>(calls, {
     answers: {
       // The combined verifier: Assortment's admission, then Catalog's nested fence observation.
@@ -386,13 +392,19 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
                       settings.draft === 'unsupported-sort' && selected === revisionId
                         ? (['TITLE_DESC', 'RATING'] as const)
                         : discoveryDefaultsV1.options.allowedSorts,
+                    autocompleteLimits: { products: refusedRule(selected) === 'UNSUPPORTED_LIMIT' ? 25 : 5 },
                     defaultSort:
                       selected === revisionId && !(requests.length === 2 && settings.reread === 'revision')
                         ? draftSort
                         : 'TITLE_ASC',
-                    fields: fieldsFor(
-                      selected === revisionId && settings.reuse !== true ? draftDefinition : firstDefinition,
-                    ),
+                    fields: [
+                      ...fieldsFor(
+                        selected === revisionId && settings.reuse !== true ? draftDefinition : firstDefinition,
+                      ),
+                      ...(refusedRule(selected) === 'UNMATCHABLE_GROUP'
+                        ? [{ enabled: false, key: { kind: 'CONTENT_TITLE' } } as const]
+                        : []),
+                    ],
                     priceAvailabilityPolicy: 'PRODUCT_LEVEL',
                     semanticEnabled: selected === revisionId && settings.draft === 'semantic',
                   },
@@ -819,6 +831,24 @@ describe('Guest configuration preview', () => {
             spy.mockRestore();
           }),
         ),
+      );
+    }),
+  );
+
+  it.effect('previews the fix of an active revision activation now refuses, and withholds the refused draft', () =>
+    Effect.gen(function* refusedRules() {
+      yield* Effect.forEach(
+        ['UNSUPPORTED_LIMIT', 'UNMATCHABLE_GROUP'] as const,
+        (rule) =>
+          Effect.gen(function* check() {
+            const live = yield* fixture({ refused: { rule, side: 'live' } });
+            expect(yield* live.run()).toMatchObject({ kind: 'comparison' });
+            expect(live.plans).toEqual([liveRevisionId, revisionId]);
+            const draft = yield* fixture({ refused: { rule, side: 'draft' } });
+            expect(yield* Effect.flip(draft.run())).toBeInstanceOf(QueryUnavailable);
+            expect(draft.requests).toEqual([]);
+          }),
+        { concurrency: 1, discard: true },
       );
     }),
   );

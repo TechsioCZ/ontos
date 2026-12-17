@@ -117,7 +117,9 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
     return yield* new EffectivePolicyInvalid({ reason: 'INVALID_EFFECTIVE_OPTIONS' });
   }
   const slices = liveSlices(scope.slices);
-  const needsPrice = options.allowedSorts.some((sort) => sort === 'PRICE_ASC' || sort === 'PRICE_DESC');
+  // An explicit price order of a priced Retail answer is ordered by that customer's released prices. Only a default
+  // price order serves every question, Guests included, and so needs the shared price metric of each lane.
+  const needsPrice = options.defaultSort === 'PRICE_ASC' || options.defaultSort === 'PRICE_DESC';
   if (
     needsPrice &&
     slices.some(({ metricBindings: { price }, metrics }) => price === undefined || !metrics.includes(price))
@@ -189,16 +191,22 @@ const belongsToTarget = (layer: LexiconLayer, target: ConfigurationTarget): bool
     ? !('storefrontAppId' in layer)
     : 'storefrontAppId' in layer && layer.storefrontAppId === target.storefrontAppId;
 
-/** A matching physical profile does not authorize Catalog uses or prove a capability is installed. */
+/**
+ * A matching physical profile does not authorize Catalog uses or prove a capability is installed. A revision to
+ * activate is also refused for the shapes no revision may newly go live with; the active revision is judged only on
+ * what serving it needs, so a shape refused later never takes down what already serves.
+ */
 export const effectivePolicyProblems = Effect.fnUntraced(function* effectivePolicyProblems(
   policy: EffectivePolicy,
   capabilities: CommerceSearchCapabilityStates,
   catalog: ScopeEvidence['catalog'],
+  purpose: 'ACTIVATE' | 'SERVE',
 ) {
   const requirements = yield* effectiveCapabilityRequirements(policy);
   const installation = validateCapabilityRequirements(capabilities, requirements.requirements);
   const problems: ReadinessProblemCode[] = [
     ...requirements.problems,
+    ...(purpose === 'ACTIVATE' ? requirements.activationProblems : []),
     ...(installation.outcome === BLOCKED ? installation.problems : []),
   ].map(({ code }) => code);
   // The storefront executor is lexical only. Installing individual adapters does not install a semantic read path.
@@ -280,7 +288,7 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
-  const policyProblems = yield* effectivePolicyProblems(policy, input.capabilities, evidence.catalog);
+  const policyProblems = yield* effectivePolicyProblems(policy, input.capabilities, evidence.catalog, 'ACTIVATE');
   for (const code of policyProblems) {
     problems.add(code);
   }
