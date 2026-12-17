@@ -249,19 +249,39 @@ export const sourceSyncOperations = {
   readonly string[]
 >;
 
+const isSourceSyncMembershipUse = (request: SourceProcessingEligibilityRequest) =>
+  request.consumerModuleId === commerceConsumer &&
+  (request.operation === 'customer-group-membership.write' ||
+    request.operation === 'customer-group-membership.recover');
+/**
+ * The namespaces the group memberships of the policy's source are written under: the source's own, and the reserved
+ * ERP membership namespace of the same source (`erp-membership-v1:<namespace>`), whose memberships only the Symmy
+ * job writes.
+ */
+const sourceSyncMembershipNamespaces = (policy: SourceSyncProcessingPolicy): readonly string[] => [
+  policy.namespace,
+  `erp-membership-v1:${policy.namespace}`,
+];
+
 const sourceSyncRecordMatches = (
   policy: SourceSyncProcessingPolicy,
   request: SourceProcessingEligibilityRequest,
   source: NonNullable<SourceProcessingEligibilityRequest['source']>,
 ): boolean => {
-  const membership =
-    request.consumerModuleId === commerceConsumer &&
-    (request.operation === 'customer-group-membership.write' ||
-      request.operation === 'customer-group-membership.recover');
+  const membership = isSourceSyncMembershipUse(request);
   const intake = request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule;
-  const customerSource = source.routeRef === policy.customerRouteId && source.recordType === 'CUSTOMER';
-  const groupSource = source.routeRef === policy.groupRouteId && source.recordType === 'CUSTOMER_GROUP';
-  const membershipSource = source.routeRef === policy.groupRouteId && source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP';
+  const customerSource =
+    source.namespace === policy.namespace &&
+    source.routeRef === policy.customerRouteId &&
+    source.recordType === 'CUSTOMER';
+  const groupSource =
+    source.namespace === policy.namespace &&
+    source.routeRef === policy.groupRouteId &&
+    source.recordType === 'CUSTOMER_GROUP';
+  const membershipSource =
+    sourceSyncMembershipNamespaces(policy).includes(source.namespace) &&
+    source.routeRef === policy.groupRouteId &&
+    source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP';
   if (intake) {
     // A source-wide sync policy cannot prove an exact business use or a child's subject binding.
     return (
@@ -300,14 +320,17 @@ export const sourceSyncProcessingPolicyMatches = (
   const { source } = request;
   const route = readVerifiedGatewayRouteScope(scope);
   if (
-    // A selected group carrying a customer needs its own standing grant, not the customersBatch sync policy.
-    (route?.routeKey === 'customerGroupCustomersBatch' && source?.recordType === 'CUSTOMER') ||
+    // A selected group carrying a customer intake needs its own standing grant, not the customersBatch sync policy. The
+    // owners' reads of the customers it names (Commerce's current profile, Party's evidence) are the same customer
+    // synchronisation and are decided by this policy, for persons and organizations alike.
+    (route?.routeKey === 'customerGroupCustomersBatch' &&
+      source?.recordType === 'CUSTOMER' &&
+      request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule) ||
     request.consumerModuleId === CommunicationsSourceProcessingConsumerModule ||
     scope.tenantId !== policy.tenantId ||
     scope.legalEntityId !== policy.legalEntityId ||
     source === null ||
     source.issuer !== policy.issuer ||
-    source.namespace !== policy.namespace ||
     !sourceSyncCallersMatch(policy, scope, route) ||
     !sourceSyncOperations[request.consumerModuleId].includes(request.operation)
   ) {
