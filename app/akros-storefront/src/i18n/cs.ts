@@ -623,8 +623,8 @@ export const cs = {
       demo: "DEMO",
       intro:
         "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
-      notPayable: "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
       note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
+      notPayable: "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
       order: "Číslo objednávky",
       pay: "Zaplatit testovací kartou",
       title: "Platba kartou (demo)",

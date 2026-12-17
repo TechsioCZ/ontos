@@ -100,6 +100,7 @@ const mountDetail = (order: Order) =>
           vat: { rates: [], regime: 'VAT_PAYER' },
         }}
         editing={false}
+        erpReporting={false}
         onClose={constVoid}
         onEdited={constVoid}
         onEditingChange={constVoid}

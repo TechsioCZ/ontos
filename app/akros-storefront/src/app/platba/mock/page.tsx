@@ -7,11 +7,7 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { formatPrice } from "@/lib/format";
 import { getDictionary, getMoney } from "@/ontos/active-market";
-import {
-  MOCK_PAYMENT_REFUSAL_PARAM,
-  NOT_PAYABLE,
-  verifyMockPaymentToken,
-} from "@/ontos/mock-payment";
+import { NOT_PAYABLE, verifyMockPaymentToken } from "@/ontos/mock-payment";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = async (): Promise<Metadata> => {
@@ -25,9 +21,10 @@ const tokenDecoder = Schema.decodeUnknownOption(Schema.String.check(Schema.isMin
 const MockPaymentPage = async ({
   searchParams,
 }: {
-  searchParams: Promise<{ [MOCK_PAYMENT_REFUSAL_PARAM]?: string | string[]; token?: string | string[] }>;
+  /** `refused` is MOCK_PAYMENT_REFUSAL_PARAM: why OntOS recorded no outcome of this session. */
+  searchParams: Promise<{ refused?: string | string[]; token?: string | string[] }>;
 }) => {
-  const [{ [MOCK_PAYMENT_REFUSAL_PARAM]: refusal, token: rawToken }, { checkout }, market] = await Promise.all([
+  const [{ refused, token: rawToken }, { checkout }, market] = await Promise.all([
     searchParams,
     getDictionary(),
     getMoney(),
@@ -72,41 +69,41 @@ const MockPaymentPage = async ({
               </dd>
             </div>
           </dl>
-          {refusal === NOT_PAYABLE ? (
+          {refused === NOT_PAYABLE ? (
             // OntOS refused the outcome: the order was cancelled after this session was issued.
             <StatusText role="alert" size="sm" status="error">
               {copy.notPayable}
             </StatusText>
           ) : (
-          <form
-            action="/api/ontos/payments/mock/complete"
-            className="grid gap-(--dimension-16) sm:grid-cols-2"
-            method="post"
-          >
-            <input name="token" type="hidden" value={token} />
-            <Button
-              data-sf-checkout-action
-              name="outcome"
-              severity="primary"
-              size="sm"
-              type="submit"
-              uppercase
-              value="PAID"
+            <form
+              action="/api/ontos/payments/mock/complete"
+              className="grid gap-(--dimension-16) sm:grid-cols-2"
+              method="post"
             >
-              {copy.pay}
-            </Button>
-            <Button
-              data-sf-checkout-action
-              name="outcome"
-              severity="secondary"
-              size="sm"
-              type="submit"
-              uppercase
-              value="CANCELLED"
-            >
-              {copy.cancel}
-            </Button>
-          </form>
+              <input name="token" type="hidden" value={token} />
+              <Button
+                data-sf-checkout-action
+                name="outcome"
+                severity="primary"
+                size="sm"
+                type="submit"
+                uppercase
+                value="PAID"
+              >
+                {copy.pay}
+              </Button>
+              <Button
+                data-sf-checkout-action
+                name="outcome"
+                severity="secondary"
+                size="sm"
+                type="submit"
+                uppercase
+                value="CANCELLED"
+              >
+                {copy.cancel}
+              </Button>
+            </form>
           )}
           <StatusText role="note" size="sm">
             {copy.note}

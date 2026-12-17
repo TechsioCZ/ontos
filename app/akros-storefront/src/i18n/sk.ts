@@ -625,8 +625,8 @@ export const sk: Dictionary = {
       demo: "DEMO",
       intro:
         "Toto je testovacia platobná brána. Žiadna skutočná platba ani platobná karta sa nepoužije.",
-      notPayable: "Objednávka bola stornovaná a platbu už neprijíma. Platba nebola zaznamenaná.",
       note: "Platobné údaje tu nezadávate. Po potvrdení sa výsledok odošle do OntOS a vrátite sa na prehľad objednávky.",
+      notPayable: "Objednávka bola stornovaná a platbu už neprijíma. Platba nebola zaznamenaná.",
       order: "Číslo objednávky",
       pay: "Zaplatiť testovacou kartou",
       title: "Platba kartou (demo)",
