@@ -533,6 +533,7 @@ const catalogPageReply = (mode: FixtureMode, selectedScope: SymmySourceReadScope
         : [
             {
               entityKind: 'PRODUCT',
+              localizedDescriptions: [{ description: 'Aktuální popis z ABRA', locale: 'cs-CZ' }],
               localizedNames: [],
               originalActionInvocationId: invocationId,
               product: {
@@ -833,6 +834,9 @@ describe('Symmy source-qualified public owner read projections', () => {
       expect(result.products[0]).toHaveProperty('source_record_id', 'product-record');
       expect(result.products[0]?.product.lifecycle).toBe('DRAFT');
       expect(result.products[0]?.product.variants[0]?.lifecycle).toBe('WORK_IN_PROGRESS');
+      expect(result.products[0]?.localizedDescriptions).toEqual([
+        { description: 'Aktuální popis z ABRA', locale: 'cs-CZ' },
+      ]);
       expect(result.unsupported_fields).toEqual(['tax', 'assortment', 'prices', 'stock']);
       expect(current.acquisitions).toEqual([{ audience: 'catalog' }]);
     }),

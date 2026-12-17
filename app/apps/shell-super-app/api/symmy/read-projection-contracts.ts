@@ -65,6 +65,7 @@ export const SymmyInternalProductsProjectionSchema = Schema.Struct({
   products: Schema.Array(
     Schema.Struct({
       id: SymmyQualifiedReadIdSchema,
+      localizedDescriptions: CatalogSourceProductPageResponseSchema.fields.items.value.fields.localizedDescriptions,
       localizedNames: CatalogSourceProductPageResponseSchema.fields.items.value.fields.localizedNames,
       product: ProductSchema,
       source_record_id: CatalogSourceCorrelationSchema.fields.recordId,

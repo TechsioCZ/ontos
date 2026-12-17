@@ -1646,7 +1646,10 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   const multiPrices = (variants ?? []).flatMap((variant) =>
     variant.priceMinor === undefined || variant.priceMinor <= 0 ? [] : [variant.priceMinor],
   );
-  const priced = single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0;
+  // A Variant the ERP prices beyond what the shop holds exactly (`priceNetMinor: null`) keeps the whole row off sale.
+  const priced =
+    !value.variants.some((variant) => variant.priceNetMinor === null) &&
+    (single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0);
   // Never a row at 0 Kč: a Symmy product without a price is not created; a row that exists still takes its stock.
   if (created && !priced) {
     yield* Console.log(`[merchandise-source-upsert] ${value.sourceRecordId} not created: no price`);

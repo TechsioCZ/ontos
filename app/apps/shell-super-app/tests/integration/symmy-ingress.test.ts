@@ -166,6 +166,7 @@ const productsProjection = Schema.decodeUnknownSync(SymmyInternalProductsProject
   products: [
     {
       id: `~c14r1.${'p'.repeat(43)}`,
+      localizedDescriptions: [],
       localizedNames: [],
       product: productsNative,
       source_record_id: 'source-product-a',

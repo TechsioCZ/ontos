@@ -3,6 +3,7 @@ import {
   CatalogSourceProductPageForbiddenProblemSchema,
 } from '@app/catalog/api/catalog-source-product-page';
 import { CatalogVariantStockPositionSchema } from '@app/inventory/api/catalog-variant-on-hand-page';
+import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -11,6 +12,7 @@ import { assert, expect, it } from 'effect-rstest';
 import {
   copySymmyProductsToMerchandise,
   scheduleSymmyMerchandiseCopy,
+  symmyNetPricesOf,
   symmyStockObservations,
   symmyUpsertSourceProductCommand,
 } from '../../api/symmy/merchandise-copy.ts';
@@ -61,6 +63,7 @@ const sourceItem = () => {
     products: [
       {
         id: `~c14r1.${'a'.repeat(43)}`,
+        localizedDescriptions: [],
         localizedNames: [],
         product: {
           catalogReady: false,
@@ -237,6 +240,68 @@ it('copies each DIN2642 price by its own canonical Variant id, not its source-ke
   expect(command).not.toHaveProperty('priceNetMinor');
 });
 
+it('copies the Czech localized description as the ERP-owned shop text: a change, a clear, and no text kept', () => {
+  const item = sourceItem();
+  const figures = new Map([[variantId, { priceNetMinor: 1234 }]]);
+  const withCzech = (description?: string, locale = 'cs-CZ') =>
+    symmyUpsertSourceProductCommand(
+      { ...item, localizedDescriptions: [description === undefined ? { locale } : { description, locale }] },
+      figures,
+    );
+  // The current Czech description wins over Catalog's creation text, and a change is sent as it is.
+  expect(withCzech(' Popis z ABRA ')?.description).toBe('Popis z ABRA');
+  expect(withCzech('Změněný popis z ABRA', 'cs')?.description).toBe('Změněný popis z ABRA');
+  // A Czech locale without a description clears the shop text.
+  expect(withCzech()?.description).toBe('');
+  // Another language's description is not the shop description: Catalog's creation text stays the fallback.
+  expect(withCzech('English text', 'en')?.description).toBe('Source description');
+  // No description anywhere: the field is left out, so a shop row keeps its own text.
+  const bare = symmyUpsertSourceProductCommand(
+    { ...item, localizedDescriptions: [], product: { ...item.product, description: '  ' } },
+    figures,
+  );
+  expect(bare).not.toHaveProperty('description');
+  const { description: _description, ...withoutCreationText } = item.product;
+  expect(symmyUpsertSourceProductCommand({ ...item, product: withoutCreationText }, figures)).not.toHaveProperty(
+    'description',
+  );
+});
+
+it('converts ERP prices to exact haléře and never rounds a price with more decimals', () => {
+  for (const [amount, minor] of [
+    ['17.09', 1709],
+    ['0.36', 36],
+    ['7.30', 730],
+    ['12', 1200],
+    ['0.364', undefined],
+    ['1.005', undefined],
+    ['1.554', undefined],
+    ['-1', undefined],
+    ['', undefined],
+  ] as const) {
+    expect(exactHundredthsOf(amount), amount).toBe(minor);
+  }
+});
+
+it('reports a Pricing price with more than two decimals as not sellable instead of a rounded price', () => {
+  const second = '55555555-5555-4555-8555-555555555555';
+  const third = '66666666-6666-4666-8666-666666666666';
+  const prices = symmyNetPricesOf(
+    [
+      { amount: '0.364', currencyCode: 'CZK', variantId },
+      { amount: '17.09', currencyCode: 'CZK', variantId: second },
+      { amount: '5', currencyCode: 'EUR', variantId: third },
+    ],
+    'CZK',
+  );
+  expect([...prices]).toEqual([
+    [variantId, null],
+    [second, 1709],
+  ]);
+  const command = symmyUpsertSourceProductCommand(sourceItem(), new Map([[variantId, { priceNetMinor: null }]]));
+  expect(command?.variants[0]).toEqual({ catalogVariantId: variantId, priceNetMinor: null, sku: 'ERP-V1' });
+});
+
 it('omits unknown price and stock rather than inventing zeroes', () => {
   const command = symmyUpsertSourceProductCommand(sourceItem());
   expect(command?.variants[0]).toEqual({ catalogVariantId: variantId, sku: 'ERP-V1' });
@@ -400,6 +465,7 @@ const catalogSkuPage = (sku?: string, localizedNames: ReturnType<typeof sourceIt
       items: [
         {
           entityKind: 'PRODUCT',
+          localizedDescriptions: [],
           localizedNames,
           originalActionInvocationId: '99999999-9999-4999-8999-999999999999',
           product: item.product,

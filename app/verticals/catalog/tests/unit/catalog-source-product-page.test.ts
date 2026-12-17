@@ -57,12 +57,17 @@ const row = {
 };
 const readPage = (
   skus: readonly { readonly code: string; readonly productId: string; readonly variantId: string }[],
-  names: readonly { readonly locale: string; readonly name: string | null; readonly productId: string }[] = [],
+  texts: readonly {
+    readonly description: string | null;
+    readonly locale: string;
+    readonly name: string | null;
+    readonly productId: string;
+  }[] = [],
 ) =>
   readCatalogSourceProductPage(request, {
     count: () => Effect.succeed(1),
     getCurrent: () => Effect.succeed(Option.some(product)),
-    productNames: () => Effect.succeed([...names]),
+    productTexts: () => Effect.succeed([...texts]),
     rows: () => Effect.succeed([row]),
     variantNames: () => Effect.succeed([]),
     variants: () =>
@@ -122,7 +127,7 @@ it.effect('queries only Current loose-Variant assignments under the exact tenant
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
-it.effect('reads current Product names only for the tenant and qualified page, without relabeling stored locales', () =>
+it.effect('reads current Product texts only for the tenant and qualified page, without relabeling stored locales', () =>
   Effect.gen(function* scopedProductNames() {
     const scope = {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -147,9 +152,10 @@ it.effect('reads current Product names only for the tenant and qualified page, w
       expect(statement).toContain('order by "catalog"."product_localized_facts"."locale" asc');
       expect(params).toEqual([tenantId, productId, 'SET']);
       queries += 1;
+      expect(statement).toMatch(/^select "description", "locale", "name"/u);
       return Effect.succeed([
-        { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
-        { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+        { description: 'Popis z ABRA', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+        { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
       ]);
     });
     const result = yield* database.transaction((transaction) =>
@@ -157,15 +163,15 @@ it.effect('reads current Product names only for the tenant and qualified page, w
         Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
         Effect.flatMap((services) =>
           Effect.gen(function* currentNames() {
-            expect(yield* services.productNames([])).toEqual([]);
-            return yield* services.productNames([productId]);
+            expect(yield* services.productTexts([])).toEqual([]);
+            return yield* services.productTexts([productId]);
           }),
         ),
       ),
     );
     expect(result).toEqual([
-      { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
-      { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+      { description: 'Popis z ABRA', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+      { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
     ]);
     expect(queries).toBe(1);
   }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -176,19 +182,26 @@ it.effect('projects Product localized names separately from immutable creation t
     const result = yield* readPage(
       [],
       [
-        { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
-        { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
-        { locale: 'en', name: null, productId },
-        { locale: 'de', name: 'Cizí produkt', productId: 'another-product' },
+        { description: 'Nový popis', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+        { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+        { description: 'Description only', locale: 'en', name: null, productId },
+        { description: 'Cizí popis', locale: 'de', name: 'Cizí produkt', productId: 'another-product' },
       ],
     );
     expect(result.items[0]?.localizedNames).toEqual([
       { locale: 'cs-CZ', name: 'Změněný název ABRA' },
       { locale: 'cs-cz', name: 'Historický zápis jazyka' },
     ]);
+    // Every current locale with its description (null: a name only), a description-only locale included.
+    expect(result.items[0]?.localizedDescriptions).toEqual([
+      { description: 'Nový popis', locale: 'cs-CZ' },
+      { locale: 'cs-cz' },
+      { description: 'Description only', locale: 'en' },
+    ]);
     expect(result.items[0]?.product.name).toBe('Container');
     expect(result.items[0]?.variantSources[0]?.localizedNames).toEqual([]);
     expect((yield* readPage([])).items[0]?.localizedNames).toEqual([]);
+    expect((yield* readPage([])).items[0]?.localizedDescriptions).toEqual([]);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
