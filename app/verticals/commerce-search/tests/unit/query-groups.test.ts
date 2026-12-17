@@ -42,7 +42,8 @@ import type {
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Exit, Layer, Logger, Option, Redacted, Schema } from 'effect';
+import type { ExecutionStandInScript } from '@app/core-runtime/testing/sdk';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -723,6 +724,10 @@ const fixture = Effect.fnUntraced(function* fixture({
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
+  interface FenceGate {
+    pause?: Effect.Effect<void>;
+  }
+  const nextFence: FenceGate = {};
   const nextGenerationRead = { delayMs: 0, missing: false };
   const laneEntry = () =>
     Option.some({
@@ -772,7 +777,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const withheld = new Set(
     liveDecision === 'admits-all' || liveDecision === 'other-generation' ? [] : liveDecision.withholds,
   );
-  const standIn = makeExecutionStandIn<
+  const script: ExecutionStandInScript<
     {
       readonly configuration: QueryConfigurationReads;
       readonly directory: SliceDirectory;
@@ -780,7 +785,7 @@ const fixture = Effect.fnUntraced(function* fixture({
       readonly storefrontFence: StorefrontFenceReads;
     },
     typeof calls
-  >(calls, {
+  > = {
     answers: {
       // The combined verifier: a stale Catalog basis observed inside it makes the whole population STALE.
       coverage: (input) =>
@@ -957,10 +962,17 @@ const fixture = Effect.fnUntraced(function* fixture({
               generations: Option.some({ ...ownerGenerations }),
               policyEpoch: Option.some(policyEpoch),
             };
-          }),
+          }).pipe(
+            Effect.tap(() => {
+              const { pause } = nextFence;
+              delete nextFence.pause;
+              return pause ?? Effect.void;
+            }),
+          ),
       },
     }),
-  });
+  };
+  const standIn = makeExecutionStandIn(calls, script);
   const store = CoreSearchStructuredStore.of({
     ...memory.structuredStore,
     queryPage: (request, readScope) =>
@@ -1021,6 +1033,12 @@ const fixture = Effect.fnUntraced(function* fixture({
     listingOptions,
     localLaneReads,
     moveCoreBeforeReseal,
+    // Concurrent requests see the same owner facts, but Core governs their transactions independently.
+    newRequest: () => {
+      const { call, transaction } = makeExecutionStandIn(calls, script);
+      return { call, scope, transaction };
+    },
+    nextFence,
     nextGenerationRead,
     options,
     ownerGenerations,
@@ -3654,6 +3672,49 @@ describe('storefront fast path', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  for (const [moved, operation] of [
+    ['Registry generation', operations.full],
+    ['lane seal', operations.listing],
+  ] as const) {
+    it.effect(`does not evict a refreshed ${moved} when an older fence returns late`, () =>
+      Effect.gen(function* delayedFence() {
+        const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operation, memo);
+        const products = { products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] } };
+        expect(yield* yield* read()).toMatchObject(products);
+        const observed = yield* Deferred.make<boolean>();
+        const resume = yield* Deferred.make<boolean>();
+        selected.nextFence.pause = Deferred.succeed(observed, true).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.asVoid,
+        );
+        if (moved === 'Registry generation') {
+          selected.ownerGenerations.registry = '2';
+        } else {
+          selected.serving.sealRevision = 2n;
+        }
+        const delayed = yield* answer({ ...selected, context: selected.newRequest() }, operation, memo).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(observed);
+        expect(yield* yield* read()).toMatchObject(products);
+        const guestCalls = () => selected.events.filter((event) => event === 'call:guest').length;
+        expect(guestCalls()).toBe(moved === 'Registry generation' ? 2 : 1);
+        const laneReads = selected.localLaneReads.length;
+        if (moved === 'lane seal') {
+          expect(laneReads).toBe(2);
+        }
+        const start = selected.events.length;
+        yield* Deferred.succeed(resume, true);
+        expect(yield* yield* Fiber.join(delayed)).toMatchObject(products);
+        expect(selected.events.slice(start)).toEqual(['page', 'fence']);
+        expect(yield* yield* read()).toMatchObject(products);
+        expect(guestCalls()).toBe(moved === 'Registry generation' ? 2 : 1);
+        expect(selected.localLaneReads).toHaveLength(laneReads);
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
   it.effect('reuses Guest admission but reloads the resealed lane when only Core moves', () =>
     Effect.gen(function* replaceCoreOnly() {
       const selected = yield* fixture();
