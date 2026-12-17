@@ -63,7 +63,7 @@ describe('Maximum query policy and default restoration', () => {
             ...common,
             autocompleteLimits: { categories: 24, content: 24, products: 24 },
             classWeights: { A: 1000, B: 1000, C: 1000, D: 1000 },
-            priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+            priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
             variantPolicy: 'BROAD_PRODUCT',
           },
         ],
@@ -75,7 +75,7 @@ describe('Maximum query policy and default restoration', () => {
             ...common,
             autocompleteLimits: { categories: 2, content: 2, products: 5 },
             classWeights: { A: 1000, B: 400, C: 200, D: 100 },
-            priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+            priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
             variantPolicy: 'STRICT_COMPATIBILITY',
           },
         ],
@@ -409,10 +409,7 @@ describe('Content title discovery configuration', () => {
           expect(request.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
         }
         const bodies = yield* Effect.promise(() => Promise.all(calls.map((request) => request.json())));
-        const titleOff = {
-          fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-          priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-        };
+        const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] };
         expect(bodies).toStrictEqual([
           { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
           { expectedGeneration: 0, revisionId: refusedRevisionId, target },

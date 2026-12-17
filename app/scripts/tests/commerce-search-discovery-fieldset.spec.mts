@@ -44,10 +44,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
   const refusedValidationId = randomUUID();
   const revisionId = randomUUID();
   const validationId = randomUUID();
-  const titleOff = {
-    fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-    priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-  };
+  const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] };
   // Content title off with the Content group on is refused first. Only the draft that also disables the group activates.
   const receipts = [
     { draftVersion: 1, revisionId: refusedRevisionId },
