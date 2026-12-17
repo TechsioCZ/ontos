@@ -87,7 +87,7 @@ export const guestPreviewRead = defineRead(
       if (!Schema.is(GuestPreviewResponseSchema)(result)) {
         return yield* unavailable();
       }
-      return readAnswer(result, { resultCount: result.kind === 'comparison' ? 1 : 0 });
+      return readAnswer(result, { resultCount: result.kind === 'empty_query' ? 0 : 1 });
     }),
   },
   previewQueryServiceFactory,

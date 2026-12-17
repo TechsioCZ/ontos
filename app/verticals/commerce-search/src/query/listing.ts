@@ -23,6 +23,7 @@ import {
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import type { SearchOptions } from '../configuration/policy/schema.ts';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
+import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
@@ -41,7 +42,7 @@ import {
   structuredMatchEvidence,
   toPublicMatchEvidence,
 } from './j-consumer/evidence.ts';
-import type { PublicMatchGrant } from './j-consumer/evidence.ts';
+import type { PublicMatchGrant, StructuredMatchObservation } from './j-consumer/evidence.ts';
 import { commerceCompleteSetRead } from './j-consumer/complete-read.ts';
 import type { SealedCompleteListing } from './j-consumer/complete-read.ts';
 import { commerceDiscoveryOperation } from './j-consumer/plan.ts';
@@ -66,72 +67,127 @@ const decodeReleasedTarget = Schema.decodeUnknownOption(Schema.Struct({ target: 
 });
 const decodeRevision = Schema.decodeUnknownOption(RetrievalMergedHitSchema.fields.revision, QUERY_PARSE_OPTIONS);
 
-/** Public reasons of one page row from the occurrence evidence Core decided for it. */
-export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[]) => {
-  const choices = structuredHitObservations(hit).map((observation) => {
+/** The public reason of one displayable match, if its evidence may be disclosed at all. */
+const publicReason = (
+  hit: CoreSearchStructuredHit,
+  { binding, locus, witness }: StructuredMatchObservation,
+  slots: readonly string[],
+) => {
+  const evidence = structuredMatchEvidence(hit, witness, slots);
+  const revision = decodeRevision(witness.documentRevision);
+  if (evidence === undefined || Option.isNone(revision)) {
+    return Option.none();
+  }
+  const grant: PublicMatchGrant = {
+    evidence,
+    productRef: witness.productRef,
+    productRevision: witness.documentRevision,
+  };
+  const { target } = binding ?? {};
+  const disclosedGrant = binding?.display === true && target !== undefined ? { ...grant, target } : grant;
+  const membership = evidence.kind;
+  const explanation = toPublicMatchEvidence(
+    {
+      codeTargets: binding === undefined ? [] : [{ display: binding.display, evidence, target: binding.target }],
+      evidence: [evidence],
+      membership,
+      paths: [{ coherentSubject: witness.coherentSubject, evidence: [evidence], membership, satisfiedPredicates: [] }],
+      ref: witness.productRef,
+      revision: revision.value,
+    },
+    [disclosedGrant],
+  );
+  if (explanation.kind !== 'explained') {
+    return Option.none();
+  }
+  const [entry] = explanation.entries;
+  const releasedTarget = Option.getOrUndefined(decodeReleasedTarget(entry))?.target;
+  if (entry.reason === CURRENT_EXACT_CODE && evidence.kind === CURRENT_EXACT_CODE) {
+    const reason = { codeKind: evidence.codeKind, kind: 'current_code' };
+    return decodeReason(releasedTarget === undefined ? reason : { ...reason, target: releasedTarget });
+  }
+  if (entry.reason === HISTORICAL_CODE) {
+    return decodeReason({ codeKind: 'sku', kind: 'historical_code', originalTarget: releasedTarget });
+  }
+  // A code the query only starts is a match, not a disclosed reason.
+  if (entry.reason === CODE_PREFIX) {
+    return Option.none();
+  }
+  return decodeReason({
+    ...locus,
+    field: witness.basis.field,
+    kind: 'text',
+    mechanism: entry.reason === EXACT_PUBLIC_TITLE ? 'exact_title' : entry.reason,
+  });
+};
+
+/**
+ * The public reason of each match Core decided for one page row, with the query slot of a text match.
+ * `none` is a match that is never disclosed.
+ */
+const publicReasonChoices = (hit: CoreSearchStructuredHit, slots: readonly string[]) =>
+  structuredHitObservations(hit).map((observation) => {
     if (Option.isNone(observation) || !observation.value.display) {
       return Option.none();
     }
-    const { binding, locus, witness } = observation.value;
-    const evidence = structuredMatchEvidence(hit, witness, slots);
-    const revision = decodeRevision(witness.documentRevision);
-    if (evidence === undefined || Option.isNone(revision)) {
-      return Option.none();
-    }
-    const grant: PublicMatchGrant = {
-      evidence,
-      productRef: witness.productRef,
-      productRevision: witness.documentRevision,
-    };
-    const { target } = binding ?? {};
-    const disclosedGrant = binding?.display === true && target !== undefined ? { ...grant, target } : grant;
-    const membership = evidence.kind;
-    const explanation = toPublicMatchEvidence(
-      {
-        codeTargets: binding === undefined ? [] : [{ display: binding.display, evidence, target: binding.target }],
-        evidence: [evidence],
-        membership,
-        paths: [
-          { coherentSubject: witness.coherentSubject, evidence: [evidence], membership, satisfiedPredicates: [] },
-        ],
-        ref: witness.productRef,
-        revision: revision.value,
-      },
-      [disclosedGrant],
-    );
-    if (explanation.kind !== 'explained') {
-      return Option.none();
-    }
-    const [entry] = explanation.entries;
-    const releasedTarget = Option.getOrUndefined(decodeReleasedTarget(entry))?.target;
-    if (entry.reason === CURRENT_EXACT_CODE && evidence.kind === CURRENT_EXACT_CODE) {
-      const reason = { codeKind: evidence.codeKind, kind: 'current_code' };
-      return decodeReason(releasedTarget === undefined ? reason : { ...reason, target: releasedTarget });
-    }
-    if (entry.reason === HISTORICAL_CODE) {
-      return decodeReason({ codeKind: 'sku', kind: 'historical_code', originalTarget: releasedTarget });
-    }
-    // A code the query only starts is a match, not a disclosed reason.
-    if (entry.reason === CODE_PREFIX) {
-      return Option.none();
-    }
-    return decodeReason({
-      ...locus,
-      field: witness.basis.field,
-      kind: 'text',
-      mechanism: entry.reason === EXACT_PUBLIC_TITLE ? 'exact_title' : entry.reason,
-    });
+    const { match } = observation.value.witness;
+    const slot = match.kind === 'code' ? undefined : match.slot;
+    return publicReason(hit, observation.value, slots).pipe(Option.map((reason) => ({ reason, slot })));
   });
+
+/** Public reasons of one page row from the occurrence evidence Core decided for it. */
+export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[]) => {
+  const choices = publicReasonChoices(hit, slots);
   return {
     reasons: [
       ...new Map(
         choices.flatMap((choice) =>
-          Option.isSome(choice) ? [[coreSearchStableJson(choice.value), choice.value] as const] : [],
+          Option.isSome(choice) ? [[coreSearchStableJson(choice.value.reason), choice.value.reason] as const] : [],
         ),
       ).values(),
     ],
     undisclosed: choices.some(Option.isNone),
   };
+};
+
+type ProductRef = (typeof DiscoveryProductHitSchema.Type)['identity']['productRef'];
+
+/**
+ * Where one Product stands in a released page and which of its public reasons matched which query
+ * words, read from the same Core evidence as the page's match reasons. It reads nothing; a Product
+ * absent from the page is `not_in_answer` whatever the reason.
+ */
+export const explainProduct = (
+  hits: readonly CoreSearchStructuredHit[],
+  slots: Observation['slots'],
+  productRefs: readonly ProductRef[],
+  target: ProductRef,
+) => {
+  const key = discoveryRefKey(target);
+  const index = productRefs.findIndex((ref) => discoveryRefKey(ref) === key);
+  const hit = hits.find(({ document }) => discoveryRefKey(document.ref) === key);
+  if (index === -1 || hit === undefined) {
+    return { kind: 'not_in_answer' } as const;
+  }
+  const words = slots.map(({ alternatives }) => alternatives.map(({ text }) => text));
+  const matches = new Map<string, { readonly queryTerms: readonly string[]; readonly reason: MatchReason }>();
+  for (const choice of publicReasonChoices(
+    hit,
+    slots.map(({ id }) => id),
+  )) {
+    if (Option.isSome(choice)) {
+      const { reason, slot } = choice.value;
+      const reasonKey = coreSearchStableJson(reason);
+      const terms = slot === undefined ? [] : (words[slot] ?? []);
+      matches.set(reasonKey, { queryTerms: [...(matches.get(reasonKey)?.queryTerms ?? []), ...terms], reason });
+    }
+  }
+  return {
+    kind: 'in_answer',
+    matches: [...matches.values()].map(({ queryTerms, reason }) => ({ queryTerms: [...new Set(queryTerms)], reason })),
+    pinned: hit.pinned,
+    position: index + 1,
+  } as const;
 };
 
 export const assembleProducts: (

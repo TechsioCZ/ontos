@@ -181,6 +181,8 @@ const bindingsFor = (definition: string, reverse = false) =>
   );
 const emptySection = { layers: [], schemaVersion: 1 } as const;
 const ownerUnavailable = { _tag: 'Unavailable', reason: 'Owner unavailable', retryable: true } as const;
+const productRef = (resourceId: string, tenant = tenantId) =>
+  ({ moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId: tenant }) as const;
 
 interface Settings {
   readonly authorizedScope?: typeof guestScope;
@@ -190,18 +192,29 @@ interface Settings {
   readonly draft?: 'missing' | 'protected-alias' | 'scheduled' | 'semantic' | 'unsupported-sort';
   readonly draftCondition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
   readonly expireReceipt?: boolean;
+  /** The Product the staff read authorizes Explain for. */
+  readonly explain?: ReturnType<typeof productRef>;
   readonly fail?: 'catalog' | 'core' | 'coverage' | 'lexical' | 'partial' | 'rejected';
   readonly failSide?: number;
   readonly guest?: 'denied' | 'outage' | 'past' | 'boundary';
   readonly live?: 'expired' | 'retired' | 'deadline';
   readonly noMatch?: boolean;
   readonly ownerChange?: 'catalog' | 'classification' | 'policy' | 'slice';
+  /** The Explain target the Guest read presents instead of the authorized one; `none` presents a comparison. */
+  readonly presentedExplain?: ReturnType<typeof productRef> | 'none';
   /** A configuration activation now refuses, on the active revision (activated before the rule) or on the draft. */
   readonly refused?: { readonly rule: 'UNSUPPORTED_LIMIT' | 'UNMATCHABLE_GROUP'; readonly side: 'live' | 'draft' };
   readonly reread?: 'live-retired' | 'promoted' | 'retired' | 'revision';
   readonly reuse?: boolean;
   readonly revoked?: string;
 }
+
+const presentedTarget = ({ explain, presentedExplain }: Settings) => {
+  if (presentedExplain === undefined) {
+    return explain;
+  }
+  return presentedExplain === 'none' ? undefined : presentedExplain;
+};
 
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(clockStart);
@@ -527,14 +540,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       }),
   };
   const intent = yield* decodeFullSearch({ languageTag, query: 'table' });
-  const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
-    executionNonce: id('3'),
-    intent,
-    revisionId,
-    storefrontAppId,
-  });
+  const decodeRequest = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
+  const fields = { executionNonce: id('3'), intent, revisionId, storefrontAppId };
+  const explained = (explain: Settings['explain']) =>
+    decodeRequest(explain === undefined ? fields : { ...fields, explain });
+  const request = yield* explained(settings.explain);
+  const presented = yield* explained(presentedTarget(settings));
   const target =
-    settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : request;
+    settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : presented;
   const run = (installed = true) =>
     issuePreviewAuthorization(request, settings.caller ?? staffScope).pipe(
       Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
@@ -645,6 +658,44 @@ describe('Guest configuration preview', () => {
         'catalog',
       ]);
       expect(result.kind === 'comparison' && ('next' in result.live || 'next' in result.proposed)).toBe(false);
+    }),
+  );
+
+  it.effect('explains a Product from the two released pages with exactly the reads of the comparison', () =>
+    Effect.gen(function* explain() {
+      const compared = yield* fixture();
+      yield* compared.run();
+      const absent = { kind: 'not_in_answer' } as const;
+      const first = { kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
+      const cases = [
+        [productRef(id('4')), { live: first, proposed: absent }],
+        [productRef(id('5')), { live: absent, proposed: first }],
+        // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
+        [productRef(id('0')), { live: absent, proposed: absent }],
+        [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
+      ] as const;
+      for (const [target, sides] of cases) {
+        const test = yield* fixture({ explain: target });
+        expect(yield* test.run()).toEqual({ kind: 'explanation', ...sides });
+        expect(test.steps).toEqual(compared.steps);
+        expect(test.configurationReads).toEqual(compared.configurationReads);
+        expect(test.requests).toEqual(compared.requests);
+      }
+    }),
+  );
+
+  it.effect('binds the staff grant to the explained Product before Guest admission', () =>
+    Effect.gen(function* boundExplain() {
+      const cases: readonly Settings[] = [
+        { explain: productRef(id('4')), presentedExplain: productRef(id('5')) },
+        { presentedExplain: productRef(id('4')) },
+        { explain: productRef(id('4')), presentedExplain: 'none' },
+      ];
+      for (const settings of cases) {
+        const test = yield* fixture(settings);
+        expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
+        expect(test.steps).toEqual([]);
+      }
     }),
   );
 

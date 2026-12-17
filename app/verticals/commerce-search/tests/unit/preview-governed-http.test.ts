@@ -338,6 +338,18 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       const refused = yield* mount(staff, 'denied');
       expect((yield* refused.post(11, body)).status).toBe(403);
       expect(refused.snapshot().gateTransactions).toHaveLength(1);
+      // Explain is the same governed read: without the preview grant it is refused exactly like a comparison.
+      const explainBody = yield* Schema.encodeEffect(Schema.fromJsonString(staffPreviewAuthorizeOperation.request))({
+        ...request,
+        explain: {
+          moduleId: 'commerce.catalog',
+          resourceId: id(26),
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        },
+      });
+      expect((yield* refused.post(25, explainBody)).status).toBe(403);
+      expect(refused.snapshot().gateTransactions).toHaveLength(2);
       const disabled = yield* mount(staff, 'allowed', 'not_installed');
       expect((yield* disabled.post(22, body)).status).toBe(503);
       const authorizer = yield* mount(staff, 'allowed');

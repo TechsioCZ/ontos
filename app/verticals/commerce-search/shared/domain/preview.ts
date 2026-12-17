@@ -1,5 +1,6 @@
 import { InitialFullSearchIntentSchema } from './full-search-intent.ts';
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
+import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import {
   StorefrontSearchEmptySchema,
   StorefrontSearchProductPageSchema,
@@ -10,9 +11,14 @@ import { ConfigurationRecordIdSchema } from '../actions/save-search-configuratio
 
 export { STOREFRONT_SEARCH_PARSE_OPTIONS as PREVIEW_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 
+const { productRef } = DiscoveryProductHitSchema.fields.identity.fields;
+const pageSize = 24;
+
 /** The trusted edge issues a fresh nonce and carries this exact request across both reads. */
 export const StaffPreviewAuthorizeRequestSchema = Schema.Struct({
   executionNonce: Schema.String.check(Schema.isUUID()),
+  /** Explain where this Product stands in both answers and why, instead of listing them. */
+  explain: Schema.optionalKey(productRef),
   intent: InitialFullSearchIntentSchema,
   revisionId: ConfigurationRecordIdSchema.pipe(Schema.brand('ConfigurationRevisionId')),
   storefrontAppId: StorefrontApplicationIdSchema,
@@ -24,10 +30,28 @@ export const GuestPreviewRequestSchema = Schema.Struct({
 });
 
 const side = Schema.Struct({
-  productRefs: Schema.Array(DiscoveryProductHitSchema.fields.identity.fields.productRef).check(Schema.isMaxLength(24)),
+  productRefs: Schema.Array(productRef).check(Schema.isMaxLength(pageSize)),
   total: StorefrontSearchProductPageSchema.fields.total.schema.fields.value,
 });
+/**
+ * A Product is explained only from the released page of one side. Hidden, foreign, unknown and
+ * merely lower-ranked Products are all `not_in_answer`.
+ */
+const explained = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('not_in_answer') }),
+  Schema.Struct({
+    kind: Schema.Literal('in_answer'),
+    /** The hit's public match reasons in answer order, each with the query words Core matched by it. */
+    matches: Schema.Array(
+      Schema.Struct({ queryTerms: Schema.Array(Schema.NonEmptyString), reason: MatchReasonSchema }),
+    ),
+    /** Core placed the hit by a merchandising pin of this side's configuration. */
+    pinned: Schema.Boolean,
+    position: Schema.Int.check(Schema.isBetween({ maximum: pageSize, minimum: 1 })),
+  }),
+]);
 export const GuestPreviewResultSchema = Schema.Union([
   Schema.Struct({ kind: StorefrontSearchEmptySchema.fields.state }),
   Schema.Struct({ kind: Schema.Literal('comparison'), live: side, proposed: side }),
+  Schema.Struct({ kind: Schema.Literal('explanation'), live: explained, proposed: explained }),
 ]);
