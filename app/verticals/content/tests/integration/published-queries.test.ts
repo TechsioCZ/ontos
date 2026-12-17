@@ -373,6 +373,9 @@ describe('the statements of the published reads', () => {
           { language: 'en', useKey: 'english' },
         ]);
         expect((yield* changesSince(start, 1)).more).toBe(true);
+        // The position probe a rebuild starts from: a limit of 0 covers nothing and still answers the position.
+        const probe = yield* changesSince(start, 0);
+        expect(probe).toMatchObject({ more: true, position: changed.position, uses: [], watermark: start });
         expect((yield* changesSince(String(BigInt(changed.position) + 3n))).restart).toBe(true);
 
         // Keyed hits read no document: only the presented uses still published exactly as indexed.
