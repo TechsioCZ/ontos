@@ -75,8 +75,7 @@ const authority = Effect.fn('CurrencyTransportLive.authority')(
     return refuse(Option.isSome(yield* currencySession(request)) ? 204 : 403);
   },
   // Fail closed: a page that gets no answer does not offer the consent.
-  Effect.tapError((cause) => Effect.logWarning('The market currency authority could not be answered', cause)),
-  Effect.orElseSucceed(() => refuse(503)),
+  Effect.catchTag('InstalledModuleCatalogUnavailableError', () => Effect.succeed(refuse(503))),
 );
 
 export const CurrencyTransportLive = Layer.mergeAll(
