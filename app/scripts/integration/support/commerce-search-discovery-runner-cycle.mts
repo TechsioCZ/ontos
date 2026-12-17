@@ -314,3 +314,26 @@ export const runDiscoveryReplacementCycle = <S extends { readonly deliveryId: st
       return { projectionRevision: resumed.projectionRevision, stage };
     }),
   );
+
+/**
+ * No governed request: an owner notice alone must wake the seller's continuation. `requestId` names the last
+ * completed request only to locate the runner. The notice must be acknowledged first; then a continuation that
+ * started in this worker must settle with a serving lane at or beyond the expected Catalog basis.
+ */
+export const runDiscoveryNoticeCycle = <E, R>(
+  input: DiscoveryRunnerInput,
+  acknowledged: Effect.Effect<boolean, E, R>,
+) =>
+  runCycle(input, (watermark, waitMs) =>
+    Effect.gen(function* noticeCycle() {
+      yield* acknowledged.pipe(
+        Effect.tap((done) => (done ? Effect.void : Effect.sleep('100 millis'))),
+        Effect.repeat({ until: (done) => done }),
+        Effect.timeoutOrElse({
+          duration: waitMs,
+          orElse: () => Effect.fail(new Error('Discovery notice: the owner notice was never acknowledged')),
+        }),
+      );
+      return yield* observeDiscoveryIdle(readDelivery(input, watermark), waitMs);
+    }),
+  );

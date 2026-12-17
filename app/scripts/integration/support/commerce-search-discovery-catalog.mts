@@ -101,6 +101,8 @@ const variantAction = 'catalog-create-variant';
 const authorityAction = 'govern-discovery-authority';
 const createProductAction = 'create-product';
 const createAction = 'create-product-category';
+const localizedFactsAction = 'set-product-localized-facts';
+const catalogModuleId = 'commerce.catalog';
 const {
   1: { intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
@@ -221,7 +223,7 @@ const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localiz
   locale: string,
   facts: { description?: string; name: string },
 ) {
-  const localized = yield* act('set-product-localized-facts', SetProductLocalizedFactsResultSchema, (...args) =>
+  const localized = yield* act(localizedFactsAction, SetProductLocalizedFactsResultSchema, (...args) =>
     executeSetProductLocalizedFactsWithAuthorization(
       {
         evidenceRefs,
@@ -235,7 +237,7 @@ const localizeProduct = Effect.fn('Discovery.localizeProduct')(function* localiz
     ),
   );
   if (!localized.changed || localized.revision !== 1) {
-    return yield* unexpected('set-product-localized-facts');
+    return yield* unexpected(localizedFactsAction);
   }
   return yield* Effect.void;
 });
@@ -1101,6 +1103,50 @@ export const seedDiscoveryInventoryProduct = Effect.fn('Discovery.seedInventoryP
   return { productId, variantId };
 });
 
+/** The fourth limit Product carries the lexical description. The others repeat the maximum query. */
+export const discoveryLimitDescription = (index: number) =>
+  index === 3
+    ? `${discoveryAxisSku} ${discoveryVariantGtin} stěna židle lampa dětský stůl televizorů Yellow ${discoveryMaximumCorpus.query}`
+    : discoveryMaximumCorpus.query;
+
+/** Rename one published Product in Czech through Catalog. Search learns of it only from Catalog's notice. */
+export const renameDiscoveryProduct = Effect.fn('Discovery.renameProduct')(function* renameProduct(
+  access: DiscoveryCatalogAccess,
+  rename: {
+    readonly description: string;
+    readonly expectedRevision: number;
+    readonly name: string;
+    readonly productId: string;
+  },
+) {
+  const productRef = yield* Schema.decodeUnknownEffect(CatalogSearchProductRefSchema)({
+    moduleId: catalogModuleId,
+    resourceId: rename.productId,
+    resourceType: 'commerce.catalog.product',
+    tenantId: access.tenantId,
+  }).pipe(Effect.mapError(() => new Error(`Discovery fixture ${localizedFactsAction}: invalid Product reference`)));
+  const localized = yield* catalogActions(access)(
+    localizedFactsAction,
+    SetProductLocalizedFactsResultSchema,
+    (...args) =>
+      executeSetProductLocalizedFactsWithAuthorization(
+        {
+          evidenceRefs,
+          expectedRevision: rename.expectedRevision,
+          facts: { description: rename.description, name: rename.name },
+          locale: intent.languageTag,
+          productRef,
+          reason,
+        },
+        ...args,
+      ),
+  );
+  if (!localized.changed || localized.revision !== rename.expectedRevision + 1) {
+    return yield* unexpected(localizedFactsAction);
+  }
+  return localized.revision;
+});
+
 export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts')(function* seedLimitProducts(
   access: DiscoveryCatalogAccess,
   definitionRef: PrivateDefinition,
@@ -1132,11 +1178,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     if (index === 0) {
       yield* applyAttribute(act, draft, definitionRef, false);
     }
-    const description =
-      index === 3
-        ? `${discoveryAxisSku} ${discoveryVariantGtin} stěna židle lampa dětský stůl televizorů Yellow ${discoveryMaximumCorpus.query}`
-        : discoveryMaximumCorpus.query;
-    yield* activateMug(act, draft, englishTitle, description);
+    yield* activateMug(act, draft, englishTitle, discoveryLimitDescription(index));
     if (index === 0) {
       yield* assignCurrentSku(act, product.variantRef, discoveryPrivateFacts.historicalSku);
     } else if (product === dual) {
@@ -1171,7 +1213,7 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;
-  const scope = { moduleId: 'commerce.catalog', tenantId } as const;
+  const scope = { moduleId: catalogModuleId, tenantId } as const;
   const unitRef = { ...scope, resourceId: randomUUID(), resourceType: 'commerce.catalog.product-unit' } as const;
   const rule = { rounding: 'UP', step: '1' } as const;
   const unit = yield* act('create-product-unit', CreateProductUnitResultSchema, (...args) =>
@@ -1311,7 +1353,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
     [catalog.hidden, 2],
   ] as const) {
     const productRef = {
-      moduleId: 'commerce.catalog',
+      moduleId: catalogModuleId,
       resourceId,
       resourceType: 'commerce.catalog.product',
       tenantId,

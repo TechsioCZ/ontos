@@ -24,5 +24,5 @@ it.live(
       Effect.provide(services),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
     ),
-  480_000,
+  600_000,
 );

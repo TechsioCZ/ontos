@@ -28,7 +28,9 @@ import { InitializePopulationAuthorityResultSchema } from '../../../verticals/co
 import { executeInitializePopulationAuthorityWithAuthorization } from '../../../verticals/commerce-cart/src/api/initialize-population-authority-action-client.ts';
 import { localStorefrontValues } from '../../local-environment-values.mts';
 import {
+  discoveryLimitDescription,
   discoveryPackageGtin,
+  renameDiscoveryProduct,
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
   seedDiscoveryDeniedProduct,
@@ -42,6 +44,7 @@ import {
 } from './commerce-search-discovery-catalog.mts';
 import {
   activateDiscoveryContentField,
+  activateDiscoveryLexicon,
   activateDiscoveryProductsOnly,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
@@ -78,6 +81,7 @@ import { startDiscoveryInventory } from './commerce-search-discovery-inventory.m
 import { startDiscoveryLexical } from './commerce-search-discovery-lexical.mts';
 import { verifyDiscoveryMaximum } from './commerce-search-discovery-maximum.mts';
 import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
+import { runDiscoveryNotice } from './commerce-search-discovery-notice.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryGuestVisibility, observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
 import { seedDiscoveryPolicy, seedDiscoverySecondPolicy } from './commerce-search-discovery-policy.mts';
@@ -93,9 +97,14 @@ import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
 import { runDiscoveryRestriction } from './commerce-search-discovery-restriction.mts';
+import { runDiscoverySynonymRetirement } from './commerce-search-discovery-synonym.mts';
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
-import { runDiscoveryRunnerCycle, runDiscoveryUnservedCycle } from './commerce-search-discovery-runner-cycle.mts';
+import {
+  runDiscoveryNoticeCycle,
+  runDiscoveryRunnerCycle,
+  runDiscoveryUnservedCycle,
+} from './commerce-search-discovery-runner-cycle.mts';
 import {
   buildProductOwner,
   nativePorts,
@@ -979,6 +988,56 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
       recover,
       rejectLateAllow,
     },
+  );
+  // G2 and G3 (#1698, #1699): only Catalog's notice tells Search about a later rename. No request follows it,
+  // and the same notice delivered again, or an older one, changes no public answer or count.
+  const { 3: renamedProductId } = limitProductIds;
+  if (renamedProductId === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the notice Product'));
+  }
+  const { bearer: noticeBearer } = yield* mintDiscoveryGuestClient(guest);
+  yield* runDiscoveryNotice(
+    {
+      admin,
+      bearer: noticeBearer,
+      d24BaseUrl: guest.d24BaseUrl,
+      legalEntityId,
+      productId: renamedProductId,
+      tenantId,
+    },
+    {
+      cycle: (requestId, basis, acknowledged) =>
+        runDiscoveryNoticeCycle(
+          { ...host.worker, ...slice, admin, expectedCatalogBasis: basis, legalEntityId, requestId, tenantId },
+          acknowledged,
+        ),
+      observeBasis: Effect.gen(function* observeBasis() {
+        return yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+      }),
+      reconcile: Effect.gen(function* reconcile() {
+        const request = yield* requestSlice(host, 'RECONCILE', slice);
+        const { projectionRevision: reconciledRevision } = yield* runSlice(
+          host,
+          slice,
+          request.expectedCatalogBasis,
+          request.requestId,
+        );
+        return { ...request, projectionRevision: reconciledRevision };
+      }),
+      rename: (name) =>
+        renameDiscoveryProduct(access, {
+          description: discoveryLimitDescription(3),
+          expectedRevision: 1,
+          name,
+          productId: renamedProductId,
+        }),
+    },
+  );
+  // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
+  const { bearer: synonymBearer } = yield* mintDiscoveryGuestClient(guest);
+  yield* runDiscoverySynonymRetirement(
+    { bearer: synonymBearer, d24BaseUrl: guest.d24BaseUrl, synonymProductId: renamedProductId },
+    { activate: (step) => activateDiscoveryLexicon({ ...access, storefrontAppId }, step) },
   );
   return {
     ...recovery,
