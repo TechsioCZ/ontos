@@ -296,24 +296,31 @@ const makeAlone = Effect.fnUntraced(function* makeAlone<A, E, R>(
 ) {
   const key = askingKey(slot, part);
   const mine = Deferred.makeUnsafe<boolean>();
-  const other = yield* Ref.modify(slot.memos, (memos): readonly [Option.Option<Deferred.Deferred<boolean>>, Memos] => {
-    const asking = memos.asking.get(key);
-    return asking === undefined
-      ? [Option.none(), { ...memos, asking: withEntry(memos.asking, key, mine) }]
-      : [Option.some(asking), memos];
-  });
   const released = Ref.update(slot.memos, (memos) => ({ ...memos, asking: withoutEntry(memos.asking, key) })).pipe(
     Effect.andThen(Deferred.succeed(mine, true)),
   );
-  if (Option.isNone(other)) {
-    return yield* make.pipe(Effect.onExit(() => released));
-  }
-  if (whileMade !== undefined) {
-    return whileMade;
-  }
-  yield* Deferred.await(other.value).pipe(timeGuestPhase('memoWait'));
-  const again = yield* reread;
-  return Option.isSome(again) ? again : yield* make;
+  // Taking the part and attaching its release are one uninterruptible step. A read interrupted between the two would
+  // leave the part taken for good, and every later read of the slot without a live memo would wait on it.
+  return yield* Effect.acquireUseRelease(
+    Ref.modify(slot.memos, (memos): readonly [Option.Option<Deferred.Deferred<boolean>>, Memos] => {
+      const asking = memos.asking.get(key);
+      return asking === undefined
+        ? [Option.none(), { ...memos, asking: withEntry(memos.asking, key, mine) }]
+        : [Option.some(asking), memos];
+    }),
+    Effect.fnUntraced(function* madeOrAwaited(other: Option.Option<Deferred.Deferred<boolean>>) {
+      if (Option.isNone(other)) {
+        return yield* make;
+      }
+      if (whileMade !== undefined) {
+        return whileMade;
+      }
+      yield* Deferred.await(other.value).pipe(timeGuestPhase('memoWait'));
+      const again = yield* reread;
+      return Option.isSome(again) ? again : yield* make;
+    }),
+    (other) => (Option.isNone(other) ? released : Effect.void),
+  );
 });
 
 const noGenerations = () => Option.none<OwnerGenerations>();
@@ -378,9 +385,8 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   return yield* makeAlone(slot, {
     make: make.pipe(
       Effect.catchIf(Schema.is(QueryUnavailable), () => Effect.succeed(cached)),
-      Effect.tapError(() =>
-        Ref.update(slot.memos, (memos) => ({ ...memos, admissions: withoutEntry(memos.admissions, slot.key) })),
-      ),
+      // Only the admission this renewal observed: a read that admitted on its own meanwhile keeps its admission.
+      Effect.tapError(() => forgetObserved(slot, { admission: cached.value })),
     ),
     part: 'admission',
     reread: kept,

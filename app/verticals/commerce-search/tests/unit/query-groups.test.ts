@@ -44,7 +44,7 @@ import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInScript } from '@app/core-runtime/testing/sdk';
-import { DateTime, Deferred, Effect, Exit, Fiber, Logger, Option, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Logger, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -716,11 +716,13 @@ const fixture = Effect.fnUntraced(function* fixture({
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
-  interface FenceGate {
+  interface PauseGate {
     pause?: Effect.Effect<void>;
   }
-  const nextFence: FenceGate = {};
-  const nextGenerationRead = { delayMs: 0, missing: false };
+  const nextFence: PauseGate = {};
+  /** Runs once, inside the next Guest call before it answers. */
+  const nextGuest: PauseGate = {};
+  const nextGenerationRead: PauseGate & { delayMs: number; missing: boolean } = { delayMs: 0, missing: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -848,6 +850,11 @@ const fixture = Effect.fnUntraced(function* fixture({
         ownerCall(
           'guest',
           Effect.gen(function* guestResponse() {
+            const { pause } = nextGuest;
+            delete nextGuest.pause;
+            if (pause !== undefined) {
+              yield* pause;
+            }
             if (guestAnswer.delayMs > 0) {
               yield* TestClock.adjust(guestAnswer.delayMs);
             }
@@ -915,9 +922,13 @@ const fixture = Effect.fnUntraced(function* fixture({
         generations: () =>
           Effect.gen(function* readGenerations() {
             events.push('generations');
-            const { delayMs, missing } = nextGenerationRead;
+            const { delayMs, missing, pause } = nextGenerationRead;
             nextGenerationRead.delayMs = 0;
             nextGenerationRead.missing = false;
+            delete nextGenerationRead.pause;
+            if (pause !== undefined) {
+              yield* pause;
+            }
             if (delayMs > 0) {
               yield* TestClock.adjust(delayMs);
             }
@@ -1030,6 +1041,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     },
     nextFence,
     nextGenerationRead,
+    nextGuest,
     options,
     ownerGenerations,
     pageBases,
@@ -3438,6 +3450,76 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
   }
+  for (const owners of ['unchanged owners', 'moved Registry generation'] as const) {
+    it.effect(`does not evict a refreshed lane when an older Core lane rejection returns late with ${owners}`, () =>
+      Effect.gen(function* delayedLaneRejection() {
+        const selected = yield* fixture();
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operations.listing, memo);
+        const resealed = { products: { hits: [{ title: 'Table 2' }, { title: 'Table 3' }] } };
+        yield* yield* read();
+        yield* selected.replaceGeneration;
+        selected.serving.sealRevision = 2n;
+        if (owners === 'moved Registry generation') {
+          selected.ownerGenerations.registry = '2';
+        }
+        // The delayed read's page meets the replaced Core generation; it stops in the lane rejection's owner read.
+        const observed = yield* Deferred.make<boolean>();
+        const resume = yield* Deferred.make<boolean>();
+        selected.nextGenerationRead.pause = Deferred.succeed(observed, true).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.asVoid,
+        );
+        const delayed = yield* answer({ ...selected, context: selected.newRequest() }, operations.listing, memo).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(observed);
+        expect(yield* yield* read()).toMatchObject(resealed);
+        const guestCalls = () => selected.events.filter((event) => event === 'call:guest').length;
+        expect(guestCalls()).toBe(owners === 'moved Registry generation' ? 2 : 1);
+        const laneReads = selected.localLaneReads.length;
+        expect(laneReads).toBe(2);
+        const start = selected.events.length;
+        yield* Deferred.succeed(resume, true);
+        expect(yield* yield* Fiber.join(delayed)).toMatchObject(resealed);
+        expect(selected.events.slice(start)).toEqual(['page', 'fence']);
+        expect(yield* yield* read()).toMatchObject(resealed);
+        expect(guestCalls()).toBe(owners === 'moved Registry generation' ? 2 : 1);
+        expect(selected.localLaneReads).toHaveLength(laneReads);
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
+  it.effect('serves the next read when a read is interrupted right after it takes the Guest admission to make', () =>
+    Effect.gen(function* interruptTakenAdmission() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      // Interrupt the read in the very step that takes the admission part, before anything else of it runs.
+      const cell = memo.ref;
+      let state = cell.current;
+      let armed = true;
+      Object.defineProperty(cell, 'current', {
+        configurable: true,
+        get: () => state,
+        set: (next: typeof state) => {
+          const taken = next.asking.size > state.asking.size;
+          state = next;
+          if (armed && taken) {
+            armed = false;
+            Fiber.getCurrent()?.interruptUnsafe();
+          }
+        },
+      });
+      const interrupted = yield* answer(selected, operations.listing, memo).pipe(Effect.forkChild);
+      expect(Exit.hasInterrupts(yield* Fiber.await(interrupted))).toBe(true);
+      expect(armed).toBe(false);
+      expect(selected.events).toEqual([]);
+      expect((yield* Ref.get(memo)).asking.size).toBe(0);
+      expect(yield* yield* answer(selected, operations.listing, memo)).toMatchObject({
+        products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] },
+      });
+      expect(selected.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence']);
+    }).pipe(Effect.provide(keyring)),
+  );
   it.effect('reuses Guest admission but reloads the resealed lane when only Core moves', () =>
     Effect.gen(function* replaceCoreOnly() {
       const selected = yield* fixture();
@@ -3601,6 +3683,25 @@ describe('storefront fast path', () => {
       const outage = yield* answer(selected, operations.listing, memo);
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(outage)));
       expect(selected.events.filter((event) => event === 'page')).toHaveLength(1);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('retires only the admission a refused renewal observed, not one another read stored meanwhile', () =>
+    Effect.gen(function* refuseObservedRenewal() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+      yield* TestClock.adjust('56 seconds');
+      const elsewhere = yield* makeMemo;
+      expect(Exit.isSuccess(yield* answer(selected, operations.listing, elsewhere))).toBe(true);
+      const fresh = (yield* Ref.get(elsewhere)).admissions;
+      expect(fresh.size).toBe(1);
+      // While Customer Context answers the renewal, a read that admitted on its own (a waiter whose maker kept
+      // nothing) stores its fresh admission in the slot.
+      selected.nextGuest.pause = Ref.update(memo, (memos) => ({ ...memos, admissions: fresh }));
+      selected.guestAnswer.denied = true;
+      const refusal = yield* answer(selected, operations.listing, memo);
+      expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refusal)))).toBe(true);
+      expect([...(yield* Ref.get(memo)).admissions]).toEqual([...fresh]);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('keeps the standing admission when Customer Context cannot answer its renewal ahead of the end', () =>
