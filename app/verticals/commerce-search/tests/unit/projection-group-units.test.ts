@@ -487,6 +487,15 @@ describe('group units never hold the Product work of a turn', () => {
         expect(routines).toEqual(
           Array.from({ length: 3 }, () => ['projection.read_group_units', 'projection.read_lane_work']).flat(),
         );
+        // Group work that is due again soon (its budget is spent: the slot ends within the margin) only adds a wake;
+        // the slot stays exactly as pending as its Product work.
+        for (const step of [groupCatchUpStep(delivery), groupBuildStep(delivery)]) {
+          expect(yield* step({ ...input, deadlineMs: 3000 }, { pending: false })).toEqual({
+            pending: false,
+            wakeAtMs: 1000,
+          });
+        }
+        expect(routines).toHaveLength(6);
       }).pipe(
         Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
       ),
