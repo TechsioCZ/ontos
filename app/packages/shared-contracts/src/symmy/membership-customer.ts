@@ -26,6 +26,7 @@ interface CurrentItem {
     readonly subject: { readonly kind: string };
   };
   readonly source: SourceKey;
+  readonly sourceProcessingMode?: string;
 }
 /** Only the pure wire projection is shared; each process owns its client, error handling and validated contract. */
 export const projectCurrentMembershipCustomer = <Fact>(
@@ -44,7 +45,11 @@ export const projectCurrentMembershipCustomer = <Fact>(
     profile.profileRef.tenantId !== tenantId ||
     partyRef.tenantId !== tenantId ||
     profile.subject.kind !== profile.profileRef.kind ||
-    (profile.profileRef.kind === 'COUNTERPARTY' && item.icoAuthority === undefined)
+    // A source-sync item carries no ICO classification: Privacy's source-sync permit decided it for both kinds, and
+    // its membership is processed as the customer synchronisation, never as an organization business reference.
+    (profile.profileRef.kind === 'COUNTERPARTY' &&
+      item.icoAuthority === undefined &&
+      item.sourceProcessingMode !== 'SOURCE_SYNC')
   ) {
     return { status: 'INVALID' } as const;
   }
