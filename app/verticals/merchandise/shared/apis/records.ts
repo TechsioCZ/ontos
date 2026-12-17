@@ -231,6 +231,8 @@ export const MerchandiseStateSchema = Schema.Struct({
    */
   lastOrderNumber: Schema.optionalKey(Schema.String),
   sourceCatalog: Schema.optionalKey(Schema.Boolean),
+  /** Storefront submission ids settled without an order (loaded for the one submission a command names). */
+  abandonedSubmissions: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 /** A company's merchandise data, or the slice of it one command works on (only the affected rows). */
 export type MerchandiseState = typeof MerchandiseStateSchema.Type;

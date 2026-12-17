@@ -579,8 +579,6 @@ export const en: Dictionary = {
         "The price of the goods or delivery has changed. Go back to the cart, check the current prices and send the order again.",
       ownerRejected:
         "OntOS rejected the order. Check the items, quantities and current prices in your cart and send the order again.",
-      previousUnconfirmed:
-        "The previous order has not been confirmed yet. Restore the original items and delivery details and try sending it again, or check the order status in your account. A changed order cannot be sent now.",
       priceChanged:
         "The price has changed – accept the new price in the cart verification and try again.",
       saveUnconfirmed:
@@ -659,6 +657,7 @@ export const en: Dictionary = {
       netPrice: "Price excl. VAT",
       ontosNote:
         "The order will be saved to OntOS. Card payment redirects you to a test payment gateway.",
+      opening: "The order is placed, opening the confirmation…",
       sending: "Sending to OntOS…",
       submit: "Place order",
       termsPayment: (from: string, to: string) => `Payment: ${from} → ${to}`,

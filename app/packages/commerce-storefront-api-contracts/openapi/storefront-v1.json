@@ -34152,7 +34152,8 @@
                         "REPLAYED",
                         "REJECTED",
                         "VALID",
-                        "PAYMENT_RECORDED"
+                        "PAYMENT_RECORDED",
+                        "ABANDONED"
                       ]
                     },
                     "payment": {
@@ -34771,6 +34772,30 @@
                           "orderId",
                           "outcome",
                           "providerRef"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "AbandonStorefrontSubmission"
+                            ]
+                          },
+                          "clientRequestId": {
+                            "type": "string"
+                          },
+                          "customerAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "_tag",
+                          "clientRequestId"
                         ],
                         "additionalProperties": false
                       }

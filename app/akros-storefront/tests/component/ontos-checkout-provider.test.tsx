@@ -304,7 +304,7 @@ describe("OntOS submission recovery", () => {
       name: "billing address",
     },
   ])(
-    "blocks $name edits without replacing an uncertain request",
+    "settles the uncertain request by its id after $name edits, never re-sending or replacing it",
     async ({
       draftChange,
       lineChange,
@@ -313,7 +313,6 @@ describe("OntOS submission recovery", () => {
       lineChange?: Partial<CartLine>;
     }) => {
       const user = userEvent.setup();
-      const originalCart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
       const originalDraft = JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
       if (draftChange?.vatId !== undefined) {
         originalDraft.company = "Ž".repeat(1000);
@@ -323,9 +322,14 @@ describe("OntOS submission recovery", () => {
         );
       }
       const requests: string[] = [];
+      const settled: unknown[] = [];
       let quoteChecks = 0;
       await startNetwork(async (request) => {
         const url = new URL(request.url).pathname;
+        if (url === "/api/ontos/orders/placement") {
+          settled.push(await request.json());
+          return Response.json({ orderId: "order-1", orderNumber: "OBJ-1", state: "placed" });
+        }
         if (url.endsWith("/checkout")) {
           return Response.json({
             paymentMethods: [
@@ -371,34 +375,17 @@ describe("OntOS submission recovery", () => {
       await waitFor(() =>
         expect(screen.getByLabelText("Error").textContent).toBe(checkoutSaveError),
       );
-      const pending = sessionStorage.getItem("akros-ontos-pending:default");
+      const pending = JSON.parse(sessionStorage.getItem("akros-ontos-pending:default") ?? "null");
       await user.click(screen.getByText("Edit order"));
       await user.click(screen.getByText("Submit"));
-      expect(screen.getByLabelText("Error").textContent).toContain(
-        "Předchozí objednávka zatím nebyla potvrzena.",
-      );
-      expect(screen.getByLabelText("Submitted").textContent).toBe("false");
-      expect(screen.getByLabelText("Cart").textContent).toBe("1");
-      await settleBrowser();
-      expect(requests).toHaveLength(1);
-      expect(quoteChecks).toBe(1);
-      expect(sessionStorage.getItem("akros-ontos-pending:default")).toBe(pending);
-      view.rerender(
-        <CartProvider>
-          <CheckoutProvider>
-            <Probe
-              draftChange={originalDraft}
-              lineChange={{ variantId: originalCart.lines[0].variantId, ...originalCart.lines[0] }}
-            />
-          </CheckoutProvider>
-        </CartProvider>,
-      );
-      await user.click(screen.getByText("Edit order"));
-      await user.click(screen.getByText("Submit"));
+      // OntOS settles the earlier submission by its id: it was placed, so that order is confirmed.
       await waitFor(() => expect(screen.getByLabelText("Submitted").textContent).toBe("true"));
       await settleBrowser();
-      expect(requests).toEqual([requests[0], requests[0]]);
+      expect(settled).toEqual([{ clientRequestId: pending.clientRequestId }]);
+      expect(requests).toHaveLength(1);
       expect(quoteChecks).toBe(1);
+      expect(sessionStorage.getItem("akros-ontos-pending:default")).toBe("null");
+      view.unmount();
     },
   );
 

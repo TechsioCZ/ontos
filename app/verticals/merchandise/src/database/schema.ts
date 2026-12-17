@@ -236,6 +236,23 @@ export const stockMovements = merchandiseSchema.table.withRLS(
   ],
 );
 
+/**
+ * A storefront submission settled without an order (AbandonStorefrontSubmission): a later PlaceStorefrontOrder with
+ * this `client_request_id` is refused, so a send whose answer was lost can never place a second order.
+ */
+export const abandonedSubmissions = merchandiseSchema.table.withRLS(
+  'abandoned_submissions',
+  {
+    ...scopeColumns,
+    abandonedAt: timestamp('abandoned_at', { withTimezone: true }).notNull(),
+    clientRequestId: text('client_request_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.clientRequestId] }),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_abandoned_submission_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 /** One order; `document` is the full encoded order (lines are immutable snapshots, history is bounded). */
 export const orders = merchandiseSchema.table.withRLS(
   'orders',
@@ -343,6 +360,7 @@ export const taxClassificationLive = merchandiseSchema.table(
 );
 
 export const merchandiseRelations = defineRelations({
+  abandonedSubmissions,
   catalogHeads,
   categories,
   gatewayAssertionRedemptions,

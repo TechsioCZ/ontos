@@ -119,6 +119,70 @@ it.effect('PlaceStorefrontOrder saves once and replays the same order for the sa
   }),
 );
 
+it.effect('settling a lost submission fences it: a late send of the same id never places an order', () =>
+  Effect.gen(function* abandonedSubmission() {
+    const state = yield* seeded;
+    const settled = yield* apply(
+      state,
+      { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'client-request-0001' },
+      'inv-settle',
+    );
+    expect(settled.storefrontOrder?.outcome).toBe('ABANDONED');
+    expect(settled.entityIds).toEqual([]);
+    expect(settled.state.abandonedSubmissions).toEqual(['client-request-0001']);
+    expect(settled.state.orders).toHaveLength(0);
+    // The first send, still on its way when the storefront settled it, arrives afterwards.
+    const late = yield* apply(settled.state, guestOrder(), 'inv-late').pipe(Effect.flip);
+    expect(isConflict(late)).toBe(true);
+    // Settling again answers the same and writes nothing.
+    const again = yield* apply(
+      settled.state,
+      { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'client-request-0001' },
+      'inv-settle-2',
+    );
+    expect(again.storefrontOrder?.outcome).toBe('ABANDONED');
+    expect(again.state).toBe(settled.state);
+  }),
+);
+
+it.effect('settling a submission that was placed answers that order and fences nothing', () =>
+  Effect.gen(function* placedSubmission() {
+    const placed = yield* apply(yield* seeded, guestOrder(), 'inv-first');
+    const settled = yield* apply(
+      placed.state,
+      {
+        _tag: 'AbandonStorefrontSubmission',
+        clientRequestId: 'client-request-0001',
+        customerAccountId: 'someone-signed-in',
+      },
+      'inv-settle',
+    );
+    // A guest order is answered by its secret submission id alone.
+    expect(settled.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(settled.storefrontOrder?.orderNumber).toBe(placed.storefrontOrder?.orderNumber);
+    expect(settled.storefrontOrder?.totalMinor).toBe(placed.storefrontOrder?.totalMinor);
+    expect(settled.state).toBe(placed.state);
+    expect(settled.state.abandonedSubmissions).toBeUndefined();
+  }),
+);
+
+it.effect("a customer's order is answered only to that customer", () =>
+  Effect.gen(function* customerSubmission() {
+    const placed = yield* apply(yield* seeded, guestOrder({ customerAccountId: 'customer-1' }), 'inv-customer');
+    const guest = { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'client-request-0001' } as const;
+    for (const command of [guest, { ...guest, customerAccountId: 'customer-2' }]) {
+      const failure = yield* apply(placed.state, command, 'inv-other').pipe(Effect.flip);
+      expect(isConflict(failure)).toBe(true);
+    }
+    const own = yield* apply(
+      placed.state,
+      { _tag: 'AbandonStorefrontSubmission', clientRequestId: 'client-request-0001', customerAccountId: 'customer-1' },
+      'inv-own',
+    );
+    expect(own.storefrontOrder?.outcome).toBe('REPLAYED');
+  }),
+);
+
 it.effect('PlaceStorefrontOrder persists the billing company independently of the note and replays once', () =>
   Effect.gen(function* companyOrder() {
     const billingCompany = { dic: 'CZ01234567', ico: '01234567', name: 'Firma s.r.o.' };

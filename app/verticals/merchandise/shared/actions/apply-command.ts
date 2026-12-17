@@ -13,6 +13,7 @@ import {
 } from '@app/shared-contracts/ai-approvals';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import {
+  AbandonStorefrontSubmissionCommandSchema,
   QuantitySchema,
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
@@ -543,6 +544,8 @@ export const MerchandiseCommandSchema = Schema.Union([
    */
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  /** Storefront: settles a submission whose answer was lost (its order, or a fence against a late send). */
+  AbandonStorefrontSubmissionCommandSchema,
   /** Staff-confirmed customer conversion; the server re-reads the native CUSTOMER before linking. */
   ApplyLinkOrderCustomerCommandSchema,
   /** Admin edit of an open order; each changed aspect appends a before/after history entry. */

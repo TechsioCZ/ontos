@@ -20,6 +20,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     taxClassificationCode: 'Daňová klasifikace (základní / snížená sazba DPH)',
   },
   commands: {
+    AbandonStorefrontSubmission: 'hidden',
     AiDecideChanges: 'hidden',
     AiProposeChanges: 'hidden',
     AiRevertBatch: 'hidden',

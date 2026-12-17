@@ -35,6 +35,7 @@ import type {
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ORDER_NUMBER_PREFIX } from '../../shared/domain/order-totals.ts';
 import {
+  abandonedSubmissions,
   catalogHeads,
   categories,
   orders,
@@ -1450,6 +1451,7 @@ export interface WorkingSetRequest {
   readonly lastOrderNumber?: boolean;
   /** Load every movement of the loaded products (stock checks and order ledgers). */
   readonly movements?: boolean;
+  /** The orders of one storefront submission and whether it was abandoned. */
   readonly orderClientRequestId?: string;
   readonly orderIds?: readonly string[];
   /** Category edits also need the loaded product's current primary/additional ids under this locked head. */
@@ -1659,6 +1661,25 @@ export const loadOrderLines = Effect.fn('MerchandiseStore.loadOrderLines')(funct
   return loaded.flatMap((order) => order.lines);
 });
 
+/** For a command naming a submission: whether the storefront settled it without an order. */
+const loadAbandonedSubmission = Effect.fn('MerchandiseStore.loadAbandonedSubmission')(function* loadAbandonedSubmission(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  clientRequestId: string | undefined,
+): Effect.fn.Return<Pick<MerchandiseState, 'abandonedSubmissions'>, MerchandiseStoreFailure> {
+  if (clientRequestId === undefined) {
+    return {};
+  }
+  const rows = yield* query(
+    db
+      .select({ clientRequestId: abandonedSubmissions.clientRequestId })
+      .from(abandonedSubmissions)
+      .where(and(whereScope(abandonedSubmissions, scope), eq(abandonedSubmissions.clientRequestId, clientRequestId))),
+    'Abandoned submissions could not be read',
+  );
+  return { abandonedSubmissions: rows.map((row) => row.clientRequestId) };
+});
+
 export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(function* loadWorkingSet(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -1790,6 +1811,7 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
   if (sourceCatalog !== undefined) {
     state = { ...state, sourceCatalog };
   }
+  state = { ...state, ...(yield* loadAbandonedSubmission(db, scope, request.orderClientRequestId)) };
   return {
     revision: head.revision,
     state,
@@ -2166,6 +2188,16 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
       ),
     { concurrency: 1, discard: true },
   );
+  const known = new Set(before.abandonedSubmissions);
+  const abandoned = (after.abandonedSubmissions ?? []).filter((id) => !known.has(id));
+  if (abandoned.length > 0) {
+    yield* query(
+      db
+        .insert(abandonedSubmissions)
+        .values(abandoned.map((clientRequestId) => ({ ...scope, abandonedAt: date(now), clientRequestId }))),
+      'Abandoned submission could not be written',
+    );
+  }
   yield* persistCategories(db, scope, before, after, now);
   const sliceChanged = after.aiChanges !== before.aiChanges;
   const slice =

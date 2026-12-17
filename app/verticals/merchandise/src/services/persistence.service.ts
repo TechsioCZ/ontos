@@ -3065,16 +3065,63 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
   return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
 });
 
+const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
+
+/**
+ * Settles a submission whose answer the storefront lost. Under the company write lock, which also serializes every
+ * PlaceStorefrontOrder, it answers the order placed for the id (a customer's order only to that customer), or records
+ * the id as abandoned so that a send still on its way is refused when it arrives.
+ */
+const abandonStorefrontSubmission = Effect.fn('Merchandise.abandonStorefrontSubmission')(
+  function* abandonStorefrontSubmission(state: MerchandiseState, value: CommandOf<'AbandonStorefrontSubmission'>) {
+    const placed = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
+    if (placed !== undefined) {
+      if (placed.customerAccountId !== undefined && placed.customerAccountId !== value.customerAccountId) {
+        return yield* conflict('Submission belongs to another customer');
+      }
+      const entity = yield* entityIdOf(placed.id);
+      return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(placed, 'REPLAYED') };
+    }
+    const abandoned = state.abandonedSubmissions ?? [];
+    return {
+      entityIds: [],
+      state: abandoned.includes(value.clientRequestId)
+        ? state
+        : { ...state, abandonedSubmissions: [...abandoned, value.clientRequestId] },
+      storefrontOrder: abandonedSubmissionResult,
+    };
+  },
+);
+
+/**
+ * What an earlier send of the same submission decides: its order (replayed), or a refusal when the storefront settled
+ * the submission without an order, so a late send never places a second one. Null for a new submission.
+ */
+const priorSubmissionOf = Effect.fn('Merchandise.priorSubmissionOf')(function* priorSubmissionOf(
+  state: MerchandiseState,
+  value: CommandOf<'PlaceStorefrontOrder'>,
+) {
+  if (value.dryRun === true) {
+    return null;
+  }
+  const replay = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
+  if (replay !== undefined) {
+    return yield* replayStorefrontOrder(replay, value, state);
+  }
+  if (state.abandonedSubmissions?.includes(value.clientRequestId) === true) {
+    return yield* conflict('Submission was abandoned without an order');
+  }
+  return null;
+});
+
 const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(function* placeStorefrontOrder(
   state: MerchandiseState,
   value: CommandOf<'PlaceStorefrontOrder'>,
   input: MerchandiseCommandInput,
 ) {
-  if (value.dryRun !== true) {
-    const replay = state.orders.find((entry) => entry.clientRequestId === value.clientRequestId);
-    if (replay !== undefined) {
-      return yield* replayStorefrontOrder(replay, value, state);
-    }
+  const prior = yield* priorSubmissionOf(state, value);
+  if (prior !== null) {
+    return prior;
   }
   const orderMarket = storefrontOrderMarketOf(value.marketId, input.market);
   if (orderMarket.kind === 'unavailable') {
@@ -3602,6 +3649,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'RecordStorefrontPayment')) {
     return recordStorefrontPayment(state, command, input);
   }
+  if (Predicate.isTagged(command, 'AbandonStorefrontSubmission')) {
+    return abandonStorefrontSubmission(state, command);
+  }
   // Outside the matcher because its pipe() is typed for at most 20 steps. Keeping the state reference when the value is
   // already in force makes the command a no-op without a new revision.
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
@@ -3898,6 +3948,7 @@ export const workingSetRequestOf = (
 ): WorkingSetRequest =>
   Match.value(command).pipe(
     Match.tagsExhaustive({
+      AbandonStorefrontSubmission: (value): WorkingSetRequest => ({ orderClientRequestId: value.clientRequestId }),
       ArchiveProduct: (value): WorkingSetRequest => ({ productIds: [value.id] }),
       BulkUpdateProducts: (value): WorkingSetRequest =>
         value.patch.categoryId === undefined && value.patch.additionalCategoryIds === undefined
@@ -4372,6 +4423,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   isMarketCommand(command) ||
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
+  Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||
   // An idempotent source upsert compares against the locked rows themselves; a replay writes nothing.
   Predicate.isTagged(command, 'UpsertSourceProduct') ||

@@ -81,7 +81,11 @@ const CheckoutStepContent = ({
   step: number;
 }) => {
   const cs = useDictionary();
-  const { hasUnconfirmedOrder, methodsError, ready, retryMethods } = useCheckout();
+  const { hasUnconfirmedOrder, methodsError, ready, retryMethods, submitted } = useCheckout();
+  if (submitted) {
+    // The order is placed and its confirmation is opening: the emptied cart must not flip the step.
+    return <output className="block py-12 text-center">{cs.checkout.review.opening}</output>;
+  }
   if (hasUnconfirmedOrder && step === 3) {
     return null;
   }
@@ -262,6 +266,7 @@ export const CheckoutLayout = ({
     methodsLoaded,
     paymentMethods,
     ready,
+    sending,
     storageError,
     submitted,
   } = useCheckout();
@@ -324,6 +329,7 @@ export const CheckoutLayout = ({
                   <Steps.Trigger
                     disabled={
                       !ready ||
+                      sending ||
                       (!canCheckout && index > 0) ||
                       (index > step && !canAdvance) ||
                       getReachableStep(index, cart, draft, methods, paymentMethods) !== index
