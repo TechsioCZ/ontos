@@ -95,6 +95,12 @@ describe('the route table the edge reads from the definition', () => {
   });
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
+    const listingCalls = channelRoutes['search.list'].ownerCalls;
+    const pricedListingRepeats = [
+      'commerce.customer-context.api.issue-storefront-discovery-proof',
+      'commerce.search.api.storefront-product-search',
+    ];
+    expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
@@ -104,6 +110,7 @@ describe('the route table the edge reads from the definition', () => {
       ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],
       ['me.read', 2],
       ['products.list', 1 + PRODUCT_SCAN_PAGE_BUDGET * 12],
+      ['search.list', listingCalls.length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
       expect(channelRouteOwnerAttempts(routeKey), routeKey).toBe(
@@ -111,6 +118,7 @@ describe('the route table the edge reads from the definition', () => {
       );
     }
     expect(channelRouteOwnerAttempts('products.list')).toBe(49);
+    expect(channelRouteOwnerAttempts('search.list')).toBe(8);
   });
 });
 
