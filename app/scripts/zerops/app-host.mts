@@ -2809,7 +2809,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       { concurrency: 2 },
     );
     yield* releaseAccessProof;
-    // Hotfix: a failed demo refresh keeps the records an earlier boot applied and never blocks the release.
+    // A failed demo refresh keeps the records an earlier boot applied and never holds the boot; its failed stage and
+    // reason fail the release afterwards (`app-boot-stages.sh verify`, .github/actions/deliver-stage).
     yield* bootstrapStageSymmyDemo.pipe(
       timedBootStage('host.symmy-demo-bootstrap'),
       Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),

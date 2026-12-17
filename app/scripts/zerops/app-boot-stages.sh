@@ -4,12 +4,15 @@
 # it replaces (superseded, drained, signalled, port closed), read from the service's runtime log while the app push runs
 # (.github/actions/deliver-stage). Zerops activates the new version 25-35 s after the new container serves (runs
 # 44165917689, 44169843297); the handover lines say how much of that the old container's stop takes. Measurement only:
-# it never fails the delivery.
+# it never fails the delivery. Only `verify` does, on a boot stage the release must not leave failed.
 #
 #   app-boot-stages.sh start    from the app push on, reads the log every 10 s in the background until a container
 #                               that started serving after the push has logged its whole boot and the container it
 #                               replaced has closed its public port, and returns at once
 #   app-boot-stages.sh report   prints what was read and adds it to the step summary; it never waits
+#   app-boot-stages.sh verify   fails when the new container's boot logged a failed Symmy demo bootstrap stage: app-host
+#                               publishes the release anyway (scripts/zerops/app-host.mts), so the Symmy routes, grants
+#                               and policies it reapplies would otherwise stay broken without anyone seeing it
 #
 # zcli returns only the newest 1000 runtime lines, and the app logs a few hundred a minute while two containers run,
 # so the boot is collected as it happens: read once after FINISHED, the unpack and the first boot stages were gone
@@ -30,7 +33,7 @@ newest_boot() { grep -a 'stage=host.start-to-serving' "$1" | tail -n 1 | awk '{p
 # The lines of <node>'s boot in <log>, as `<time>  <message>`, in the log's order.
 boot_lines() {
   grep -aF " $2 " "$1" |
-    grep -aE '\[boot-timing\]|unpacked app release|app release .* is already unpacked|accepting application traffic' |
+    grep -aE '\[boot-timing\]|unpacked app release|app release .* is already unpacked|accepting application traffic|\[app-host\] stage Symmy|\[symmy-demo-[a-z-]+\]' |
     awk '{ time = $2; sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ /, ""); print time "  " $0 }'
 }
 
@@ -104,6 +107,19 @@ case "${1:-}" in
     cat "$out/stages"
     { echo '### App container boot stages'; echo '```'; cat "$out/stages"; echo '```'; } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
     ;;
-  *) echo 'usage: app-boot-stages.sh start|report' >&2; exit 2 ;;
+  verify)
+    if [ ! -e "$out/stages" ]; then
+      echo '::warning::the new app container boot was not read; the Symmy demo bootstrap stages are unverified'
+      exit 0
+    fi
+    failed="$(grep -aE '\[boot-timing\] stage=host\.symmy-demo[^ ]* .*outcome=(failed|interrupted)' "$out/stages")"
+    if [ -n "$failed" ]; then
+      printf '%s\n' "$failed"
+      grep -aE '\[app-host\] stage Symmy|\[symmy-demo-[a-z-]+\] failed' "$out/stages"
+      echo '::error::the Symmy demo bootstrap failed during the boot; the release left its routes, grants or policies unapplied'
+      exit 1
+    fi
+    ;;
+  *) echo 'usage: app-boot-stages.sh start|report|verify' >&2; exit 2 ;;
 esac
 exit 0

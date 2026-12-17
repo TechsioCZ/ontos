@@ -26,6 +26,16 @@ operations it lacks (one `replace` enrollment record by `ontos:stage:symmy-demo-
 route an operator enrolled is left alone: enable it again from the company's Integrace card, which enrolls the whole
 inventory.
 
+A person, and a contact or saved address of any customer, is personal data: the admission first admits its Privacy
+subject (`privacy.core.admit-source-processing-subject`), which requires an active Privacy source-processing
+authorization of the customers route (`symmy-akros` / `akros-erp` / route `5158ef08-…`) granting `integration.symmy`
+`CUSTOMER_SOURCE_INTAKE` to the integration principal (`api_key`). The source-sync policy the bootstrap records answers
+the per-use checks only; it is not that authorization, and the bootstrap never creates one (it is the controller's
+legal-basis decision, made through `privacy.core.create-source-processing-authorization`). Without it such a customer is
+refused whole with the same `403`, and the service log says `refusal: 'privacy_subject_admission'`. Every boot prints
+`[symmy-demo-customer-authority] readiness: …` while it is missing; the line is in the release's boot-stage report. An
+organization sent without contacts or addresses needs no Privacy subject.
+
 Symmy sends the product. Its price and stock are accepted only after the OntOS side runs these staff Actions, in this
 order, once per ERP item. The one-time Akros setup (unit `ks`, warehouse location with its `LOCATION` correlation,
 inventory backend `akros-erp`, currency CZK, the products, stock, customer-groups and three price-list route

@@ -378,3 +378,10 @@ runs:
       if: always() && steps.boot-stages.outcome == 'success'
       shell: bash
       run: bash app/scripts/zerops/app-boot-stages.sh report
+
+    # app-host publishes a release whose Symmy demo bootstrap failed rather than hold every other service back; the
+    # release still fails here, with the failed stage and its reason, so a broken Symmy route never ships unseen.
+    - name: Fail the release on a failed Symmy demo bootstrap
+      if: always() && steps.boot-stages.outcome == 'success'
+      shell: bash
+      run: bash app/scripts/zerops/app-boot-stages.sh verify

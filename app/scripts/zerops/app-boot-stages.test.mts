@@ -18,6 +18,7 @@ const line = (time: string, host: string, message: string) =>
  * The old container keeps logging while the new one unpacks and boots; the old one's boot from an earlier deploy is
  * still among the newest lines. The first three lines are all the log holds when the push starts.
  */
+const NEW_MIGRATOR = line('18:43:58.476326', NEW, '[boot-timing] stage=host.migrator ms=104450 outcome=ok');
 const SUPERSEDED =
   '[app-host] superseded by composition c42; drain started: public port 3000 relays to 1 peer(s) for up to 45s';
 const RUNTIME_LOG = [
@@ -30,7 +31,7 @@ const RUNTIME_LOG = [
   line('18:42:11.329691', NEW, "━━━━  🙏 exec sh -c 'cd app && exec node scripts/zerops/app-host.mts'  ━━━━"),
   line('18:42:38.242021', NEW, '[boot-timing] stage=migrator.owner-migrations ms=18420 outcome=ok'),
   line('18:42:39.000000', OLD, '[boot-timing] stage=host.drain ms=1 outcome=ok'),
-  line('18:43:58.476326', NEW, '[boot-timing] stage=host.migrator ms=104450 outcome=ok'),
+  NEW_MIGRATOR,
   line('18:44:14.284324', NEW, '[app-host] accepting application traffic on port 3000'),
   line('18:44:14.284346', NEW, '[boot-timing] stage=host.start-to-serving ms=120334 outcome=ok'),
   line('18:44:14.900000', OLD, SUPERSEDED),
@@ -93,15 +94,16 @@ const readStages = (extra: Readonly<Record<string, string>> = {}) =>
       Effect.retry(Schedule.spaced('100 millis').pipe(Schedule.upTo({ duration: '20 seconds' }))),
     );
     const report = yield* run('report');
+    const verified = yield* run('verify');
     const summaryText = (yield* fs.exists(summary)) ? yield* fs.readFileString(summary) : '';
-    return { report, started, summaryText };
+    return { report, started, summaryText, verified };
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 it.live(
   'reports the boot of the container that started serving after the push, then the handover of the one it replaced',
   () =>
     Effect.gen(function* newestBoot() {
-      const { report, started, summaryText } = yield* readStages();
+      const { report, started, summaryText, verified } = yield* readStages();
       expect(started.status).toBe(0);
       expect(report.status).toBe(0);
       expect(report.stdout.trim().split('\n')).toEqual([
@@ -118,6 +120,7 @@ it.live(
         `2026-11-17T18:44:40.300000Z  ${OLD}  [app-host] public port closed; stopping the units`,
       ]);
       expect(summaryText).toContain('### App container boot stages');
+      expect(verified.status).toBe(0);
       expect(summaryText).toContain('stage=host.migrator ms=104450');
       expect(summaryText).not.toContain('ms=40000');
     }),
@@ -136,4 +139,33 @@ it.live('never fails the delivery: an unreadable log or a boot that has not ende
     expect(unfinished.status).toBe(0);
     expect(unfinished.stdout).toContain('had not finished its boot');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('shows a failed Symmy demo bootstrap stage with its reason and fails the release verification', () =>
+  Effect.gen(function* failedSymmyBootstrap() {
+    const reason =
+      '[symmy-demo-customer-authority] failed: Existing customersBatch enrollment differs; no route or epoch was replaced';
+    const failedLog = RUNTIME_LOG.replace(
+      NEW_MIGRATOR,
+      [
+        NEW_MIGRATOR,
+        line('18:44:01.000000', NEW, reason),
+        line(
+          '18:44:01.100000',
+          NEW,
+          '[app-host] stage Symmy customer-authority bootstrap failed category=exit exitCode=1',
+        ),
+        line('18:44:01.200000', NEW, '[boot-timing] stage=host.symmy-demo.customer-authority ms=2100 outcome=failed'),
+        line('18:44:01.300000', NEW, '[boot-timing] stage=host.symmy-demo-bootstrap ms=9000 outcome=failed'),
+        line('18:44:01.400000', NEW, '[app-host] stage Symmy demo bootstrap failed; publishing anyway'),
+      ].join('\n'),
+    );
+    const { report, verified } = yield* readStages({ RUNTIME_LOG: failedLog });
+    expect(report.status).toBe(0);
+    expect(report.stdout).toContain(`2026-11-17T18:44:01.000000Z  ${reason}`);
+    expect(report.stdout).toContain('stage=host.symmy-demo.customer-authority ms=2100 outcome=failed');
+    expect(verified.status).toBe(1);
+    expect(verified.stdout).toContain('stage=host.symmy-demo-bootstrap ms=9000 outcome=failed');
+    expect(verified.stdout).toContain(reason);
+  }),
 );
