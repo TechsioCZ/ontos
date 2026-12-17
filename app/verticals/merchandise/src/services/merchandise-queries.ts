@@ -58,7 +58,12 @@ import type { SellableVariantRecord } from './market-pricing.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { toProductRecord } from './stock-levels.ts';
 import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
-import { LocalizedNamesSchema, slugsOf } from '@app/merchandise-storefront-contracts/localized-names';
+import {
+  FormerSlugsSchema,
+  formerSlugsOf,
+  LocalizedNamesSchema,
+  slugsOf,
+} from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
@@ -512,7 +517,14 @@ export const staffProducts = (
         if (!storefront) {
           return withStaffVat(record, page.rates, page.held);
         }
-        const { contentHistory: _content, photoLibrary: _library, variants: _raw, ...publicProduct } = record;
+        const {
+          contentHistory: _content,
+          formerSlugs: _former,
+          photoLibrary: _library,
+          sourceLocales: _owned,
+          variants: _raw,
+          ...publicProduct
+        } = record;
         const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
         return record.variantRecords === undefined
           ? projected
@@ -552,9 +564,24 @@ const holdsLocalizedSlug = (localized: SQL | AnyPgColumn, slug: string) =>
   sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${localized}) = 'object' then ${localized}
     else '{}'::jsonb end) localized_name where localized_name.value->>'slug' = ${slug})`;
 
-/** The product answering to `slug` in any shop language: its Czech slug or one of its other-language slugs. */
+/** `former` (a `FormerSlugsSchema` object, or null) holds `slug` in one of its languages. */
+const holdsFormerSlug = (former: SQL | AnyPgColumn, slug: string) =>
+  sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${former}) = 'object' then ${former}
+      else '{}'::jsonb end) former_language,
+    jsonb_array_elements_text(case when jsonb_typeof(former_language.value) = 'array' then former_language.value
+      else '[]'::jsonb end) former_slug
+    where former_slug = ${slug})`;
+
+/**
+ * The product answering to `slug` in any shop language: its Czech slug, one of its other-language slugs, or one it had
+ * before (the page then moves to the slug it shows now).
+ */
 const productSlugIs = (slug: string) =>
-  or(eq(products.slug, slug), holdsLocalizedSlug(sql`${products.document}->'localized'`, slug));
+  or(
+    eq(products.slug, slug),
+    holdsLocalizedSlug(sql`${products.document}->'localized'`, slug),
+    holdsFormerSlug(sql`${products.document}->'formerSlugs'`, slug),
+  );
 
 /**
  * Scoped scalar subquery: resolve a slug (Czech or another language) in the consuming statement, not a separate round
@@ -565,7 +592,14 @@ const categoryIdBySlug = (db: MerchandiseDb, scope: StoreScope, slug: string) =>
     .select({ id: categories.id })
     .from(categories)
     .where(
-      and(whereScope(categories, scope), or(eq(categories.slug, slug), holdsLocalizedSlug(categories.localized, slug))),
+      and(
+        whereScope(categories, scope),
+        or(
+          eq(categories.slug, slug),
+          holdsLocalizedSlug(categories.localized, slug),
+          holdsFormerSlug(categories.formerSlugs, slug),
+        ),
+      ),
     )
     .limit(1);
 
@@ -1312,6 +1346,7 @@ interface CategoryTreeContent {
 
 /** A category row's `localized` column, read leniently to find the row by a slug (the node decodes it strictly). */
 const decodeLocalizedNames = flow(Schema.decodeUnknownOption(LocalizedNamesSchema), Option.getOrUndefined);
+const decodeFormerSlugs = flow(Schema.decodeUnknownOption(FormerSlugsSchema), Option.getOrUndefined);
 
 /**
  * The products a storefront lists on its category pages (active, published, not archived, sellable, in the market's
@@ -1382,6 +1417,7 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     db
       .select({
         description: sql<string | null>`case when ${shown} then ${categories.description} end`,
+        formerSlugs: categories.formerSlugs,
         hasChildren: categories.hasChildren,
         heading: sql<string | null>`case when ${active} then ${categories.heading} end`,
         history: input.storefront
@@ -1413,9 +1449,13 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     input.activeId ??
     (activeSlug === undefined
       ? undefined
-      : rows.find((row) =>
-          slugsOf({ localized: decodeLocalizedNames(row.localized), slug: row.slug }).includes(activeSlug),
-        )?.id);
+      : rows.find((row) => {
+          const answers = new Set([
+            ...slugsOf({ localized: decodeLocalizedNames(row.localized), slug: row.slug }),
+            ...formerSlugsOf(decodeFormerSlugs(row.formerSlugs)),
+          ]);
+          return answers.has(activeSlug);
+        })?.id);
   const visible = (id: string) => {
     const seen = new Set<string>();
     let current = byId.get(id);

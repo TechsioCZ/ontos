@@ -113,6 +113,7 @@ const operationTime = new Date('2026-10-24T12:00:00.000Z');
 // Deliberately not sorted by id/name: the owner must preserve catalog ordinal order.
 const catalogCategoryRow = (id: string, parentId: string | null, published = true) => ({
   description: null,
+  formerSlugs: null,
   hasChildren: false,
   heading: null,
   history: null,

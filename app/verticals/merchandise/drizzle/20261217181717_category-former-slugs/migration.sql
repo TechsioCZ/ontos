@@ -1,0 +1,1 @@
+ALTER TABLE "demo_merchandise"."categories" ADD COLUMN "former_slugs" jsonb;

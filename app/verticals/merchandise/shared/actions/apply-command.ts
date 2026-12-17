@@ -55,8 +55,9 @@ import {
   WholeBarCountSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  LocalizedNameSchema,
   LocalizedNamesSchema,
-  LocalizedVariantNamesSchema,
+  LocalizedVariantNameSchema,
 } from '@app/merchandise-storefront-contracts/localized-names';
 import {
   ExchangeRateSchema,
@@ -466,6 +467,18 @@ const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('Config
 });
 
 const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120));
+/** A source write's names per language: a name sets the language, `null` clears it, a language left out stays. */
+const sourceNamesSchema = <Entry extends Schema.Top>(entry: Entry) =>
+  Schema.Struct({
+    // An external codec on purpose: `null` (clear) and a left-out key (keep) mean different things.
+    en: Schema.optionalKey(Schema.Union([entry, Schema.Null])),
+    sk: Schema.optionalKey(Schema.Union([entry, Schema.Null])),
+  });
+export const SourceLocalizedNamesSchema = sourceNamesSchema(Schema.Struct({ name: LocalizedNameSchema.fields.name }));
+export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
+export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
+export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
@@ -480,10 +493,11 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   imageUrl: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'RETIRED']),
   /**
-   * The product's names in the other shop languages, as main Catalog holds them; replaces the stored set (a language
-   * the source no longer names is dropped). Slugs are derived here, never sent.
+   * The product's names in the other shop languages, as main Catalog holds them. The ERP owns the name of every language
+   * it sends: a name sets it, `null` clears it, and a language left out is not provided, so its stored name (the ERP's
+   * earlier one, or one staff entered) stays. Slugs are derived here, never sent.
    */
-  localized: Schema.optionalKey(LocalizedNamesSchema),
+  localized: Schema.optionalKey(SourceLocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
     Schema.brand('SourceRecordId'),
@@ -496,7 +510,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   variants: Schema.Array(
     Schema.Struct({
       catalogVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
-      localized: Schema.optionalKey(LocalizedVariantNamesSchema),
+      /** The variant's labels per language, like the product's names: a label sets, `null` clears, absent keeps. */
+      localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),

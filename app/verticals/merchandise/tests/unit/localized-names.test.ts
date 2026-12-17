@@ -77,6 +77,95 @@ it('derives a slug from the name, keeps a stored one, and suffixes a slug anothe
   ).toEqual({ en: { name: 'Hex nuts', slug: 'hexagon-nuts' }, sk: { name: '–', slug: 'matice' } });
 });
 
+it('English and Slovak names that are equal share one slug: the record never collides with itself', () => {
+  expect(
+    withLocalizedSlugs({ en: { name: 'Hexagon nuts' }, sk: { name: 'Hexagon nuts' } }, undefined, new Set(), 'matice'),
+  ).toEqual({ en: { name: 'Hexagon nuts', slug: 'hexagon-nuts' }, sk: { name: 'Hexagon nuts', slug: 'hexagon-nuts' } });
+});
+
+it.effect('a changed or dropped language slug stays a former slug: it leads here and no other record gets it', () =>
+  Effect.gen(function* slugHistory() {
+    const created = yield* apply(empty, nut, 'nut');
+    const renamed = yield* apply(
+      created.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: {
+          localized: {
+            en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+            sk: { name: 'Matice', slug: 'matice-sk' },
+          },
+        },
+      },
+      'sk',
+    );
+    const moved = yield* apply(
+      renamed.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: {
+          localized: {
+            en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+            sk: { name: 'Matice', slug: 'sesthranne-matice' },
+          },
+        },
+      },
+      'sk-moved',
+    );
+    expect(moved.state.products[0]?.formerSlugs).toEqual({ sk: ['matice-sk'] });
+    const dropped = yield* apply(
+      moved.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: { localized: { en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' } } },
+      },
+      'sk-dropped',
+    );
+    expect(dropped.state.products[0]?.formerSlugs).toEqual({ sk: ['matice-sk', 'sesthranne-matice'] });
+    // Another product named like the freed slug gets the next free one, and naming it outright is refused.
+    const other = yield* apply(
+      dropped.state,
+      {
+        _tag: 'CreateProduct',
+        active: true,
+        category: 'Matice',
+        localized: { sk: { name: 'Šesťhranné matice' } },
+        lowStockThreshold: 0,
+        name: 'Jiné matice',
+        priceMinor: 100,
+        sku: 'OTHER',
+        taxClassificationCode: 'cz.vat.standard',
+        unit: 'ks',
+      },
+      'other',
+    );
+    expect(other.state.products.find(({ id }) => id === 'other')?.localized?.sk?.slug).toBe('sesthranne-matice-2');
+    const taken = yield* Effect.result(
+      apply(other.state, { _tag: 'UpdateProduct', id: 'other', patch: { slug: 'matice-sk' } }, 'other-cs'),
+    );
+    expect(Result.isFailure(taken)).toBe(true);
+    // The product showing its old slug again takes it back out of its history.
+    const back = yield* apply(
+      dropped.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: {
+          localized: {
+            en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+            sk: { name: 'Matice', slug: 'matice-sk' },
+          },
+        },
+      },
+      'sk-back',
+    );
+    expect(back.state.products[0]?.formerSlugs).toEqual({ sk: ['sesthranne-matice'] });
+  }),
+);
+
 it.effect('stores the source names per language with derived slugs and replays unchanged', () =>
   Effect.gen(function* sourceNames() {
     const created = yield* apply(empty, nut, 'nut');
@@ -93,20 +182,106 @@ it.effect('stores the source names per language with derived slugs and replays u
     const replay = yield* apply(created.state, nut, 'nut-replay', later);
     expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
     expect(replay.state).toBe(created.state);
-    // The source owns the names: a language it no longer names is dropped, the URL of the one it keeps stays.
+    expect(product?.sourceLocales).toEqual(['en']);
+    // The ERP renames the languages it sends; the URL a language was published under stays.
     const renamed = {
       ...nut,
       localized: { en: { name: 'Hex nuts DIN 934 A2' } },
-      variants: [{ ...nut.variants[0], localized: { en: { name: 'M6' } } }, nut.variants[1]],
+      variants: [{ ...nut.variants[0], localized: { en: { name: 'M6 hex' } } }, nut.variants[1]],
     };
     const updated = yield* apply(created.state, renamed, 'nut-renamed', later);
     expect(updated.sourceUpsert?.outcome).toBe('UPDATED');
     const [after] = updated.state.products;
     expect(after?.localized).toEqual({ en: { name: 'Hex nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' } });
-    expect(after?.variants?.[0]?.localized).toEqual({ en: { name: 'M6' } });
+    // A variant language the source leaves out (sk) keeps its stored label.
+    expect(after?.variants?.[0]?.localized).toEqual({ en: { name: 'M6 hex' }, sk: { name: 'M6 (SK)' } });
+  }),
+);
+
+it.effect('a source re-send without a language keeps its name and slug; only an explicit null clears it', () =>
+  Effect.gen(function* sourceAbsentIsNotEmpty() {
+    const created = yield* apply(empty, nut, 'nut');
+    // Staff fill the Slovak name the ERP does not provide.
+    const staffSlovak = yield* apply(
+      created.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: {
+          localized: {
+            en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+            sk: { name: 'Šesťhranné matice' },
+          },
+        },
+      },
+      'staff-sk',
+    );
+    const named = {
+      en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+      sk: { name: 'Šesťhranné matice', slug: 'sesthranne-matice' },
+    };
+    expect(staffSlovak.state.products[0]?.localized).toEqual(named);
+    // Every payload Symmy sends today: no `localized` at all. Nothing is provided, so nothing changes.
     const { localized: _names, ...czechOnly } = nut;
-    const dropped = yield* apply(updated.state, czechOnly, 'nut-czech-only', later);
-    expect(dropped.state.products[0]?.localized).toBeUndefined();
+    const resent = yield* apply(staffSlovak.state, czechOnly, 'nut-czech-only', later);
+    expect(resent.sourceUpsert?.outcome).toBe('UNCHANGED');
+    expect(resent.state.products[0]?.localized).toEqual(named);
+    expect(resent.state.products[0]?.variants?.[0]?.localized).toEqual({ en: { name: 'M6' }, sk: { name: 'M6 (SK)' } });
+    // An empty set of languages provides none either.
+    const emptyNames = yield* apply(staffSlovak.state, { ...nut, localized: {} }, 'nut-empty', later);
+    expect(emptyNames.state.products[0]?.localized).toEqual(named);
+    // Sending only the Slovak name: the ERP now owns Slovak too, English stays.
+    const slovakOnly = yield* apply(
+      staffSlovak.state,
+      { ...nut, localized: { sk: { name: 'Matice šesťhranné' } } },
+      'nut-sk',
+      later,
+    );
+    const [slovak] = slovakOnly.state.products;
+    expect(slovak?.localized).toEqual({
+      en: { name: 'Hexagon nuts DIN 934 A2', slug: 'hexagon-nuts-din-934-a2' },
+      sk: { name: 'Matice šesťhranné', slug: 'sesthranne-matice' },
+    });
+    expect(slovak?.sourceLocales).toEqual(['en', 'sk']);
+    // An explicit null clears the language; its old slug still leads to the product (former slugs).
+    const cleared = yield* apply(slovakOnly.state, { ...nut, localized: { en: null } }, 'nut-clear-en', later);
+    const [clearedProduct] = cleared.state.products;
+    expect(clearedProduct?.localized).toEqual({ sk: { name: 'Matice šesťhranné', slug: 'sesthranne-matice' } });
+    expect(clearedProduct?.sourceLocales).toEqual(['sk']);
+    expect(clearedProduct?.formerSlugs).toEqual({ en: ['hexagon-nuts-din-934-a2'] });
+  }),
+);
+
+it.effect('the editor refuses a staff change of a name the ERP owns and accepts the other languages', () =>
+  Effect.gen(function* sourceOwnedEditor() {
+    const created = yield* apply(empty, nut, 'nut');
+    const english = yield* Effect.result(
+      apply(
+        created.state,
+        { _tag: 'UpdateProduct', id: nutId, patch: { localized: { en: { name: 'Nuts' } } } },
+        'staff-en',
+      ),
+    );
+    expect(Result.isFailure(english)).toBe(true);
+    // Dropping the ERP's language is a change of it too.
+    const dropped = yield* Effect.result(
+      apply(
+        created.state,
+        { _tag: 'UpdateProduct', id: nutId, patch: { localized: { sk: { name: 'Matice' } } } },
+        'staff-drop-en',
+      ),
+    );
+    expect(Result.isFailure(dropped)).toBe(true);
+    const slovak = yield* apply(
+      created.state,
+      {
+        _tag: 'UpdateProduct',
+        id: nutId,
+        patch: { localized: { en: { name: 'Hexagon nuts DIN 934 A2' }, sk: { name: 'Matice' } } },
+      },
+      'staff-sk',
+    );
+    expect(slovak.state.products[0]?.localized?.sk).toEqual({ name: 'Matice', slug: 'matice' });
   }),
 );
 
