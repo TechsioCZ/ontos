@@ -6,6 +6,7 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { runToken } from '../search-local/seed-data.mts';
+import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
 import type { DevProofConfig } from './config.mts';
 import type { ProofPhase, ProofRunId } from './report.mts';
@@ -104,6 +105,15 @@ const runProof = (
       );
     }
     yield* runTimings({ config, owner, samples: options.samples, storefront });
+    // After the timings, so a configuration change never runs under a timed read.
+    enter('configuration');
+    yield* runConfigurationProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
     enter('cleanup');
   });
 

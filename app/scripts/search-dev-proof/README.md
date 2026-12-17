@@ -100,4 +100,14 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    only that timing kind and never counts as a Search sample. Diagnostics omit customer queries. Small samples
    describe this run only; they do not establish p95 acceptance.
 
+7. **Configuration lifecycle** (`configuration.mts`), after the timings, as demo-owner on the Storefront Client's
+   storefront (`cs`): read the active configuration and reproduce its revision fingerprint from the storefront layer
+   alone (a pending draft or any other layer leaves everything untouched and the lifecycle BLOCKED); the live full
+   search must answer Category results as configured. Then save a draft that turns Category results the other way,
+   validate it (READY at the active generation), authorize its Staff preview, and check the live answer did not
+   move; the Guest preview comparison is BLOCKED (it needs a module-key Guest test context). Activate it and poll
+   the live answer to the freshness bound for the change. The restore always runs once anything changed, also on a
+   failure or interruption: it saves the original layer again, validates it and rolls back to the original
+   activation, then requires the original effective options, fingerprint, draft head and live answer.
+
 Records the run creates stay in the OntOS Demo tenant under their run word; nothing is deleted.
