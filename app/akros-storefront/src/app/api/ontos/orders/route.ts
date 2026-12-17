@@ -44,11 +44,12 @@ const billingCompanyOf = (draft: CheckoutDraft) => {
     : undefined;
 };
 
-/** The shipping price and payment fee the recap showed the shopper: the only terms an order may be placed at. */
+/** The shipping price, payment fee and total the recap showed the shopper: the only terms an order may be placed at. */
 const isShownTerms = Schema.is(
   Schema.Struct({
     paymentMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     shippingMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    totalMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   }),
 );
 const isClientRequestId = Schema.is(Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)));
@@ -234,6 +235,8 @@ export const POST = async (request: Request) => {
       expectedPaymentPriceMinor: terms.paymentMinor,
       // Append to the hashed payload only when supplied; never derive identifiers from the note.
       billingCompany: billingCompanyOf(draft),
+      // The total the recap showed (the owner's quote, net first); the owner refuses another one (TOTAL_CHANGED).
+      expectedTotalMinor: terms.totalMinor,
     };
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);

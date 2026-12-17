@@ -32,6 +32,7 @@ const rejectionCodes = new Set([
   "PRICE_UNAVAILABLE",
   "SHIPPING_PRICE_CHANGED",
   "PAYMENT_PRICE_CHANGED",
+  "TOTAL_CHANGED",
   "MARKET_UNAVAILABLE",
   "NOT_OFFERED_IN_MARKET",
 ]);
@@ -113,7 +114,9 @@ const json = async <A>(
       }
       if (
         issues.some((issue) =>
-          ["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"].includes(String(issue.code)),
+          ["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED", "TOTAL_CHANGED"].includes(
+            String(issue.code),
+          ),
         )
       ) {
         throw new CheckoutTermsError(errors.termsChanged);

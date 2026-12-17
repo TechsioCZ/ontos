@@ -142,11 +142,13 @@ checkout puts no company data in it. Older orders may have company details only 
 Older orders may omit it or its status; cash and bank transfer are not recorded as paid at order placement.
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
-Amounts are net first. On \`pricesIncludeVat: false\` orders \`unitPriceMinor\` is the net unit price, a line's
-\`totalNetMinor\` is quantity × net unit price rounded once, and VAT is computed once per rate on the summed nets of
-lines and shipping (\`vatRates\`); \`totalMinor\` is net plus VAT. Shipping \`priceMinor\` is gross; its net is
-\`priceMinor / (1 + vatRate)\` rounded. The payment fee carries no VAT. Orders stored before 2026-12-17 keep their
-stored totals and have no \`vatRates\`; \`pricesIncludeVat: true\` orders carry gross unit prices.
+Each order names the rule of its amounts in \`amountRule\`. \`NET_FIRST\`: \`unitPriceMinor\` is the net unit price, a
+line's \`totalNetMinor\` is quantity × net unit price rounded once, goods VAT is computed once per rate on the summed
+line nets, and the shipping (and a payment fee) is a fixed gross amount whose VAT is the VAT contained in it.
+\`vatSummary\` lists \`GOODS\` rows per rate, one \`SHIPPING\` row (net = \`priceMinor / (1 + vatRate)\` rounded, VAT =
+gross − net) and one \`PAYMENT_FEE\` row; their net and VAT add up to \`totalNetMinor\`, \`totalVatMinor\` and
+\`totalMinor\`. \`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before
+2026-12-17: their stored totals are the only amounts and they have no \`vatSummary\`.
 
 ## 7. Request limits
 

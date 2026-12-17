@@ -1,4 +1,4 @@
-import { lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import { amountRuleOf, lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
@@ -38,7 +38,7 @@ export const formatOrderMoney =
 
 /** A line's gross as the order shows it (net first; an order stored gross first shows its stored line gross). */
 export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
-  orderLineGrossMinor(line, order.pricesIncludeVat);
+  orderLineGrossMinor(line, amountRuleOf(order));
 
 const layout = (brand: string, color: string, title: string, bodyHtml: string, footerHtml: string): string =>
   `<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +

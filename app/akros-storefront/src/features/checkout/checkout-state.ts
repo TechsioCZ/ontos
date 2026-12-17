@@ -227,6 +227,7 @@ export interface CheckoutTotals {
   shipping: number | null;
   /** The goods' gross, net first; null while a line has no verified net price. */
   subtotal: number | null;
+  /** The order's total comes only from the OntOS quote (shipping is added as a fixed gross there). */
   total: number | null;
   vat: number | null;
 }
@@ -246,7 +247,7 @@ export const getCheckoutTotals = (
     shipping,
     // Payment and total precede the server-only tax amounts.
     payment,
-    total: subtotal === null ? null : subtotal + (shipping ?? 0) + payment,
+    total: null,
     // Tax amounts remain unavailable until quoted by OntOS.
     net: null,
     vat: null,

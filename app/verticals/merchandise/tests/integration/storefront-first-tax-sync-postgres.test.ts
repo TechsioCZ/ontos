@@ -114,7 +114,7 @@ it.live('a company Tax is configured for sells from its first storefront read, w
       const stored = yield* Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(synced?.taxRates);
       expect([stored.source, stored.book.fingerprint]).toEqual(['TAX', TEST_TAX_BOOK.fingerprint]);
 
-      // The guest checks out at the price the read showed: the order is placed, its line at 21 %.
+      // The guest checks out at the net price the read showed (net first): the order is placed, its line at 21 %.
       const clientRequestId = `client-${randomUUID()}`;
       const payload = Schema.decodeSync(MerchandiseCommandPayloadSchema)({
         command: {
@@ -122,7 +122,7 @@ it.live('a company Tax is configured for sells from its first storefront read, w
           clientRequestId,
           contact: { email: 'host@example.cz', name: 'První Host', phone: '+420777123456' },
           deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
-          lines: [{ expectedUnitPriceMinor: 121, productId: 'p1', quantity: 1, variantId: 'v1' }],
+          lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1, variantId: 'v1' }],
           shippingMethod: 'ZASILKOVNA',
         },
         expectedRevision: 0,

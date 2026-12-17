@@ -492,10 +492,11 @@ describe("OntOS source-of-truth boundary", () => {
       ],
       version: 3 as const,
     };
-    // Net/VAT come from the server quote; the goods' gross is net first: 200 × 0,80 = 160,00 + 21 % = 193,60.
+    // Net, VAT and the total come from the server quote; the goods' gross is net first: 160,00 + 21 % = 193,60.
     expect(getCheckoutTotals(cart, draft, [])).toMatchObject({
       net: null,
-      total: 19_360,
+      subtotal: 19_360,
+      total: null,
       vat: null,
     });
   });

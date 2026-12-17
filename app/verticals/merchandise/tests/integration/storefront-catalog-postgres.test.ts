@@ -157,7 +157,7 @@ const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc,
       const line = {
         cut: { cutLengthMm: 2000, pieceCount: 3 },
         expectedCutGrossMinor: 3630,
-        expectedUnitPriceMinor: pilot ? 12_100 : 4704,
+        expectedUnitPriceMinor: pilot ? 10_000 : 3888,
         productId: 'p1',
         quantity: 6,
         variantId: 'v1',
@@ -1987,16 +1987,17 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
   onCatalog((fixture) =>
     Effect.gen(function* marketOrder() {
       yield* runMarketCommand(fixture, halfPriceMarket);
-      // A CZK expectation (121) is a changed price in the EUR market (61).
-      const stale = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 121, marketId: MARKET_ID });
+      // Net first: a CZK net expectation (100) is a changed price in the EUR market (net 50).
+      const stale = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 100, marketId: MARKET_ID });
       expect(stale.result?.outcome).toBe('REJECTED');
-      expect(stale.result?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 61 });
-      const unknown = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 61, marketId: UNKNOWN_MARKET_ID });
+      expect(stale.result?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 50 });
+      const unknown = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: UNKNOWN_MARKET_ID });
       expect(unknown.result?.issues[0]?.code).toBe('MARKET_UNAVAILABLE');
-      const placed = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 61, marketId: MARKET_ID });
+      const placed = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: MARKET_ID });
       expect(placed.result?.outcome).toBe('PLACED');
       expect(placed.result?.shippingPriceMinor).toBe(3950);
-      expect(placed.result?.totalMinor).toBe(2 * 61 + 3950);
+      // Goods 2 × 0,50 € net + 21 % = 1,21 €, plus the shipping's fixed 39,50 €.
+      expect(placed.result?.totalMinor).toBe(121 + 3950);
       expect(placed.result?.market).toEqual({
         configured: true,
         currency: 'EUR',
@@ -2025,7 +2026,7 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
         offered: false,
         productId: 'p1',
       });
-      const withdrawn = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 61, marketId: MARKET_ID });
+      const withdrawn = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: MARKET_ID });
       expect(withdrawn.result?.issues).toEqual([
         expect.objectContaining({ code: 'NOT_OFFERED_IN_MARKET', productId: 'p1', variantId: 'v1' }),
       ]);

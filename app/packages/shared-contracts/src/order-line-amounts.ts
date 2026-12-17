@@ -4,16 +4,31 @@
  *
  * 1. The net unit price is the source of truth.
  * 2. Line net = quantity × net unit price, rounded half-up to the minor unit once per line.
- * 3. VAT is computed once per VAT rate on the sum of the nets at that rate (goods lines plus charges such as shipping),
- *    rounded half-up once.
- * 4. Gross total = net total + VAT.
- * 5. A gross unit price ({@link grossUnitPriceMinor}) is shown to shoppers for information only. It is never multiplied
+ * 3. Goods VAT is computed once per VAT rate on the sum of the goods line nets at that rate, rounded half-up once.
+ * 4. Shipping and a payment fee are fixed gross amounts: each adds its gross, and its VAT is the VAT contained in it
+ *    (gross − {@link netOfGrossMinor}), rounded on its own. So total = goods gross + shipping gross + fee, always.
+ * 5. Gross total = goods net + goods VAT + charges; the VAT summary (goods per rate, shipping, fee) adds up to it.
+ * 6. A gross unit price ({@link grossUnitPriceMinor}) is shown to shoppers for information only. It is never multiplied
  *    by a quantity to produce an amount.
- * 6. A charge whose tariff is a gross price (shipping) enters with the net contained in it ({@link netOfGrossMinor}).
  *
- * Example (customer acceptance T05): 2 003 × 1,00 Kč and 105 × 2,00 Kč at 21 % → net 2 213,00, VAT 464,73,
- * gross 2 677,73 Kč.
+ * Example (customer acceptance T05): 2 003 × 1,00 Kč and 105 × 2,00 Kč at 21 % → goods net 2 213,00, VAT 464,73,
+ * gross 2 677,73 Kč; PPL 129 Kč is added as 129 Kč (106,61 + 22,39 VAT).
  */
+import { Schema } from 'effect';
+
+/**
+ * Which rule produced a stored order's amounts, read from its `pricesIncludeVat`: `false` net first (this module);
+ * `true` gross first, stored before 2026-12-17; absent: a staff order stored before then with VAT rounded per line.
+ * Stored totals are facts: only `NET_FIRST` orders are computed by this rule.
+ */
+export const AmountRuleSchema = Schema.Literals(['NET_FIRST', 'GROSS_FIRST_STORED', 'NET_PER_LINE_STORED']);
+export type AmountRule = typeof AmountRuleSchema.Type;
+export const amountRuleOf = (order: { readonly pricesIncludeVat?: boolean | undefined }): AmountRule => {
+  if (order.pricesIncludeVat === undefined) {
+    return 'NET_PER_LINE_STORED';
+  }
+  return order.pricesIncludeVat ? 'GROSS_FIRST_STORED' : 'NET_FIRST';
+};
 
 /** A net amount at one VAT rate: an order line's net, or a charge's net. */
 export interface NetAmount {
@@ -21,11 +36,16 @@ export interface NetAmount {
   readonly vatRate: number;
 }
 
-/** The net and VAT of one VAT rate of an order (a VAT recap row). */
+/** The net and VAT of one VAT rate of the goods (a VAT recap row). */
 export interface VatRateAmounts {
   readonly netMinor: number;
   readonly vatMinor: number;
   readonly vatRate: number;
+}
+
+/** One row of an order's VAT summary: the goods at one rate, the shipping, or the payment fee. */
+export interface VatSummaryRow extends VatRateAmounts {
+  readonly kind: 'GOODS' | 'PAYMENT_FEE' | 'SHIPPING';
 }
 
 export interface OrderAmounts {
@@ -35,6 +55,16 @@ export interface OrderAmounts {
   readonly vatMinor: number;
   /** One row per VAT rate, ascending by rate. */
   readonly vatRates: readonly VatRateAmounts[];
+}
+
+/** An order's amounts: its goods (VAT per rate) plus its fixed gross charges, summarised so the rows add up. */
+export interface OrderTotalsSummary {
+  readonly goodsGrossMinor: number;
+  readonly netMinor: number;
+  readonly totalMinor: number;
+  readonly vatMinor: number;
+  /** Goods rows ascending by rate, then the shipping, then the payment fee: Σ (net + VAT) = total. */
+  readonly vatSummary: readonly VatSummaryRow[];
 }
 
 const QUANTITY_SCALE = 1_000_000n;
@@ -49,8 +79,12 @@ export const lineNetMinor = (quantity: number, netUnitMinor: number): number => 
   return Number(scaled >= 0n ? (scaled + half) / QUANTITY_SCALE : -((-scaled + half) / QUANTITY_SCALE));
 };
 
+/** Half-up rounding of an exact fraction `numerator / denominator` (denominator > 0), away from zero on ties. */
+const roundHalfUp = (numerator: number, denominator: number): number =>
+  Math.sign(numerator) * Math.floor((Math.abs(numerator) * 2 + denominator) / (2 * denominator));
+
 /** VAT of a net amount at `vatRate` percent, rounded half-up once. vatOfNetMinor(221_300, 21) === 46_473 */
-export const vatOfNetMinor = (netMinor: number, vatRate: number): number => Math.floor((netMinor * vatRate + 50) / 100);
+export const vatOfNetMinor = (netMinor: number, vatRate: number): number => roundHalfUp(netMinor * vatRate, 100);
 
 /**
  * The gross unit price shown to a shopper next to the net one: net + its VAT, rounded half-up. Information only, never
@@ -64,7 +98,7 @@ export const grossUnitPriceMinor = (netMinor: number, vatRate: number): number =
  * {@link grossUnitPriceMinor} exactly. netOfGrossMinor(12_900, 21) === 10_661 (PPL 129 Kč = 106,61 Kč + VAT)
  */
 export const netOfGrossMinor = (grossMinor: number, vatRate: number): number =>
-  Math.floor((grossMinor * 100 + (100 + vatRate) / 2) / (100 + vatRate));
+  roundHalfUp(grossMinor * 100, 100 + vatRate);
 
 /** The order amounts of line and charge nets: VAT once per rate on the summed nets, gross = net + VAT. */
 export const orderAmounts = (amounts: readonly NetAmount[]): OrderAmounts => {
@@ -114,44 +148,60 @@ export const orderLineNetMinor = (line: PricedOrderLine): number =>
   (line.cut === undefined ? 0 : line.cut.cuttingGrossMinor - line.cut.cuttingVatMinor);
 
 /**
- * A line's gross as shown in a line "Celkem" column. A net-first line shows {@link lineGrossForDisplayMinor} of its
- * net. A line of a gross-first order stored before 2026-12-17 (`pricesIncludeVat`) shows the gross it was sold at, as
- * stored: quantity × its stored gross unit price (a cut: its material and cutting grosses). Nothing of such an order
- * is computed again by this rule.
+ * A line's gross as shown in a line "Celkem" column, by the rule its order was stored with ({@link amountRuleOf}).
+ * Net first: the line's net plus that net's VAT (information only: the order's VAT is per rate). An order stored gross
+ * first shows the gross it was sold at: quantity × its stored gross unit price. A staff order stored with VAT per line
+ * shows quantity × net unit price plus that line's VAT. A cut adds its material and cutting grosses.
  */
-export const lineGrossMinor = (line: PricedOrderLine, pricesIncludeVat = false): number => {
-  if (!pricesIncludeVat) {
+export const lineGrossMinor = (line: PricedOrderLine, rule: AmountRule): number => {
+  if (rule === 'NET_FIRST') {
     return lineGrossForDisplayMinor({ netMinor: orderLineNetMinor(line), vatRate: line.vatRate });
   }
+  const sold = line.quantity * line.unitPriceMinor;
+  const storedMaterial =
+    rule === 'GROSS_FIRST_STORED' ? Math.round(sold) : Math.round(sold) + roundHalfUp(sold * line.vatRate, 100);
   const material =
     line.cut?.materialNetMinor === undefined
-      ? Math.round(line.quantity * line.unitPriceMinor)
+      ? storedMaterial
       : grossUnitPriceMinor(line.cut.materialNetMinor, line.vatRate);
   return material + (line.cut?.cuttingGrossMinor ?? 0);
 };
 
-/** What an order's amounts are computed from: its lines and its charges. */
+/** What an order's amounts are computed from: its lines and its fixed gross charges. */
 export interface PricedOrder {
   readonly lines: readonly PricedOrderLine[];
-  /** The payment fee: charged without VAT. */
+  /** The payment fee: a fixed gross amount without VAT. */
   readonly payment?: { readonly priceMinor: number } | undefined;
-  /** The shipping: its tariff is a gross price; the net contained in it ({@link netOfGrossMinor}) enters at its rate. */
+  /** The shipping: a fixed gross tariff; its VAT is the VAT contained in it at its rate. */
   readonly shipping?: { readonly priceMinor: number; readonly vatRate: number } | undefined;
 }
 
-/** An order's net, VAT once per rate and gross total: its line nets plus its shipping and payment fee nets. */
-export const orderAmountsOf = (order: PricedOrder): OrderAmounts => {
-  const nets: NetAmount[] = order.lines.map((line) => ({ netMinor: orderLineNetMinor(line), vatRate: line.vatRate }));
+/** A fixed gross charge as a VAT summary row: the net and the VAT contained in its gross. */
+const chargeRow = (kind: VatSummaryRow['kind'], grossMinor: number, vatRate: number): VatSummaryRow => {
+  const netMinor = netOfGrossMinor(grossMinor, vatRate);
+  return { kind, netMinor, vatMinor: grossMinor - netMinor, vatRate };
+};
+
+/**
+ * An order's amounts, net first: goods VAT once per rate on the goods nets, then the shipping and the payment fee as
+ * fixed gross amounts. total = goods gross + shipping gross + fee, and Σ (net + VAT) over the summary = total.
+ */
+export const orderAmountsOf = (order: PricedOrder): OrderTotalsSummary => {
+  const goods = orderAmounts(order.lines.map((line) => ({ netMinor: orderLineNetMinor(line), vatRate: line.vatRate })));
+  const vatSummary: VatSummaryRow[] = goods.vatRates.map((row) => ({ ...row, kind: 'GOODS' }));
   if (order.shipping !== undefined) {
-    nets.push({
-      netMinor: netOfGrossMinor(order.shipping.priceMinor, order.shipping.vatRate),
-      vatRate: order.shipping.vatRate,
-    });
+    vatSummary.push(chargeRow('SHIPPING', order.shipping.priceMinor, order.shipping.vatRate));
   }
   if (order.payment !== undefined && order.payment.priceMinor !== 0) {
-    nets.push({ netMinor: order.payment.priceMinor, vatRate: 0 });
+    vatSummary.push(chargeRow('PAYMENT_FEE', order.payment.priceMinor, 0));
   }
-  return orderAmounts(nets);
+  let netMinor = 0;
+  let vatMinor = 0;
+  for (const row of vatSummary) {
+    netMinor += row.netMinor;
+    vatMinor += row.vatMinor;
+  }
+  return { goodsGrossMinor: goods.totalMinor, netMinor, totalMinor: netMinor + vatMinor, vatMinor, vatSummary };
 };
 
 /** Order totals as an order stores them: `totalMinor` is the gross total, `totalVatMinor` its VAT. */
@@ -161,13 +211,13 @@ export const orderTotals = (order: PricedOrder) => {
 };
 
 /**
- * The goods' gross ("Zboží s DPH"): the goods lines' nets plus VAT once per rate. A gross-first order stored before
- * 2026-12-17 (`pricesIncludeVat`) sums its stored line grosses ({@link lineGrossMinor}).
+ * The goods' gross ("Zboží s DPH"). Net first: the goods lines' nets plus VAT once per rate. An order stored by an
+ * earlier rule sums its stored line grosses ({@link lineGrossMinor}): stored amounts are never recomputed.
  */
 export const goodsGrossMinor = (order: {
   readonly lines: readonly PricedOrderLine[];
   readonly pricesIncludeVat?: boolean | undefined;
 }): number =>
-  order.pricesIncludeVat === true
-    ? order.lines.reduce((total, line) => total + lineGrossMinor(line, true), 0)
-    : orderAmountsOf({ lines: order.lines }).totalMinor;
+  amountRuleOf(order) === 'NET_FIRST'
+    ? orderAmountsOf({ lines: order.lines }).goodsGrossMinor
+    : order.lines.reduce((total, line) => total + lineGrossMinor(line, amountRuleOf(order)), 0);

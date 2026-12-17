@@ -22,7 +22,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { goodsGrossMinor, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
@@ -804,7 +804,7 @@ export const OrderDetailContent = ({
                   {taxLabels.line(line.taxClassificationCode, line.vatRate)}
                 </Table.Cell>
                 <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {formatMoney(lineGrossMinor(line, order.pricesIncludeVat), orderCurrency(order))}
+                  {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
                 </Table.Cell>
               </Table.Row>
             ))}

@@ -302,7 +302,7 @@ const pricedLine = (line: CartLine) =>
 /** A line's gross as shown: its net (quantity × net unit price) plus that net's VAT. Never gross unit × quantity. */
 export const getLineTotal = (line: CartLine): number | null => {
   const priced = pricedLine(line);
-  return priced === null ? null : lineGrossMinor(priced, false);
+  return priced === null ? null : lineGrossMinor(priced, "NET_FIRST");
 };
 
 /** The goods' gross: the lines' nets plus VAT once per rate, as the owner computes the order. */
@@ -310,7 +310,7 @@ export const getCartSubtotal = (cart: CartState): number | null => {
   const lines = cart.lines.map(pricedLine);
   return lines.some((line) => line === null)
     ? null
-    : goodsGrossMinor({ lines: lines.filter((line) => line !== null) });
+    : goodsGrossMinor({ lines: lines.filter((line) => line !== null), pricesIncludeVat: false });
 };
 
 export const formatQuantity = (quantity: number): string =>

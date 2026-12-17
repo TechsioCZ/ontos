@@ -114,7 +114,10 @@ interface CheckoutContextValue {
   accountReady: boolean;
   chooseGuestCheckout: () => void;
   /** Sends the order at the accepted terms; a fresh cart quote it reads goes to `receiveQuote`. */
-  completeOrder: (receiveQuote?: ReceiveCartQuote) => Promise<PlacedOrder | null>;
+  completeOrder: (
+    receiveQuote?: ReceiveCartQuote,
+    shownTotalMinor?: number,
+  ) => Promise<PlacedOrder | null>;
   draft: CheckoutDraft;
   /** The customer chose to order without an account (no customer account or Party is sent). */
   guestCheckout: boolean;
@@ -400,6 +403,8 @@ interface SubmitOrderInput {
   receiveQuote: ReceiveCartQuote | undefined;
   refreshShippingOptions: () => Promise<ShippingOptions | null>;
   setHasUnconfirmedOrder: (sent: boolean) => void;
+  /** The order total the recap showed (the owner's quote); the owner refuses the order at another total. */
+  shownTotalMinor: number | undefined;
   storage: CheckoutStorage;
 }
 
@@ -548,7 +553,7 @@ const decodeBodyTerms = Schema.decodeUnknownOption(
 const reusablePending = (
   previous: PendingOrder | null,
   signature: string,
-  terms: { paymentMinor: number; shippingMinor: number } | null,
+  terms: ShownTerms | null,
 ): PendingOrder | null => {
   if (previous?.signature !== signature) {
     return null;
@@ -675,6 +680,23 @@ const placedOrderOf = (
   return placedOrder;
 };
 
+/** The terms the recap showed: the accepted shipping price and payment fee, and the owner's total when it showed one. */
+interface ShownTerms {
+  paymentMinor: number;
+  shippingMinor: number;
+  totalMinor?: number;
+}
+const shownTermsOf = (accepted: CheckoutTerms, totalMinor: number | undefined): ShownTerms => {
+  const terms: ShownTerms = {
+    paymentMinor: accepted.paymentMinor,
+    shippingMinor: accepted.shippingMinor,
+  };
+  if (totalMinor !== undefined) {
+    terms.totalMinor = totalMinor;
+  }
+  return terms;
+};
+
 const submitOrder = async ({
   acceptedTerms,
   accountEmail,
@@ -687,6 +709,7 @@ const submitOrder = async ({
   receiveQuote,
   refreshShippingOptions,
   setHasUnconfirmedOrder,
+  shownTotalMinor,
   storage,
 }: SubmitOrderInput): Promise<PlacedOrder | null> => {
   // Whether this call has a sent submission: only then can a lost answer leave it unconfirmed.
@@ -712,11 +735,8 @@ const submitOrder = async ({
         storage,
       });
     }
-    // The shipping price and payment fee the shopper accepted travel with the order; OntOS refuses any other.
-    const terms = acceptedTerms && {
-      paymentMinor: acceptedTerms.paymentMinor,
-      shippingMinor: acceptedTerms.shippingMinor,
-    };
+    // The shipping price, payment fee and total the shopper accepted travel with the order; OntOS refuses any other.
+    const terms = acceptedTerms && shownTermsOf(acceptedTerms, shownTotalMinor);
     const clientRequestId = `sf-${crypto.randomUUID()}`;
     const pending: PendingOrder = reusablePending(previous, signature, terms) ?? {
       body: JSON.stringify({ cart, clientRequestId, draft, terms }),
@@ -875,7 +895,10 @@ const useCheckoutContextValue = ({
       ? { from: acceptedTerms, to: currentTerms }
       : null;
 
-  const completeOrder = async (receiveQuote?: ReceiveCartQuote): Promise<PlacedOrder | null> => {
+  const completeOrder = async (
+    receiveQuote?: ReceiveCartQuote,
+    shownTotalMinor?: number,
+  ): Promise<PlacedOrder | null> => {
     if (completed.current && cart.lines.length === 0) {
       return completed.current;
     }
@@ -906,6 +929,7 @@ const useCheckoutContextValue = ({
       receiveQuote,
       refreshShippingOptions,
       setHasUnconfirmedOrder,
+      shownTotalMinor,
       storage: resolvedStorage,
     });
     submitting.current = false;

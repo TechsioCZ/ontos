@@ -140,7 +140,7 @@ const routeRequest = async (path: string, init?: RequestInit) => {
 };
 
 /** The shipping price and payment fee the recap showed; the fixture's owner offers PPL at 129 Kč and free cash. */
-let shownTerms: { paymentMinor: number; shippingMinor: number } | null = {
+let shownTerms: { paymentMinor: number; shippingMinor: number; totalMinor?: number } | null = {
   paymentMinor: 0,
   shippingMinor: 12_900,
 };
@@ -649,7 +649,7 @@ describe("real order boundary", () => {
   });
   it("never refuses on its own read: it forwards the shown prices for the owner to check after its replay lookup", async () => {
     // A retry of a placed order whose answer was lost carries the old prices; only the owner may answer it.
-    shownTerms = { paymentMinor: 3900, shippingMinor: 9900 };
+    shownTerms = { paymentMinor: 3900, shippingMinor: 9900, totalMinor: 14_329 };
     const response = await submit();
     expect(response.status).toBe(200);
     expect(await actions()).toHaveLength(1);
@@ -657,11 +657,13 @@ describe("real order boundary", () => {
       command: {
         expectedPaymentPriceMinor: 3900,
         expectedShippingPriceMinor: 9900,
+        // The owner's total the recap showed: the owner refuses another one (TOTAL_CHANGED).
+        expectedTotalMinor: 14_329,
         paymentMethod: "CASH_ON_DELIVERY",
       },
     });
   });
-  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"])(
+  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED", "TOTAL_CHANGED"])(
     "surfaces the owner's %s refusal as a typed 409 the checkout reads as changed terms",
     async (code) => {
       ownerRefusal = [{ code, currentUnitPriceMinor: 14_900, expectedUnitPriceMinor: 12_900 }];

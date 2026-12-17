@@ -416,9 +416,11 @@ describe("recap terms", () => {
     await act(async () => submitButton().click());
     await network.idle();
     expect(orderPosts()).toHaveLength(1);
+    // The order carries the accepted terms and the owner's total the recap showed (121 + 14 900).
     expect(JSON.parse(await (orderPosts()[0]?.text() ?? "null")).terms).toEqual({
       paymentMinor: 0,
       shippingMinor: 14_900,
+      totalMinor: 15_021,
     });
     await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
   });

@@ -2,6 +2,8 @@
 import type { Order } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export {
+  AmountRuleSchema,
+  amountRuleOf,
   goodsGrossMinor,
   grossUnitPriceMinor,
   lineGrossMinor,
@@ -13,7 +15,14 @@ export {
   orderTotals,
   vatOfNetMinor,
 } from '@app/shared-contracts/order-line-amounts';
-export type { NetAmount, OrderAmounts, VatRateAmounts } from '@app/shared-contracts/order-line-amounts';
+export type {
+  AmountRule,
+  NetAmount,
+  OrderAmounts,
+  OrderTotalsSummary,
+  VatRateAmounts,
+  VatSummaryRow,
+} from '@app/shared-contracts/order-line-amounts';
 
 /** Fixed demo order series; numbers are `OBJ-2026-0001`, `OBJ-2026-0002`, … (same convention as invoices). */
 export const ORDER_NUMBER_PREFIX = 'OBJ-2026-';

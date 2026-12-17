@@ -1054,6 +1054,7 @@ await test('JSON pointers decode escaped field names without traversing object p
 
 await test('order export needs real nonempty persisted orders, lines and consistent monetary snapshots', () => {
   const order = {
+    amountRule: 'NET_PER_LINE_STORED',
     contact: { email: 'never-log@example.invalid' },
     currencyCode: 'CZK',
     id: 'existing-order',
@@ -1094,7 +1095,7 @@ await test('order export needs real nonempty persisted orders, lines and consist
 });
 
 await test('a net-first order export is reproduced from its net unit prices, VAT rates and gross shipping', () => {
-  // 1,5 × 1,01 = 1,515 → 1,52 net; PPL 1,21 gross = 1,00 net; VAT 21 % once on 2,52 = 0,53.
+  // 1,5 × 1,01 = 1,515 → 1,52 net, VAT 0,32; PPL 1,21 gross is a fixed gross row (1,00 net + 0,21 VAT): 3,05.
   const line = {
     productId: 'p',
     quantity: 1.5,
@@ -1106,6 +1107,7 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     vatRate: 21,
   };
   const order = {
+    amountRule: 'NET_FIRST',
     currencyCode: 'CZK',
     id: 'o',
     lines: [line],
@@ -1115,7 +1117,10 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     totalMinor: 305,
     totalNetMinor: 252,
     totalVatMinor: 53,
-    vatRates: [{ netMinor: 252, vatMinor: 53, vatRate: 21 }],
+    vatSummary: [
+      { kind: 'GOODS', netMinor: 152, vatMinor: 32, vatRate: 21 },
+      { kind: 'SHIPPING', netMinor: 100, vatMinor: 21, vatRate: 21 },
+    ],
   };
   assert.doesNotThrow(() => Result.getOrThrow(assertOrderSnapshots([order])));
   for (const wrong of [
@@ -1123,13 +1128,20 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     { ...order, shipping: { ...order.shipping, vatRate: 0 } },
     Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'shipping')),
     { ...order, totalMinor: 184, totalNetMinor: 152, totalVatMinor: 32 },
-    { ...order, vatRates: [{ netMinor: 252, vatMinor: 52, vatRate: 21 }] },
+    {
+      ...order,
+      vatSummary: [
+        { kind: 'GOODS', netMinor: 152, vatMinor: 31, vatRate: 21 },
+        { kind: 'SHIPPING', netMinor: 100, vatMinor: 22, vatRate: 21 },
+      ],
+    },
   ]) {
     assert.throws(() => Result.getOrThrow(assertOrderSnapshots([wrong])), /FAIL order-export:/u);
   }
   // An order stored gross first carries its stored totals only: consistent, never recomputed.
   const legacy = {
-    ...Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'vatRates')),
+    ...Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'vatSummary')),
+    amountRule: 'GROSS_FIRST_STORED',
     lines: [{ ...line, totalMinor: 152, totalNetMinor: 126, totalVatMinor: 26 }],
     pricesIncludeVat: true,
     totalMinor: 273,

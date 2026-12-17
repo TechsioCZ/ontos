@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from 'effect';
 import type { OrderQuantityMode } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { MerchandiseStateSchema } from '../shared/apis/records.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
+import { orderTotals } from '@app/shared-contracts/order-line-amounts';
 import {
   CatalogSourceIdSchema,
   CatalogCategoryIdSchema,
@@ -283,7 +284,8 @@ export const buildAkrosEncodedFrom = Effect.fn('Akros.buildEncodedBaseline')(fun
           ? Math.max(variant.minimumQuantity, 1)
           : Math.ceil(Math.max(variant.minimumQuantity, 1) / variant.packageQuantity) * variant.packageQuantity;
       const tier = variant.priceTiers.findLast((entry) => entry.minimumQuantity <= quantity) ?? variant.priceTiers[0];
-      const totalMinor = Math.round(quantity * tier.priceMinor);
+      // Net first: the line is charged the tier's net; pickup is free, so the order total is the goods' gross.
+      const totals = orderTotals({ lines: [{ quantity, unitPriceMinor: tier.priceExcludingVatMinor, vatRate }] });
       const contact = yield* Schema.decodeUnknownEffect(Schema.Struct({ email: Schema.String, name: Schema.String }))(
         akrosSampleContacts[index],
       );
@@ -311,17 +313,16 @@ export const buildAkrosEncodedFrom = Effect.fn('Akros.buildEncodedBaseline')(fun
             ...lineVariant,
             quantity,
             taxClassificationCode: CZ_VAT_STANDARD,
-            unitPriceMinor: tier.priceMinor,
+            unitPriceMinor: tier.priceExcludingVatMinor,
             vatRate,
           },
         ],
         number: `OBJ-2026-${String(index + 1).padStart(4, '0')}`,
         partyId: 'storefront-guest',
-        pricesIncludeVat: true,
+        pricesIncludeVat: false,
         shipping: Object.assign(shippingMethod, { label: 'Osobní odběr – AKROS (simulace)', priceMinor: 0, vatRate }),
         status,
-        totalMinor,
-        totalVatMinor: totalMinor - Math.round(totalMinor / 1.21),
+        ...totals,
         updatedAt: at,
       };
     }),

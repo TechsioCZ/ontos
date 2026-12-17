@@ -28,6 +28,7 @@ import {
   Runtime,
 } from 'effect';
 import { Argument, Command, Flag } from 'effect/cli';
+import { lineNetMinor } from '../../packages/shared-contracts/src/order-line-amounts.ts';
 import type { Browser, BrowserType, Page, Response } from 'playwright-core';
 
 const CHECKOUT_PATH = '/api/checkout';
@@ -432,9 +433,10 @@ const browserProof = ({
         const cart = ParseResult.getOrThrow(Schema.decodeUnknownResult(Schema.fromJsonString(Cart))(stored[0]));
         const amounts = ParseResult.getOrThrow(Schema.decodeUnknownResult(Amounts)(response));
         assert.equal(cart.entries.length, 1);
+        // Net first: the cart's net (total − VAT) is the sum of its line nets, each quantity × net unit price rounded once.
         assert.equal(
-          amounts.totalMinor,
-          cart.entries.reduce((total, entry) => total + Math.round(entry.expectedUnitPriceMinor * entry.quantity), 0),
+          amounts.totalMinor - amounts.totalVatMinor,
+          cart.entries.reduce((total, entry) => total + lineNetMinor(entry.quantity, entry.expectedUnitPriceMinor), 0),
         );
         assert.deepEqual(amounts.issues, []);
         assert.ok(amounts.totalVatMinor >= 0 && amounts.totalVatMinor <= amounts.totalMinor);

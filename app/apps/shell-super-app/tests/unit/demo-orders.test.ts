@@ -150,6 +150,7 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
       totalVatMinor: 48_712,
     }),
   );
+  assert.equal(order.amountRule, 'NET_FIRST');
   assert.equal(order.pricesIncludeVat, false);
   assert.deepEqual(
     order.lines.map(({ totalMinor, totalNetMinor, totalVatMinor, unitPriceMinor, vatRate }) => ({
@@ -164,12 +165,17 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
       { totalMinor: 25_410, totalNetMinor: 21_000, totalVatMinor: 4410, unitPriceMinor: 200, vatRate: 21 },
     ],
   );
-  // Goods 2 213,00 + PPL net 106,61 at 21 %: VAT once on 2 319,61 = 487,12.
-  assert.deepEqual(order.vatRates, [{ netMinor: 231_961, vatMinor: 48_712, vatRate: 21 }]);
+  // Goods 2 213,00 net with VAT 464,73 once; PPL 129 Kč is a fixed gross row: 106,61 net + 22,39 VAT.
+  assert.deepEqual(order.vatSummary, [
+    { kind: 'GOODS', netMinor: 221_300, vatMinor: 46_473, vatRate: 21 },
+    { kind: 'SHIPPING', netMinor: 10_661, vatMinor: 2239, vatRate: 21 },
+  ]);
   assert.equal(order.totalNetMinor, 231_961);
   assert.equal(Schema.is(SymmyDemoOrderSchema)(order), true);
   // An order stored by an earlier rule carries its stored totals only.
-  assert.equal(mapSymmyDemoOrder(decodeOrder(stored)).vatRates, undefined);
+  const earlier = mapSymmyDemoOrder(decodeOrder(stored));
+  assert.equal(earlier.amountRule, 'NET_PER_LINE_STORED');
+  assert.equal(earlier.vatSummary, undefined);
 });
 
 it('does not infer billing company data from a legacy note', () => {

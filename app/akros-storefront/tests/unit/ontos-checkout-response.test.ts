@@ -100,7 +100,7 @@ describe("connected checkout response boundary", () => {
     expect(error.message).toContain("Cena zboží nebo dopravy se změnila");
     expect(error.message).not.toContain("Raw upstream text");
   });
-  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"])(
+  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED", "TOTAL_CHANGED"])(
     "asks to confirm new shipping/payment terms for %s without exposing upstream text",
     async (code) => {
       const error = await readOrderError(

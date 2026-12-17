@@ -170,7 +170,8 @@ export const ReviewStep = () => {
         sendingRef.current = true;
         setSending(true);
         void submitReview(
-          async () => await completeOrder(quote?.receive),
+          // The total the recap shows is the owner's; the order is refused at any other (TOTAL_CHANGED).
+          async () => await completeOrder(quote?.receive, totals.total ?? undefined),
           (orderId, redirectUrl) => router.push(storeHref(placedOrderHref(orderId, redirectUrl))),
           () => {
             sendingRef.current = false;

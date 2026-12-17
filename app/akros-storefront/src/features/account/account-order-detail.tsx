@@ -1,6 +1,10 @@
 "use client";
 
-import { grossUnitPriceMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import {
+  amountRuleOf,
+  grossUnitPriceMinor,
+  lineGrossMinor,
+} from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Table } from "@techsio/ui-kit/organisms/table";
@@ -77,7 +81,7 @@ export const AccountOrderDetail = ({
     line.cut === undefined ? formatQuantity(line.quantity) : formatCartCut(line.cut, locale);
   // Net first: a line's net plus its VAT; an order stored gross first shows its stored line gross.
   const lineTotal = (line: CustomerOrder["lines"][number]) =>
-    formatPrice(lineGrossMinor(line, order.pricesIncludeVat), money);
+    formatPrice(lineGrossMinor(line, amountRuleOf(order)), money);
   // The gross unit price shown next to a net one is information only; an order stored gross first stored it.
   const unitPrice = (line: CustomerOrder["lines"][number]) =>
     formatPrice(
