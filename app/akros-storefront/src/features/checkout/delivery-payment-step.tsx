@@ -83,7 +83,11 @@ export const DeliveryPaymentStep = () => {
               {methods.map((method) => {
                 const price = method.priceMinor;
                 return (
-                  <RadioGroup.Item data-sf-checkout-method key={method.id} value={method.id}>
+                  <RadioGroup.Item
+                    data-sf-checkout-method="delivery"
+                    key={method.id}
+                    value={method.id}
+                  >
                     <RadioGroup.ItemHiddenInput />
                     <RadioGroup.ItemControl />
                     <span aria-hidden="true" data-sf-checkout-method-mark>
@@ -116,48 +120,48 @@ export const DeliveryPaymentStep = () => {
           <h2 className="sf-checkout-section-heading" id="payment-title">
             {copy.paymentTitle}
           </h2>
-          <div data-sf-checkout-payment-note>
-            <RadioGroup
-              id="checkout-payment"
-              name="payment"
-              onValueChange={(id) => {
-                if (id !== null && id !== "") {
-                  updateDraft((current) => selectPayment(current, id));
-                }
-              }}
-              required
-              size="sm"
-              validateStatus={errors.paymentMethodId === undefined ? "default" : "error"}
-              value={draft.paymentMethodId}
-            >
-              <RadioGroupLabel className="sr-only">{copy.paymentMethodLabel}</RadioGroupLabel>
-              <RadioGroup.ItemGroup>
-                {paymentMethods.map((method) => (
-                  <RadioGroup.Item
-                    data-sf-checkout-payment-method
-                    key={method.id}
-                    value={method.id}
-                  >
-                    <RadioGroup.ItemHiddenInput />
-                    <RadioGroup.ItemControl />
-                    <RadioGroup.ItemContent>
-                      <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
-                    </RadioGroup.ItemContent>
-                    {method.priceMinor > 0 && (
-                      <span>{formatCheckoutPrice(method.priceMinor, money)}</span>
-                    )}
-                  </RadioGroup.Item>
-                ))}
-              </RadioGroup.ItemGroup>
-              {errors.paymentMethodId !== undefined && (
-                <RadioGroup.StatusText status="error">
-                  {errors.paymentMethodId}
-                </RadioGroup.StatusText>
-              )}
-            </RadioGroup>
-            {!paymentMethods.length && <output>{methodsError || copy.loading}</output>}
-            <StatusText size="sm">{copy.paymentNote}</StatusText>
-          </div>
+          <RadioGroup
+            id="checkout-payment"
+            name="payment"
+            onValueChange={(id) => {
+              if (id !== null && id !== "") {
+                updateDraft((current) => selectPayment(current, id));
+              }
+            }}
+            required
+            size="sm"
+            validateStatus={errors.paymentMethodId === undefined ? "default" : "error"}
+            value={draft.paymentMethodId}
+          >
+            <RadioGroupLabel className="sr-only">{copy.paymentMethodLabel}</RadioGroupLabel>
+            <RadioGroup.ItemGroup>
+              {paymentMethods.map((method) => (
+                <RadioGroup.Item
+                  data-sf-checkout-method="payment"
+                  key={method.id}
+                  value={method.id}
+                >
+                  <RadioGroup.ItemHiddenInput />
+                  <RadioGroup.ItemControl />
+                  <RadioGroup.ItemContent data-sf-checkout-method-name>
+                    <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
+                  </RadioGroup.ItemContent>
+                  {method.priceMinor > 0 && (
+                    <span data-sf-checkout-method-price>
+                      {formatCheckoutPrice(method.priceMinor, money)}
+                    </span>
+                  )}
+                </RadioGroup.Item>
+              ))}
+            </RadioGroup.ItemGroup>
+            {errors.paymentMethodId !== undefined && (
+              <RadioGroup.StatusText status="error">{errors.paymentMethodId}</RadioGroup.StatusText>
+            )}
+          </RadioGroup>
+          {!paymentMethods.length && <output>{methodsError || copy.loading}</output>}
+          <StatusText className="sf-checkout-section-note" size="sm">
+            {copy.paymentNote}
+          </StatusText>
         </section>
       </div>
       <div className="sf-checkout-actions">
