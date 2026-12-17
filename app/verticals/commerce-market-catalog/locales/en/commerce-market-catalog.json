@@ -209,6 +209,13 @@
         "title": "Assortment and price list",
         "currencyConsent": "Save or re-save {{code}}. Allow {{currency}} across the entire tenant if missing and reconcile purchase policies for this company and market. Save offer changes separately.",
         "currencyIncomplete": "Currency setup is not verified. Settings may already be saved. Check the latest settings and retry with currency setup selected.",
+        "currencyOwnerOnly": "Only someone allowed to change both the tenant's supported currencies and the company's purchase currency policy (the tenant owner) can change the market currency.",
+        "currencyReview": {
+          "market-inactive": "{{currency}} cannot be set because market {{code}} is not active. Activate the market first, then save again.",
+          "market-unlinked": "{{currency}} cannot be set because market {{code}} is not sold in exactly one e-shop in the B2C channel. Check the e-shop assignments.",
+          "purchase-policy": "{{currency}} cannot be set because the company's purchase currency rules for market {{code}} contradict each other or wait for a scheduled change. Their administrator has to review them first.",
+          "pricing": "{{currency}} cannot be set because the tenant's supported currencies wait for a scheduled change, are not current, or would exceed eight. Their administrator has to review them first."
+        },
         "notConfigured": "The market has no price list or assortment yet, so the e-shop offers nothing in it.",
         "configure": "Set up price list",
         "configureTitle": "Set up the price list of market {{code}}?",

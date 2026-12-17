@@ -22,7 +22,7 @@ import type { MarketSettings } from '@app/merchandise-storefront-contracts/marke
 import type { executeRecords } from '@app/merchandise/apis/records/client';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Effect, Fiber, Option, Predicate, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
 import { useEffect, useRef, useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
@@ -35,12 +35,24 @@ import { LiveChecks, PricingFields, pricingControls, pricingFields } from './mar
 import { MarketPricingFormSchema, configureMarketCommand, pricingFormOf, pricingIssues } from './market-form.ts';
 import type { MarketPricingForm } from './market-form.ts';
 import { failureText, useMarketText } from './market-ui.tsx';
-import { currencyPolicyOwner } from './currency-policy-owner.ts';
-import { marketExceptionsData } from './page-data.ts';
+import { currencyPolicyAuthority, currencyPolicyOwner } from './currency-policy-owner.ts';
+import type { CurrencySaveFailure } from './currency-policy-owner.ts';
+import { marketExceptionsData, WriteFailureSchema } from './page-data.ts';
 import { PriceListSetup } from './price-list-setup.tsx';
 import type { ExceptionsInput, MarketInput, WriteFailure, WriteOutcome } from './page-data.ts';
 
 export { priceListSaveResult } from './assortment-save.ts';
+
+/**
+ * How the price list's currency changes: `price-list` as a plain price-list field (a market outside the e-shop's
+ * currency setup), `consent` with the tenant-wide currency consent, `owner-only` not here (shown read-only).
+ */
+export const CurrencyAccessSchema = Schema.Literals(['price-list', 'consent', 'owner-only']);
+export type CurrencyAccess = typeof CurrencyAccessSchema.Type;
+const [PRICE_LIST, CONSENT, OWNER_ONLY] = CurrencyAccessSchema.literals;
+
+type CurrencyReview = Exclude<CurrencySaveFailure, 'changed' | 'forbidden' | 'unavailable'>;
+const isWriteFailure = Schema.is(WriteFailureSchema);
 
 interface AssortmentSectionProps {
   readonly currencyEligible: boolean;
@@ -65,7 +77,7 @@ export interface ExceptionsSpec {
 
 interface PriceListEditorProps {
   readonly canManage: boolean;
-  readonly currencyEligible?: boolean;
+  readonly currencyAccess?: CurrencyAccess;
   readonly exceptions?: ExceptionsSpec | undefined;
   readonly market: CurrentMarket;
   readonly onAwaitingApproval: () => void;
@@ -147,7 +159,7 @@ const outcomeOf = (result: DraftSaveResult<SectionDraft>): SaveOutcome | number 
  */
 export const PriceListEditor = ({
   canManage,
-  currencyEligible,
+  currencyAccess = PRICE_LIST,
   exceptions,
   market,
   onAwaitingApproval,
@@ -160,8 +172,9 @@ export const PriceListEditor = ({
   // The offer of each product as the server has it; a changed product is compared with it on Save.
   const serverOffers = useRef(new Map<string, boolean>());
   const marketId = market.marketRef.resourceId;
-  // Why the last command of a save was refused; the save bar names it while the save is failed.
-  const [failure, setFailure] = useState<WriteFailure | null>(null);
+  // Why the last command of a save was refused; the save bar names it while the save is failed. A currency review is an
+  // owner state the currency save named: a reload does not cure it, so the save bar says what to put right.
+  const [failure, setFailure] = useState<WriteFailure | CurrencyReview | null>(null);
   const noted = <A,>(outcome: WriteOutcome<A>) =>
     Effect.sync(() => {
       setFailure(outcome.ok ? null : outcome.reason);
@@ -175,7 +188,7 @@ export const PriceListEditor = ({
     const input = exceptions?.input;
     if (
       input === undefined ||
-      currencyEligible !== true ||
+      currencyAccess !== CONSENT ||
       input.marketId !== marketId ||
       market.marketRef.tenantId !== input.tenantId ||
       market.sellingLegalEntityRef.tenantId !== input.tenantId ||
@@ -195,9 +208,13 @@ export const PriceListEditor = ({
     return currencyPolicyOwner(command).pipe(
       Effect.match({
         onFailure: (reason): DraftSaveResult<SectionDraft> => {
-          setFailure(reason);
           setIncomplete(reason === 'unavailable');
-          return reason === 'conflict' ? 'conflict' : 'failed';
+          if (reason === 'changed') {
+            setFailure('conflict');
+            return 'conflict';
+          }
+          setFailure(reason);
+          return 'failed';
         },
         onSuccess: (result): DraftSaveResult<SectionDraft> => {
           setFailure(null);
@@ -318,6 +335,14 @@ export const PriceListEditor = ({
   }
   const handleReloadLatest = record.reloadLatest;
   const handleSave = record.save;
+  const reviewText = (review: CurrencyReview) =>
+    text(`detail.assortment.currencyReview.${review}`, {
+      code: market.marketCode,
+      currency: record.draft.pricing.currency,
+    });
+  const failureMessage = (reason: WriteFailure | CurrencyReview) =>
+    isWriteFailure(reason) ? failureText(text, reason) : reviewText(reason);
+  const saveError = failure === null ? null : failureMessage(failure);
   return (
     <div className="flex flex-col gap-150">
       <FormRoot
@@ -338,8 +363,13 @@ export const PriceListEditor = ({
         />
         {/* An invalid price list names its fields at once. */}
         <LiveChecks checking form={priceListForm} />
-        <PricingFields form={priceListForm} prefix="market-pricing" size="sm" />
-        {currencyEligible === true && (
+        <PricingFields
+          currencyHint={currencyAccess === OWNER_ONLY ? text('detail.assortment.currencyOwnerOnly') : undefined}
+          form={priceListForm}
+          prefix="market-pricing"
+          size="sm"
+        />
+        {currencyAccess === CONSENT && (
           <priceListForm.consent
             disabled={
               record.status === 'saving' ||
@@ -357,7 +387,7 @@ export const PriceListEditor = ({
       {incomplete && <StatusText status="error">{text('detail.assortment.currencyIncomplete')}</StatusText>}
       {exceptionsView}
       <SaveBar
-        error={failure === null ? null : failureText(text, failure)}
+        error={saveError}
         labels={labels}
         onReloadLatest={handleReloadLatest}
         onSave={handleSave}
@@ -369,7 +399,7 @@ export const PriceListEditor = ({
 };
 interface PriceListProps {
   readonly canManage: boolean;
-  readonly currencyEligible: boolean;
+  readonly currencyAccess: CurrencyAccess;
   readonly exceptions: ExceptionsSpec | undefined;
   readonly market: CurrentMarket;
   readonly onAwaitingApproval: () => void;
@@ -381,7 +411,7 @@ interface PriceListProps {
 
 const PriceList = ({
   canManage,
-  currencyEligible,
+  currencyAccess,
   exceptions,
   market,
   onAwaitingApproval,
@@ -406,7 +436,7 @@ const PriceList = ({
   return (
     <PriceListEditor
       canManage={editable}
-      currencyEligible={currencyEligible}
+      currencyAccess={currencyAccess}
       exceptions={exceptions}
       key={market.marketRef.resourceId}
       market={market}
@@ -417,6 +447,28 @@ const PriceList = ({
       settings={settings}
     />
   );
+};
+
+/**
+ * Asks the Shell once per mount whether this session's currency save would pass, so the consent is never offered to
+ * someone it refuses. Until it answers yes, or when it cannot answer, the currency is read-only.
+ */
+const useCurrencyAccess = (eligible: boolean): CurrencyAccess => {
+  const [allowed, setAllowed] = useState(false);
+  useEffect(() => {
+    const fiber = browserRuntime.runFork(
+      eligible
+        ? currencyPolicyAuthority.pipe(Effect.flatMap((answer) => Effect.sync(() => setAllowed(answer))))
+        : Effect.void,
+    );
+    return () => {
+      browserRuntime.runFork(Fiber.interrupt(fiber));
+    };
+  }, [eligible]);
+  if (!eligible) {
+    return PRICE_LIST;
+  }
+  return allowed ? CONSENT : OWNER_ONLY;
 };
 
 export const AssortmentSection = ({
@@ -431,6 +483,7 @@ export const AssortmentSection = ({
 }: AssortmentSectionProps) => {
   const { text } = useMarketText();
   const [offset, setOffset] = useState(0);
+  const currencyAccess = useCurrencyAccess(currencyEligible);
   if (records === undefined) {
     return (
       <SectionCard title={text('detail.assortment.title')}>
@@ -451,7 +504,7 @@ export const AssortmentSection = ({
     <SectionCard title={text('detail.assortment.title')}>
       <PriceList
         canManage={canManage}
-        currencyEligible={currencyEligible}
+        currencyAccess={currencyAccess}
         exceptions={exceptions}
         market={market}
         onAwaitingApproval={onAwaitingApproval}

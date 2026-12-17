@@ -1,12 +1,15 @@
 import { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { describe, expect, it } from 'effect-rstest';
-import { verifyCurrencySave, decodeCurrencyRequest } from '../../api/market-currency/currency-save.ts';
+import { marketConflict, verifyCurrencySave, decodeCurrencyRequest } from '../../api/market-currency/currency-save.ts';
 import type { CurrencySaveIntent } from '../../api/market-currency/currency-save.ts';
+import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import { MarketIdSchema, MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { Effect, Exit, Schema } from 'effect';
 import {
   ConfigurationSchema,
+  conflict,
   configureIfChanged,
+  CurrencyConflictError,
   saveWithCurrencyPolicy,
 } from '../../api/market-currency/currency-save-flow.ts';
 import type { CurrencySaveBinding } from '../../api/market-currency/currency-save-flow.ts';
@@ -121,20 +124,20 @@ const binding: CurrencySaveBinding<string> = {
   preflight: () => Effect.succeed('authority'),
   read: () => {
     const evidence = verify([market], [row]);
-    return evidence === undefined ? Effect.fail('conflict' as const) : Effect.succeed(evidence);
+    return evidence === undefined ? conflict('changed') : Effect.succeed(evidence);
   },
   reconcileAndVerify: () => Effect.succeed('verified'),
 };
 
 describe('explicit currency save', () => {
-  it.effect('does not send a command without authority or provision a proposal', () =>
-    Effect.gen(function* checkAuthorityAndProposal() {
-      const forbidden = saveWithCurrencyPolicy(intent, {
+  it.effect('does not send a command when the preflight names an owner review, nor provision a proposal', () =>
+    Effect.gen(function* checkReviewAndProposal() {
+      const review = saveWithCurrencyPolicy(intent, {
         ...binding,
         configure: () => Effect.die('unexpected command'),
-        preflight: () => Effect.fail('forbidden'),
+        preflight: () => conflict('purchase-policy'),
       });
-      expect(yield* Effect.flip(forbidden)).toBe('forbidden');
+      expect(yield* Effect.flip(review)).toEqual(new CurrencyConflictError({ reason: 'purchase-policy' }));
       const proposed = saveWithCurrencyPolicy(intent, {
         ...binding,
         configure: () => Effect.succeed({ _tag: 'Proposed' } as const),
@@ -147,7 +150,7 @@ describe('explicit currency save', () => {
     Effect.gen(function* requireVerification() {
       const missing = saveWithCurrencyPolicy(intent, {
         ...binding,
-        read: () => Effect.fail('conflict'),
+        read: () => conflict('changed'),
         reconcileAndVerify: () => Effect.die('unexpected provisioning'),
       });
       expect(yield* missing).toEqual({ revision: 7, status: 'incomplete' });
@@ -204,7 +207,7 @@ it.effect('skips the owner write on unchanged retry and refuses stale settings b
     );
     expect(
       yield* Effect.flip(configureIfChanged(intent, evidence.catalog, [{ ...evidence.settings, revision: 8 }], write)),
-    ).toBe('conflict');
+    ).toEqual(new CurrencyConflictError({ reason: 'changed' }));
     expect(
       yield* configureIfChanged(
         intent,
@@ -215,3 +218,47 @@ it.effect('skips the owner write on unchanged retry and refuses stale settings b
     ).toEqual(ConfigurationSchema.cases.Configured.make({ revision: 8 }));
   }),
 );
+
+describe('a currency conflict names the market state to put right', () => {
+  const encoded = Schema.encodeSync(CurrentMarketCatalogResponseSchema)(catalog);
+  const [definition] = encoded.markets;
+  const linked = Schema.decodeUnknownSync(CurrentMarketCatalogResponseSchema)({
+    ...encoded,
+    associations: [
+      {
+        associationRef: {
+          moduleId: 'commerce.market-catalog',
+          resourceId: '55555555-5555-4555-8555-555555555555',
+          resourceType: 'commerce.market-catalog.storefront-association',
+          tenantId,
+        },
+        channel: 'B2C',
+        effectivePeriod: { startsAt: observedAt },
+        marketDefinitionRevisionRef: definition?.definitionRevisionRef,
+        marketRef: definition?.marketRef,
+        provenance: { kind: 'CONFIGURATION_ACTION', reference: 'Currency conflict fixture' },
+        revision: 1,
+        sellingLegalEntityRef: definition?.sellingLegalEntityRef,
+        storefrontRef: { appId: currencyTarget.storefrontId, tenantId },
+      },
+    ],
+  });
+  const withMarket = (changes: Partial<typeof market>) => ({
+    ...linked,
+    markets: [{ ...market, ...changes }],
+  });
+  it('lets an active market the e-shop sells in B2C through', () => {
+    expect(marketConflict(intent, linked)).toBeUndefined();
+  });
+  it('tells a suspended market (AKROS-PL on STABLE) from a stale page', () => {
+    expect(marketConflict(intent, withMarket({ lifecycle: 'SUSPENDED' }))).toBe('market-inactive');
+    expect(marketConflict(intent, withMarket({ marketCode: 'OTHER' }))).toBe('changed');
+  });
+  it('names a market the e-shop does not sell in B2C exactly once', () => {
+    expect(marketConflict(intent, { ...linked, associations: [] })).toBe('market-unlinked');
+    expect(marketConflict(intent, { ...linked, associations: [...linked.associations, ...linked.associations] })).toBe(
+      'market-unlinked',
+    );
+    expect(marketConflict(intent, withMarket({ channels: ['B2B'] }))).toBe('market-unlinked');
+  });
+});

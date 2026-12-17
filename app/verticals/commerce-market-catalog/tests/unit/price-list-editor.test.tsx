@@ -20,6 +20,7 @@ import { ManageMarketsActionApi } from '../../../merchandise/shared/apis/manage-
 import type { ManageMarketsPayloadSchema } from '../../../merchandise/shared/apis/manage-markets-action.ts';
 import { MarketDefinitionSchema } from '../../shared/market-contracts.ts';
 import { PriceListEditor } from '../../src/market-admin/assortment-section.tsx';
+import type { CurrencyAccess } from '../../src/market-admin/assortment-section.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -89,11 +90,11 @@ const network = browserNetwork(
   ),
 );
 
-const mount = (onAwaitingApproval: () => void = constVoid, currencyEligible = false) =>
+const mount = (onAwaitingApproval: () => void = constVoid, currencyAccess: CurrencyAccess = 'price-list') =>
   mountInRoute(
     <PriceListEditor
       canManage
-      currencyEligible={currencyEligible}
+      currencyAccess={currencyAccess}
       market={market}
       onAwaitingApproval={onAwaitingApproval}
       refresh={Effect.void}
@@ -130,7 +131,7 @@ describe('price list editor', () => {
   it.live('currency consent can be selected and withdrawn without sending a command', () =>
     Effect.gen(function* toggleCurrencyConsent() {
       yield* pinTestDocument;
-      yield* mount(constVoid, true);
+      yield* mount(constVoid, 'consent');
       const consent = Option.getOrThrow(
         Option.fromNullOr(document.querySelector<HTMLElement>('#market-pricing-consent')),
       );

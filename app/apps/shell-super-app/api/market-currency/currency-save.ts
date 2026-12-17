@@ -1,6 +1,8 @@
 import type { Effect } from 'effect';
 import { Schema } from 'effect';
 import { CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
+import type { CurrencyConflictReason } from '@app/commerce-market-catalog/currency-save';
+import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import type { executeCurrentMarketCatalogWithAuthorization } from '@app/commerce-market-catalog/api/client';
 import type { MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
 import { normalizeExchangeRate } from '@app/merchandise-storefront-contracts/market-offers';
@@ -18,6 +20,48 @@ export interface CurrencySaveEvidence {
   readonly intent: CurrencySaveIntent;
   readonly settings: MarketSettings;
 }
+
+/** Why the AKROS e-shop cannot take this market's currency now; undefined while it sells the market in B2C. */
+export const marketConflict = (
+  intent: CurrencySaveIntent,
+  catalog: CurrentMarketCatalogResponse,
+): CurrencyConflictReason | undefined => {
+  const { command, legalEntityId, marketId, tenantId } = intent;
+  const definitions = catalog.markets.filter((m) => m.marketRef.resourceId === marketId);
+  const associations = catalog.associations.filter(
+    (a) =>
+      a.channel === 'B2C' &&
+      a.storefrontRef.appId === currencyTarget.storefrontId &&
+      a.marketRef.resourceId === marketId,
+  );
+  const [market] = definitions;
+  const [link] = associations;
+  if (
+    definitions.length !== 1 ||
+    market === undefined ||
+    market.marketRef.tenantId !== tenantId ||
+    market.sellingLegalEntityRef.tenantId !== tenantId ||
+    market.sellingLegalEntityRef.resourceId !== legalEntityId ||
+    market.marketCode !== command.marketCode
+  ) {
+    return 'changed';
+  }
+  if (market.lifecycle !== 'ACTIVE') {
+    return 'market-inactive';
+  }
+  if (
+    link === undefined ||
+    associations.length !== 1 ||
+    !market.channels.includes('B2C') ||
+    link.marketRef.tenantId !== tenantId ||
+    link.storefrontRef.tenantId !== tenantId ||
+    link.sellingLegalEntityRef.tenantId !== tenantId ||
+    link.sellingLegalEntityRef.resourceId !== legalEntityId
+  ) {
+    return 'market-unlinked';
+  }
+  return undefined;
+};
 
 /** An acknowledgement, an optimistic draft and a cached page snapshot are not owner evidence. */
 export const verifyCurrencySave = (

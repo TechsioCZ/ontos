@@ -1,7 +1,9 @@
 import { Effect, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
-import { CurrencyResponse } from '@app/commerce-market-catalog/currency-save';
-import type { CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
+import { CurrencyConflict, CurrencyResponse } from '@app/commerce-market-catalog/currency-save';
+import type { CurrencyConflictReason, CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
+
+export type CurrencySaveFailure = 'forbidden' | 'unavailable' | CurrencyConflictReason;
 
 export const currencyPolicyOwner = Effect.fn('CurrencyPolicyOwner.currencyPolicyOwner')(
   function* currencyPolicyOwner(command: typeof CurrencyRequest.Encoded.command) {
@@ -16,14 +18,25 @@ export const currencyPolicyOwner = Effect.fn('CurrencyPolicyOwner.currencyPolicy
       return yield* Effect.fail('forbidden' as const);
     }
     if (response.status === 409) {
-      return yield* Effect.fail('conflict' as const);
+      const { reason } = yield* Schema.decodeUnknownEffect(CurrencyConflict)(yield* response.json);
+      return yield* Effect.fail(reason);
     }
     if (response.status !== 200) {
       return yield* Effect.fail('unavailable' as const);
     }
     return yield* Schema.decodeUnknownEffect(CurrencyResponse)(yield* response.json);
   },
-  Effect.mapError((failure) =>
-    failure === 'forbidden' || failure === 'conflict' ? failure : ('unavailable' as const),
+  Effect.mapError((failure): CurrencySaveFailure =>
+    failure === 'forbidden' || Schema.is(CurrencyConflict.fields.reason)(failure) ? failure : 'unavailable',
   ),
+);
+
+/** The Shell's own answer, from the save's gate, whether this session may save a currency; anything but 204 is no. */
+export const currencyPolicyAuthority = Effect.gen(function* currencyPolicyAuthority() {
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client.execute(HttpClientRequest.post('/shell-super-app-api/market-currency/authority'));
+  return response.status === 204;
+}).pipe(
+  Effect.timeout('10 seconds'),
+  Effect.orElseSucceed(() => false),
 );

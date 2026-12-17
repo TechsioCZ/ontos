@@ -26,3 +26,11 @@ export const CurrencyResponse = Schema.Union([
   Schema.Struct({ status: Schema.Literal('reload') }),
   Schema.Struct({ status: Schema.Literal('proposed') }),
 ]);
+/**
+ * Why a currency save stopped before it changed anything (HTTP 409). Only `changed` is cured by reading the market
+ * again; every other reason names the owner state an operator has to put right first.
+ */
+export const CurrencyConflict = Schema.Struct({
+  reason: Schema.Literals(['changed', 'market-inactive', 'market-unlinked', 'purchase-policy', 'pricing']),
+});
+export type CurrencyConflictReason = typeof CurrencyConflict.Type.reason;
