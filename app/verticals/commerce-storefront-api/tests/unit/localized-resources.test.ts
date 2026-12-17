@@ -1242,7 +1242,7 @@ describe('identifier reads include their own verified public destinations', () =
         );
         expect(primaryReads).toHaveLength(1);
         const lookup = wire.calls.find((call) => Predicate.hasProperty(call.body, 'lookup'));
-        const subjectSuffix = index === 2 ? `/product:${  productId}` : '';
+        const subjectSuffix = index === 2 ? `/product:${productId}` : '';
         expect(lookup?.body).toMatchObject({
           lookup: {
             language: 'cs',
