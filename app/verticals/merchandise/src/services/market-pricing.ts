@@ -259,6 +259,9 @@ export const productInMarketCurrency = (record: ProductRecord, pricing: MarketPr
         minGrossPriceMinor: (minNetPriceMinor ?? Option.none()).pipe(
           Option.map((net) => marketGrossMinor(net, pricing, vatRate)),
         ),
+        minNetPriceMinor: (minNetPriceMinor ?? Option.none()).pipe(
+          Option.map((net) => marketNetMinor(net, pricing, vatRate)),
+        ),
       },
     };
   }
