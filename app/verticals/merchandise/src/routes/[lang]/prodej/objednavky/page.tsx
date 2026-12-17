@@ -52,7 +52,8 @@ import { OrderCancelDialog } from './order-cancel-dialog.tsx';
 import { OrderCreateDialog } from './order-create-dialog.tsx';
 import { selectItem } from '../../../../ui/select-item.ts';
 import { OrderDetailDialog } from './order-detail-dialog.tsx';
-import { erpReportingOf } from './order-erp-import.ts';
+import { erpReportingOf, orderErpImportFilters } from './order-erp-import.ts';
+import type { OrderErpImportFilter } from './order-erp-import.ts';
 import { OrderDetailPage } from './order-detail-page.tsx';
 import { orderNavigationFailureKey } from './order-navigation.ts';
 import { proposalToast, statusChangeNotification } from './order-status-notice.ts';
@@ -82,6 +83,7 @@ type OrderTableProps = DataTableProps<Order>;
 type RowSelection = NonNullable<OrderTableProps['rowSelection']>;
 
 const ALL_STATUSES = '__all__';
+const ALL_ERP_IMPORTS = '__all__';
 const PAGE_SIZE = 50;
 const bulkStatusItems = orderStatuses.map((value) => selectItem(value, statusPresentation('order', value).label));
 
@@ -151,6 +153,7 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
   const setSearchValues = useAtomSet(orderSearchForm.setValues);
   const setSearch = (next: string) => setSearchValues({ search: next });
   const [statusFilter, setStatusFilter] = useState<OrderStatus | null>(null);
+  const [erpImportFilter, setErpImportFilter] = useState<OrderErpImportFilter | null>(null);
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: PAGE_SIZE });
   const settledSearch = useDebounced(search);
   // Dispatch processes order snapshots; it has no customer-directory or tagging access. Known after the first read.
@@ -162,6 +165,7 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
   const taggedIds = tagFilter.ids;
   const query: OrdersQuery = {
     customerPartyIds,
+    erpImport: erpImportFilter,
     limit: pagination.pageSize,
     offset: pagination.pageIndex * pagination.pageSize,
     search: settledSearch,
@@ -204,6 +208,10 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
   }
   const orderTags = useSubjectTags('order', canEditOrders ? orders.map((order) => order.id) : []);
   const statusItems = [selectItem(ALL_STATUSES, t(key('filters.allStatuses'))), ...bulkStatusItems];
+  const erpImportItems = [
+    selectItem(ALL_ERP_IMPORTS, t(key('filters.allErpImports'))),
+    ...orderErpImportFilters.map((value) => selectItem(value, t(key(`filters.erpImportValues.${value}`)))),
+  ];
   const selected = Object.values(selectedOrders);
   const selection: RowSelection = Object.fromEntries(selected.map((order) => [order.id, true]));
   const setSelection = (next: RowSelection) => {
@@ -222,7 +230,8 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
   const selectedStatusItems = availableBulkStatuses.map((value) =>
     selectItem(value, statusPresentation('order', value).label),
   );
-  const filtered = search.trim() !== '' || statusFilter !== null || tagFilter.tagId !== null;
+  const filtered =
+    search.trim() !== '' || statusFilter !== null || erpImportFilter !== null || tagFilter.tagId !== null;
   const stale = ready !== undefined && ready.query !== query;
   // Pointing at or focusing a row warms its detail; the list itself warms its rows once per revision.
   const rowIntent = orderDetailIntent(
@@ -314,6 +323,8 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
     createOpen,
     detail,
     directory,
+    erpImportFilter,
+    erpImportItems,
     filtered,
     load,
     openDetail,
@@ -333,6 +344,7 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
     selection,
     setCreateOpen,
     setDetailId,
+    setErpImportFilter,
     setPagination,
     setPendingCancel,
     setResetOpen,
@@ -492,6 +504,7 @@ const renderOrdersEmpty = ({
   load,
   refilter,
   setCreateOpen,
+  setErpImportFilter,
   setSearch,
   setStatusFilter,
   state,
@@ -523,6 +536,7 @@ const renderOrdersEmpty = ({
             onClick={() => {
               setSearch('');
               setStatusFilter(null);
+              setErpImportFilter(null);
               tagFilter.setTagId(null);
               refilter();
             }}
@@ -550,6 +564,32 @@ const renderOrdersEmpty = ({
     />
   );
 };
+
+/**
+ * The ERP filter, only once the company's integrator reports imports: before that, an unreported order does not wait
+ * for the ERP. A chosen filter stays on screen while its page reloads.
+ */
+const renderErpImportFilter = (
+  { erpImportFilter, erpImportItems, refilter, setErpImportFilter, t }: ReturnType<typeof useOrdersPage>,
+  erpReporting: boolean,
+) =>
+  (erpReporting || erpImportFilter !== null) && (
+    <div className="w-56">
+      <SelectTemplate
+        items={erpImportItems}
+        label={t(key('filters.erpImport'))}
+        name="erpImportFilter"
+        onValueChange={(details) => {
+          const [next] = details.value;
+          setErpImportFilter(orderErpImportFilters.find((candidate) => candidate === next) ?? null);
+          refilter();
+        }}
+        placeholder={t('merchandise.selectPlaceholder')}
+        size="sm"
+        value={[erpImportFilter ?? ALL_ERP_IMPORTS]}
+      />
+    </div>
+  );
 
 const OrdersPageContent = (props: OrdersPageContentProps) => {
   const model = useOrdersPage(props);
@@ -631,6 +671,7 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
               value={[statusFilter ?? ALL_STATUSES]}
             />
           </div>
+          {renderErpImportFilter(model, erpReporting)}
           {canEditOrders && (
             <div className="w-48">
               <TagFilter

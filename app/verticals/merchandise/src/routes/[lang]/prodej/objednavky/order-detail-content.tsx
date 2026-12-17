@@ -20,15 +20,27 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
-import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import { OrderErpImportedSchema, orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type {
+  OrderErpDocument,
+  OrderErpShipment,
+  OrderErpState,
+  OrderStatus,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  amountRuleOf,
+  goodsGrossMinor,
+  lineGrossMinor,
+  netOfGrossMinor,
+  orderAmountsOf,
+  orderLineNetMinor,
+} from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
-import { orderWaitsForErp } from './order-erp-import.ts';
+import { erpWaitAge, erpWaitAgeText, orderErpOverdue, orderWaitsForErp } from './order-erp-import.ts';
 import {
   historyActorLabel,
   historyKindKeys,
@@ -370,6 +382,10 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
   />
 );
 
+const isImportedByErp = Schema.is(OrderErpImportedSchema);
+
+const formatInstant = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+
 const paymentValue = (order: Order, t: Translate) => {
   if (order.payment === undefined) {
     return t(
@@ -382,27 +398,50 @@ const paymentValue = (order: Order, t: Translate) => {
     order.payment.label,
     t(`merchandise.pages.orders.detail.paymentStatus.${order.payment.status ?? 'UNPAID'}`),
   ].join(' · ');
-  return order.payment.providerRef === undefined ? (
+  const { erp, providerRef } = order.payment;
+  return providerRef === undefined && erp === undefined ? (
     summary
   ) : (
     <span className="flex flex-col">
       <span>{summary}</span>
-      <span className="text-fg-secondary text-xs wrap-anywhere">
-        {t('merchandise.pages.orders.detail.paymentReference', { reference: order.payment.providerRef })}
-      </span>
+      {providerRef !== undefined && (
+        <span className="text-fg-secondary text-xs wrap-anywhere">
+          {t('merchandise.pages.orders.detail.paymentReference', { reference: providerRef })}
+        </span>
+      )}
+      {erp !== undefined && (
+        <span className="text-fg-secondary text-xs wrap-anywhere">
+          {t('merchandise.pages.orders.detail.paymentErp', {
+            documentNumber: erp.documentNumber,
+            paid: formatMoney(erp.paidMinor, orderCurrency(order)),
+            reportedAt: formatInstant(erp.paidAt ?? erp.reportedAt),
+          })}
+        </span>
+      )}
     </span>
   );
 };
 
-const formatInstant = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+/** A waiting order: since when and how long, as danger once it waits longer than the integrator's pulls should take. */
+const erpWaitingValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) => {
+  const values = {
+    age: erpWaitAgeText(erpWaitAge(order, now)),
+    waitingSince: formatInstant(order.createdAt),
+  };
+  return orderErpOverdue(order, erpReporting, now) ? (
+    <StatusText showIcon status="error">
+      {t('merchandise.pages.orders.erpImport.overdueDetail', values)}
+    </StatusText>
+  ) : (
+    t('merchandise.pages.orders.erpImport.waitingDetail', values)
+  );
+};
 
 /** The ERP integrator's last report: the document, the refusal with its reason and since when, or waiting. */
-const erpImportValue = (order: Order, erpReporting: boolean, t: Translate) =>
+const erpImportValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) =>
   Option.match(Option.fromUndefinedOr(order.erpImport), {
     onNone: () =>
-      orderWaitsForErp(order, erpReporting)
-        ? Option.some(t('merchandise.pages.orders.erpImport.waitingDetail'))
-        : Option.none(),
+      orderWaitsForErp(order, erpReporting) ? Option.some(erpWaitingValue(order, erpReporting, now, t)) : Option.none(),
     onSome: (report) =>
       Option.some(
         Match.value(report).pipe(
@@ -425,16 +464,128 @@ const erpImportValue = (order: Order, erpReporting: boolean, t: Translate) =>
       ),
   });
 
-const erpImportField = (order: Order, erpReporting: boolean, t: Translate) =>
-  Option.match(erpImportValue(order, erpReporting, t), {
+const erpImportField = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) =>
+  Option.match(erpImportValue(order, erpReporting, now, t), {
     onNone: () => [],
     onSome: (value) => [{ label: t('merchandise.pages.orders.detail.erpImport'), value }],
   });
+
+/** One ERP document: kind and number, then its dates and amounts as far as the ERP reported them. */
+const erpDocumentText = (order: Order, document: OrderErpDocument, t: Translate): string =>
+  [
+    [t(`merchandise.pages.orders.detail.erpDocumentKind.${document.kind}`), document.number].join(' '),
+    ...(document.issuedAt === undefined
+      ? []
+      : [t('merchandise.pages.orders.detail.erpDocumentIssued', { issuedAt: formatInstant(document.issuedAt) })]),
+    ...(document.dueAt === undefined
+      ? []
+      : [t('merchandise.pages.orders.detail.erpDocumentDue', { dueAt: formatInstant(document.dueAt) })]),
+    ...(document.totalMinor === undefined
+      ? []
+      : [
+          t('merchandise.pages.orders.detail.erpDocumentTotal', {
+            total: formatMoney(document.totalMinor, orderCurrency(order)),
+          }),
+        ]),
+    ...(document.paidMinor === undefined
+      ? []
+      : [
+          t('merchandise.pages.orders.detail.erpDocumentPaid', {
+            paid: formatMoney(document.paidMinor, orderCurrency(order)),
+          }),
+        ]),
+    ...(document.variableSymbol === undefined
+      ? []
+      : [
+          t('merchandise.pages.orders.detail.erpDocumentVariableSymbol', {
+            variableSymbol: document.variableSymbol,
+          }),
+        ]),
+  ].join(' · ');
+
+/** One parcel: carrier, tracking number (linked when the ERP gave a link), the ERP's package state and when it left. */
+const ErpShipmentLine = ({ shipment, t }: { readonly shipment: OrderErpShipment; readonly t: Translate }) => {
+  const facts = [
+    ...(shipment.carrier === undefined ? [] : [shipment.carrier]),
+    ...(shipment.packageState === undefined ? [] : [shipment.packageState]),
+    ...(shipment.shippedAt === undefined
+      ? []
+      : [t('merchandise.pages.orders.detail.shipmentShipped', { shippedAt: formatInstant(shipment.shippedAt) })]),
+  ];
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-100">
+      {shipment.trackingNumber !== undefined && <span className="font-medium">{shipment.trackingNumber}</span>}
+      {facts.length > 0 && <span>{facts.join(' · ')}</span>}
+      {shipment.trackingUrl !== undefined && (
+        <Link href={shipment.trackingUrl} rel="noopener noreferrer" target="_blank">
+          {t('merchandise.pages.orders.detail.shipmentTrack')}
+        </Link>
+      )}
+    </span>
+  );
+};
+
+/** A parcel is told apart by its tracking number, carrier, state and hand-over time. */
+const erpShipmentKey = (shipment: OrderErpShipment): string =>
+  [
+    shipment.trackingNumber ?? '',
+    shipment.carrier ?? '',
+    shipment.packageState ?? '',
+    shipment.shippedAt === undefined ? '' : DateTime.formatIso(shipment.shippedAt),
+  ].join('|');
+
+/** What the ERP last reported about the imported order: its own state, its documents and its parcels. */
+const erpStateFields = (order: Order, erpState: OrderErpState | undefined, t: Translate) => {
+  if (erpState === undefined) {
+    return [];
+  }
+  const observedAt = formatInstant(erpState.observedAt);
+  return [
+    {
+      label: t('merchandise.pages.orders.detail.erpState'),
+      value:
+        erpState.abraStatus === undefined
+          ? t('merchandise.pages.orders.detail.erpStateNoStatus', { observedAt })
+          : t('merchandise.pages.orders.detail.erpStateValue', { observedAt, status: erpState.abraStatus }),
+    },
+    ...(erpState.documents === undefined || erpState.documents.length === 0
+      ? []
+      : [
+          {
+            label: t('merchandise.pages.orders.detail.erpDocuments'),
+            value: (
+              <ul className="flex flex-col gap-50">
+                {erpState.documents.map((document) => (
+                  <li key={`${document.kind}|${document.number}`}>{erpDocumentText(order, document, t)}</li>
+                ))}
+              </ul>
+            ),
+          },
+        ]),
+    ...(erpState.shipments === undefined || erpState.shipments.length === 0
+      ? []
+      : [
+          {
+            label: t('merchandise.pages.orders.detail.shipments'),
+            value: (
+              <ul className="flex flex-col gap-50">
+                {erpState.shipments.map((shipment) => (
+                  <li key={erpShipmentKey(shipment)}>
+                    <ErpShipmentLine shipment={shipment} t={t} />
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+        ]),
+  ];
+};
 
 /** The order's own facts below its parties: market, payment, note, source and dates. */
 const renderOrderFields = ({
   brand,
   erpReporting,
+  now,
   opportunityHref,
   order,
   storefront,
@@ -442,6 +593,7 @@ const renderOrderFields = ({
 }: {
   readonly brand: string | undefined;
   readonly erpReporting: boolean;
+  readonly now: DateTime.Utc;
   readonly opportunityHref: string;
   readonly order: Order;
   readonly storefront: boolean;
@@ -468,7 +620,8 @@ const renderOrderFields = ({
       ...(order.note === undefined || order.note === ''
         ? []
         : [{ label: t('merchandise.pages.orders.detail.note'), value: order.note }]),
-      ...erpImportField(order, erpReporting, t),
+      ...erpImportField(order, erpReporting, now, t),
+      ...erpStateFields(order, order.erpState, t),
       {
         label: t('merchandise.pages.orders.detail.source'),
         value: orderSourceValue(storefront, order.demo === true, brand, order.opportunityId, opportunityHref, t),
@@ -607,6 +760,102 @@ export const OrderDetailActions = ({
   );
 };
 
+const moneyValue = (order: Order, minor: number, emphasis = false) => (
+  <span className={emphasis ? 'font-semibold tabular-nums' : 'tabular-nums'}>
+    {formatMoney(minor, orderCurrency(order))}
+  </span>
+);
+
+/**
+ * A net-first order's recap as the ERP document has it: goods net, shipping net, fee, then VAT once per rate over all
+ * of them. The rows come from the stored lines; when the stored totals were reached differently, only those show.
+ */
+const netFirstAmountItems = (order: Order, t: Translate) => {
+  const amounts = orderAmountsOf(order);
+  const byRate = new Map<number, { netMinor: number; vatMinor: number }>();
+  for (const row of amounts.vatSummary) {
+    const current = byRate.get(row.vatRate) ?? { netMinor: 0, vatMinor: 0 };
+    byRate.set(row.vatRate, { netMinor: current.netMinor + row.netMinor, vatMinor: current.vatMinor + row.vatMinor });
+  }
+  const matchesStored =
+    amounts.vatMinor === order.totalVatMinor && amounts.netMinor === order.totalMinor - order.totalVatMinor;
+  const goodsNet = order.lines.reduce((total, line) => total + orderLineNetMinor(line), 0);
+  return [
+    { label: t('merchandise.pages.orders.detail.goodsNet'), value: moneyValue(order, goodsNet) },
+    ...(order.shipping === undefined
+      ? []
+      : [
+          {
+            label: t('merchandise.pages.orders.detail.shippingNet'),
+            value: (
+              <span className="flex flex-col items-start">
+                {moneyValue(order, netOfGrossMinor(order.shipping.priceMinor, order.shipping.vatRate))}
+                <span className="text-fg-secondary text-xs">
+                  {t('merchandise.pages.orders.detail.shippingTariff', {
+                    gross: formatMoney(order.shipping.priceMinor, orderCurrency(order)),
+                  })}
+                </span>
+              </span>
+            ),
+          },
+        ]),
+    ...(order.payment === undefined || order.payment.priceMinor === 0
+      ? []
+      : [
+          {
+            label: t('merchandise.pages.orders.detail.paymentFee'),
+            value: moneyValue(order, order.payment.priceMinor),
+          },
+        ]),
+    ...(matchesStored
+      ? [...byRate.entries()]
+          .toSorted(([left], [right]) => left - right)
+          .flatMap(([rate, row]) => [
+            {
+              label: t('merchandise.pages.orders.detail.vatRateBase', { rate }),
+              value: moneyValue(order, row.netMinor),
+            },
+            {
+              label: t('merchandise.pages.orders.detail.vatRateAmount', { rate }),
+              value: moneyValue(order, row.vatMinor),
+            },
+          ])
+      : []),
+  ];
+};
+
+/** An order stored by an earlier rule keeps the gross amounts it was sold at. */
+const storedAmountItems = (order: Order, t: Translate) => [
+  ...(order.shipping === undefined
+    ? []
+    : [
+        { label: t('merchandise.pages.orders.detail.goodsGross'), value: moneyValue(order, goodsGrossMinor(order)) },
+        {
+          label: t('merchandise.pages.orders.detail.shippingGross'),
+          value: moneyValue(order, order.shipping.priceMinor),
+        },
+      ]),
+  ...(order.payment === undefined || order.payment.priceMinor === 0
+    ? []
+    : [
+        {
+          label: t('merchandise.pages.orders.detail.paymentGross'),
+          value: moneyValue(order, order.payment.priceMinor),
+        },
+      ]),
+];
+
+/** The order's recap, ending with its stored totals. */
+const orderTotalsItems = (order: Order, t: Translate) => [
+  ...(amountRuleOf(order) === 'NET_FIRST' ? netFirstAmountItems(order, t) : storedAmountItems(order, t)),
+  {
+    label: t('merchandise.pages.orders.detail.netTotal'),
+    value: moneyValue(order, order.totalMinor - order.totalVatMinor),
+  },
+  { label: t('merchandise.pages.orders.detail.vatTotal'), value: moneyValue(order, order.totalVatMinor) },
+  { label: t('merchandise.pages.orders.detail.grossTotal'), value: moneyValue(order, order.totalMinor, true) },
+];
+
 export interface OrderDetailContentProps {
   /** The company's e-shop brand (`storefrontBrandOf`); names e-shop orders and personal pickup. */
   readonly brand?: string | undefined;
@@ -652,6 +901,7 @@ export const OrderDetailContent = ({
 }: OrderDetailContentProps) => {
   const { language, t } = useModernI18n();
   const taxLabels = useTaxLabels();
+  const now = DateTime.nowUnsafe();
   const { movesStock: orderMovesStock, order, products, vat } = detail;
   const pickupBrand = pickupBrandOf(products, brand);
   const { showCleanup, showCustomerConversion, showEdit, storefront } = orderDetailAffordances(
@@ -666,7 +916,10 @@ export const OrderDetailContent = ({
     order.opportunityId === undefined ? '' : `?opportunityId=${encodeURIComponent(order.opportunityId)}`;
   const opportunityHref = `/${language}/prodej/prilezitosti${opportunitySearch}`;
   const gross = order.pricesIncludeVat === true;
-  const linesGross = goodsGrossMinor(order);
+  // Staff who could edit this order otherwise learn why they cannot: the ERP holds it now.
+  const importedByErp = isImportedByErp(order.erpImport) ? order.erpImport : undefined;
+  const editLockedByErp =
+    canEditOrders && !editing && isOrderEditable({ status: order.status }) ? importedByErp : undefined;
 
   if (editing) {
     return (
@@ -702,6 +955,13 @@ export const OrderDetailContent = ({
           <Badge severity="warning" size="sm">
             {t('merchandise.ui.demoBadge')}
           </Badge>
+        )}
+        {editLockedByErp !== undefined && (
+          <span className="ml-auto">
+            <StatusText showIcon status="default">
+              {t('merchandise.pages.orders.erpImport.editLocked', { documentNumber: editLockedByErp.documentNumber })}
+            </StatusText>
+          </span>
         )}
         {showEdit && (
           <span className="ml-auto">
@@ -751,7 +1011,7 @@ export const OrderDetailContent = ({
       )}
       <WorkflowSteps status={order.status} />
       <OrderParties customers={customers} order={order} pickupBrand={pickupBrand} />
-      {renderOrderFields({ brand, erpReporting, opportunityHref, order, storefront, t })}
+      {renderOrderFields({ brand, erpReporting, now, opportunityHref, order, storefront, t })}
       <SectionCard flush title={t('merchandise.pages.orders.detail.lines')}>
         <Table appearance="line" size="sm">
           <Table.Header>
@@ -811,52 +1071,7 @@ export const OrderDetailContent = ({
           </Table.Body>
         </Table>
       </SectionCard>
-      <DetailList
-        items={[
-          ...(order.shipping === undefined
-            ? []
-            : [
-                {
-                  label: t('merchandise.pages.orders.detail.goodsGross'),
-                  value: <span className="tabular-nums">{formatMoney(linesGross, orderCurrency(order))}</span>,
-                },
-                {
-                  label: t('merchandise.pages.orders.detail.shippingGross'),
-                  value: (
-                    <span className="tabular-nums">{formatMoney(order.shipping.priceMinor, orderCurrency(order))}</span>
-                  ),
-                },
-              ]),
-          ...(order.payment === undefined || order.payment.priceMinor === 0
-            ? []
-            : [
-                {
-                  label: t('merchandise.pages.orders.detail.paymentGross'),
-                  value: (
-                    <span className="tabular-nums">{formatMoney(order.payment.priceMinor, orderCurrency(order))}</span>
-                  ),
-                },
-              ]),
-          {
-            label: t('merchandise.pages.orders.detail.netTotal'),
-            value: (
-              <span className="tabular-nums">
-                {formatMoney(order.totalMinor - order.totalVatMinor, orderCurrency(order))}
-              </span>
-            ),
-          },
-          {
-            label: t('merchandise.pages.orders.detail.vatTotal'),
-            value: <span className="tabular-nums">{formatMoney(order.totalVatMinor, orderCurrency(order))}</span>,
-          },
-          {
-            label: t('merchandise.pages.orders.detail.grossTotal'),
-            value: (
-              <span className="font-semibold tabular-nums">{formatMoney(order.totalMinor, orderCurrency(order))}</span>
-            ),
-          },
-        ]}
-      />
+      <DetailList items={orderTotalsItems(order, t)} />
       {storefront && <OrderEmailDeliveries orderCreatedAt={DateTime.formatIso(order.createdAt)} orderId={order.id} />}
       <SectionCard title={t('merchandise.ui.changeHistory')}>
         <OrderHistory currentPrincipalId={currentPrincipalId} order={order} />
