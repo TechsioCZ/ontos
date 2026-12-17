@@ -136,24 +136,26 @@ const filtersOf = Effect.fnUntraced(function* filtersOf(
   tenantId: string,
 ) {
   const filters: DiscoveryFilter[] = [];
-  // A submitted ref does not attest a FACET grant. In particular a MATCH-only Brand must not
-  // turn into an apparently exact empty listing when the caller guesses its ref.
+  // The dictionary holds the FACET-granted Brands and Categories of the released Products only. A ref it does not hold
+  // has no Product this audience may see under that filter: Core matches none and the answer is a complete empty page
+  // (#1625 A5, #1684 E2). A value only hidden Products carry, one without a FACET grant (a MATCH-only Brand) and one
+  // that does not exist answer alike, so none can be told apart (#1628 B3-F10, #1685 E3-F08); an outage never stands
+  // in for that answer. Whether the storefront offers the facet at all is the compiled filter's question (invalid).
   const relations = [
-    { kind: 'brand', values: brands.map((brandRef) => ({ brandRef, kind: 'brand' as const })) },
-    { kind: 'category', values: categories.map((categoryRef) => ({ categoryRef, kind: 'category' as const })) },
+    { key: { kind: 'brand' }, values: brands.map((brandRef) => ({ brandRef, kind: 'brand' as const })) },
+    {
+      key: { kind: 'category' },
+      values: categories.map((categoryRef) => ({ categoryRef, kind: 'category' as const })),
+    },
   ] as const;
-  for (const { kind, values } of relations) {
+  for (const { key, values } of relations) {
     if (values.length === 0) {
       continue;
     }
     if (values.some((value) => !inTenant(value, tenantId))) {
       return yield* invalidCoreQuery();
     }
-    const relation = facets.get(kind);
-    if (relation === undefined || values.some((value) => !relation.values.has(facetValueKey(value)))) {
-      return yield* unavailableCoreQuery();
-    }
-    filters.push({ key: relation.key, kind: 'terms', values });
+    filters.push({ key, kind: 'terms', values });
   }
   for (const { definitionRef, range, values } of attributes) {
     if (definitionRef.tenantId !== tenantId) {

@@ -680,10 +680,15 @@ it.effect('filters before paging, totals and facets even when no indexed Product
 it.effect('makes hidden-only and unknown categories indistinguishable but allows a valid filter with no matches', () =>
   Effect.gen(function* checkCategoryVisibility() {
     const attempt = yield* fixture();
-    const hiddenOnly = yield* expectUnavailable(attempt({ approved: [] }));
-    const unknown = yield* expectUnavailable(
-      attempt({ approved: [], filters: { categories: [{ ...category.categoryRef, resourceId: id(31) }] } }),
-    );
+    // A Category whose only Products are hidden is a valid question with nothing to show: an honest empty page, never
+    // an outage, and the same page as for a Category that does not exist (#1625 A5, #1628 B3, #1684 E2).
+    const hiddenOnly = yield* attempt({ approved: [] }).result;
+    const unknown = yield* attempt({
+      approved: [],
+      filters: { categories: [{ ...category.categoryRef, resourceId: id(31) }] },
+    }).result;
+    expect(hiddenOnly).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
+    expect(hiddenOnly).not.toHaveProperty('products.next');
     expect(unknown).toStrictEqual(hiddenOnly);
 
     // Only the Lamp is approved: its category is visible, but it does not match “table”.

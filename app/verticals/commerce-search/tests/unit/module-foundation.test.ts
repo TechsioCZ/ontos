@@ -1705,14 +1705,22 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
-  it.effect('does not answer a guessed MATCH-only Brand filter with a fabricated zero', () =>
-    Effect.gen(function* hiddenBrandFilter() {
+  it.effect('answers a filter value no released Product carries with a complete empty page, never an outage', () =>
+    Effect.gen(function* unseenFilterValue() {
       const pipeline = yield* storefrontPipeline(listingKey);
-      const filters = { brands: [catalogRef('brand', '9')] };
-      const failure = yield* Effect.flip(
-        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, filters }, pipeline.context)),
+      // No released Product carries Category 4 (as when its only Product is hidden) and Brand 9 is granted MATCH only.
+      // Both are a valid question without a result to show; neither tells an outsider why (#1625, #1628, #1684).
+      const unseenCategory = catalogRef('product-category', '4');
+      const answers = yield* Effect.forEach(
+        [{ categories: [unseenCategory] }, { brands: [catalogRef('brand', '9')] }],
+        (filters) =>
+          pipeline.provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include', filters }, pipeline.context)),
+        { concurrency: 1 },
       );
-      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      const [category, brand] = answers.map(({ result }) => result);
+      expect(category).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
+      expect(brand).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
+      expect(JSON.stringify(category)).not.toContain(unseenCategory.resourceId);
     }),
   );
 
