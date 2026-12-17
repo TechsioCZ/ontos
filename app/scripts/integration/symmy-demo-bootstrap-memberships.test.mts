@@ -93,8 +93,11 @@ const executorKey = 'integration.symmy.execute-symmy-job';
 const executorWorkloads = [
   executorKey,
   'party.registry.source-write',
-  'party.registry.source-read',
   'commerce.customer-context.source-write',
+] as const;
+/** The native receivers the release enrolls, each its own system principal as on every environment. */
+const receiverWorkloads = [
+  'party.registry.source-read',
   'commerce.customer-context.source-profile-proof',
   'commerce.customer-context.organization-ico-facts.read',
   'privacy.core.source-processing-check',
@@ -285,9 +288,18 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   const commerceReaderId = yield* uuid;
   yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
     values(${commerceReaderId},${tenantId},'system','active','AKROS Commerce source reader')`;
+  const receivers: (readonly [string, string])[] = [];
+  for (const workload of receiverWorkloads) {
+    const receiverId = yield* uuid;
+    const displayName = `AKROS ${workload}`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+      values(${receiverId},${tenantId},'system','active',${displayName})`;
+    receivers.push([receiverId, workload]);
+  }
   const holdings = [
     ...executorWorkloads.map((workload) => [executorId, workload] as const),
     [commerceReaderId, commerceReaderWorkload] as const,
+    ...receivers,
   ];
   for (const [holder, workload] of holdings) {
     const bindingId = yield* uuid;
