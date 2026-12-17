@@ -564,6 +564,8 @@ const customerReadOperations = [
   operation(partyModule, 'party.registry.api.source-profile-export'),
   operation(partyModule, 'party.registry.api.organization-business-name-export'),
   operation(partyModule, 'party.registry.api.source-party-search'),
+  // A person's IČO in the customers read (`readCustomerIco`); the organization one is enrolled above.
+  operation(commerceModule, 'commerce.customer-context.api.customer-profile-ico'),
 ];
 const configuration = (
   logicalRouteId: string,
@@ -1534,10 +1536,25 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         context.legalEntityId === legalEntityId &&
         context.request.source?.routeRef === SYMMY_DEMO_CUSTOMERS_ROUTE,
     );
+    // A person (and a contact or address of any customer) is admitted only as a Privacy subject under a standing
+    // source-processing authorization of the customers route (`admit-source-processing-subject`). It is a Privacy
+    // governance decision, never invented here; without it every such customer is refused as `symmy_job_route_denied`.
+    const intakeAuthorizations = yield* sql`select count(*)::int as count from privacy.source_processing_authorizations
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and lifecycle='ACTIVE'
+        and source_issuer=${issuer} and source_namespace=${namespace} and source_route_ref=${SYMMY_DEMO_CUSTOMERS_ROUTE}
+        and authorization_record->'grants' @> ${sql.json([
+          { consumerModuleId: 'integration.symmy', operation: 'CUSTOMER_SOURCE_INTAKE' },
+        ])}::jsonb
+        and authorization_record->'principals' @> ${sql.json([
+          { authMethod: 'api_key', principalId: existing.principalId },
+        ])}::jsonb`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ count: Schema.Int })]))),
+    );
     return {
       environment,
       exactPersonalDataContexts: personalContexts.length,
       identities,
+      personIntakeAuthorized: intakeAuthorizations[0].count === 1,
       readyForSourceSync: true,
       receipts,
       retention: symmyDemoCustomerRetentionRefs(),
@@ -1581,12 +1598,23 @@ const command = Command.make(
           mode,
           routes: result.receipts.map(({ outcome, routeId, routeKey }) => ({ outcome, routeId, routeKey })),
           sourceProcessingAuthority: result.sourceProcessingAuthority,
-        }),
-      ),
-      Effect.mapError(() =>
-        fail(
-          'AKROS customer authority bootstrap did not converge; inspect retention, workloads and existing owner policy',
+        }).pipe(
+          Effect.andThen(
+            result.personIntakeAuthorized
+              ? Effect.void
+              : Console.error(
+                  '[symmy-demo-customer-authority] readiness: the customers route has no active Privacy source-processing authorization for the integration; PERSON customers and customers with contacts or addresses are refused (403) until a Privacy operator creates one',
+                ),
+          ),
         ),
+      ),
+      // A refusal of this bootstrap names its own reason; anything else (SQL, owner calls) stays unnamed.
+      Effect.mapError((failure) =>
+        Schema.is(SymmyDemoCustomerAuthorityError)(failure)
+          ? failure
+          : fail(
+              'AKROS customer authority bootstrap did not converge; inspect retention, workloads and existing owner policy',
+            ),
       ),
     );
   },
@@ -1599,7 +1627,11 @@ if (import.meta.main) {
       Effect.provide(NodeServices.layer),
       Effect.tapError((failure) =>
         Console.error(
-          Schema.is(SymmyDemoCustomerAuthorityError)(failure) ? failure.reason : 'AKROS customer authority unavailable',
+          `[symmy-demo-customer-authority] failed: ${
+            Schema.is(SymmyDemoCustomerAuthorityError)(failure)
+              ? failure.reason
+              : 'AKROS customer authority unavailable'
+          }`,
         ),
       ),
     ),

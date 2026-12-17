@@ -963,6 +963,12 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
       ? yield* admissionPlanSource(route, input, context.scope, template)
       : yield* membershipPlanSource(context, route, { ...input, groupCustomers }, template);
   if (Option.isNone(source)) {
+    // The route enrolls no complete plan for these rows: the service log names it, never the payload.
+    yield* Effect.logWarning({
+      boundary: 'symmy-job-admission',
+      refusal: 'route_plans_no_row',
+      routeKey: input.routeKey,
+    });
     return yield* routeDenied();
   }
   const configured = configuredPlan(source.value, template);

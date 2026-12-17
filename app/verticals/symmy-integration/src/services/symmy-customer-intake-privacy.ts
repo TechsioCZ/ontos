@@ -417,6 +417,17 @@ const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(functi
     Effect.catchIf(admissionAlreadyCommitted, () =>
       payload.preparation === undefined ? Effect.succeed([]) : Effect.fail(unavailable()),
     ),
+    // The caller gets only the route denial; the service log names which Privacy gate refused, never the payload.
+    Effect.tapError((cause) =>
+      Schema.is(AdmitSourceProcessingSubjectActionConflictProblemSchema)(cause) ||
+      Schema.is(AdmitSourceProcessingSubjectActionIneligibleProblemSchema)(cause)
+        ? Effect.logWarning({
+            boundary: 'symmy-customer-intake',
+            refusal: 'privacy_subject_admission',
+            status: cause.status,
+          })
+        : Effect.void,
+    ),
     Effect.mapError((cause) =>
       Schema.is(AdmitSourceProcessingSubjectActionConflictProblemSchema)(cause) ||
       Schema.is(AdmitSourceProcessingSubjectActionIneligibleProblemSchema)(cause)
@@ -629,6 +640,11 @@ const customerIntakePrivacyCalls = Effect.fn('SymmyCustomerIntakePrivacy.calls')
         { baseUrl: gateway.apiBaseUrl, compositionRevision: gateway.compositionRevision },
       ).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy, Effect.mapError(unavailable));
       if (outcome.outcome === 'DENIED') {
+        yield* Effect.logWarning({
+          boundary: 'symmy-customer-intake',
+          reason: outcome.reason,
+          refusal: 'privacy_source_use',
+        });
         return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT' ? unavailable() : denied();
       }
       return yield* Effect.void;

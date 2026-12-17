@@ -501,7 +501,9 @@ if (import.meta.main) {
       Effect.provide(SymmyDemoExchangeAuthorityLive),
       Effect.provide(NodeServices.layer),
       Effect.tapError(() =>
-        Console.error('AKROS demo exchange authority did not converge; no route proof or owner receipt was issued'),
+        Console.error(
+          '[symmy-demo-exchange-authority] failed: AKROS demo exchange authority did not converge; no route proof or owner receipt was issued',
+        ),
       ),
     ),
   );

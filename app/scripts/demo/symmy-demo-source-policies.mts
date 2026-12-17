@@ -923,7 +923,7 @@ if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
     bootstrapSymmyDemoSourcePolicies.pipe(
       Effect.tap((result) => Console.log(result)),
-      Effect.tapError((failure) => Console.error(failure.reason)),
+      Effect.tapError((failure) => Console.error(`[symmy-demo-source-policies] failed: ${failure.reason}`)),
       Effect.provide(Layer.mergeAll(admin, NodeServices.layer, NodeCrypto.layer)),
     ),
   );
