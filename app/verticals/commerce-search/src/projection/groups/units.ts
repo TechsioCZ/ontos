@@ -13,7 +13,6 @@ import {
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnavailable,
   CoreSearchProjectionUnitSchema,
-  CoreSearchStructuredProfileSchema,
   defineScopedRoutine,
 } from '@app/core-runtime';
 import type {
@@ -27,6 +26,7 @@ import type {
 import {
   coreSearchStableDigest,
   coreSearchStructuredProfileFingerprint,
+  CoreSearchStructuredProfileSchema,
 } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
