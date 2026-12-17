@@ -213,7 +213,7 @@ export const ProductGrid = ({
     <div className={gridClassName} data-sf-product-listing={isListing ? columns : undefined}>
       {products.map((product, index) => {
         const detailHref = product.detailHref ?? `/produkt/${product.slug}`;
-        // Only a concrete item shows a price; a group of several variants shows the variant-price prompt.
+        // Groups show the owner-provided lower bound; a concrete item shows its exact price.
         const price = describeCatalogPrice(product, cs, money);
         const priceUnavailable = price.kind === "unavailable";
         const supportingText = product.description.trim() || `${cs.product.sku}: ${product.sku}`;

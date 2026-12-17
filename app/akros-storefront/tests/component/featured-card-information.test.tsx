@@ -70,15 +70,16 @@ describe("Featured card information", () => {
     }
   });
 
-  it("shows a variant-price prompt on every multi-variant card instead of a from-price", () => {
+  it("shows each group's owner-provided lowest price", () => {
     const cards = renderFeatured();
-
-    for (const card of cards) {
-      expect(within(card).getByText("Cena dle varianty")).toBeDefined();
-      expect(within(card).queryByText(/^od\s/u)).toBeNull();
-      expect(within(card).queryByText(/\d\s?Kč/u)).toBeNull();
+    for (const [index, card] of cards.entries()) {
+      expect(within(card).getByText(/^od\s/u).textContent?.replaceAll(" ", " ")).toContain(
+        new Intl.NumberFormat("cs-CZ", { currency: "CZK", style: "currency" })
+          .format(products[index].priceMinor / 100)
+          .replaceAll(" ", " "),
+      );
+      expect(within(card).queryByText("Cena dle varianty")).toBeNull();
     }
-    expect(screen.getAllByText("Cena dle varianty")).toHaveLength(products.length);
   });
 
   it("uses the product SKU as supporting information when its description is blank", () => {

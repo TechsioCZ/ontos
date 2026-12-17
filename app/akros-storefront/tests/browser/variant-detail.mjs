@@ -36,6 +36,7 @@ const decodeSaved = Schema.decodeUnknownSync(
 const decodeShared = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ url: Schema.String })),
 );
+const previewSelector = ".sf-variant-preview";
 const watchVariant = "Hlídat variantu";
 const savedKeys = ["akros-demo-watched-variants-v1", "akros-demo-favorites-v1"];
 const decodeCart = Schema.decodeUnknownSync(
@@ -114,12 +115,14 @@ try {
   await trigger.hover();
   await page.locator(".sf-variant-preview img").waitFor();
   await page.mouse.move(0, 0);
-  await page.locator(".sf-variant-preview").waitFor({ state: "hidden" });
+  await page.locator(previewSelector).waitFor({ state: "hidden" });
   await trigger.focus();
-  const tooltip = page.locator(".sf-variant-preview");
+  const tooltip = page.locator(previewSelector);
   await tooltip.waitFor();
   await tooltip.locator("img").waitFor();
   await page.keyboard.press("Escape");
+  await tooltip.waitFor({ state: "hidden" });
+  assert.equal(await trigger.evaluate((link) => document.activeElement === link), true);
   await trigger.click();
   process.stdout.write("Variant detail: preview opened; checking modal and direct actions.\n");
   const dialog = page.locator(".sf-variant-detail");
@@ -139,6 +142,7 @@ try {
   assert.equal(await page.getByRole("dialog").count(), 1, "direct actions must not open a chooser");
   await page.goBack();
   await dialog.waitFor({ state: "hidden" });
+  await page.locator(previewSelector).waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(
       (id) => document.activeElement?.matches(`[data-variant-detail-link="${id}"]`) === true,
@@ -150,10 +154,12 @@ try {
   await dialog.waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+  await page.locator(previewSelector).waitFor({ state: "hidden" });
   await trigger.click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "Zavřít detail varianty" }).click();
   await dialog.waitFor({ state: "hidden" });
+  await page.locator(previewSelector).waitFor({ state: "hidden" });
   await page.locator(`[data-variant-detail-link="${b.id}"]`).click();
   await dialog.waitFor();
   assert.equal(

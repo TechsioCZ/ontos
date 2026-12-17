@@ -37,15 +37,6 @@ const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery =>
   if (filters.q !== "") {
     query.q = filters.q;
   }
-  if (filters.minMinor !== undefined) {
-    query.minMinor = filters.minMinor;
-  }
-  if (filters.maxMinor !== undefined) {
-    query.maxMinor = filters.maxMinor;
-  }
-  if (filters.availability !== "") {
-    query.availability = filters.availability;
-  }
   return query;
 };
 
@@ -53,9 +44,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   const [{ slug }, query, cs] = await Promise.all([params, searchParams, getDictionary()]);
   const filters = parseCategoryFilters(query);
   const requested = catalogPageNumber(String(query.page ?? "1"));
-  const filtersActive = [filters.q, filters.min, filters.max, filters.availability].some(
-    (value) => value !== "",
-  );
+  const filtersActive = filters.q !== "";
   // OntOS filters, sorts and pages the whole permitted category server-side (descendants included).
   const listingQuery = listingOptions(slug, filters);
   // Homepage cards (recommendations) + the navigation tree with this category's content and child images,

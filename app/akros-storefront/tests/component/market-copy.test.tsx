@@ -96,32 +96,24 @@ afterEach(async () => {
 });
 
 describe("market copy outside the product cards", () => {
-  it("shows the category filters and an invalid range warning", () => {
+  it("keeps search and sorting without the removed category controls", () => {
     const { container } = render(
       <MarketProvider market={enMarket}>
         <CategoryFilters
           count={0}
-          filters={parseCategoryFilters({ max: "10", min: "20" })}
+          filters={parseCategoryFilters({
+            availability: "in-stock",
+            max: "10",
+            min: "20",
+            q: "DIN",
+          })}
           pathname="/kategorie/vrut"
         />
       </MarketProvider>,
     );
-
-    expect(container.querySelector("form")).not.toBeNull();
-    expect(container.querySelector<HTMLInputElement>('input[name="min"]')?.value).toBe("20");
-    expect(container.querySelector<HTMLInputElement>('input[name="max"]')?.value).toBe("10");
-    expect(screen.getByRole("alert").textContent?.trim()).toBeTruthy();
-    cleanup();
-
-    render(
-      <MarketProvider market={enMarket}>
-        <CategoryFilters
-          count={0}
-          filters={parseCategoryFilters({ max: "30", min: "20" })}
-          pathname="/kategorie/vrut"
-        />
-      </MarketProvider>,
-    );
+    expect(container.querySelector<HTMLInputElement>('input[name="q"]')?.value).toBe("DIN");
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(container.querySelector('[name="min"], [name="max"], [name="availability"]')).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

@@ -30,9 +30,8 @@ describe("ProductGrid", () => {
     assert.ok(product !== undefined);
     render(<ProductGrid products={[toProductSummary(product)]} />);
 
-    expect(screen.getByText("Cena dle varianty")).toBeDefined();
-    expect(screen.queryByText(/^od /u)).toBeNull();
-    expect(screen.queryByText(/10,36/u)).toBeNull();
+    expect(screen.getByText(/^od /u)).toBeDefined();
+    expect(screen.queryByText("Cena dle varianty")).toBeNull();
     expect(screen.getByText("Skladem")).toBeDefined();
     expect(screen.getByText("Více variant")).toBeDefined();
     expect(screen.getByRole("link", { name: "Vybrat variantu" }).getAttribute("href")).toBe(
@@ -149,8 +148,7 @@ describe("ProductGrid", () => {
     };
     const { container } = render(<ProductGrid action="detail" products={[product]} />);
 
-    expect(screen.getByText("Cena dle varianty")).toBeDefined();
-    expect(screen.queryByText(/2,54 Kč/u)).toBeNull();
+    expect(screen.getByText("od 2,54 Kč")).toBeDefined();
     expect(container.querySelector("del")).toBeNull();
     expect(screen.queryByText("-23%")).toBeNull();
   });

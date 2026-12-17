@@ -298,7 +298,7 @@ describe("SiteHeader search", () => {
     await expectNavigation(option.getAttribute("href"));
   });
 
-  it("shows a variant-price prompt instead of a lower-bound price in group suggestions", async () => {
+  it("shows the lower-bound price in group suggestions", async () => {
     respondWith({
       categories: [],
       items: [{ ...product, hasVariants: true, priceIsFrom: true }],
@@ -313,8 +313,8 @@ describe("SiteHeader search", () => {
     await user.click(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }));
     await user.paste("DIN 766");
     const option = await screen.findByRole("option", { name: /Řetěz DIN 766/u });
-    expect(within(option).getByText("Cena dle varianty")).toBeTruthy();
-    expect(option.textContent).not.toMatch(/od \d|Kč/u);
+    expect(within(option).getByText(/^od /u)).toBeTruthy();
+    expect(within(option).queryByText("Cena dle varianty")).toBeNull();
   });
 
   it("submits a trimmed query through an accessible icon button", async () => {

@@ -2,34 +2,21 @@ import { describe, expect, it } from "vitest";
 import { parseCategoryFilters, categoryFilterParams } from "@/ontos/category-filters";
 
 describe("category query", () => {
-  it("parses comma-decimal prices to minor units for the OntOS read", () =>
-    expect(parseCategoryFilters({ max: "12", min: "0,50", sort: "price-desc" })).toMatchObject({
-      maxMinor: 1200,
-      minMinor: 50,
-      sort: "price-desc",
-    }));
-  it("does not accept arbitrary permission-like or malformed query values", () => {
+  it("ignores removed price and availability filters from old URLs", () => {
     const filters = parseCategoryFilters({
-      availability: "all-staff",
-      max: "-1",
-      min: "Infinity",
-      sort: "admin",
+      availability: "in-stock",
+      max: "12",
+      min: "0,50",
+      page: "5",
+      q: "DIN",
+      sort: "price-desc",
     });
-    expect(filters.availability).toBe("");
-    expect(filters.minMinor).toBeUndefined();
-    expect(filters.maxMinor).toBeUndefined();
-    expect(categoryFilterParams(filters)).toEqual({});
+    expect(filters).toEqual({ q: "DIN", sort: "price-desc" });
+    expect(categoryFilterParams(filters)).toEqual({ q: "DIN", sort: "price-desc" });
   });
-  it("retains filter URL values without page state", () =>
-    expect(
-      categoryFilterParams(
-        parseCategoryFilters({
-          availability: "in-stock",
-          min: "0,50",
-          page: "5",
-          q: "DIN",
-          sort: "price-asc",
-        }),
-      ),
-    ).toEqual({ availability: "in-stock", min: "0,50", q: "DIN", sort: "price-asc" }));
+  it("falls back to name sorting for unknown values", () => {
+    const filters = parseCategoryFilters({ q: "  DIN  ", sort: "admin" });
+    expect(filters).toEqual({ q: "DIN", sort: "name" });
+    expect(categoryFilterParams(filters)).toEqual({ q: "DIN" });
+  });
 });
