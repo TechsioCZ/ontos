@@ -19,6 +19,7 @@ import {
   configurationRevisions,
   configurationSections,
   configurationValidations,
+  discoveryGroupUnits,
   discoverySlices,
   gatewayAssertionRedemptions,
   lexiconRuleRetirements,
@@ -36,6 +37,7 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   COUNTERPARTY_SLICE_ROUTINE_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
+  GROUP_UNIT_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
@@ -223,7 +225,14 @@ const stripComments = (statement: string) => {
 };
 
 const policyIdentifier = (token: string) => (token.startsWith('"') ? token.slice(1, -1) : token.toLowerCase());
-const projectionTables = [discoverySlices, projectionRunners, sliceLanes, sliceRunPages, sliceRuns] as const;
+const projectionTables = [
+  discoveryGroupUnits,
+  discoverySlices,
+  projectionRunners,
+  sliceLanes,
+  sliceRunPages,
+  sliceRuns,
+] as const;
 
 describe('Commerce Search database contract', () => {
   it('owns the configuration and projection tables under tenant RLS for the runtime role', () => {
@@ -234,6 +243,7 @@ describe('Commerce Search database contract', () => {
       'configuration_revisions',
       'configuration_sections',
       'configuration_validations',
+      'discovery_group_units',
       'discovery_slices',
       'lexicon_rule_retirements',
       'projection_runners',
@@ -327,6 +337,7 @@ describe('Commerce Search database contract', () => {
       { privileges: ['SELECT', 'INSERT'], table: 'configuration_revisions' },
       { privileges: ['SELECT', 'INSERT'], table: 'configuration_sections' },
       { privileges: ['SELECT', 'INSERT'], table: 'configuration_validations' },
+      { privileges: ['SELECT'], table: 'discovery_group_units' },
       { privileges: ['SELECT'], table: 'discovery_slices' },
       { privileges: ['SELECT', 'INSERT', 'DELETE'], table: 'gateway_assertion_redemptions' },
       { privileges: ['SELECT', 'INSERT'], table: 'lexicon_rule_retirements' },
@@ -355,6 +366,11 @@ describe('Commerce Search database contract', () => {
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
       'read_discovery_tuples(uuid, uuid)',
+      'read_group_units(uuid, uuid)',
+      'record_group_build(uuid, uuid, text, uuid, jsonb)',
+      'record_group_catch_up(uuid, uuid, text, uuid, bigint, bigint, bigint, timestamptz, timestamptz, integer)',
+      'request_group_unit(uuid, uuid, text, uuid, text, text, text, text, jsonb, text)',
+      'serve_group_unit(uuid, uuid, text, uuid, bigint, bigint, bigint, timestamptz, timestamptz, text, integer)',
       'read_lane_slice(uuid, uuid, uuid)',
       'read_lane_work(uuid, uuid)',
       'read_pending_slices(uuid, uuid)',
@@ -659,8 +675,7 @@ describe('Commerce Search database contract', () => {
 
   it('records the enrolled tuples of each seller after the company slices, seeded from the stored slices', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(13);
-    const [companySlices, folder] = folders.slice(11);
+    const [companySlices, folder] = folders.slice(11, 13);
     expect(companySlices).toMatch(/_counterparty_slices$/u);
     expect(folder).toMatch(/_discovery_tuples$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -681,6 +696,46 @@ describe('Commerce Search database contract', () => {
         type: 'jsonb',
       }),
     );
+  });
+
+  it('adds the seller group units and the slice pointers after the enrolled tuples, written by runner routines alone', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(14);
+    const [tuples, folder] = folders.slice(12);
+    expect(tuples).toMatch(/_discovery_tuples$/u);
+    expect(folder).toMatch(/_discovery_group_units$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    const table = '"commerce_search"."discovery_group_units"';
+    expect(installed).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+    expect(installed).toContain(
+      `ALTER TABLE "commerce_search"."discovery_slices" ADD COLUMN "category_unit_id" uuid;--> statement-breakpoint\nALTER TABLE "commerce_search"."discovery_slices" ADD COLUMN "content_unit_id" uuid;`,
+    );
+    expect(
+      installed.endsWith(
+        `ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;\n--> statement-breakpoint\nREVOKE ALL ON TABLE ${table} FROM PUBLIC, ontos_runtime;\n--> statement-breakpoint\nGRANT SELECT ON TABLE ${table} TO ontos_runtime;\n--> statement-breakpoint\n${GROUP_UNIT_ROUTINE_SQL}\n`,
+      ),
+    ).toBe(true);
+    const predecessor = decodeSnapshot(snapshot(tuples));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(foreignKeys(discoverySlices).filter(({ foreignTable }) => foreignTable === 'discovery_group_units')).toEqual(
+      [
+        {
+          columns: ['tenant_id', 'category_unit_id'],
+          foreignColumns: ['tenant_id', 'unit_id'],
+          foreignTable: 'discovery_group_units',
+          name: 'commerce_search_discovery_slices_category_unit_fk',
+        },
+        {
+          columns: ['tenant_id', 'content_unit_id'],
+          foreignColumns: ['tenant_id', 'unit_id'],
+          foreignTable: 'discovery_group_units',
+          name: 'commerce_search_discovery_slices_content_unit_fk',
+        },
+      ],
+    );
+    expect(primaryKeyColumns(discoveryGroupUnits)).toEqual([['tenant_id', 'unit_id']]);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -1021,7 +1076,7 @@ describe('Commerce Search projection schema', () => {
   });
 
   it('binds serving lanes to their own slice and isolates runner leases by tenant and seller', () => {
-    expect(foreignKeys(discoverySlices)).toEqual([
+    expect(foreignKeys(discoverySlices).filter(({ foreignTable }) => foreignTable === 'slice_lanes')).toEqual([
       {
         columns: ['tenant_id', 'slice_id', 'serving_lane_id'],
         foreignColumns: ['tenant_id', 'slice_id', 'lane_id'],
@@ -1051,7 +1106,30 @@ describe('Commerce Search projection schema', () => {
   it('declares every projection column, in order, with its SQL type and nullability', () => {
     expect(projectionTables.map(columnTypes)).toEqual([
       [
+        'analyzer_identity:text:true',
+        'build:jsonb:false',
+        'core_active_revision:bigint:false',
+        'core_invalidation_revision:bigint:false',
+        'covered_at:timestamp with time zone:false',
+        'covered_position:bigint:false',
+        'group_kind:text:true',
+        'incarnation:text:false',
+        'language_tag:text:true',
+        'next_edge:timestamp with time zone:false',
+        'profile:jsonb:true',
+        'profile_fingerprint:text:true',
+        'selling_legal_entity_id:uuid:true',
+        'skipped_count:integer:true',
+        'state:text:true',
+        'storefront_app_id:text:true',
+        'tenant_id:uuid:true',
+        'unit_id:uuid:true',
+        'updated_at:timestamp with time zone:true',
+      ],
+      [
+        'category_unit_id:uuid:false',
         'channel:text:true',
+        'content_unit_id:uuid:false',
         'counterparty_id:uuid:false',
         'language_tag:text:true',
         'market_id:text:true',
@@ -1241,6 +1319,7 @@ describe('Commerce Search projection schema', () => {
       projectionPolicy('slice_lanes', ancestor('slice_lanes', 'discovery_slices', 'slice_id')),
       projectionPolicy('slice_run_pages', ancestor('slice_run_pages', 'slice_runs', 'run_id')),
       projectionPolicy('slice_runs', ancestor('slice_runs', 'slice_lanes', 'lane_id')),
+      projectionPolicy('discovery_group_units', direct('discovery_group_units')),
     ];
     const statements = migrationStatements();
     expect(collect(statements)).toEqual(expected);

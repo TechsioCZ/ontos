@@ -104,6 +104,7 @@ const SELLER_PREDICATE = `${TENANT_PREDICATE} and selling_legal_entity_id = null
 const childPredicate = (child: string, parent: string, parentKey: string) =>
   `${TENANT_PREDICATE} and exists (select 1 from ${qualified(parent)} where ${parent}.tenant_id = ${child}.tenant_id and ${parent}.${parentKey} = ${child}.${parentKey})`;
 const projectionPredicates = new Map([
+  ['discovery_group_units', SELLER_PREDICATE],
   ['discovery_slices', SELLER_PREDICATE],
   ['projection_runners', SELLER_PREDICATE],
   ['slice_lanes', childPredicate('slice_lanes', 'discovery_slices', 'slice_id')],
@@ -139,7 +140,7 @@ const expectedPolicies = lineList([
     }),
   ),
 ]);
-/** Every declared key and reference by definition, and every declared check by name. */
+/** Every declared key and reference by definition, and every declared check by name (the slices' group pointers too). */
 const expectedConstraints = new Set(
   tenantTableConfigs.flatMap((config) => [
     ...config.columns.flatMap(({ name, primary }) => (primary ? [`${config.name}:PRIMARY KEY (${name})`] : [])),
@@ -474,11 +475,16 @@ const verifyProjectionIndexes = Effect.gen(function* verifyCommerceSearchProject
       ) as columns
     from pg_index as key
     join pg_class as index_relation on index_relation.oid = key.indexrelid
-    where key.indrelid in (to_regclass(${qualified('slice_lanes')}), to_regclass(${qualified('slice_runs')}))
+    where key.indrelid in (
+        to_regclass(${qualified('discovery_group_units')}),
+        to_regclass(${qualified('slice_lanes')}),
+        to_regclass(${qualified('slice_runs')})
+      )
       and key.indisunique and key.indisvalid and key.indisready and key.indimmediate
       and key.indpred is not null and key.indexprs is null and key.indnatts = key.indnkeyatts
   `;
   const expected = lineList([
+    "commerce_search_discovery_group_units_non_retired_uk:tenant_id,selling_legal_entity_id,storefront_app_id,language_tag,group_kind,profile_fingerprint:state <> 'RETIRED'",
     "commerce_search_slice_lanes_non_retired_uk:tenant_id,slice_id,profile_fingerprint,attribute_role_bindings:state <> 'RETIRED'",
     "commerce_search_slice_runs_running_uk:tenant_id,lane_id:status = 'RUNNING'",
   ]);

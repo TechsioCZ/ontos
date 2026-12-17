@@ -154,6 +154,13 @@ const tupleItem = 'known.item';
 const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_fingerprint = $5
       AND l.attribute_role_bindings = $6 AND l.state = 'VERIFIED'`;
 
+// The seller's group units (D26): only the lease owner named by $3 writes them, after waiting for the runner row.
+const groupLease = `${leaseInput}${lockRunner()}${requireRunnerLease}`;
+const groupScope = 'u.tenant_id = $1 AND u.selling_legal_entity_id = $2';
+const groupUnit = `${groupScope} AND u.unit_id = $4`;
+const groupNaturalKey = `${groupScope} AND u.storefront_app_id = $5 AND u.language_tag = $6
+        AND u.group_kind = $7 AND u.profile_fingerprint = $8 AND u.state <> 'RETIRED'`;
+
 export const runRoutines = {
   // Removes exactly the named pending entries under the live lease; receipts and other work stay in order.
   acknowledgeRequests: routine(
@@ -319,6 +326,24 @@ export const runRoutines = {
     `
     SELECT r.status FROM commerce_search.slice_runs r
     WHERE ${runScope} AND r.lane_id = $3 AND r.run_id = $4`,
+  ),
+  // The seller's live group units, one document each, in unit order.
+  readGroupUnits: routine(
+    'read_group_units',
+    [],
+    'unit jsonb',
+    `
+    SELECT jsonb_build_object(
+      'analyzerIdentity', u.analyzer_identity, 'build', u.build,
+      'coreActiveRevision', u.core_active_revision::text, 'coreInvalidationRevision', u.core_invalidation_revision::text,
+      'coveredAtMs', ${epochMs('u.covered_at')}::text, 'coveredPosition', u.covered_position::text,
+      'groupKind', u.group_kind, 'incarnation', u.incarnation, 'languageTag', u.language_tag,
+      'nextEdgeMs', ${epochMs('u.next_edge')}::text, 'profile', u.profile, 'profileFingerprint', u.profile_fingerprint,
+      'skippedCount', u.skipped_count, 'state', u.state, 'storefrontAppId', u.storefront_app_id, 'unitId', u.unit_id
+    )
+    FROM commerce_search.discovery_group_units u
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    ORDER BY u.unit_id`,
   ),
   readLaneSlice: routine(
     'read_lane_slice',
@@ -500,6 +525,32 @@ export const runRoutines = {
     `
     IF $3 IS NULL OR $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}`,
   ),
+  // The checkpoint of a group unit's rebuild: `{}` asks for a new generation, null clears a finished or dropped one.
+  recordGroupBuild: routine(
+    'record_group_build',
+    [text, uuid, { ...json, nullable: true }],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u SET build = $5, updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state <> 'RETIRED'
+    RETURNING true`,
+    groupLease,
+  ),
+  // One catch-up turn of a serving unit: its Core revisions, the owner position and instant it now covers (never an
+  // earlier position), the next effective edge and the rows it skipped.
+  recordGroupCatchUp: routine(
+    'record_group_catch_up',
+    [text, uuid, bigint, bigint, bigint, timestamp, { ...timestamp, nullable: true }, integer],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u
+    SET core_active_revision = $5, core_invalidation_revision = $6, covered_position = $7,
+        covered_at = greatest(u.covered_at, $8), next_edge = $9, skipped_count = u.skipped_count + $10,
+        updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state = 'SERVING' AND u.build IS NULL AND $7 >= u.covered_position AND $10 >= 0
+    RETURNING true`,
+    groupLease,
+  ),
   recordRunPage: routine(
     'record_run_page',
     [uuid, integer, { ...json, nullable: true }, text, integer, text],
@@ -604,6 +655,22 @@ export const runRoutines = {
   // is the append itself or the identical entry already pending under the same fence, never the lane alone.
   // The entry names its slice: the rebuild of one company's (or the Guest) lane never rebuilds another slice
   // of the same tuple.
+  // A new group unit of the seller, unless a live one of the same storefront, language, group and profile exists.
+  requestGroupUnit: routine(
+    'request_group_unit',
+    [text, uuid, text, text, text, text, json, text],
+    applied,
+    `
+    INSERT INTO commerce_search.discovery_group_units (
+      tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+      profile, analyzer_identity, state, build
+    )
+    SELECT $1, $2, $4, $5, $6, $7, $8, $9, $10, 'REQUESTED', '{}'::jsonb
+    WHERE NOT EXISTS (SELECT 1 FROM commerce_search.discovery_group_units u WHERE ${groupNaturalKey})
+    ON CONFLICT DO NOTHING
+    RETURNING true`,
+    groupLease,
+  ),
   requestLaneRebuild: routine(
     'request_lane_rebuild',
     [text, uuid, text],
@@ -665,6 +732,7 @@ export const runRoutines = {
     rewriteQueue('true', `${isNamedEntry}, entry.ordinal`),
     leasedQueue,
   ),
+  // A rebuilt group unit serves its new generation from the owner position its traversal started at.
   sealLane: routine(
     'seal_lane',
     [
@@ -708,6 +776,29 @@ export const runRoutines = {
       )
     RETURNING true`,
     `${lockRunner(sealLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
+  serveGroupUnit: routine(
+    'serve_group_unit',
+    [
+      text,
+      uuid,
+      bigint,
+      bigint,
+      bigint,
+      timestamp,
+      { ...timestamp, nullable: true },
+      { ...text, nullable: true },
+      integer,
+    ],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u
+    SET state = 'SERVING', build = NULL, core_active_revision = $5, core_invalidation_revision = $6,
+        covered_position = $7, covered_at = $8, next_edge = $9, incarnation = $10, skipped_count = $11,
+        updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state <> 'RETIRED' AND u.build IS NOT NULL AND $11 >= 0
+    RETURNING true`,
+    groupLease,
   ),
   // Stages the publication the runner seals next, under the same lease, run and seal-revision fence as seal_lane.
   // $4 the successor, $5 the expected seal revision, $6 the runner lease owner.
@@ -863,3 +954,14 @@ SET discovery_tuples = coalesce((
 
 /** The successor publication a runner stages before its Core commit, created once after the lane build. */
 export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);
+
+/** The group units of each seller (D26) and the runner routines that alone write them. */
+export const GROUP_UNIT_ROUTINE_SQL = [
+  runRoutines.readGroupUnits,
+  runRoutines.requestGroupUnit,
+  runRoutines.recordGroupBuild,
+  runRoutines.serveGroupUnit,
+  runRoutines.recordGroupCatchUp,
+]
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);

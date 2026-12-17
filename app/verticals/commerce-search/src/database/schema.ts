@@ -402,6 +402,76 @@ const MARKET_EDGE_WHITESPACE = sql.raw(
 // PostgreSQL counts code points; the wire limit counts UTF-16 code units.
 const SUPPLEMENTARY_CODE_POINT = sql.raw(String.raw`U&'[\+010000-\+10ffff]'`);
 
+const REQUESTED = 'REQUESTED';
+/** The owner groups a storefront's discovery answers beside its Products, each indexed in its own group units. */
+export const DISCOVERY_GROUP_KINDS = ['CATEGORIES', 'CONTENT'] as const;
+
+/**
+ * One Core projection unit of a Category or Content group (D26): per Tenant, seller, storefront, language tag, group
+ * and group profile. Markets and company slices of one storefront and language share it. Only the seller's lease-fenced
+ * runner routines write it. `build` is the checkpoint of the rebuild in progress (`{}` before its first page); the
+ * covered owner position (Catalog source epoch or Content change position), the time it was covered at and the next
+ * Catalog effective edge are what catch-up continues from and what the storefront's staleness bound reads.
+ */
+export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
+  'discovery_group_units',
+  {
+    analyzerIdentity: text('analyzer_identity').notNull(),
+    build: jsonb('build'),
+    coreActiveRevision: bigint('core_active_revision', { mode: 'bigint' }),
+    coreInvalidationRevision: bigint('core_invalidation_revision', { mode: 'bigint' }),
+    coveredAt: instant('covered_at'),
+    coveredPosition: bigint('covered_position', { mode: 'bigint' }),
+    groupKind: text('group_kind').notNull(),
+    /** The Catalog source incarnation the unit was built from; a different one means a rebuild. */
+    incarnation: text('incarnation'),
+    languageTag: text('language_tag').notNull(),
+    nextEdge: instant('next_edge'),
+    profile: jsonb('profile').notNull(),
+    profileFingerprint: text('profile_fingerprint').notNull(),
+    sellingLegalEntityId: sellerId(),
+    skippedCount: integer('skipped_count').default(0).notNull(),
+    state: text('state').notNull(),
+    storefrontAppId: text('storefront_app_id').notNull(),
+    tenantId: tenantId(),
+    unitId: uuid('unit_id').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.unitId], name: 'commerce_search_discovery_group_units_pk' }),
+    uniqueIndex('commerce_search_discovery_group_units_non_retired_uk')
+      .on(
+        table.tenantId,
+        table.sellingLegalEntityId,
+        table.storefrontAppId,
+        table.languageTag,
+        table.groupKind,
+        table.profileFingerprint,
+      )
+      .where(nonRetiredLane(table.state)),
+    check('commerce_search_discovery_group_units_group_ck', isOneOf(table.groupKind, DISCOVERY_GROUP_KINDS)),
+    check('commerce_search_discovery_group_units_state_ck', isOneOf(table.state, [REQUESTED, SERVING, RETIRED])),
+    check('commerce_search_discovery_group_units_skipped_ck', sql`${table.skippedCount} >= 0`),
+    check(
+      'commerce_search_discovery_group_units_serving_ck',
+      sql`${table.state} <> '${sql.raw(SERVING)}' or (
+        ${table.coreActiveRevision} is not null and ${table.coreActiveRevision} >= 0
+        and ${table.coreInvalidationRevision} is not null and ${table.coreInvalidationRevision} >= 0
+        and ${table.coveredPosition} is not null and ${table.coveredPosition} >= 0 and ${table.coveredAt} is not null
+      )`,
+    ),
+    check(
+      'commerce_search_discovery_group_units_storefront_ck',
+      sql`${table.storefrontAppId} ~ '${sql.raw(STOREFRONT_APP_ID_SQL_PATTERN)}' and length(${table.storefrontAppId}) <= ${sql.raw(String(STOREFRONT_APP_ID_MAX_LENGTH))}`,
+    ),
+    check(
+      'commerce_search_discovery_group_units_language_ck',
+      sql`length(${table.languageTag}) between 2 and 35 and ${table.languageTag} = btrim(${table.languageTag}, ${MARKET_EDGE_WHITESPACE})`,
+    ),
+    projectionRead('discovery_group_units', sellerScope(table.tenantId, table.sellingLegalEntityId)),
+  ],
+);
+
 // Drizzle resolves the two foreign keys lazily, after both table definitions exist.
 class DiscoverySliceTables {
   servingLaneKey(): [AnyPgColumn, AnyPgColumn, AnyPgColumn] {
@@ -411,7 +481,11 @@ class DiscoverySliceTables {
   readonly discoverySlices = commerceSearchSchema.table.withRLS(
     'discovery_slices',
     {
+      /** The Category group unit a serving slice reads beside its lane (D26); set only once that unit serves. */
+      categoryUnitId: uuid('category_unit_id'),
       channel: text('channel').notNull(),
+      /** The Content group unit a serving slice reads beside its lane (D26); set only once that unit serves. */
+      contentUnitId: uuid('content_unit_id'),
       /** The one company (Party Registry Counterparty) a B2B slice is sealed for; none for the Guest slice. */
       counterpartyId: uuid('counterparty_id'),
       languageTag: text('language_tag').notNull(),
@@ -446,6 +520,16 @@ class DiscoverySliceTables {
         columns: [table.tenantId, table.sliceId, table.servingLaneId],
         foreignColumns: this.servingLaneKey(),
         name: 'commerce_search_discovery_slices_serving_fk',
+      }).onDelete('restrict'),
+      foreignKey({
+        columns: [table.tenantId, table.categoryUnitId],
+        foreignColumns: [discoveryGroupUnits.tenantId, discoveryGroupUnits.unitId],
+        name: 'commerce_search_discovery_slices_category_unit_fk',
+      }).onDelete('restrict'),
+      foreignKey({
+        columns: [table.tenantId, table.contentUnitId],
+        foreignColumns: [discoveryGroupUnits.tenantId, discoveryGroupUnits.unitId],
+        name: 'commerce_search_discovery_slices_content_unit_fk',
       }).onDelete('restrict'),
       check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C', 'B2B'])),
       check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST', 'COUNTERPARTY'])),
@@ -672,6 +756,7 @@ export const COMMERCE_SEARCH_TENANT_TABLES = [
   configurationRevisions,
   configurationSections,
   configurationValidations,
+  discoveryGroupUnits,
   discoverySlices,
   lexiconRuleRetirements,
   projectionRunners,
@@ -691,6 +776,7 @@ export const COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES = [
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_revisions' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_sections' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_validations' },
+  { privileges: ['SELECT'], table: 'discovery_group_units' },
   { privileges: ['SELECT'], table: 'discovery_slices' },
   { privileges: ['SELECT', 'INSERT', 'DELETE'], table: 'gateway_assertion_redemptions' },
   { privileges: ['SELECT', 'INSERT'], table: 'lexicon_rule_retirements' },
