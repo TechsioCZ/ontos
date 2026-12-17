@@ -50,6 +50,7 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { runProductListing } from '../../src/query/listing.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { QueryInvalid } from '../../src/query/request.ts';
 import type { ReleasedPopulationReader } from '../../src/query/released-population.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -232,7 +233,7 @@ interface Scenario {
   readonly postRegistryBoundary?: DateTime.Utc;
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
-  readonly sort?: 'TITLE_ASC' | 'TITLE_DESC';
+  readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -810,6 +811,21 @@ it.effect('prices only approved matches in inventory order before renewing the e
     ]);
     const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
     expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
+  }),
+);
+
+it.effect('refuses a price order the storefront does not offer instead of answering another order', () =>
+  Effect.gen(function* checkPriceOrderOffer() {
+    const attempt = yield* fixture();
+    // The shipped defaults offer no price order; a priced Retail question is refused, never silently relevance-ordered.
+    for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
+      const question = { hiddenProduct: 'excluded', pageSize: 24, sort } as const;
+      for (const read of [attempt(question), attempt({ ...question, pricing: products.slice(0, 2) })]) {
+        const failure = yield* Effect.flip(read.result);
+        expect(Schema.is(QueryInvalid)(failure)).toBe(true);
+        expect(read.events).not.toContain('catalog');
+      }
+    }
   }),
 );
 

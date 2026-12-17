@@ -1,3 +1,4 @@
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
 import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
@@ -114,6 +115,16 @@ const catalogSearchSourceInstalled: CapabilityState = {
   kind: installedKind,
 };
 
+/**
+ * Listing prices are the signed-in customer's own: Search reads Catalog's one-unit selection roster of a complete
+ * Retail answer and names each Product's relevant selections; the storefront edge asks Pricing for that customer and
+ * orders or narrows the answer by the same Product minimum. Guests and unpriced answers have no listing price.
+ */
+const listingPriceInstalled: CapabilityState = {
+  adapterRevision: revisionOf(catalogRetailSearchPricingOperation.provider),
+  kind: installedKind,
+};
+
 /** An owner-published SQL read, named by its owner, schema and function. */
 const routineRevisionOf = ({
   name,
@@ -166,7 +177,7 @@ export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'customer.retail-discovery': notInstalled,
   'morphology.cs': csMorphology,
   'preview.guest-test-scope': notInstalled,
-  'pricing.listing-price': notInstalled,
+  'pricing.listing-price': listingPriceInstalled,
   'representation.text': notInstalled,
   'semantic.rerank': notInstalled,
   'semantic.text-embedding': notInstalled,

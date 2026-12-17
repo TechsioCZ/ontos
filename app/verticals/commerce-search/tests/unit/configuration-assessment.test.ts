@@ -102,9 +102,16 @@ it.effect('blocks on an unavailable required capability and never treats an empt
     const input = yield* fixture();
     const { laneRequests } = yield* assessConfigurationReadiness(input);
     const readyInputs = withVerified(input, laneRequests);
-    const blocked = yield* assessConfigurationReadiness({
+    // The shipped registry serves the shipped defaults, MATCHING_SELECTIONS included (#1696, I1).
+    const shipped = yield* assessConfigurationReadiness({
       ...readyInputs,
       capabilities: commerceSearchCapabilityStates,
+    });
+    expect(shipped.problems).toEqual([]);
+    expect(shipped.outcome).toBe('READY');
+    const blocked = yield* assessConfigurationReadiness({
+      ...readyInputs,
+      capabilities: { ...commerceSearchCapabilityStates, 'pricing.listing-price': { kind: 'not_installed' } },
     });
     expect(blocked.outcome).toBe('BLOCKED');
     expect(blocked.problems).toEqual(['CAPABILITY_NOT_INSTALLED']);
@@ -485,6 +492,26 @@ it.effect('requires the admitted price key in each fixed metric layout before us
     const layout = withLayout([price], { price });
     const verified = withVerified(layout, (yield* assessConfigurationReadiness(layout)).laneRequests);
     const ready = yield* assessConfigurationReadiness({ ...verified, policy });
+    expect(ready.outcome).toBe('READY');
+    expect(ready.laneRequests).toEqual([]);
+  }),
+);
+
+it.effect('allows explicit price orders of priced Retail answers without a shared price lane', () =>
+  Effect.gen(function* allowsRetailPriceOrders() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const ready = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: policyWith({
+        allowedSorts: ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'],
+        defaultSort: 'RELEVANCE',
+        facetSelections: discoveryDefaultsV1.options.facetSelections.map((entry) =>
+          entry.key.kind === 'PRICE' ? { ...entry, enabled: true } : entry,
+        ),
+      }),
+    });
+    expect(ready.problems).toEqual([]);
     expect(ready.outcome).toBe('READY');
     expect(ready.laneRequests).toEqual([]);
   }),

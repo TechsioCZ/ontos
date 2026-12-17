@@ -140,6 +140,62 @@ describe('Commerce structured query', () => {
     }),
   );
 
+  it.effect(
+    'orders by price only a priced Retail answer that the storefront allows, never through a shared metric',
+    () =>
+      Effect.gen(function* scenario() {
+        const priceSorts = { allowedSorts: ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'] } as const;
+        const textual = yield* decodeListing({ facets: 'include', languageTag, query: sku, sort: 'PRICE_DESC' });
+        const allowed = yield* fixture(priceSorts, 'include', 'unfiltered');
+        // The Guest and the unpriced Retail question have no price of their own, even where a price lane exists.
+        for (const unpriced of [allowed, { ...allowed, retailPriced: false }]) {
+          const guest = yield* buildCoreQuery({ ...unpriced, intent: textual }).pipe(Effect.flip);
+          expect(Schema.is(QueryInvalid)(guest)).toBe(true);
+        }
+        const disallowed = yield* fixture({}, 'include', 'unfiltered');
+        const refused = yield* buildCoreQuery({ ...disallowed, intent: textual, retailPriced: true }).pipe(Effect.flip);
+        expect(Schema.is(QueryInvalid)(refused)).toBe(true);
+        // Core only finds the complete answer: by relevance for a query, by name for a browse; Pricing orders it.
+        const text = yield* buildCoreQuery({ ...allowed, intent: textual, retailPriced: true });
+        expect(text.order).toMatchObject({ kind: 'relevance' });
+        const browse = yield* decodeListing({
+          facets: 'include',
+          filters: { brands: [brandRef] },
+          languageTag,
+          sort: 'PRICE_ASC',
+        });
+        const browsing = yield* fixture(priceSorts);
+        const browsed = yield* buildCoreQuery({
+          ...browsing,
+          intent: browse,
+          lexicalPlan: noTerms,
+          retailPriced: true,
+        });
+        expect(browsed.order).toEqual({ direction: 'asc', kind: 'name' });
+      }),
+  );
+
+  it.effect('narrows by price only a priced Retail answer whose storefront offers the Price facet', () =>
+    Effect.gen(function* scenario() {
+      const intent = yield* decodeListing({
+        filters: { brands: [brandRef], price: { max: '500', min: '150' } },
+        languageTag,
+        query: sku,
+      });
+      const offered = yield* fixture({ facetSelections: facetOptions('PRICE', true) });
+      const page = yield* buildCoreQuery({ ...offered, intent, retailPriced: true });
+      // Core never receives a customer's price range; the brand filter still applies.
+      expect(page.filters).toHaveLength(1);
+      for (const input of [
+        { ...offered, intent },
+        { ...(yield* fixture({ facetSelections: facetOptions('PRICE', false) })), intent, retailPriced: true },
+      ]) {
+        const refused = yield* buildCoreQuery(input).pipe(Effect.flip);
+        expect(Schema.is(QueryInvalid)(refused)).toBe(true);
+      }
+    }),
+  );
+
   it.effect.each(cases)(
     'passes %s / %s independently to Core',
     ([variantPolicy, priceAvailabilityPolicy, compatibility, members]) =>

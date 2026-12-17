@@ -1,4 +1,6 @@
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import { asksForPrice } from '@app/commerce-search-contracts/domain/storefront-search';
+import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { releaseCurrent } from './release.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
@@ -19,6 +21,7 @@ import {
   discoveryExactTarget,
 } from '@app/commerce-search-contracts/domain/discovery-result';
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
+import type { SearchOptions } from '../configuration/policy/schema.ts';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { withDeferredAdmission } from './context.ts';
@@ -47,6 +50,7 @@ import type { SealedClassificationIndex } from './j-consumer/relations.ts';
 import { RELEVANCE, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
+import { memberPolicy } from './variant-policy.ts';
 import type { DiscoveryIntent } from './request.ts';
 import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
@@ -430,6 +434,65 @@ export const runCompleteListingPage: <E, R>(
 );
 
 type ProductListingResponse = GroupResponse & { readonly retailPricing?: RetailListingPricing };
+type Ref = Parameters<typeof catalogSearchRefKey>[0];
+interface PricedSelection {
+  readonly packageOption?: { readonly optionRef: Ref };
+  readonly variantRef: Ref;
+}
+interface ExactSelection {
+  readonly packageDefinitionRef?: Ref;
+  readonly variantRef: Ref;
+}
+
+/** Whether a Catalog selection is the exact target a code match released: the Variant itself, or that package. */
+const isExactSelection = ({ packageOption, variantRef }: PricedSelection, exact: ExactSelection) =>
+  catalogSearchRefKey(variantRef) === catalogSearchRefKey(exact.variantRef) &&
+  (packageOption === undefined
+    ? exact.packageDefinitionRef === undefined
+    : exact.packageDefinitionRef !== undefined &&
+      catalogSearchRefKey(packageOption.optionRef) === catalogSearchRefKey(exact.packageDefinitionRef));
+
+/**
+ * The Catalog selections whose prices make each Product's price metric (E-PRICE-BASIS/A, I4-PRICE #1767). Under
+ * MATCHING_SELECTIONS only the Variants Core matched after every other condition count, and under
+ * STRICT_COMPATIBILITY an exact code match narrows them to that one target; PRODUCT_LEVEL keeps every selection.
+ * A Product whose relevant selections cannot be named gets none, so its metric stays unknown. Products are keyed by
+ * id: the listing contract binds every roster Product to a hit of the one admitted Tenant.
+ */
+export const retailPriceCohorts = <Product extends Ref, Selection extends PricedSelection>(
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  pageHits: readonly {
+    readonly document: { readonly ref: { readonly resourceId: string } };
+    readonly matchedMembers: readonly string[];
+  }[],
+  hits: readonly {
+    readonly exactTarget?: ExactSelection;
+    readonly identity: { readonly productRef: { readonly resourceId: string } };
+  }[],
+  roster: readonly {
+    readonly productRef: Product;
+    readonly selections: readonly { readonly selection: Selection }[];
+  }[],
+) => {
+  const { compatibility, members } = memberPolicy(options);
+  const matched = new Map<string, ReadonlySet<string>>(
+    pageHits.map(({ document, matchedMembers }) => [document.ref.resourceId, new Set(matchedMembers)]),
+  );
+  const exact = new Map<string, ExactSelection | undefined>(
+    hits.map(({ exactTarget, identity }) => [identity.productRef.resourceId, exactTarget]),
+  );
+  return roster.map(({ productRef, selections }) => {
+    const variants = matched.get(productRef.resourceId);
+    const exactTarget = exact.get(productRef.resourceId);
+    const relevant = selections.flatMap(({ selection }) =>
+      (members === 'all' || variants?.has(catalogSearchRefKey(selection.variantRef)) === true) &&
+      (compatibility === 'broad' || exactTarget === undefined || isExactSelection(selection, exactTarget))
+        ? [selection]
+        : [],
+    );
+    return { productRef, selections: relevant };
+  });
+};
 
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
@@ -466,9 +529,24 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
-      return observation.retailPricing === undefined || response.state !== 'results'
-        ? response
-        : { ...response, retailPricing: observation.retailPricing };
+      const { retailPricing } = observation;
+      if (retailPricing === undefined || response.state !== 'results') {
+        return response;
+      }
+      return asksForPrice(intent)
+        ? {
+            ...response,
+            retailPricing: {
+              ...retailPricing,
+              priceCohorts: retailPriceCohorts(
+                binding.configuration.options,
+                observation.page.hits,
+                hits,
+                retailPricing.catalog.selections.products,
+              ),
+            },
+          }
+        : { ...response, retailPricing };
     });
     if (context.retail !== undefined) {
       // Neither anonymous memoization nor speculative Guest admission may run for an identified question.

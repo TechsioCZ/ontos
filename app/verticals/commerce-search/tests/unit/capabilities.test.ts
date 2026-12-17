@@ -47,6 +47,7 @@ const withAdapters: CommerceSearchCapabilityStates = {
   'catalog.search-source': { adapterRevision: 'catalog-search-source.v1', kind: 'installed' },
   'content.publication': { kind: 'not_installed' },
   'morphology.cs': { adapterRevision: 'cs-inflection-lexicon.v1', data: seedLexicon, kind: 'installed' },
+  'pricing.listing-price': { kind: 'not_installed' },
 };
 
 const contentGroup: CapabilityRequirement = {

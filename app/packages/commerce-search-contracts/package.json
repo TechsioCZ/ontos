@@ -9,6 +9,7 @@
     "./domain/facets": "./src/domain/facets.ts",
     "./domain/identity": "./src/domain/identity.ts",
     "./domain/match-reasons": "./src/domain/match-reasons.ts",
+    "./domain/retail-price-order": "./src/domain/retail-price-order.ts",
     "./domain/storefront-link": "./src/domain/storefront-link.ts",
     "./domain/storefront-search": "./src/domain/storefront-search.ts",
     "./domain/target-hint": "./src/domain/target-hint.ts",

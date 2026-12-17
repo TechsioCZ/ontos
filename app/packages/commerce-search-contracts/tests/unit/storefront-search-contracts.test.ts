@@ -84,7 +84,7 @@ it('refuses undeclared members, unrepresentable text and uninstalled sorts in ev
     expect(Option.isNone<unknown>(decode({ ...request, pageSize: 25 }))).toBe(true);
     expect(Option.isNone<unknown>(decode({ ...request, cursor: '' }))).toBe(true);
   }
-  expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
+  expect(Option.isNone(listing({ ...request, sort: 'RATING' }))).toBe(true);
   expect(Option.isSome(listing({ ...request, sort: 'TITLE_DESC' }))).toBe(true);
   expect(Option.isNone(suggestions({ ...request, query: '' }))).toBe(true);
   expect(Option.isNone(suggestions({ ...request, pageSize: 5 }))).toBe(true);
@@ -285,6 +285,32 @@ it('only requests one-unit pricing inside an internal first-page Retail selectio
   }
 });
 
+it('lets only a priced Retail listing ask for a price range or price order, never a Guest one', () => {
+  const listing = strict(StorefrontListingRequestSchema);
+  const schema = storefrontProductSearchOperation.request;
+  const priced = { ...request, retail: { ...retail, pricing: 'one_unit' } };
+  for (const ask of [
+    { sort: 'PRICE_ASC' },
+    { sort: 'PRICE_DESC' },
+    { filters: { price: { max: '500', min: '150' } } },
+  ]) {
+    expect(Option.isSome(listing({ ...request, ...ask })), JSON.stringify(ask)).toBe(true);
+    expect(Option.isSome(Schema.decodeUnknownOption(schema)({ ...priced, ...ask }))).toBe(true);
+    for (const unpriced of [
+      { ...request, ...ask },
+      { ...request, ...ask, retail },
+    ]) {
+      expect(Option.isNone(Schema.decodeUnknownOption(schema)(unpriced)), JSON.stringify(unpriced)).toBe(true);
+    }
+  }
+  expect(Option.isSome(listing({ ...request, filters: { price: { min: '0' } } }))).toBe(true);
+  for (const price of [{}, { min: '-1' }, { max: '-0.5' }, { max: '100', min: '100.01' }, { min: '1e3' }]) {
+    expect(Option.isNone(listing({ ...request, filters: { price } })), JSON.stringify(price)).toBe(true);
+  }
+  // A price range narrows a query or another filter; alone it is no browse.
+  expect(Option.isNone(listing({ filters: { price: { max: '10' } }, languageTag }))).toBe(true);
+});
+
 const pairedCatalog = <Pricing extends ReturnType<typeof makeCatalogSearchPricingWire>['response']>(
   pricing: Pricing,
 ) => ({
@@ -396,5 +422,39 @@ it('binds internal Retail pricing to the entire returned page, context and one-u
     { discoveryProof: retail.discoveryProof },
   ]) {
     expect(Option.isNone(decode({ ...result, retailPricing: { ...retailPricing, ...change } }))).toBe(true);
+  }
+});
+
+it('names only roster selections of each roster Product as its price cohort, in roster order', () => {
+  const { response, result, retailPricing } = pricedPage();
+  const decode = strict(storefrontProductSearchOperation.response);
+  const [group] = response.products;
+  const [bare, packaged] = group?.selections.map(({ selection }) => selection) ?? [];
+  if (group === undefined || bare === undefined || packaged === undefined) {
+    throw new Error('Expected the fixture roster of one Variant and one package');
+  }
+  const { productRef } = group;
+  interface Cohort {
+    readonly productRef: typeof productRef;
+    readonly selections: readonly (typeof bare)[];
+  }
+  const withCohorts = (priceCohorts: readonly Cohort[]) =>
+    decode({ ...result, retailPricing: { ...retailPricing, priceCohorts } });
+  for (const selections of [[], [bare], [bare, packaged]]) {
+    expect(Option.isSome(withCohorts([{ productRef, selections }]))).toBe(true);
+  }
+  const other = response.basis.incarnation;
+  const otherVariant = { ...bare, variantRef: { ...bare.variantRef, resourceId: other } };
+  for (const cohorts of [
+    [],
+    [{ productRef, selections: [bare, bare] }],
+    [{ productRef, selections: [otherVariant] }],
+    [{ productRef: { ...productRef, resourceId: other }, selections: [bare] }],
+    [
+      { productRef, selections: [bare] },
+      { productRef, selections: [packaged] },
+    ],
+  ]) {
+    expect(Option.isNone(withCohorts(cohorts)), JSON.stringify(cohorts)).toBe(true);
   }
 });

@@ -1176,6 +1176,9 @@ const pricingForPage = (
     ? retail.price(productRefs, discovery, identity, readAt)
     : Effect.void;
 
+/** Only an admitted Retail question that asked for one-unit prices releases the customer's own prices. */
+const releasesRetailPrices = (context: QueryContext) => context.retail?.pricing !== undefined;
+
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
   bound: DiscoveryQueryBinding,
@@ -1233,6 +1236,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     pageSize,
     policy: { options: configuration.options, scope: configuration.scope },
     profileFingerprint: identity.profileFingerprint,
+    retailPriced: releasesRetailPrices(context),
     unit,
   };
   const request = yield* buildCoreQuery(plan);
