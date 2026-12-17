@@ -21,6 +21,10 @@ import {
 } from './commerce-search-discovery-expected.mts';
 import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { opaqueCursor } from './commerce-search-discovery-policy-exchange.mts';
+import {
+  verifyDiscoveryRetailQuestions,
+  verifyDiscoveryRetailQuestionsRevoked,
+} from './commerce-search-discovery-retail-questions.mts';
 
 const normalize = (value: string) => value.normalize('NFC').toLowerCase();
 
@@ -417,6 +421,7 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     yield* verifyDiscoveryListing(catalog, question, answer.body);
   }
   yield* subjectListing(guarded, limitProductIds, signed);
+  yield* verifyDiscoveryRetailQuestions(guarded, signed, limitProductIds);
   yield* input.verifyDisclosure;
   yield* subjectListing(guarded, limitProductIds);
   const limit = 3;
@@ -433,6 +438,7 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
   for (const question of questions) {
     yield* verifyRefusal(yield* ask(later, question, signed), 403);
   }
+  yield* verifyDiscoveryRetailQuestionsRevoked(later, signed, limitProductIds);
   const guest = yield* readDiscoveryGuest(later);
   for (const question of questions) {
     yield* verifyDiscoveryListing(catalog, question, guest[question].body);

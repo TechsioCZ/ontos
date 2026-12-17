@@ -7716,6 +7716,21 @@
           "required": true,
           "type": "string"
         },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
@@ -8720,6 +8735,21 @@
           "type": "string"
         },
         "body.query": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
           "enum": [],
           "required": true,
           "type": "string"

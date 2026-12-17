@@ -23,10 +23,11 @@ const declaredCauses = new Map<number, StorefrontProblemCause>([
 ]);
 
 /**
- * For a business buyer, Search re-admits the company selection through Customer Context on every request: its 403 is
- * that selection refused or revoked since the proof was issued, never a storefront that may not search.
+ * For a signed-in customer, a Retail shopper or a business buyer, Search re-admits the selection through Customer
+ * Context on every request: its 403 is that selection refused or revoked since the proof was issued, never a storefront
+ * that may not search.
  */
-const buyerCauses = new Map<number, StorefrontProblemCause>([
+const customerCauses = new Map<number, StorefrontProblemCause>([
   ...declaredCauses,
   [403, { code: 'PROFILE_ACCESS_DENIED' }],
 ]);
@@ -160,7 +161,7 @@ const withStatedDelay = (cause: StorefrontProblemCause, stated: string | null | 
 export const mapSearchReadFailure = <Failure>(
   failure: Failure,
   answered: SearchAnswerHeaders,
-  audience: 'storefront' | 'buyer' = 'storefront',
+  audience: 'storefront' | 'customer' = 'storefront',
 ): OwnerCause => {
   if (HttpClientError.isHttpClientError(failure) && failure.response?.status === 429) {
     return withStatedDelay(throttled, failure.response.headers['retry-after'], answered.nowMillis);
@@ -171,7 +172,7 @@ export const mapSearchReadFailure = <Failure>(
   if (failure.status === DECLARED_OUTAGE_STATUS) {
     return withStatedDelay(searchUnavailable, answered.retryAfter, answered.nowMillis);
   }
-  return (audience === 'buyer' ? buyerCauses : declaredCauses).get(failure.status) ?? searchUnavailable;
+  return (audience === 'customer' ? customerCauses : declaredCauses).get(failure.status) ?? searchUnavailable;
 };
 
 /** A Product search and a Full Search answer the same states. */

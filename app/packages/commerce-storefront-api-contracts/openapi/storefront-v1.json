@@ -31171,7 +31171,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
+        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -31224,6 +31224,33 @@
                   "query": {
                     "type": "string",
                     "maxLength": 200
+                  },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
                   }
                 },
                 "required": [
@@ -31258,6 +31285,7 @@
         "x-ontos-audience": {
           "actors": [
             "guest",
+            "retail",
             "b2b"
           ],
           "channels": [
@@ -31299,7 +31327,7 @@
           "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-search"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
       }
     },
     "/storefront/v1/search-suggestions": {
@@ -32058,7 +32086,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
+        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -32102,6 +32130,33 @@
                     "type": "string",
                     "maxLength": 200,
                     "minLength": 1
+                  },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
                   }
                 },
                 "required": [
@@ -32136,6 +32191,7 @@
         "x-ontos-audience": {
           "actors": [
             "guest",
+            "retail",
             "b2b"
           ],
           "channels": [
@@ -32176,7 +32232,7 @@
           "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-search-suggestions"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
       }
     },
     "/storefront/v1/markets": {

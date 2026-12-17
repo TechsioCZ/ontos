@@ -204,9 +204,7 @@ describe('a question is a POST read that answers 200 (ADR-0037, decision 8, prop
       expect(route.endpoint.method, route.id).toBe('POST');
       expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
       expect(route.endpoint.schemas.query, route.id).toBeUndefined();
-      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(
-        route.id === 'search.list' ? ['guest', 'retail', 'b2b'] : ['guest', 'b2b'],
-      );
+      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(['guest', 'retail', 'b2b']);
       expect(statusesOf(route), route.id).toStrictEqual([200]);
       expect(declaresHeader(route, 'location'), route.id).toBe(false);
       expect(route.headers.has(storefrontHeaderNames.idempotencyKey), route.id).toBe(false);

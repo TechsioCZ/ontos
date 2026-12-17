@@ -1773,8 +1773,12 @@ describe('Retail public Product listing', () => {
           const answer = yield* edge.send('search.list', { body, headers: signedHeaders });
           expect([answer.status, problemCode(answer.text)]).toEqual([400, 'REQUEST_INVALID']);
         }
+        // Only a listing prices: a Full Search or suggestions asking for the customer's prices is no question here.
         for (const route of ['search.full', 'search.suggestions'] as const) {
-          const answer = yield* edge.send(route, { body: { locale, query: canary, retail }, headers: signedHeaders });
+          const answer = yield* edge.send(route, {
+            body: { locale, query: canary, retail: { ...retail, pricing: 'one_unit' } },
+            headers: signedHeaders,
+          });
           expect([answer.status, problemCode(answer.text)]).toEqual([400, 'REQUEST_INVALID']);
         }
         const b2b = yield* edge.send('search.list', {
@@ -2626,6 +2630,98 @@ describe('Business buyer search on the B2B Channel', () => {
           undefined,
         ]);
       }),
+  );
+});
+
+const retailRouteKeys = ['search.full', 'search.suggestions'] as const;
+const retailQuestionOf = (routeKey: SearchRouteKey) => ({ ...questionOf(routeKey, canary), retail });
+
+describe('Retail shopper on Full Search and suggestions', () => {
+  it.effect.each(retailRouteKeys)(
+    'checks the customer and releases only the proof of the selected profile to Search, never as a Guest (%s)',
+    (routeKey) =>
+      Effect.gen(function* signedInQuestion() {
+        const edge = yield* makeEdge();
+        const { answers, calls } = edge.owners;
+        answers.search = productAnswer(routeKey, productHit);
+        const answer = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
+        expect(answer.status).toBe(200);
+        expect(answer.text).toContain(productId);
+        expect(answer.text).not.toContain('prices');
+        expect(kindsOf(calls)).toEqual([
+          'storefront-registry',
+          'registry',
+          'session',
+          customerAudience,
+          'proof',
+          searchAudience,
+          'search',
+        ]);
+        const hop = (name: string) =>
+          Option.getOrThrow(Option.fromNullishOr(calls.find(({ audience, kind }) => (audience ?? kind) === name)));
+        expect(headerOf(hop('proof').headers, 'authorization')).toBe('Bearer customer');
+        expect(JSON.parse(hop('proof').body)).toEqual({
+          ...retail,
+          channel: 'B2C',
+          languageTag: locale,
+          storefrontAppId: 'shop-a',
+          tenantId,
+        });
+        expect(searchBodies(calls)).toEqual([
+          { ...ownerQuestionOf(routeKey, canary), retail: { discoveryProof, marketId: retail.marketId } },
+        ]);
+        // Search is asked with a credential of this request alone, never the shared Guest search assertion.
+        expect(headerOf(hop(searchAudience).headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+        expect(recordsOf(edge.logs).map(({ actorKind }) => actorKind)).toEqual(['retail']);
+        expectPrivate(edge, answer);
+      }),
+  );
+
+  it.effect.each(retailRouteKeys)(
+    'refuses a missing session, a profile the session does not hold and one revoked before Search, never as a Guest (%s)',
+    (routeKey) =>
+      Effect.gen(function* refusals() {
+        const edge = yield* makeEdge();
+        const { answers, calls } = edge.owners;
+        answers.search = productAnswer(routeKey, productHit);
+        const missing = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey) });
+        expect([missing.status, problemCode(missing.text)]).toEqual([401, 'CUSTOMER_SESSION_REQUIRED']);
+        answers.proof = { outcome: 'DENIED' };
+        const denied = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
+        expect([denied.status, problemCode(denied.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
+        expect(kindsOf(calls)).not.toContain('search');
+        // Revoked after Customer Context issued the proof: Search's own admission refuses the shopper, never the
+        // storefront, and the question is not asked again as a Guest.
+        answers.proof = issued;
+        answers.searchFor = () => ({ body: declaredProblem(routeKey, 403), status: 403 });
+        const revoked = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
+        expect([revoked.status, problemCode(revoked.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
+        expect(searchBodies(calls)).toEqual([
+          { ...ownerQuestionOf(routeKey, canary), retail: { discoveryProof, marketId: retail.marketId } },
+        ]);
+        for (const refused of [missing, denied, revoked]) {
+          expect(refused.text).not.toContain(productId);
+          expectPrivate(edge, refused);
+        }
+      }),
+  );
+
+  it.effect.each(retailRouteKeys)('never selects a Retail profile on B2B or beside a company (%s)', (routeKey) =>
+    Effect.gen(function* misplaced() {
+      const edge = yield* makeEdge();
+      const onB2b = yield* edge.send(routeKey, {
+        body: retailQuestionOf(routeKey),
+        headers: { ...signedHeaders, 'ontos-channel': 'B2B' },
+      });
+      expect([onB2b.status, problemCode(onB2b.text)]).toEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
+      const both = yield* edge.send(routeKey, {
+        body: { ...retailQuestionOf(routeKey), b2b: { counterpartyId: companyA, marketId: companyMarket } },
+        headers: signedHeaders,
+      });
+      expect([both.status, problemCode(both.text)]).toEqual([400, 'REQUEST_INVALID']);
+      expect(kindsOf(edge.owners.calls)).not.toContain('proof');
+      expect(kindsOf(edge.owners.calls)).not.toContain('search');
+    }),
   );
 });
 

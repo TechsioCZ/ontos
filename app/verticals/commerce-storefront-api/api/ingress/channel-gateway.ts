@@ -468,10 +468,12 @@ interface DelegationInput {
 /**
  * Decide whether sharing is allowed before even the module-state lookup. The B2B Channel searches only for a
  * company: its request is a customer's from the Channel header alone, so it neither uses nor fills a Guest share
- * whatever its body says, and that header is admitted strictly with the others. On B2C only a listing inspects the
- * presence of the Retail selector in the bounded body, after token and client admission; Full Search and suggestions
- * read no body here, so a Guest's refusals keep their order. HttpApi still decodes the whole question strictly from
- * those same buffered bytes. A header alone never selects a customer (ADR-0034): a B2B question names its company.
+ * whatever its body says, and that header is admitted strictly with the others. On B2C every question inspects the
+ * presence of the Retail selector in the bounded body, after token and client admission. A listing refuses an
+ * unreadable body here; on Full Search and suggestions an unreadable body names no Retail selector and is refused when
+ * the question is decoded, after the storefront and its origin, so a Guest's refusals keep their order. HttpApi still
+ * decodes the whole question strictly from those same buffered bytes. A header alone never selects a customer
+ * (ADR-0034): a B2B question names its company, a Retail question its profile.
  */
 const discoveryOf = (
   routeKey: ChannelRouteKey,
@@ -484,13 +486,15 @@ const discoveryOf = (
   if (request.headers['ontos-channel'] === 'B2B') {
     return Effect.succeed('b2b');
   }
-  if (routeKey !== 'search.list') {
-    return Effect.succeed('guest');
-  }
-  return request.json.pipe(
+  const selected = request.json.pipe(
     Effect.map((body) =>
       Predicate.isObject(body) && Object.hasOwn(body, 'retail') ? ('retail' as const) : ('guest' as const),
     ),
+  );
+  if (routeKey !== 'search.list') {
+    return selected.pipe(Effect.catchTag('HttpServerError', () => Effect.succeed('guest' as const)));
+  }
+  return selected.pipe(
     Effect.catchTag('HttpServerError', (failure) =>
       refuse({ code: isBodyTooLarge(failure) ? 'REQUEST_TOO_LARGE' : 'REQUEST_INVALID' }),
     ),

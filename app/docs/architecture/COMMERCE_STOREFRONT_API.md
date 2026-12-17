@@ -1384,11 +1384,14 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   asked first. Commerce Search is asked with the edge's delegated assertion: actor the edge, subject the
   storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
   M-2 of #1599). There is no separate Guest enrollment.
-- **Signed-in public listing.** Only `search.list` accepts `retail: { marketId, retailProfileId }`. The edge
-  requires `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context
-  for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
-  session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
-  header alone does not select Retail. Failed admission never retries as Guest.
+- **Signed-in Retail discovery** (#1627). Every `B2C` question accepts `retail: { marketId, retailProfileId }`;
+  `b2b` excludes it and `B2B` refuses it (`STOREFRONT_CHANNEL_FORBIDDEN`). The edge requires
+  `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context for a fresh
+  discovery proof under the customer credential. Search receives that proof and Market, not the session or a
+  caller-selected principal, admits the profile again and answers only the Products Assortment discloses for it;
+  Categories and Content stay public. Its `403` for a Retail shopper is `PROFILE_ACCESS_DENIED`. Both exchanges use
+  the same generated request correlation. A session header alone does not select Retail. Failed admission never
+  retries as Guest.
 - **Business buyer** (#1626, #1627). On `B2B` every question carries `b2b: { counterpartyId, marketId }` and
   `Ontos-Customer-Session`; `B2B` has no Guest question and `b2b` is refused on `B2C` (`STOREFRONT_CHANNEL_FORBIDDEN`).
   Like Retail, the request bypasses Guest sharing (no shared Registry answer or storefront search read assertion,

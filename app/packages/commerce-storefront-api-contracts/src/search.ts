@@ -210,11 +210,20 @@ const selectedMarketId = Schema.toEncoded(
   ),
 );
 
-/** Customer Context must prove this exact profile for the signed-in customer on every page. */
+const retailProfileId = Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId')));
+
+/** Customer Context must prove this exact profile for the signed-in customer on every request. */
+export const StorefrontSearchRetailSchema = Schema.Struct({ marketId: selectedMarketId, retailProfileId }).annotate({
+  description:
+    'Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices.',
+});
+export type StorefrontSearchRetail = typeof StorefrontSearchRetailSchema.Type;
+
+/** The listing's Retail selection, which alone can ask for the customer's own display prices. */
 export const StorefrontProductSearchRetailSchema = Schema.Struct({
   marketId: selectedMarketId,
   pricing: Schema.optionalKey(Schema.Literal('one_unit')),
-  retailProfileId: Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId'))),
+  retailProfileId,
 }).annotate({
   description:
     'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: "one_unit"` requests authorized display prices, and only it allows a price range or price order. Omit pricing when using a cursor.',
@@ -230,6 +239,11 @@ export const StorefrontSearchCompanySchema = Schema.Struct({
     'Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices.',
 });
 export type StorefrontSearchCompany = typeof StorefrontSearchCompanySchema.Type;
+
+/** One audience per question: a business buyer is never also a Retail shopper. */
+const oneAudience = Schema.makeFilter(
+  ({ b2b, retail }: { readonly b2b?: unknown; readonly retail?: unknown }) => b2b === undefined || retail === undefined,
+);
 
 /**
  * A Product search: a query, a browse of at least one filter, or both. `facets: true` asks for the facet groups of the
@@ -247,8 +261,7 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
   sort: Schema.optionalKey(StorefrontSearchSortSchema),
 }).check(
   Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)),
-  // One audience per listing: a business buyer is never also a Retail shopper.
-  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined),
+  oneAudience,
   Schema.makeFilter(({ cursor, retail }) => cursor === undefined || retail?.pricing === undefined),
   // Only the signed-in customer's own released prices can order or narrow by price.
   Schema.makeFilter(
@@ -265,7 +278,8 @@ export const StorefrontSearchRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(pageLimit),
   locale,
   query,
-});
+  retail: Schema.optionalKey(StorefrontSearchRetailSchema),
+}).check(oneAudience);
 export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
 
 /** Suggestions for the text typed so far. */
@@ -273,7 +287,8 @@ export const StorefrontSearchSuggestionsRequestSchema = Schema.Struct({
   b2b: Schema.optionalKey(StorefrontSearchCompanySchema),
   locale,
   query: query.check(Schema.isMinLength(1)),
-});
+  retail: Schema.optionalKey(StorefrontSearchRetailSchema),
+}).check(oneAudience);
 export type StorefrontSearchSuggestionsRequest = typeof StorefrontSearchSuggestionsRequestSchema.Type;
 
 /** The text that matched: which public field, and how. An attribute is never named in a match. */
@@ -561,9 +576,16 @@ export type StorefrontSearchSuggestionsResponse = typeof StorefrontSearchSuggest
 /** A restarted continuation is the one refusal a paged question adds. */
 const pagedSearchCodes = [...anonymousSearchCodes, 'SEARCH_RESTART_REQUIRED'] as const;
 
-/** The anonymous visitor of a B2C storefront, or the signed-in representative of one company on a B2B storefront. */
-const guestOrBuyer = { actors: ['guest', 'b2b'], channels: ['B2C', 'B2B'] } as const;
-const companyProof = `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`;
+/**
+ * The anonymous visitor or a signed-in Retail shopper of a B2C storefront, or the signed-in representative of one
+ * company on a B2B storefront.
+ */
+const everyAudience = { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] } as const;
+const discoveryProof = `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`;
+const retailPermission =
+  'With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile.';
+const retailPurpose =
+  'On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`.';
 const companyPermission =
   'With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront.';
 const companyPurpose =
@@ -597,36 +619,36 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
     .annotateMerge(
       storefrontEndpoints(searchEndpoints, {
         full: publicRead({
-          audience: guestOrBuyer,
+          audience: everyAudience,
           errorCodes: [...pagedSearchCodes, ...customerReadCodes],
-          ownerOperations: [companyProof, STOREFRONT_SEARCH],
-          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${companyPermission}`,
+          ownerOperations: [discoveryProof, STOREFRONT_SEARCH],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${retailPermission} ${companyPermission}`,
           positive: searchTests,
-          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${companyPurpose} Categories and Content stay the public ones.`,
+          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${retailPurpose} ${companyPurpose} Categories and Content stay the public ones.`,
         }),
         list: publicRead({
-          audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
+          audience: everyAudience,
           errorCodes: [...pagedSearchCodes, ...customerReadCodes],
           ownerOperations: [
-            `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`,
+            discoveryProof,
             STOREFRONT_PRODUCT_SEARCH,
             STOREFRONT_PURCHASING_CONTEXT,
             CUSTOMER_PURCHASING_CONTEXT,
             PRICING_ALTERNATIVES,
           ],
-          permission: `Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
+          permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
           positive: searchTests,
           purpose:
             'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest such price over the Products that have a price for this customer; Products without one are left out. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
             `${companyPurpose} \`b2b\` never combines with \`retail\`.`,
         }),
         suggestions: publicRead({
-          audience: guestOrBuyer,
+          audience: everyAudience,
           errorCodes: [...anonymousSearchCodes, ...customerReadCodes],
-          ownerOperations: [companyProof, STOREFRONT_SEARCH_SUGGESTIONS],
-          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${companyPermission}`,
+          ownerOperations: [discoveryProof, STOREFRONT_SEARCH_SUGGESTIONS],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${retailPermission} ${companyPermission}`,
           positive: searchTests,
-          purpose: `A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. ${companyPurpose} Categories and Content stay the public ones.`,
+          purpose: `A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. ${retailPurpose} ${companyPurpose} Categories and Content stay the public ones.`,
         }),
       }),
     ),

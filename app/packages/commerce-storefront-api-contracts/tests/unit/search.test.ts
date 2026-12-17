@@ -80,11 +80,22 @@ describe('Storefront Product listing selection', () => {
     ).toBe(true);
   });
 
-  it('keeps Retail to the listing, lets every question select one company, and declares the listing identities', () => {
+  it('lets every question select a Retail profile or one company, never both, keeps prices to the listing, and declares the listing identities', () => {
     const b2b = { counterpartyId: '80000000-0000-4000-8000-0000000000b2', marketId: retail.marketId };
     for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
-      expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
+      expect(Option.isSome(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
       expect(Option.isSome(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b }))).toBe(true);
+      expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b, retail }))).toBe(true);
+      // Only the listing asks for the customer's prices; the storefront names a profile, never a proof.
+      for (const selection of [
+        { ...retail, pricing: 'one_unit' },
+        { ...retail, discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567' },
+        { marketId: retail.marketId },
+      ]) {
+        expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail: selection }))).toBe(
+          true,
+        );
+      }
       // The storefront names a company, never a proof: only Customer Context issues one, under the buyer's session.
       for (const selection of [
         { ...b2b, discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567' },
@@ -98,7 +109,7 @@ describe('Storefront Product listing selection', () => {
     const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
     expect(
       endpoints.filter(({ annotations }) => annotations.audience.actors.includes('retail')).map(({ name }) => name),
-    ).toEqual(['list']);
+    ).toEqual(['full', 'list', 'suggestions']);
     expect(endpoints.find(({ name }) => name === 'list')?.annotations).toMatchObject({
       audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
       errorCodes: expect.arrayContaining([
