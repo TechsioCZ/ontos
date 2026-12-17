@@ -1,6 +1,9 @@
 import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
 import {
+  CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
+  ScopedRoutineInvocationError,
   makeInMemoryCoreSearchProjectionStore,
   resolveCoreSearchStructuredProfile,
   TrustedPrincipalContextSchema,
@@ -10,7 +13,7 @@ import { CORE_SEARCH_TIER_MECHANISMS } from '@app/core-runtime/search/structured
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Duration, Effect, Option, Result, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -20,8 +23,16 @@ import { buildGroupUnits, GROUP_STAGE_ROWS } from '../../src/projection/groups/b
 import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
 import { catchUpGroupUnits, GROUP_CATCH_UP_BOUND, groupUnitWithinBound } from '../../src/projection/groups/catch-up.ts';
 import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
-import { groupRecoverStep } from '../../src/projection/groups/runner.ts';
-import { groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
+import { groupBuildStep, groupCatchUpStep, groupRecoverStep } from '../../src/projection/groups/runner.ts';
+import { RunStateLive } from '../../src/projection/run/run-state.ts';
+import { RunStateService } from '../../src/projection/run/run-state-service.ts';
+import {
+  CommerceSearchCapabilities,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
+import { desiredGroupUnits, groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
+import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
 
@@ -373,15 +384,18 @@ describe('group staleness bound', () => {
 });
 
 /** A RECOVER step's input over a routine invoker that records every routine it runs. */
-const recoverInput = (routines: string[]): Parameters<typeof groupRecoverStep>[0] => {
-  const routineInvoker: ScopedRoutineInvoker = {
-    invoke: (routine) => {
-      routines.push(routine.routineKey);
-      return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))([{ unitId }]).pipe(
-        Effect.orDie,
-      );
-    },
-  };
+const recordingInvoker = (routines: string[]): ScopedRoutineInvoker => ({
+  invoke: (routine) => {
+    routines.push(routine.routineKey);
+    return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))([{ unitId }]).pipe(
+      Effect.orDie,
+    );
+  },
+});
+const recoverInput = (
+  routines: string[],
+  routineInvoker: ScopedRoutineInvoker = recordingInvoker(routines),
+): Parameters<typeof groupRecoverStep>[0] => {
   const store: RunnerStore = {
     acknowledge: () => Effect.die('No queue is touched'),
     claimLease: () => Effect.die('No queue is touched'),
@@ -410,5 +424,135 @@ describe('group units under RECOVER', () => {
       expect(unfenced).toEqual({ pending: true });
       expect(routines).toHaveLength(1);
     }),
+  );
+});
+
+/** A failing owner or Core call, as the runner reads it. */
+const outage = new CoreSearchProjectionUnavailable({
+  code: 'core_search_projection_unavailable',
+  reason: 'test outage',
+});
+
+describe('group units never hold the Product work of a turn', () => {
+  it.effect('a failed or refused group build settles: nothing pending, the checkpoint kept or restarted', () =>
+    Effect.gen(function* failedBuilds() {
+      const { binding, core, row, unit } = yield* fixture;
+      const seller = sellerOf(row);
+      const owners: GroupOwnerReads = {
+        ...catalogOf(inventoryOf(3), []).owners,
+        categoryChanges: () => Effect.fail(outage),
+      };
+      const ports: GroupBuildPorts = {
+        context: worker,
+        leased: (work) => work({ owners, state: seller.state }),
+        newId: Effect.succeed('50000000-0000-4000-8000-000000000004'),
+        storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
+      };
+      // An owner outage: the build stays where it was and waits for the next wake.
+      expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+        pending: false,
+      });
+      expect(seller.current().state).toBe('REQUESTED');
+      // Core refuses the generation: the build restarts at a later wake, still nothing pending.
+      const refusing: GroupBuildPorts = {
+        ...ports,
+        leased: (work) => work({ owners: catalogOf(inventoryOf(3), [changesAnswer()]).owners, state: seller.state }),
+        storeFor: () =>
+          Effect.succeed({
+            binding,
+            projection: {
+              ...core.projectionStore,
+              rebuildGeneration: () =>
+                Effect.fail(
+                  new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: 'test refusal' }),
+                ),
+            },
+            unit,
+          }),
+      };
+      expect(yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+        pending: false,
+      });
+      expect(seller.writes).toContain('rebuild');
+    }),
+  );
+
+  it.effect(
+    'a slot whose group work fails answers exactly its Product result, so the request completes and idles',
+    () =>
+      Effect.gen(function* productUnaffected() {
+        const routines: string[] = [];
+        const failing: ScopedRoutineInvoker = {
+          invoke: (routine) =>
+            Effect.sync(() => routines.push(routine.routineKey)).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new ScopedRoutineInvocationError({
+                    code: 'scoped_routine_invocation_failed',
+                    constraint: Option.none(),
+                    ownerModuleKey: routine.ownerModuleKey,
+                    postgresCode: Option.none(),
+                    reason: 'test outage',
+                    routineKey: routine.routineKey,
+                  }),
+                ),
+              ),
+            ),
+        };
+        const input = recoverInput([], failing);
+        const delivery = {
+          capabilities: yield* CommerceSearchCapabilities,
+          context: worker,
+          runState: yield* RunStateService,
+          seller: { legalEntityId: tenantId, tenantId },
+          stores: { forRegistration: () => Effect.die('No Core store opens') },
+        };
+        for (const product of [{ pending: false }, { pending: true }, { pending: false, wakeAtMs: 42 }]) {
+          // Catch-up cannot read its units; the build cannot read the lane work: each slot is its Product result.
+          expect(yield* groupCatchUpStep(delivery)(input, product)).toEqual(product);
+          expect(yield* groupBuildStep(delivery)(input, product)).toEqual(product);
+        }
+        expect(routines).toEqual(
+          Array.from({ length: 3 }, () => ['projection.read_group_units', 'projection.read_lane_work']).flat(),
+        );
+      }).pipe(
+        Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+      ),
+  );
+});
+
+describe('group units of an owner the host does not install', () => {
+  it.effect(
+    'asks for no unit of a group whose owner capability is not installed: a settled state, not a pending one',
+    () =>
+      Effect.gen(function* absentOwner() {
+        const work = yield* decodeLaneWork({
+          activeGeneration: 0,
+          configuration: null,
+          slices: [
+            {
+              channel: 'B2C',
+              counterpartyId: null,
+              lanes: [],
+              languageTag: 'cs',
+              marketId: 'cz',
+              servingLaneId: null,
+              sliceId: '70000000-0000-4000-8000-000000000001',
+              state: 'ACTIVE',
+              storefrontAppId,
+            },
+          ],
+        });
+        const groupsWith = (states: typeof commerceSearchCapabilityStates) =>
+          CommerceSearchCapabilities.pipe(
+            Effect.flatMap((capabilities) => desiredGroupUnits(capabilities, { tenantId, work })),
+            Effect.map((units) => units.map(({ group }) => group)),
+            Effect.provide(commerceSearchCapabilitiesLayer(states)),
+          );
+        expect(yield* groupsWith(commerceSearchCapabilityStates)).toEqual(['CATEGORIES', 'CONTENT']);
+        expect(
+          yield* groupsWith({ ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } }),
+        ).toEqual(['CATEGORIES']);
+      }),
   );
 });

@@ -69,6 +69,8 @@ const groupSources = {
 } as const;
 /** The configuration's key of each group's Full Search and suggestion settings. */
 const optionGroups = { CATEGORIES: 'categories', CONTENT: 'content' } as const;
+/** The owner capability each group is read through; a group whose owner this host does not install has no unit. */
+const groupCapabilities = { CATEGORIES: 'catalog.category-public', CONTENT: 'content.publication' } as const;
 
 const strict = { onExcessProperty: 'error' } as const;
 export const groupUnavailable = (reason: string, cause?: unknown) =>
@@ -397,7 +399,11 @@ const unitsOfScope = Effect.fnUntraced(function* unitsOfScope(
     return [];
   }
   const options = yield* effectiveOptions(work, scope);
-  const groups = DISCOVERY_GROUP_KINDS.filter((group) => discoveryGroupActive(options, optionGroups[group]));
+  const installed = yield* capabilities.read;
+  const groups = DISCOVERY_GROUP_KINDS.filter(
+    (group) =>
+      discoveryGroupActive(options, optionGroups[group]) && installed[groupCapabilities[group]].kind === 'installed',
+  );
   const profiles = yield* Effect.forEach(
     groups,
     (group) => discoveryStructuredProfile({ analyzer, group, language, metrics: [], options }),

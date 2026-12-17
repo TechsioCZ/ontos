@@ -29,7 +29,8 @@ import type { GroupUnitRow } from './units.ts';
 /*
  * The group units in the seller runner's turn (D26 design section 4): their builds in the rebuild slot after the
  * Product lane builds, their catch-up in the catch-up slot after the Product lanes, each until its slot's deadline.
- * A group failure never fails the Product work of the same slot: it is logged and retried at the next idle turn.
+ * The Product result alone decides the slot's `pending`, request acknowledgement and lease; group work only asks
+ * for a wake, and a group failure is logged and retried at the seller's next wake.
  */
 
 type StepInput = Parameters<RunnerSteps<never>['catchUp']>[0];
@@ -109,33 +110,56 @@ const portsOf = (delivery: GroupRunnerDelivery, input: StepInput): GroupBuildPor
   storeFor: (row) => storeOf(delivery, row),
 });
 
+/** How soon a group build or catch-up that the slot's deadline cut short continues. */
+const GROUP_FOLLOW_UP_MS = 1000;
+
+/** The group work of a slot as the turn sees it: whether more is due soon, and a wake it asks for. */
+interface GroupTurn {
+  readonly pending: boolean;
+  readonly wakeAtMs?: number;
+}
+
+/** A failed slot of group work: its kind and the reason, never owner text. */
+interface GroupFailure {
+  readonly _tag: string;
+  readonly reason: string;
+}
+
 /**
- * A group failure leaves the Product result of the slot alone. The next idle turn retries it: an owner or Core outage
- * must not keep the seller's runner waking every second.
+ * A group failure (a refused build, an owner or Core outage) is logged and settles nothing: the group retries at the
+ * seller's next wake. It never marks the turn pending.
  */
-const deferred = (failure: { readonly _tag: string; readonly reason: string }) =>
-  Effect.logWarning('commerce-search.group-turn-deferred').pipe(
+const settled = (failure: GroupFailure) =>
+  Effect.logWarning('commerce-search.group-turn-failed').pipe(
     Effect.annotateLogs({ kind: failure._tag, reason: failure.reason }),
-    Effect.as<RunnerStepResult>({ pending: false }),
+    Effect.as<GroupTurn>({ pending: false }),
   );
 
-/** The Product result and the group result of one slot: pending if either is, woken at the earlier wake. */
-const combined = (product: RunnerStepResult, group: RunnerStepResult): RunnerStepResult => {
-  const wakeAtMs = Math.min(product.wakeAtMs ?? Infinity, group.wakeAtMs ?? Infinity);
-  const pending = product.pending || group.pending;
-  return Number.isFinite(wakeAtMs) ? { ...product, pending, wakeAtMs } : { ...product, pending };
+/**
+ * The slot's result with its group work: exactly the Product result, which alone decides `pending`, request
+ * acknowledgement and the lease. Group work only adds a wake: its next Catalog edge, or a short follow-up when the
+ * deadline cut it short.
+ */
+const combined = (product: RunnerStepResult, group: GroupTurn, now: number): RunnerStepResult => {
+  const wakeAtMs = Math.min(
+    product.wakeAtMs ?? Infinity,
+    group.wakeAtMs ?? Infinity,
+    group.pending ? now + GROUP_FOLLOW_UP_MS : Infinity,
+  );
+  return Number.isFinite(wakeAtMs) ? { ...product, wakeAtMs } : product;
 };
 
-/** One slot's group work after its Product work, only while the slot has time left; the two results combined. */
+/** One slot's group work after its Product work, only while the slot has time left. */
 const after = Effect.fnUntraced(function* after(
   product: RunnerStepResult,
   deadlineMs: number,
-  groups: Effect.Effect<RunnerStepResult, { readonly _tag: string; readonly reason: string }>,
+  groups: Effect.Effect<GroupTurn, GroupFailure>,
 ) {
   if ((yield* Clock.currentTimeMillis) >= deadlineMs) {
-    return combined(product, { pending: true });
+    return combined(product, { pending: true }, yield* Clock.currentTimeMillis);
   }
-  return combined(product, yield* groups.pipe(Effect.catch(deferred)));
+  const group = yield* groups.pipe(Effect.catch(settled));
+  return combined(product, group, yield* Clock.currentTimeMillis);
 });
 
 /** The seller's lane work: its live slices and the Tenant's active configuration. */

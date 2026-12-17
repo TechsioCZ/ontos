@@ -386,6 +386,11 @@ const buildUnit = Effect.fn('CommerceSearch.buildGroupUnit')(function* buildUnit
   return progress.served;
 });
 
+/** How one unit's build ended in a turn. */
+const SERVED = 'SERVED';
+const LATE = 'LATE';
+const FAILED = 'FAILED';
+
 /** A build Core refused (another generation took the unit, a fence moved) starts over at the next turn. */
 const restartRefused = Effect.fnUntraced(function* restartRefused(
   ports: GroupBuildPorts,
@@ -396,14 +401,14 @@ const restartRefused = Effect.fnUntraced(function* restartRefused(
     Effect.annotateLogs({ group: row.groupKind, reason: failure.reason, unitId: row.unitId }),
   );
   yield* ports.leased(({ state }) => state.recordBuild(row.unitId, Option.some({})));
-  return false;
+  return FAILED;
 });
 
 /** An owner or Core outage keeps the checkpoint; the unit continues from it at a later turn. */
 const keepCheckpoint = (row: GroupUnitRow, failure: Unavailable) =>
   Effect.logWarning('commerce-search.group-build-deferred').pipe(
     Effect.annotateLogs({ group: row.groupKind, reason: failure.reason, unitId: row.unitId }),
-    Effect.as(false),
+    Effect.as(FAILED),
   );
 
 /** One unit's rebuild in this turn, unless the deadline already passed; false while it does not serve yet. */
@@ -412,9 +417,10 @@ const buildInTurn = Effect.fnUntraced(function* buildInTurn(
   deadlineMs: number,
 ) {
   if ((yield* Clock.currentTimeMillis) >= deadlineMs) {
-    return false;
+    return LATE;
   }
   return yield* buildUnit({ ports, row }, deadlineMs).pipe(
+    Effect.map((served) => (served ? SERVED : LATE)),
     Effect.catchTag('CoreSearchProjectionInvalid', (failure) => restartRefused(ports, row, failure)),
     Effect.catchTag('CoreSearchProjectionUnavailable', (failure) => keepCheckpoint(row, failure)),
   );
@@ -423,7 +429,7 @@ const buildInTurn = Effect.fnUntraced(function* buildInTurn(
 /**
  * The rebuild slot's group work after the Product lanes: request the units the configuration asks for, advance every
  * unit that needs a build, one after another, until each serves or the deadline, then point the serving slices at the
- * serving units and retire what nothing asks for or points at. `pending` when a build is left.
+ * serving units and retire what nothing asks for or points at. `pending` only when the deadline cut a build short.
  */
 export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(function* buildGroupUnits(
   ports: GroupBuildPorts,
@@ -439,5 +445,6 @@ export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(funct
   // Pointers move only to units that serve; then what nothing asks for or points at retires.
   yield* ports.leased(({ state }) => state.attachUnits(input.desired));
   yield* ports.leased(({ state }) => state.retireUnits(input.desired));
-  return { pending: finished.some((done) => !done) };
+  // Only a build the deadline cut short continues soon; a failed one waits for the seller's next wake.
+  return { pending: finished.includes(LATE) };
 });
