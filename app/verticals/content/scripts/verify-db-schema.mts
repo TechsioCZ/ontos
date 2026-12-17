@@ -251,6 +251,25 @@ const verification = Effect.gen(function* verifyContentDatabase() {
     sorted(['UNIQUE (issuer, audience, jti)', 'expiry index']),
   );
   yield* requireCatalogEntries(
+    'Search owner reads',
+    sql`select p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+        || case when p.prosecdef then ' definer' else ' invoker' end
+        || case when p.provolatile = 's' then ' stable' else '' end
+        || case when p.proconfig = array['search_path=pg_catalog, pg_temp'] then ' pinned' else '' end
+        || case when has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') then ' runtime' else '' end
+        || case when exists (select 1 from pg_catalog.aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) as acl
+          where acl.grantee = 0) then ' public' else '' end as entry
+      from pg_catalog.pg_proc as p
+      inner join pg_catalog.pg_namespace as namespace on namespace.oid = p.pronamespace
+      where namespace.nspname = ${CONTENT_SCHEMA_NAME}
+        and p.proname in ('published_page_hits', 'published_search_changes', 'published_search_documents')`,
+    sorted([
+      'published_page_hits(p_language text, p_use_keys text[], p_variant_ids uuid[], p_revision_ids uuid[], p_covered_position bigint) invoker stable pinned runtime',
+      'published_search_changes(p_after_position bigint, p_limit integer) invoker stable pinned runtime',
+      'published_search_documents(p_language text, p_after_use_key text, p_use_keys text[], p_limit integer) invoker stable pinned runtime',
+    ]),
+  );
+  yield* requireCatalogEntries(
     'role, schema and journal contract',
     sql`select 'runtime usage' as entry where has_schema_privilege('ontos_runtime', ${CONTENT_SCHEMA_NAME}, 'USAGE')
       union all

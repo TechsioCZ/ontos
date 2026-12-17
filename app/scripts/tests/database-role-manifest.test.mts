@@ -50,6 +50,7 @@ it('records every owner-published read function the owner migrations grant to th
     ['catalog', 'catalog'],
     ['commerce_customer_context', 'commerce-customer-context'],
     ['commerce_market_catalog', 'commerce-market-catalog'],
+    ['content', 'content'],
     ['storefront_registry', 'storefront-registry'],
   ]);
   const functions = entry?.kind === 'legacy_shared' ? (entry.ownerReadFunctions ?? []) : [];
@@ -59,6 +60,9 @@ it('records every owner-published read function the owner migrations grant to th
     'catalog.public_category_changes',
     'catalog.public_category_documents',
     'catalog.public_category_hits',
+    'content.published_page_hits',
+    'content.published_search_changes',
+    'content.published_search_documents',
     'assortment.decision_set_generation',
     'storefront_registry.registry_generation',
     'commerce_market_catalog.completeness_generation',
