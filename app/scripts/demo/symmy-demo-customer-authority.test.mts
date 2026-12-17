@@ -1,4 +1,6 @@
-import { ConfigProvider, Effect, Layer, Option, Result, Schema } from 'effect';
+import { createHash } from 'node:crypto';
+
+import { ConfigProvider, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -19,6 +21,10 @@ import { AccessWorkloadBindingIdSchema } from '../../packages/core-runtime/src/a
 import { TenantIdSchema, PrincipalIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { stageWorkloadBindingIds } from './register-stage-workloads.mts';
+import { SymmyCustomersBatchRequestSchema } from '../../apps/shell-super-app/api/symmy/customers-batch-request-contract.ts';
+import { mapSymmyCustomersBatchRequest } from '../../apps/shell-super-app/api/symmy/customers-batch-public-contract.ts';
+import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
+import { buildSymmyCustomerPlan } from '../../verticals/symmy-integration/src/persistence/symmy-customer-plan.ts';
 
 import {
   buildSymmyDemoCustomerRoutes,
@@ -47,6 +53,8 @@ import {
   symmyDemoExternalReceiverBindingsToRevoke,
   symmyDemoCustomerWorkloadRequirements,
   readSymmyDemoCustomerEnvironment,
+  decodeSymmyDemoRouteConfiguration,
+  symmyDemoRouteConfigurationExtends,
 } from './symmy-demo-customer-authority.mts';
 
 const partyReaderWorkload = 'party.registry.source-read';
@@ -417,6 +425,7 @@ it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/add
       'commerce.customer-context.create-counterparty-purchasing-profile',
       'commerce.customer-context.add-saved-address',
       'commerce.customer-context.change-organization-customer-profile-ico',
+      'party.registry.update-party',
     ]);
     for (const route of routes) {
       const inventory = symmyRouteInventoryOf(route.routeKey);
@@ -441,6 +450,114 @@ it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/add
     expect(membership?.routeCode).toBe(group.code);
   }),
 );
+
+/** What Symmy sent to `POST /customers/batch`: a company with ICO and DIČ, a person, and the documented name-only body. */
+const symmyCustomerBodies = {
+  company: {
+    customers: [
+      {
+        businessName: 'AKROS partner s.r.o.',
+        customerId: 'ABRA-COMPANY-1',
+        kind: 'ORGANIZATION',
+        officialIdentifiers: [
+          { type: 'ICO', value: '25596641' },
+          { type: 'CZ_DIC', value: 'CZ25596641' },
+        ],
+      },
+    ],
+  },
+  nameOnly: { customers: [{ businessName: 'AKROS partner', customerId: 'ABRA-NAME-1', kind: 'ORGANIZATION' }] },
+  person: { customers: [{ customerId: 'ABRA-PERSON-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' }] },
+} as const;
+
+/**
+ * The owner admission of `POST /customers/batch` plans the public rows on the route template the bootstrap enrolled
+ * (`admissionPlanSource`); a template that plans no row is refused as `symmy_job_route_denied`, which the Shell answers
+ * as `403 GatewayForbiddenProblem` "The current principal cannot use this integration operation.".
+ */
+it.effect('the bootstrap customers route plans a company, a person and a name-only customer', () =>
+  Effect.gen(function* test() {
+    const routes = yield* buildSymmyDemoCustomerRoutes(identities.integrationPrincipalId, [group]);
+    const route = routes.find(({ routeKey }) => routeKey === 'customersBatch');
+    if (route === undefined) {
+      return yield* Effect.die('The bootstrap enrolls no customers route');
+    }
+    const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(route.configuration);
+    const enrolled = new Set(
+      template.items.flatMap(({ effects }) => effects.map(({ operation }) => operation.entrypointKey)),
+    );
+    const planned: Record<string, boolean> = {};
+    const unenrolled: string[] = [];
+    for (const [customer, body] of Object.entries(symmyCustomerBodies)) {
+      const rows = mapSymmyCustomersBatchRequest(Schema.decodeUnknownSync(SymmyCustomersBatchRequestSchema)(body));
+      const plan = yield* buildSymmyCustomerPlan({
+        authority: {
+          mappingRevision: route.configuration.sourceMappingVersion ?? route.mappingVersion,
+          routeId: route.configuration.sourceRouteId ?? route.routeId,
+          routeRevision: route.configuration.sourceRouteRevision ?? route.routeRevision,
+        },
+        digest: (value) => Effect.succeed(createHash('sha256').update(value).digest('hex')),
+        idempotencyKey: `symmy-${customer}`,
+        legalEntityId: route.legalEntityId,
+        receivedAt: DateTime.makeUnsafe('2026-12-17T12:00:00.000Z'),
+        rows,
+        template,
+        tenantId: route.tenantId,
+      });
+      planned[customer] = Option.isSome(plan);
+      for (const item of Option.match(plan, { onNone: () => [], onSome: ({ items }) => items })) {
+        unenrolled.push(
+          ...item.effects.flatMap(({ operation }) =>
+            enrolled.has(operation.entrypointKey) ? [] : [operation.entrypointKey],
+          ),
+        );
+      }
+    }
+    expect(planned).toEqual({ company: true, nameOnly: true, person: true });
+    expect(unenrolled).toEqual([]);
+    return yield* Effect.void;
+  }),
+);
+
+const enrolledEffect = (key: string, entrypointKey: string) => ({
+  effectKey: key,
+  operation: { entrypointKey, moduleId: 'party.registry', schemaVersion: '1' },
+});
+const templateSource = {
+  entityKind: 'CUSTOMER',
+  issuerId: 'i',
+  sourceNamespace: 'n',
+  sourceRecordId: 'ENROLLMENT_TEMPLATE',
+};
+const storedConfiguration = (
+  effects: readonly ReturnType<typeof enrolledEffect>[],
+  sourceNamespace = templateSource.sourceNamespace,
+  sourceRouteRevision = 'v1',
+) =>
+  Option.getOrThrow(
+    decodeSymmyDemoRouteConfiguration({
+      items: [{ effects, itemKey: 'source-template', source: { ...templateSource, sourceNamespace } }],
+      sourceMappingVersion: 'v1',
+      sourceRouteId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+      sourceRouteRevision,
+    }),
+  );
+
+it('brings only a bootstrap-owned earlier route configuration to the appended operations', () => {
+  const [first, second] = [enrolledEffect('operation-0', 'a'), enrolledEffect('operation-1', 'b')];
+  const current = storedConfiguration([first, second]);
+  // The earlier release enrolled a prefix of today's effects: it is brought current.
+  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first]), current)).toBe(true);
+  // A reordered, rekeyed, removed, re-sourced or otherwise changed configuration is an operator's: never replaced.
+  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([second, first]), current)).toBe(false);
+  expect(
+    symmyDemoRouteConfigurationExtends(storedConfiguration([enrolledEffect('operator-0', 'a'), second]), current),
+  ).toBe(false);
+  expect(symmyDemoRouteConfigurationExtends(current, storedConfiguration([first]))).toBe(false);
+  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first], 'operator'), current)).toBe(false);
+  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first], 'n', 'c7'), current)).toBe(false);
+  expect(Option.isNone(decodeSymmyDemoRouteConfiguration(null))).toBe(true);
+});
 
 it('replays deterministic selected routes without deriving a native group identity from its code', () => {
   expect(symmyDemoMembershipRouteId(group.groupId)).toBe(symmyDemoMembershipRouteId(group.groupId));

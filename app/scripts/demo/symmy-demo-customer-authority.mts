@@ -8,7 +8,9 @@
  * No person, API key, Privacy decision, receipt, contract or legal basis is invented here.
  * The existing customer-group route identifies the integration; Core identifies the real source writers.
  * Initialize missing owner routes. On an active bootstrap-owned route the canonical reader may be appended;
- * conflicting or operator-managed policy is never replaced. The Symmy execution epoch is not rotated.
+ * conflicting or operator-managed policy is never replaced. A bootstrap-owned Symmy route whose configuration lacks
+ * operations this release enrolls gets them appended once (a replace, so its execution epoch rotates once); an
+ * unchanged route is only verified and its epoch is not rotated.
  *
  * Required: ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage, DATABASE_URL, DATABASE_ADMIN_URL. No published-composition URL
  * is needed. The retention policies its routes pin are route data it records with them, never configuration.
@@ -21,6 +23,7 @@
 import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   makeSystemPrincipalContextResolver,
@@ -113,6 +116,8 @@ const partyModule = 'party.registry';
 const privacyModule = 'privacy.core';
 const commerceModule = 'commerce.customer-context';
 const stageOnlyReason = 'Customer authority bootstrap is restricted to stage';
+const routeAttribution = 'ontos:stage:symmy-demo-customer-authority:v1';
+const routeReason = 'Standing-approved AKROS stage customer route brought to the operations its plans need';
 const enrollmentDatabaseConfig = 'enrollment-database-config';
 const customerReceiverWorkloads = [
   partyReaderWorkload,
@@ -548,6 +553,9 @@ export const symmyDemoCustomerOperations = [
   operation(commerceModule, 'commerce.customer-context.create-counterparty-purchasing-profile'),
   operation(commerceModule, 'commerce.customer-context.add-saved-address'),
   operation(commerceModule, 'commerce.customer-context.change-organization-customer-profile-ico'),
+  // An organization's plan updates its business name after the Party create (`buildSymmyCustomerPlan`); without it the
+  // route plans no organization row and every company customer is refused as `symmy_job_route_denied`.
+  operation(partyModule, 'party.registry.update-party'),
 ];
 const customerReadOperations = [
   operation(commerceModule, 'commerce.customer-context.api.customer-profile-source-page'),
@@ -578,6 +586,50 @@ const configuration = (
   sourceRouteId: logicalRouteId,
   sourceRouteRevision: revision,
 });
+
+/** The JSON shape of a route configuration, its owner fields unknown to this release retained. */
+const StoredRouteConfigurationSchema = Schema.StructWithRest(
+  Schema.Struct({
+    items: Schema.Array(
+      Schema.StructWithRest(Schema.Struct({ effects: Schema.Array(Schema.Json) }), [
+        Schema.Record(Schema.String, Schema.Json),
+      ]),
+    ),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+type StoredRouteConfiguration = typeof StoredRouteConfigurationSchema.Type;
+export const decodeSymmyDemoRouteConfiguration = Schema.decodeUnknownOption(StoredRouteConfigurationSchema);
+
+/**
+ * Whether a stored route configuration is this bootstrap's own earlier configuration of the same route: identical but
+ * for effects the planned configuration appends to its items, each existing effect keeping its key and operation. Such
+ * a route is brought to the planned configuration; any other difference is an operator's and is never replaced.
+ */
+export const symmyDemoRouteConfigurationExtends = (
+  stored: StoredRouteConfiguration,
+  planned: StoredRouteConfiguration,
+): boolean => {
+  const { items: storedItems, ...storedRest } = stored;
+  const { items: plannedItems, ...plannedRest } = planned;
+  return (
+    isDeepStrictEqual(storedRest, plannedRest) &&
+    storedItems.length === plannedItems.length &&
+    storedItems.every((storedItem, index) => {
+      const plannedItem = plannedItems[index];
+      if (plannedItem === undefined) {
+        return false;
+      }
+      const { effects: storedEffects, ...storedItemRest } = storedItem;
+      const { effects: plannedEffects, ...plannedItemRest } = plannedItem;
+      return (
+        isDeepStrictEqual(storedItemRest, plannedItemRest) &&
+        storedEffects.length <= plannedEffects.length &&
+        storedEffects.every((effect, position) => isDeepStrictEqual(effect, plannedEffects[position]))
+      );
+    })
+  );
+};
 
 const DEMO_RETENTION_MS = 2_592_000_000;
 
@@ -1363,7 +1415,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
       if (refusals.length > 0) {
         return yield* fail(refusals.map(({ code, detail }) => `${code}: ${detail}`).join('; '));
       }
-      // Only initialize. No update means a new release cannot rotate the epoch of in-flight work.
+      // Initialize, or bring this bootstrap's own earlier route to an extended configuration; nothing else is updated.
       // These are administrator enrollment records, never forged owner Action receipts.
       const planned = symmyPlannedRouteRow(request);
       const encoded = yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(request.configuration);
@@ -1398,6 +1450,50 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
               ${retention.retentionMs}::bigint,${retention.routeFamily}::text
             from symmy_integration.job_routes where tenant_id=${retention.tenantId} and route_id=${retention.routeId}
             on conflict do nothing`;
+            }
+            // A route this bootstrap enrolled before the configuration gained operations is brought to it, as the
+            // exchange authority appends its operations: in place, at the stored change token, with a replace record.
+            // A route an operator enrolled or changed (any enrollment record not this bootstrap's) is never replaced.
+            const storedRows = yield* sql`select change_token as "changeToken", fixture_plan as "configuration"
+            from symmy_integration.job_routes
+            where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and principal_id=${existing.principalId}
+              and route_id=${request.routeId} and route_key=${request.routeKey}
+              and route_code is not distinct from ${planned.routeCode}::text
+              and route_revision=${revision} and mapping_version=${revision} and active=true
+              and fixture_ids=${planned.fixtureIds}::text[]
+              and lifecycle_policy is not distinct from ${policy === null ? null : sql.json(policy)}::jsonb
+              and fixture_plan<>${sql.json(encoded)}::jsonb
+              and not exists(select 1 from symmy_integration.route_enrollment_records r
+                where r.tenant_id=job_routes.tenant_id and r.route_id=job_routes.route_id
+                  and r.stated_operator_ref<>${routeAttribution})
+            for update`;
+            const [stored] = yield* Schema.decodeUnknownEffect(
+              Schema.Array(Schema.Struct({ changeToken: Schema.Int, configuration: Schema.Unknown })),
+            )(storedRows);
+            const storedConfiguration = decodeSymmyDemoRouteConfiguration(stored?.configuration);
+            const plannedConfiguration = decodeSymmyDemoRouteConfiguration(encoded);
+            if (
+              stored !== undefined &&
+              Option.isSome(storedConfiguration) &&
+              Option.isSome(plannedConfiguration) &&
+              symmyDemoRouteConfigurationExtends(storedConfiguration.value, plannedConfiguration.value)
+            ) {
+              const updated = yield* sql`update symmy_integration.job_routes set fixture_plan=${sql.json(encoded)}
+              where tenant_id=${tenantId} and route_id=${request.routeId} and change_token=${stored.changeToken}
+                and active=true
+              returning change_token as "changeToken"`;
+              const [written] = yield* Schema.decodeUnknownEffect(
+                Schema.Tuple([Schema.Struct({ changeToken: Schema.Int })]),
+              )(updated).pipe(Effect.mapError(() => fail(`The ${request.routeKey} route was not brought current`)));
+              if (written.changeToken === stored.changeToken) {
+                return yield* fail(`The ${request.routeKey} route epoch did not advance`);
+              }
+              yield* sql`insert into symmy_integration.route_enrollment_records
+              (tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,change,
+                previous_change_token,previous_revision,stated_operator_ref,reason)
+              select tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,'replace',
+                ${stored.changeToken},route_revision,${routeAttribution},${routeReason}
+              from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${request.routeId}`;
             }
           }
           const retentionRefusals = symmyRetentionRefusals(request, yield* storedRetention(request.routeId));
