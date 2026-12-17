@@ -8,6 +8,7 @@ import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts'
 import {
   EffectivePolicyInvalid,
   ResolveEffectivePolicyInputSchema,
+  SUGGESTION_LIMIT_MAXIMA,
   ValueOriginSchema,
   effectiveCapabilityRequirements,
   resolveEffectivePolicy,
@@ -517,6 +518,57 @@ describe('effective policy readiness', () => {
           { capability: 'content.publication', code: 'CAPABILITY_NOT_INSTALLED', path: ['fullSearch', 'content'] },
         ]),
       );
+    }),
+  );
+});
+
+const problemsOf = (options: SearchOptionsPatch) =>
+  resolve([{ kind: 'TENANT', options }]).pipe(
+    Effect.flatMap(effectiveCapabilityRequirements),
+    Effect.map(({ problems }) => problems),
+  );
+
+describe('effective policy combinations', () => {
+  it.effect('refuses each route of a Category or Content group whose title is not matched', () =>
+    Effect.gen(function* checkUnmatchableGroups() {
+      const titlesOff = {
+        fields: [
+          { enabled: false, key: { kind: 'CATEGORY_TITLE' } },
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+        ],
+      } as const;
+      expect(yield* problemsOf(titlesOff)).toStrictEqual([
+        { code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'categories'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['autocompleteLimits', 'categories'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['autocompleteLimits', 'content'] },
+      ]);
+      expect(
+        yield* problemsOf({ ...titlesOff, autocompleteEnabled: false, fullSearch: { content: false } }),
+      ).toStrictEqual([{ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'categories'] }]);
+      expect(
+        yield* problemsOf({
+          ...titlesOff,
+          autocompleteLimits: { categories: 0, content: 0 },
+          fullSearch: { categories: false, content: false },
+        }),
+      ).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('bounds every suggestion limit by its group, with the bounds totalling the verified maximum', () =>
+    Effect.gen(function* checkSuggestionBounds() {
+      expect(SUGGESTION_LIMIT_MAXIMA).toStrictEqual({ categories: 24, content: 24, products: 24 });
+      expect(yield* problemsOf({ autocompleteLimits: { categories: 24, content: 24, products: 24 } })).toStrictEqual(
+        [],
+      );
+      expect(yield* problemsOf({ autocompleteLimits: { categories: 25, content: 0, products: 1000 } })).toStrictEqual([
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'categories'] },
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'products'] },
+      ]);
+      expect(yield* problemsOf({ autocompleteLimits: { content: 25 } })).toStrictEqual([
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'content'] },
+      ]);
     }),
   );
 });

@@ -1,3 +1,5 @@
+import { PUBLIC_CATEGORY_SEARCH_LIMIT } from '@app/catalog-selection-contracts/public-category-search-routine';
+import { PUBLISHED_CONTENT_SEARCH_LIMIT } from '@app/content-contracts/published-content-search-routine';
 import { Effect, Match, Schema } from 'effect';
 
 import type { CapabilityRequirement } from '../../capabilities/validation.ts';
@@ -256,6 +258,30 @@ const UnsupportedFieldProblemSchema = Schema.Struct({
 });
 export type UnsupportedFieldProblem = typeof UnsupportedFieldProblemSchema.Type;
 
+/**
+ * The most suggestions one group answers: the Product page bound of the Product query and the read limit of the
+ * Category and Content owners. Their sum is the supported total; 24/24/24 is the verified maximum combination.
+ */
+export const SUGGESTION_LIMIT_MAXIMA = {
+  [CATEGORIES]: PUBLIC_CATEGORY_SEARCH_LIMIT,
+  [CONTENT]: PUBLISHED_CONTENT_SEARCH_LIMIT,
+  products: 24,
+} as const;
+const suggestionGroups = Schema.Literals([CATEGORIES, CONTENT, 'products']);
+const UnsupportedLimitProblemSchema = Schema.Struct({
+  code: Schema.Literal('UNSUPPORTED_LIMIT'),
+  path: Schema.Tuple([Schema.Literal(AUTOCOMPLETE_LIMITS), suggestionGroups]),
+});
+export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
+
+/** A Category or Content group in use whose owner has no enabled field to match: it could only ever answer empty. */
+const groupTitles = { [CATEGORIES]: 'CATEGORY_TITLE', [CONTENT]: 'CONTENT_TITLE' } as const;
+const UnmatchableGroupProblemSchema = Schema.Struct({
+  code: Schema.Literal('UNMATCHABLE_GROUP'),
+  path: Schema.Tuple([Schema.Literals([FULL_SEARCH, AUTOCOMPLETE_LIMITS]), Schema.Literals([CATEGORIES, CONTENT])]),
+});
+export type UnmatchableGroupProblem = typeof UnmatchableGroupProblemSchema.Type;
+
 const facetCapability = (key: FacetSelectionKey): CapabilityRequirement['capability'] =>
   Match.value(key).pipe(
     Match.discriminators('kind')({
@@ -318,6 +344,12 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   const catalogUses: CatalogUseRequirement[] = [];
   const activeGroups: SearchGroup[] = [PRODUCTS_GROUP];
   const requirements: CapabilityRequirement[] = [requirement(catalogSource, FULL_SEARCH, 'products')];
+  const groupProblems: (UnsupportedLimitProblem | UnmatchableGroupProblem)[] = [];
+  for (const group of suggestionGroups.literals) {
+    if (options.autocompleteLimits[group] > SUGGESTION_LIMIT_MAXIMA[group]) {
+      groupProblems.push({ code: 'UNSUPPORTED_LIMIT', path: [AUTOCOMPLETE_LIMITS, group] });
+    }
+  }
   for (const group of [CATEGORIES, CONTENT] as const) {
     const [search, suggestions] = [
       options.fullSearch[group],
@@ -327,14 +359,21 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
+    const matchable = options.fields.some(({ enabled, key }) => enabled && key.kind === groupTitles[group]);
     if (search || suggestions) {
       activeGroups.push(searchGroup);
     }
     if (search) {
       requirements.push(requirement(capability, FULL_SEARCH, group));
+      if (!matchable) {
+        groupProblems.push({ code: 'UNMATCHABLE_GROUP', path: [FULL_SEARCH, group] });
+      }
     }
     if (suggestions) {
       requirements.push(requirement(capability, AUTOCOMPLETE_LIMITS, group));
+      if (!matchable) {
+        groupProblems.push({ code: 'UNMATCHABLE_GROUP', path: [AUTOCOMPLETE_LIMITS, group] });
+      }
     }
   }
   const fieldProblems = collectFieldRequirements(options.fields, activeGroups, requirements, catalogUses);
@@ -351,7 +390,7 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   if (options.priceAvailabilityPolicy === 'MATCHING_SELECTIONS') {
     requirements.push(requirement(listingPrice, 'priceAvailabilityPolicy'));
   }
-  const problems = [...fieldProblems, ...collectSortRequirements(options.allowedSorts, requirements)];
+  const problems = [...groupProblems, ...fieldProblems, ...collectSortRequirements(options.allowedSorts, requirements)];
   if (options.morphologyEnabled && scope.languageTag.split('-')[0] === 'cs') {
     requirements.push(requirement('morphology.cs', 'morphologyEnabled'));
   }

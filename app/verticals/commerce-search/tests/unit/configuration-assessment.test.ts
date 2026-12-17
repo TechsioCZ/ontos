@@ -673,3 +673,43 @@ it.effect('blocks enrolled scopes without an active slice and storefronts withou
     expect(unenrolled.problems).toEqual(['NO_ACTIVE_SLICE']);
   }),
 );
+
+const verdictOf = (input: AssessConfigurationReadinessInput, options: SearchOptionsPatch) =>
+  assessConfigurationReadiness({ ...input, policy: policyWith(options) }).pipe(
+    Effect.map(({ laneRequests, outcome, problems }) => ({ laneRequests, outcome, problems })),
+  );
+const readyVerdict = { laneRequests: [], outcome: 'READY', problems: [] };
+
+it.effect('blocks a Content group in use whose title is not matched, and allows it switched off', () =>
+  Effect.gen(function* checksUnmatchableGroup() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
+    const blocked = { laneRequests: [], outcome: 'BLOCKED', problems: ['UNMATCHABLE_GROUP'] };
+    expect(yield* verdictOf(verified, {})).toEqual(readyVerdict);
+    expect(yield* verdictOf(verified, titleOff)).toEqual(blocked);
+    expect(yield* verdictOf(verified, { ...titleOff, fullSearch: { content: false } })).toEqual(blocked);
+    expect(yield* verdictOf(verified, { ...titleOff, autocompleteLimits: { content: 0 } })).toEqual(blocked);
+    expect(
+      yield* verdictOf(verified, { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } }),
+    ).toEqual(readyVerdict);
+  }),
+);
+
+it.effect('blocks a suggestion limit above its supported bound and allows the verified maximum', () =>
+  Effect.gen(function* checksSuggestionBounds() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const blocked = { laneRequests: [], outcome: 'BLOCKED', problems: ['UNSUPPORTED_LIMIT'] };
+    expect(yield* verdictOf(verified, { autocompleteLimits: { categories: 24, content: 24, products: 24 } })).toEqual(
+      readyVerdict,
+    );
+    for (const group of ['products', 'categories', 'content'] as const) {
+      expect(yield* verdictOf(verified, { autocompleteLimits: { [group]: 25 } })).toEqual(blocked);
+    }
+    // A limit is bounded even while autocomplete is off: switching it on later must not activate an unsupported value.
+    expect(yield* verdictOf(verified, { autocompleteEnabled: false, autocompleteLimits: { products: 25 } })).toEqual(
+      blocked,
+    );
+  }),
+);

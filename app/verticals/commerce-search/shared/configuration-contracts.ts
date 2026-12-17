@@ -94,6 +94,7 @@ const supportedValues = <const Values extends readonly SchemaAST.LiteralValue[]>
   Schema.Tuple(values.map((value) => Schema.Literal(value)));
 const toggleValues = supportedValues([false, true]);
 const nonNegativeBounds = Schema.Struct({ minimum: Schema.Literal(0) });
+const suggestionBounds = Schema.Struct({ maximum: Schema.Literal(24), minimum: Schema.Literal(0) });
 
 export const CapabilitiesViewSchema = effectiveGeneration({
   capabilitiesRevision: RevisionText,
@@ -102,7 +103,12 @@ export const CapabilitiesViewSchema = effectiveGeneration({
   scope: ConfigurationScopeSchema,
   supported: Schema.Struct({
     autocompleteEnabled: toggleValues,
-    autocompleteLimits: nonNegativeBounds,
+    autocompleteLimits: Schema.Struct({
+      categories: suggestionBounds,
+      content: suggestionBounds,
+      products: suggestionBounds,
+      total: Schema.Struct({ maximum: Schema.Literal(72), minimum: Schema.Literal(0) }),
+    }),
     classWeights: Schema.Struct({ maximum: Schema.Literal(1000), minimum: Schema.Literal(0) }),
     facetSelections: Schema.Struct({ enabled: toggleValues, order: nonNegativeBounds }),
     fields: Schema.Struct({
