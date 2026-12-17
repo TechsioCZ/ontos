@@ -591,3 +591,107 @@ it.effect('declines a Counterparty of another Tenant without delegation', () =>
     }),
   ).pipe(Effect.map((result) => expect(result).toEqual({ status: 'unavailable' }))),
 );
+
+// Business-buyer search: the same Market and Registry proof on the B2B Channel.
+const encodedBinding = Schema.encodeSync(CreateApplicabilityBindingPayloadSchema)(binding);
+type EncodedBinding = typeof encodedBinding;
+const bindingOf = (audience: EncodedBinding['audience'], channel: 'B2B' | 'B2C') =>
+  Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    ...encodedBinding,
+    audience,
+    commercialScope: {
+      ...encodedBinding.commercialScope,
+      channelRef: { ...encodedBinding.commercialScope.channelRef, resourceId: channel },
+    },
+  });
+const companyAudience: EncodedBinding['audience'] = {
+  kind: 'SUBJECT',
+  subject: {
+    counterpartyRef: {
+      moduleId: 'party.registry',
+      resourceId: '50000000-0000-4000-8000-0000000000c1',
+      resourceType: 'party.registry.counterparty',
+      tenantId,
+    },
+    kind: 'COUNTERPARTY',
+  },
+};
+const b2bBinding = bindingOf({ kind: 'SHARED' }, 'B2B');
+const companyBinding = bindingOf(companyAudience, 'B2B');
+const b2bMarket = {
+  ...market,
+  associations: [{ ...association, channel: 'B2B' }],
+  markets: [{ ...definition, channels: ['B2C', 'B2B'] }],
+} as const satisfies typeof CurrentMarketCatalogResponseSchema.Encoded;
+const b2bRegistryRead = (response: typeof CurrentStorefrontApplicationResponseSchema.Encoded): OwnerRead => ({
+  ...registryRead(response),
+  request: { ...registryRequest, requestedChannel: 'B2B' },
+});
+const b2bRegistryCurrent = { ...registryCurrent, allowedChannels: ['B2C', 'B2B'], requestedChannel: 'B2B' } as const;
+
+it.effect('proves a SHARED or company Binding on B2B from a Market selling and associating B2B and Registry', () =>
+  Effect.gen(function* proveB2b() {
+    for (const proposed of [b2bBinding, companyBinding]) {
+      const result = yield* exercise([marketRead(b2bMarket), b2bRegistryRead(b2bRegistryCurrent)], (crypto) =>
+        proveProposedBindingScope({ at, binding: proposed, crypto, scope }),
+      );
+      expect(result).toBe(true);
+    }
+  }),
+);
+
+it.effect('declines a B2B Binding whose Market sells or associates only B2C, or whose application is not B2B', () =>
+  Effect.gen(function* declineB2b() {
+    for (const snapshot of [
+      market,
+      { ...b2bMarket, markets: [definition] },
+      { ...b2bMarket, associations: [association] },
+    ] as const) {
+      const result = yield* exercise([marketRead(snapshot)], (crypto) =>
+        proveProposedBindingScope({ at, binding: b2bBinding, crypto, scope }),
+      );
+      expect(result).toBe(false);
+    }
+    const notB2b = yield* exercise(
+      [marketRead(b2bMarket), b2bRegistryRead({ ...b2bRegistryCurrent, requestedChannel: 'B2C' })],
+      (crypto) => proveProposedBindingScope({ at, binding: b2bBinding, crypto, scope }),
+    );
+    expect(notB2b).toBe(false);
+  }),
+);
+
+it.effect('never proves a company on B2C or a Retail profile on B2B, without asking any owner', () =>
+  Effect.gen(function* unprovableChannels() {
+    const retailOnB2b = bindingOf(
+      Schema.encodeSync(CreateApplicabilityBindingPayloadSchema)(profileBinding()).audience,
+      'B2B',
+    );
+    const companyOnB2c = bindingOf(companyAudience, 'B2C');
+    for (const proposed of [retailOnB2b, companyOnB2c]) {
+      expect(yield* exercise([], (crypto) => proveProposedBindingScope({ at, binding: proposed, crypto, scope }))).toBe(
+        false,
+      );
+    }
+  }),
+);
+
+it('asks Party Registry for the company of a Binding create or replacement, as for a Boundary', () => {
+  expect(
+    assortmentProposedOwnerRequirements
+      .filter(({ provider }) => provider.entrypointKey === 'party.registry.api.counterparty-current')
+      .map(({ entrypointKey, key }) => [entrypointKey, key]),
+  ).toEqual([
+    [
+      'commerce.assortment.create-applicability-binding',
+      'commerce.assortment.requirement.binding-counterparty-current',
+    ],
+    [
+      'commerce.assortment.replace-applicability-binding',
+      'commerce.assortment.requirement.binding-replacement-counterparty-current',
+    ],
+    [
+      'commerce.assortment.create-closed-assortment-boundary',
+      'commerce.assortment.requirement.boundary-counterparty-current',
+    ],
+  ]);
+});

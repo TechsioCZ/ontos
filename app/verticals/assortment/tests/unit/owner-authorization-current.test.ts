@@ -1244,3 +1244,255 @@ it.effect('distinguishes inactive Products from unavailable Catalog proof and re
     expect(yield* ineligible.authorize(replacementTransaction(), replacementRequest)).toBe('unavailable');
   }),
 );
+
+// Business-buyer search: a SHARED Binding on a storefront's B2B Channel and a company's own Binding.
+const companyId = '50000000-0000-4000-8000-0000000000c1';
+type BindingPayload = typeof CreateApplicabilityBindingPayloadSchema.Encoded;
+type CompanyRef = Extract<
+  Extract<BindingPayload['audience'], { readonly kind: 'SUBJECT' }>['subject'],
+  { readonly kind: 'COUNTERPARTY' }
+>['counterpartyRef'];
+const companyRef: CompanyRef = {
+  moduleId: 'party.registry',
+  resourceId: companyId,
+  resourceType: 'party.registry.counterparty',
+  tenantId,
+};
+const b2bScope = { ...retailScope, channelRef: { ...retailScope.channelRef, resourceId: 'B2B' } };
+const companyAudience = (counterpartyRef: CompanyRef = companyRef): BindingPayload['audience'] => ({
+  kind: 'SUBJECT',
+  subject: { counterpartyRef, kind: 'COUNTERPARTY' },
+});
+/** The owner question of a create, or none when the payload itself is refused before any owner is asked. */
+const b2bBindingRequestOption = (
+  audience: BindingPayload['audience'],
+  commercialScope: BindingPayload['commercialScope'] = b2bScope,
+) =>
+  Schema.decodeUnknownOption(CreateApplicabilityBindingPayloadSchema)({
+    audience,
+    commercialScope,
+    effectiveFrom: '2021-01-01T00:00:00.000Z',
+    provenanceRef: 'source',
+    reason: 'company assortment',
+    ruleRevisionRef: { ownerModuleId: 'commerce.assortment', revision: '1', sourceRef: { ...revisionRef, tenantId } },
+  }).pipe(
+    // The Action refuses a reference of another Tenant before it states any owner question.
+    Option.flatMap(Option.liftThrowable((proposal) => createBindingCurrentnessTarget(proposal, scope))),
+    Option.map((target) =>
+      ownerInput(target, {
+        operationKey: 'commerce.assortment.create-applicability-binding',
+      }),
+    ),
+  );
+const b2bBindingRequest = (audience: BindingPayload['audience']) =>
+  Option.getOrThrow(b2bBindingRequestOption(audience));
+const companyRevision = { ...oldProductRevision, effect: 'ALLOW' };
+
+/** Market, Registry and Catalog prove every scope and Product; Party Registry answers `counterparty` for the company. */
+const currentCompany: ProposedCounterpartyCurrentness = { status: 'current' };
+const companyOwner = (calls: string[], counterparty: ProposedCounterpartyCurrentness = currentCompany) =>
+  Layer.provide(
+    assortmentOwnerAuthorizationOverlayLive,
+    Layer.merge(
+      Layer.succeed(AssortmentFixtureOwnerCurrentness, {
+        check: () => Effect.die('a company Binding used the fixture path'),
+      }),
+      Layer.succeed(AssortmentProposedOwnerCurrentness, {
+        bindingScope: (bound, instant, binding) => {
+          calls.push(`scope:${binding.commercialScope.channelRef.resourceId}`);
+          expect(bound).toEqual(scope);
+          expect(DateTime.Order(instant, operationAt)).toBe(0);
+          return Effect.succeed(true);
+        },
+        counterparty: (bound, ref) => {
+          calls.push(`counterparty:${ref.resourceId}`);
+          expect(bound.legalEntityId).toBe(legalEntityId);
+          return Effect.succeed(counterparty);
+        },
+        product: (_, __, product) => {
+          calls.push('product');
+          return Effect.succeed(product.resourceId === proposedProduct.resourceId ? 'current' : 'unavailable');
+        },
+      }),
+    ),
+  );
+
+it.effect(
+  "accepts a SHARED Binding on a storefront's B2B Channel with the proof a B2C one needs, naming no company",
+  () =>
+    Effect.gen(function* sharedB2b() {
+      const calls: string[] = [];
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      expect(
+        yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest({ kind: 'SHARED' })),
+      ).toBe('allowed');
+      expect(calls).toEqual(['scope:B2B', 'product']);
+    }),
+);
+
+it.effect("accepts a company's own ALLOW or DENY Binding on B2B only for a Current Counterparty of the seller", () =>
+  Effect.gen(function* companyBinding() {
+    for (const effect of ['ALLOW', 'DENY'] as const) {
+      const calls: string[] = [];
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      expect(
+        yield* overlay.authorize(
+          transaction([[{ ...companyRevision, effect }], []]),
+          b2bBindingRequest(companyAudience()),
+        ),
+      ).toBe('allowed');
+      expect(calls).toEqual([`counterparty:${companyId}`, 'scope:B2B', 'product']);
+    }
+  }),
+);
+
+it.effect('refuses a Binding for a company that does not exist, is archived or merged, or is another seller’s', () =>
+  Effect.gen(function* refusedCompany() {
+    // Party Registry answers a Counterparty of another seller or Tenant as NOT_FOUND.
+    for (const reason of ['NOT_FOUND', 'COUNTERPARTY_ARCHIVED', 'PARTY_ARCHIVED', 'PARTY_MERGED'] as const) {
+      const calls: string[] = [];
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(
+        Effect.provide(companyOwner(calls, { reason, status: 'not_current' })),
+      );
+      expect(
+        yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest(companyAudience())),
+        reason,
+      ).toBe('denied');
+      expect(calls).toEqual([`counterparty:${companyId}`]);
+    }
+  }),
+);
+
+it.effect("keeps a company's Binding unavailable while Party Registry cannot answer or its Rule is unprovable", () =>
+  Effect.gen(function* unprovenCompany() {
+    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner([], { status: 'unavailable' })));
+    expect(yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest(companyAudience()))).toBe(
+      'unavailable',
+    );
+    const calls: string[] = [];
+    const current = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+    for (const row of [
+      { ...companyRevision, selectorKind: 'ALL' },
+      { ...companyRevision, purpose: 'PURCHASE' },
+    ]) {
+      expect(yield* current.authorize(transaction([[row], []]), b2bBindingRequest(companyAudience()))).toBe(
+        'unavailable',
+      );
+    }
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect(
+  'never proves a company on B2C, in another spelling or Tenant, a Customer Group or a Retail profile on B2B',
+  () =>
+    Effect.gen(function* unprovable() {
+      const calls: string[] = [];
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      const retailProfile: BindingPayload['audience'] = {
+        kind: 'SUBJECT',
+        subject: {
+          kind: 'RETAIL_CUSTOMER_PROFILE',
+          profileRef: {
+            moduleId: 'commerce.customer-context',
+            resourceId: currentProfileId,
+            resourceType: 'commerce.customer-context.retail-customer-profile',
+            tenantId,
+          },
+        },
+      };
+      const customerGroup: BindingPayload['audience'] = {
+        groupRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: '50000000-0000-4000-8000-0000000000a1',
+          resourceType: 'commerce.customer-context.customer-group',
+          tenantId,
+        },
+        kind: 'COMMERCE_CUSTOMER_GROUP',
+      };
+      for (const request of [
+        b2bBindingRequestOption(companyAudience(), retailScope),
+        b2bBindingRequestOption(companyAudience({ ...companyRef, resourceId: companyId.toUpperCase() })),
+        b2bBindingRequestOption(companyAudience({ ...companyRef, tenantId: '60000000-0000-4000-8000-000000000001' })),
+        // A Customer Group still never reaches a company (D3).
+        b2bBindingRequestOption(customerGroup),
+        b2bBindingRequestOption(retailProfile),
+      ]) {
+        // A payload the Action refuses to decode is never asked of any owner either.
+        if (Option.isSome(request)) {
+          expect(yield* overlay.authorize(transaction([[companyRevision], []]), request.value)).not.toBe('allowed');
+        }
+      }
+      expect(calls.filter((call) => call.startsWith('counterparty'))).toEqual([]);
+    }),
+);
+
+const b2bReplacementRequest = (audience: BindingPayload['audience'], existing = companyId) =>
+  ownerInput(
+    replaceBindingCurrentnessTarget(
+      Schema.decodeUnknownSync(ReplaceApplicabilityBindingPayloadSchema)({
+        effectiveAt: at.toISOString(),
+        existingBindingRef: { ...bindingRef, tenantId },
+        expectedExistingBasisFingerprint: 'c'.repeat(64),
+        proposedAudience: audience,
+        proposedCommercialScope: b2bScope,
+        proposedEffectiveFrom: at.toISOString(),
+        proposedRuleRevisionRef: {
+          ownerModuleId: 'commerce.assortment',
+          revision: '2',
+          sourceRef: { ...revisionRef, resourceId: newProductRevision.ruleRevisionId, tenantId },
+        },
+        provenanceRef: 'catalog:publication',
+        reason: `Replace the Binding of ${existing}`,
+      }),
+      scope,
+    ),
+    { operationKey: 'commerce.assortment.replace-applicability-binding' },
+  );
+type BindingRow = Omit<typeof retailBinding, 'subjectKind' | 'subjectResourceId'> & {
+  readonly subjectKind: string | null;
+  readonly subjectResourceId: string | null;
+};
+const b2bBinding: BindingRow = { ...retailBinding, channelResourceId: 'B2B' };
+const companyBinding: BindingRow = {
+  ...b2bBinding,
+  bindingKind: 'SUBJECT',
+  subjectKind: 'COUNTERPARTY',
+  subjectResourceId: companyId,
+};
+/** The replacement's reads: the live Binding row, then the same old and new Revisions as the B2C replacement. */
+const b2bReplacementTransaction = (binding: BindingRow) =>
+  transaction([[binding], [oldProductRevision], [], [oldProductRevision], [], [newProductRevision], []]);
+
+it.effect(
+  'replaces a B2B SHARED or company Binding keeping its audience, and refuses a company no longer Current',
+  () =>
+    Effect.gen(function* replacements() {
+      const calls: string[] = [];
+      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      expect(
+        yield* overlay.authorize(b2bReplacementTransaction(b2bBinding), b2bReplacementRequest({ kind: 'SHARED' })),
+      ).toBe('allowed');
+      expect(
+        yield* overlay.authorize(b2bReplacementTransaction(companyBinding), b2bReplacementRequest(companyAudience())),
+      ).toBe('allowed');
+      expect(calls.filter((call) => call.startsWith('counterparty'))).toEqual([`counterparty:${companyId}`]);
+      // Another company, or a company's Binding turned SHARED, is no replacement of the same audience.
+      const other = companyAudience({ ...companyRef, resourceId: '50000000-0000-4000-8000-0000000000c2' });
+      for (const [binding, audience] of [
+        [companyBinding, other],
+        [companyBinding, { kind: 'SHARED' } satisfies BindingPayload['audience']],
+        [b2bBinding, companyAudience()],
+      ] as const) {
+        expect(yield* overlay.authorize(b2bReplacementTransaction(binding), b2bReplacementRequest(audience))).toBe(
+          'unavailable',
+        );
+      }
+      const archived = yield* OwnerAuthorizationOverlay.pipe(
+        Effect.provide(companyOwner([], { reason: 'COUNTERPARTY_ARCHIVED', status: 'not_current' })),
+      );
+      expect(
+        yield* archived.authorize(b2bReplacementTransaction(companyBinding), b2bReplacementRequest(companyAudience())),
+      ).toBe('denied');
+    }),
+);
