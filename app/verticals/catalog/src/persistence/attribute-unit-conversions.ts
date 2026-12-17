@@ -3,8 +3,8 @@ import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
 import type { UnitConversion } from '../../shared/domain/attribute-values.ts';
-import type { CurrentUnitRevision } from '../../shared/domain/unit-conversion.ts';
-import { currentUnitIndex, unitConversionFactor } from '../../shared/domain/unit-conversion.ts';
+import type { CurrentUnitRevision, UnitRevisionFacts } from '../../shared/domain/unit-conversion.ts';
+import { currentUnitFromHistory, currentUnitIndex, unitConversionFactor } from '../../shared/domain/unit-conversion.ts';
 import {
   configurationUnitRevisions,
   discoveryUnitBindingRevisions,
@@ -21,15 +21,10 @@ export interface MeasuredDefinitionUnits {
   readonly measuredQuantity: string | null;
 }
 
-/** The revision in force at `at`: the latest that started, still active and not yet ended. */
-export const currentUnitRevisionOf = (history: readonly UnitRevisionRow[], at: Date): CurrentUnitRevision | null => {
-  const row = history.findLast(({ effectiveFrom }) => effectiveFrom <= at);
-  if (row === undefined || row.lifecycleState !== 'ACTIVE' || (row.effectiveTo !== null && at >= row.effectiveTo)) {
-    return null;
-  }
-  const { baseDenominator, baseNumerator, baseUnitId, baseUnitRevision, dimension, revision, unitId } = row;
+const factsOf = (row: UnitRevisionRow): UnitRevisionFacts => {
+  const { baseDenominator, baseNumerator, baseUnitId, baseUnitRevision, dimension, revision } = row;
   return baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
-    ? { dimension, revision, unitId }
+    ? { dimension, revision }
     : {
         base: {
           denominator: baseDenominator,
@@ -39,8 +34,16 @@ export const currentUnitRevisionOf = (history: readonly UnitRevisionRow[], at: D
         },
         dimension,
         revision,
-        unitId,
       };
+};
+
+/** The revision in force at `at`: the latest that started, still active and not yet ended. */
+export const currentUnitRevisionOf = (history: readonly UnitRevisionRow[], at: Date): CurrentUnitRevision | null => {
+  const row = history.findLast(({ effectiveFrom }) => effectiveFrom <= at);
+  if (row === undefined || row.lifecycleState !== 'ACTIVE' || (row.effectiveTo !== null && at >= row.effectiveTo)) {
+    return null;
+  }
+  return currentUnitFromHistory(row.unitId, history.map(factsOf), row.revision);
 };
 
 /** Current revisions of every measurement Unit of the Tenant, read in the caller's transaction. */

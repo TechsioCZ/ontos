@@ -685,12 +685,13 @@ it.effect("hands over Catalog's exact equivalents only in Units the merchant con
     const bay = 'c0a80101-0000-4000-8000-00000000000e';
     const noBase = { baseDenominator: null, baseNumerator: null, baseUnitId: null, baseUnitRevision: null };
     const conversions = [
-      { ...noBase, dimension: 'length', revision: 1, unitId: metre },
+      { ...noBase, current: true, dimension: 'length', revision: 1, unitId: metre },
       {
         baseDenominator: '100',
         baseNumerator: '1',
         baseUnitId: metre,
         baseUnitRevision: 1,
+        current: true,
         dimension: 'length',
         revision: unit.unitRevision,
         unitId: unit.unitId,
@@ -700,12 +701,13 @@ it.effect("hands over Catalog's exact equivalents only in Units the merchant con
         baseNumerator: '1',
         baseUnitId: unit.unitId,
         baseUnitRevision: unit.unitRevision,
+        current: true,
         dimension: 'length',
         revision: 1,
         unitId: millimetre,
       },
       // A merchant's own unit without a recorded conversion stays distinct.
-      { ...noBase, dimension: 'length', revision: 1, unitId: bay },
+      { ...noBase, current: true, dimension: 'length', revision: 1, unitId: bay },
     ];
     const input = { ...rows, conversions, sets: measurementRows(1), units: [unit] };
     const facts = yield* assembleCatalogSearchValues(page, input, authority);
@@ -721,9 +723,20 @@ it.effect("hands over Catalog's exact equivalents only in Units the merchant con
         unit: { revision: unit.unitRevision, unitRef: unitRef(unit.unitId) },
       },
     ]);
-    // Revising the bound Unit withdraws its conversions until the merchant records them again.
-    const revised = conversions.map((row) => (row.unitId === unit.unitId ? { ...row, revision: 3 } : row));
-    const withdrawn = yield* assembleCatalogSearchValues(page, { ...input, conversions: revised }, authority);
+    const bound = conversions.find((row) => row.unitId === unit.unitId);
+    if (bound === undefined) {
+      return yield* Effect.die('Missing bound Unit fixture');
+    }
+    const others = conversions.filter((row) => row !== bound);
+    // A later revision that keeps its base keeps the conversion, even for values bound to the earlier one.
+    const carried = [...others, { ...bound, current: false }, { ...bound, revision: unit.unitRevision + 1 }];
+    const kept = yield* assembleCatalogSearchValues(page, { ...input, conversions: carried }, authority);
+    expect(kept.productValues.get(productId)?.map(({ value }) => value)).toEqual(
+      facts.productValues.get(productId)?.map(({ value }) => value),
+    );
+    // Only an explicit removal of the base withdraws it.
+    const removed = [...others, { ...bound, current: false }, { ...bound, ...noBase, revision: unit.unitRevision + 1 }];
+    const withdrawn = yield* assembleCatalogSearchValues(page, { ...input, conversions: removed }, authority);
     expect(withdrawn.productValues.get(productId)?.map(({ value }) => value)).toEqual([
       {
         amount: '1.00',
@@ -732,6 +745,7 @@ it.effect("hands over Catalog's exact equivalents only in Units the merchant con
         unit: { revision: unit.unitRevision, unitRef: unitRef(unit.unitId) },
       },
     ]);
+    return yield* Effect.void;
   }),
 );
 

@@ -13,13 +13,60 @@ export interface UnitBaseConversion {
   readonly unitId: string;
 }
 
-/** The one Current revision of a Unit, read by its owner. */
-export interface CurrentUnitRevision {
+/** One recorded revision of a Unit: what it measures and its exact base, if any. */
+export interface UnitRevisionFacts {
   readonly base?: UnitBaseConversion;
   readonly dimension: string;
   readonly revision: number;
+}
+
+/**
+ * The one Current revision of a Unit, read by its owner. `stableSince` is the earliest revision
+ * from which neither its dimension nor its base changed: a conversion recorded against any revision
+ * in that run still holds, and only an explicit change or removal withdraws it.
+ */
+export interface CurrentUnitRevision extends UnitRevisionFacts {
+  readonly stableSince: number;
   readonly unitId: string;
 }
+
+const sameBase = (left: UnitBaseConversion | undefined, right: UnitBaseConversion | undefined): boolean =>
+  left === undefined || right === undefined
+    ? left === right
+    : left.unitId === right.unitId &&
+      left.revision === right.revision &&
+      left.numerator === right.numerator &&
+      left.denominator === right.denominator;
+
+/** The Current revision with the run of earlier revisions that kept its dimension and base. */
+export const currentUnitFromHistory = (
+  unitId: string,
+  history: readonly UnitRevisionFacts[],
+  current: number,
+): CurrentUnitRevision | null => {
+  const ordered = history.filter(({ revision }) => revision <= current).toSorted((a, b) => a.revision - b.revision);
+  const last = ordered.at(-1);
+  if (last?.revision !== current) {
+    return null;
+  }
+  let stableSince = current;
+  for (let index = ordered.length - 2; index >= 0; index -= 1) {
+    const earlier = ordered[index];
+    if (
+      earlier === undefined ||
+      earlier.revision !== stableSince - 1 ||
+      earlier.dimension !== last.dimension ||
+      !sameBase(earlier.base, last.base)
+    ) {
+      break;
+    }
+    stableSince = earlier.revision;
+  }
+  return { ...last, stableSince, unitId };
+};
+
+const holds = (unit: CurrentUnitRevision | undefined, revision: number): boolean =>
+  unit !== undefined && revision >= unit.stableSince && revision <= unit.revision;
 
 export interface UnitRevisionKey {
   readonly revision: number;
@@ -84,7 +131,7 @@ const divide = (left: ExactRatio, right: ExactRatio): ExactRatio =>
 const chainOf = (units: ReadonlyMap<string, CurrentUnitRevision>, start: UnitRevisionKey) => {
   const chain = new Map<string, ExactRatio>();
   let node: CurrentUnitRevision | undefined = units.get(start.unitId);
-  if (node?.revision !== start.revision) {
+  if (!holds(node, start.revision)) {
     return chain;
   }
   let factor: ExactRatio = { denominator: 1n, numerator: 1n };
@@ -93,7 +140,13 @@ const chainOf = (units: ReadonlyMap<string, CurrentUnitRevision>, start: UnitRev
     const { base, dimension }: CurrentUnitRevision = node;
     const next: CurrentUnitRevision | undefined = base === undefined ? undefined : units.get(base.unitId);
     const ratio = base === undefined ? null : parseUnitRatio(base.numerator, base.denominator);
-    if (base === undefined || next?.revision !== base.revision || next.dimension !== dimension || ratio === null) {
+    if (
+      base === undefined ||
+      next === undefined ||
+      !holds(next, base.revision) ||
+      next.dimension !== dimension ||
+      ratio === null
+    ) {
       break;
     }
     factor = multiply(factor, ratio);

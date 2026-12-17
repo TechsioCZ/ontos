@@ -30,8 +30,13 @@ import type { DiscoveryFieldTarget } from '../../shared/domain/discovery-field-u
 import type { ConfigurationUnitRevision } from '../../shared/domain/configuration-unit.ts';
 import type { DiscoveryMeasurement } from '../../shared/domain/discovery-measurement.ts';
 import { DiscoveryMeasurementSchema } from '../../shared/domain/discovery-measurement.ts';
-import type { CurrentUnitRevision } from '../../shared/domain/unit-conversion.ts';
-import { convertExactDecimal, currentUnitIndex, unitEquivalents } from '../../shared/domain/unit-conversion.ts';
+import type { CurrentUnitRevision, UnitRevisionFacts } from '../../shared/domain/unit-conversion.ts';
+import {
+  convertExactDecimal,
+  currentUnitFromHistory,
+  currentUnitIndex,
+  unitEquivalents,
+} from '../../shared/domain/unit-conversion.ts';
 import { resolveEffectiveAttributeValues } from '../../shared/domain/effective-attribute-values.ts';
 import type { AttributeValueSetSnapshot } from '../../shared/domain/effective-attribute-values.ts';
 import {
@@ -177,17 +182,18 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
     variants: bounded(sql`
       select p.tenant_id as "tenantId", p.product_id as "productId", p.variant_id as "variantId"
       from ${productVariants} p where ${page} and p.lifecycle_state = ${active}`),
-    // The Tenant's Current measurement Units with the merchant's exact base conversions.
+    // Every started revision of the Tenant's measurement Units with its exact base conversion, and
+    // which one is Current: a conversion holds across revisions that did not change it.
     conversions: sql`
       select u.unit_id as "unitId", u.revision, u.dimension, u.base_unit_id as "baseUnitId",
         u.base_unit_revision as "baseUnitRevision", u.base_numerator as "baseNumerator",
-        u.base_denominator as "baseDenominator"
+        u.base_denominator as "baseDenominator",
+        (u.lifecycle_state = ${active} and (u.effective_to is null or ${at}::timestamptz < u.effective_to)
+          and not exists (select 1 from ${configurationUnitRevisions} later
+            where (later.tenant_id, later.unit_id) = (u.tenant_id, u.unit_id) and later.revision > u.revision
+              and later.effective_from <= ${at}::timestamptz)) as current
       from ${configurationUnitRevisions} u
-      where u.tenant_id = ${tenantId}::uuid and u.lifecycle_state = ${active}
-        and u.effective_from <= ${at}::timestamptz and (u.effective_to is null or ${at}::timestamptz < u.effective_to)
-        and not exists (select 1 from ${configurationUnitRevisions} later
-          where (later.tenant_id, later.unit_id) = (u.tenant_id, u.unit_id) and later.revision > u.revision
-            and later.effective_from <= ${at}::timestamptz)`,
+      where u.tenant_id = ${tenantId}::uuid and u.effective_from <= ${at}::timestamptz`,
   };
 };
 
@@ -264,6 +270,7 @@ interface ConversionRow {
   readonly baseNumerator: string | null;
   readonly baseUnitId: string | null;
   readonly baseUnitRevision: number | null;
+  readonly current: boolean;
   readonly dimension: string;
   readonly revision: number;
   readonly unitId: string;
@@ -411,24 +418,38 @@ const readSet = (rows: readonly SetRow[], rule: RuleRow): AttributeValueSetSnaps
 
 type CurrentUnits = ReadonlyMap<string, CurrentUnitRevision>;
 
-const currentUnitsOf = (rows: readonly ConversionRow[]): CurrentUnits =>
-  currentUnitIndex(
-    rows.map(({ baseDenominator, baseNumerator, baseUnitId, baseUnitRevision, dimension, revision, unitId }) =>
-      baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
-        ? { dimension, revision, unitId }
-        : {
-            base: {
-              denominator: baseDenominator,
-              numerator: baseNumerator,
-              revision: baseUnitRevision,
-              unitId: baseUnitId,
-            },
-            dimension,
-            revision,
-            unitId,
-          },
-    ),
+const factsOf = ({
+  baseDenominator,
+  baseNumerator,
+  baseUnitId,
+  baseUnitRevision,
+  dimension,
+  revision,
+}: ConversionRow): UnitRevisionFacts =>
+  baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
+    ? { dimension, revision }
+    : {
+        base: {
+          denominator: baseDenominator,
+          numerator: baseNumerator,
+          revision: baseUnitRevision,
+          unitId: baseUnitId,
+        },
+        dimension,
+        revision,
+      };
+
+const currentUnitsOf = (rows: readonly ConversionRow[]): CurrentUnits => {
+  const histories = Map.groupBy(rows, ({ unitId }) => unitId);
+  return currentUnitIndex(
+    rows.flatMap(({ current, revision, unitId }) => {
+      const unit = current
+        ? currentUnitFromHistory(unitId, (histories.get(unitId) ?? []).map(factsOf), revision)
+        : null;
+      return unit === null ? [] : [unit];
+    }),
   );
+};
 
 /** Catalog's own exact conversions of one published measurement into the Tenant's other Units. */
 const withEquivalents = (value: DiscoveryMeasurement, units: CurrentUnits): DiscoveryMeasurement => {

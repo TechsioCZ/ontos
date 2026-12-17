@@ -3,22 +3,26 @@ import { describe, expect, it } from 'effect-rstest';
 import type { CurrentUnitRevision } from '../../shared/domain/unit-conversion.ts';
 import {
   convertExactDecimal,
+  currentUnitFromHistory,
   currentUnitIndex,
   unitConversionFactor,
   unitEquivalents,
 } from '../../shared/domain/unit-conversion.ts';
 
-const metre: CurrentUnitRevision = { dimension: 'length', revision: 1, unitId: 'metre' };
+const centimetreBase = { denominator: '100', numerator: '1', revision: 1, unitId: 'metre' };
+const metre: CurrentUnitRevision = { dimension: 'length', revision: 1, stableSince: 1, unitId: 'metre' };
 const centimetre: CurrentUnitRevision = {
-  base: { denominator: '100', numerator: '1', revision: 1, unitId: 'metre' },
+  base: centimetreBase,
   dimension: 'length',
   revision: 1,
+  stableSince: 1,
   unitId: 'centimetre',
 };
 const millimetre: CurrentUnitRevision = {
   base: { denominator: '10', numerator: '1', revision: 1, unitId: 'centimetre' },
   dimension: 'length',
   revision: 2,
+  stableSince: 2,
   unitId: 'millimetre',
 };
 // A merchant's own unit: one pallet bay is 1.2 m.
@@ -26,9 +30,10 @@ const bay: CurrentUnitRevision = {
   base: { denominator: '1', numerator: '1.2', revision: 1, unitId: 'metre' },
   dimension: 'length',
   revision: 1,
+  stableSince: 1,
   unitId: 'bay',
 };
-const box: CurrentUnitRevision = { dimension: 'length', revision: 1, unitId: 'box' };
+const box: CurrentUnitRevision = { dimension: 'length', revision: 1, stableSince: 1, unitId: 'box' };
 const units = currentUnitIndex([metre, centimetre, millimetre, bay, box]);
 const key = ({ revision, unitId }: CurrentUnitRevision) => ({ revision, unitId });
 
@@ -46,8 +51,61 @@ describe('Catalog unit conversion from merchant-recorded Unit revisions', () => 
     expect(unitEquivalents(units, key(box))).toEqual([]);
   });
 
-  it('withdraws a conversion when either exact Unit revision is no longer Current', () => {
-    const revisedMetre = currentUnitIndex([{ ...metre, revision: 2 }, centimetre, millimetre, bay]);
+  it('keeps a conversion across a revision that did not change it', () => {
+    const revisedCentimetre = currentUnitFromHistory(
+      'centimetre',
+      [
+        { base: centimetreBase, dimension: 'length', revision: 1 },
+        { base: { ...centimetreBase }, dimension: 'length', revision: 2 },
+      ],
+      2,
+    );
+    expect(revisedCentimetre).toMatchObject({ revision: 2, stableSince: 1 });
+    const revisedMetre = currentUnitFromHistory(
+      'metre',
+      [
+        { dimension: 'length', revision: 1 },
+        { dimension: 'length', revision: 2 },
+      ],
+      2,
+    );
+    expect(revisedMetre).toMatchObject({ revision: 2, stableSince: 1 });
+    if (revisedCentimetre === null || revisedMetre === null) {
+      return;
+    }
+    const revised = currentUnitIndex([revisedMetre, revisedCentimetre, millimetre, bay]);
+    expect(unitConversionFactor(revised, key(bay), key(millimetre))).toEqual({ denominator: 1n, numerator: 1200n });
+    expect(unitConversionFactor(revised, key(centimetre), key(millimetre))).toEqual({
+      denominator: 1n,
+      numerator: 10n,
+    });
+  });
+
+  it('withdraws a conversion only on an explicit change or removal', () => {
+    const removed = currentUnitFromHistory(
+      'centimetre',
+      [
+        { base: centimetreBase, dimension: 'length', revision: 1 },
+        { dimension: 'length', revision: 2 },
+        { base: centimetreBase, dimension: 'length', revision: 3 },
+      ],
+      3,
+    );
+    expect(removed).toMatchObject({ stableSince: 3 });
+    const changed = currentUnitFromHistory(
+      'metre',
+      [
+        { dimension: 'length', revision: 1 },
+        {
+          base: { denominator: '1', numerator: '1000', revision: 1, unitId: 'kilometre' },
+          dimension: 'length',
+          revision: 2,
+        },
+      ],
+      2,
+    );
+    expect(changed).toMatchObject({ stableSince: 2 });
+    const revisedMetre = currentUnitIndex([{ ...metre, revision: 2, stableSince: 2 }, centimetre, millimetre, bay]);
     expect(unitConversionFactor(revisedMetre, key(bay), key(millimetre))).toBeNull();
     expect(unitConversionFactor(revisedMetre, key(centimetre), key(millimetre))).toEqual({
       denominator: 1n,
@@ -61,6 +119,7 @@ describe('Catalog unit conversion from merchant-recorded Unit revisions', () => 
       base: { denominator: '1', numerator: '1', revision: 1, unitId: 'metre' },
       dimension: 'mass',
       revision: 1,
+      stableSince: 1,
       unitId: 'gram',
     };
     expect(unitConversionFactor(currentUnitIndex([metre, gram]), key(gram), key(metre))).toBeNull();

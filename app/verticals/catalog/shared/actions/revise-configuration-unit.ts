@@ -9,7 +9,8 @@ import {
 import { CatalogRevisionInstantSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 
 export const ReviseConfigurationUnitPayloadSchema = Schema.Struct({
-  base: Schema.optionalKey(ConfigurationUnitBaseSchema),
+  /** Omitted keeps the current base conversion; `NONE` removes it; a base replaces it. */
+  base: Schema.optionalKey(Schema.Union([ConfigurationUnitBaseSchema, Schema.Literal('NONE')])),
   dimension: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160), Schema.isTrimmed()),
   effectiveFrom: CatalogRevisionInstantSchema,
   effectiveTo: Schema.optionalKey(CatalogRevisionInstantSchema),

@@ -176,6 +176,26 @@ describe('Configuration Unit revision chain', () => {
         revision: 1,
         unitId: metreId,
       });
+      // A revision that does not name its base keeps the recorded conversion.
+      const { base: _kept, ...withoutBase } = revise({
+        effectiveFrom: '2026-11-01T00:00:00.000Z',
+        expectedRevision: 2,
+        meaning: 'Centimetre, reworded',
+      });
+      expect((yield* persistence.revise({ ...evidence, payload: withoutBase })).status).toBe('REVISED');
+      const carried = yield* persistence.readCurrent(unitId, new Date('2026-11-10T00:00:00Z'));
+      expect(carried.status === 'CONFIRMED' ? [carried.revision.revision, carried.revision.base?.unitId] : []).toEqual([
+        3,
+        metreId,
+      ]);
+      // Only an explicit NONE removes it.
+      const removal = revise({ base: 'NONE', effectiveFrom: '2026-12-01T00:00:00.000Z', expectedRevision: 3 });
+      expect((yield* persistence.revise({ ...evidence, payload: removal })).status).toBe('REVISED');
+      const removed = yield* persistence.readCurrent(unitId, new Date('2026-12-10T00:00:00Z'));
+      expect(removed.status === 'CONFIRMED' ? [removed.revision.revision, removed.revision.base] : []).toEqual([
+        4,
+        undefined,
+      ]);
       const before = yield* persistence.readCurrent(unitId, new Date('2026-09-10T00:00:00Z'));
       expect(before.status === 'CONFIRMED' && before.revision.base === undefined).toBe(true);
       for (const numerator of ['0', '0.00', '-1', '1e2']) {
