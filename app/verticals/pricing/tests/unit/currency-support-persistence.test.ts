@@ -161,14 +161,14 @@ describe('Tenant Currency Support persistence decoding', () => {
       const cases = [
         { currencies: ['CZK'], payload: historical, tag: 'current' },
         {
-          currencies: ['EUR'],
+          currencies: ['CZK', 'EUR'],
           payload: {
             ...historical,
-            current: { ...future, supportedCurrencies: ['EUR'] },
+            current: { ...future, supportedCurrencies: ['CZK', 'EUR'] },
             schedule: {
-              current: { ...future, supportedCurrencies: ['EUR'] },
+              current: { ...future, supportedCurrencies: ['CZK', 'EUR'] },
               future: [],
-              revisions: [current, { ...future, supportedCurrencies: ['EUR'] }],
+              revisions: [current, { ...future, supportedCurrencies: ['CZK', 'EUR'] }],
             },
           },
           tag: 'current',
@@ -480,16 +480,9 @@ describe('Tenant Currency Support persistence decoding', () => {
         unchangedCommand,
       );
       const stale = yield* decodeSetCurrencySupportOutcome({ outcome: 'REVISION_CONFLICT' }, establishCommand);
-      const launchRejected = yield* decodeSetCurrencySupportOutcome(
-        { outcome: 'LAUNCH_CURRENCY_REJECTED' },
-        establishCommand,
-      );
-
       expect(applied).toMatchObject({ outcome: 'CREATED', result: { changed: true } });
       expect(unchanged).toMatchObject({ outcome: 'UNCHANGED', result: { changed: false } });
       expect(stale).toEqual({ outcome: 'CONFLICT', reason: 'EXPECTED_CURRENT_MISMATCH' });
-      expect(launchRejected).toEqual({ outcome: 'CONFLICT', reason: 'LAUNCH_CURRENCY_REJECTED' });
-
       for (const inconsistent of [
         { changed: true, current, outcome: 'UNCHANGED', scheduleRevision: 1, supportId },
         { changed: false, current, outcome: 'APPLIED', scheduleRevision: 1, supportId },
@@ -669,7 +662,7 @@ describe('Tenant Currency Support persistence decoding', () => {
         intent: 'VALUE_ONLY_CURRENT',
         reason: 'Reconfirm Launch support while preserving the future schedule.',
         schemaVersion: '2',
-        supportedCurrencies: ['CZK'],
+        supportedCurrencies: ['EUR', 'CZK'],
       });
       if (payload.intent !== 'VALUE_ONLY_CURRENT') {
         throw new Error('Expected a value-only Currency Support fixture');
@@ -713,7 +706,7 @@ describe('Tenant Currency Support persistence decoding', () => {
         intent: 'VALUE_ONLY_CURRENT',
         reason: payload.reason,
         schemaVersion: payload.schemaVersion,
-        supportedCurrencies: payload.supportedCurrencies,
+        supportedCurrencies: payload.supportedCurrencies.toReversed(),
       });
       const retry = {
         ...establishCommand,
@@ -721,6 +714,9 @@ describe('Tenant Currency Support persistence decoding', () => {
         trustedOperationAt: DateTime.toDateUtc(DateTime.makeUnsafe('2026-09-22T12:05:00.000Z')),
       };
 
+      expect(currencySupportCanonicalIdempotencyIntentWire({ ...retry, supportedCurrencies: ['EUR', 'CZK'] })).toEqual(
+        currencySupportCanonicalIdempotencyIntentWire({ ...original, supportedCurrencies: ['CZK', 'EUR'] }),
+      );
       expect(currencySupportCanonicalIdempotencyIntentWire(retry)).toEqual(
         currencySupportCanonicalIdempotencyIntentWire(original),
       );
@@ -736,7 +732,10 @@ describe('Tenant Currency Support persistence decoding', () => {
       expect(originalWire).toMatchObject({ trustedOperationAt: original.trustedOperationAt });
       expect(originalWire).not.toHaveProperty('scheduleAcknowledgement');
       expect(retryWire).toMatchObject({
-        scheduleAcknowledgement: { fingerprint: challenge.acknowledgement.fingerprint },
+        scheduleAcknowledgement: {
+          fingerprint: challenge.acknowledgement.fingerprint,
+          intendedSupportedCurrencies: ['CZK', 'EUR'],
+        },
         trustedOperationAt: retry.trustedOperationAt,
       });
     }),
@@ -801,14 +800,14 @@ describe('Tenant Currency Support persistence decoding', () => {
         ).pipe(Effect.flip);
         expect(failure).toBeInstanceOf(PersistenceFailure);
       }
-      const nonLaunch = yield* decodeCurrencySupportActionResultLookup(
+      const invalidCurrency = yield* decodeCurrencySupportActionResultLookup(
         {
           ...query,
           intent: 'ESTABLISH_CURRENT',
           outcome: 'CURRENCY_SUPPORT_ACTION_RESULT_FOUND',
           result: {
             changed: true,
-            current: { ...current, supportedCurrencies: ['EUR'] },
+            current: { ...current, supportedCurrencies: ['ZZZ'] },
             outcome: 'APPLIED',
             scheduleRevision: 1,
             supportId,
@@ -817,7 +816,7 @@ describe('Tenant Currency Support persistence decoding', () => {
         query,
         establishCommand.tenantId,
       ).pipe(Effect.flip);
-      expect(nonLaunch).toBeInstanceOf(PersistenceFailure);
+      expect(invalidCurrency).toBeInstanceOf(PersistenceFailure);
 
       const inconsistentNoOp = yield* decodeCurrencySupportActionResultLookup(
         {

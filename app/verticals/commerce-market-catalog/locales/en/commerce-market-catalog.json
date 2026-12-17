@@ -207,6 +207,8 @@
       },
       "assortment": {
         "title": "Assortment and price list",
+        "currencyConsent": "Save or re-save {{code}}. Allow {{currency}} across the entire tenant if missing and reconcile purchase policies for this company and market. Save offer changes separately.",
+        "currencyIncomplete": "Currency setup is not verified. Settings may already be saved. Check the latest settings and retry with currency setup selected.",
         "notConfigured": "The market has no price list or assortment yet, so the e-shop offers nothing in it.",
         "configure": "Set up price list",
         "configureTitle": "Set up the price list of market {{code}}?",

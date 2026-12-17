@@ -1,5 +1,6 @@
+import { renderStorefront } from "../support/storefront";
 import { settleBrowser } from "../support/browser";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "next/dist/client/app-bootstrap";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -37,18 +38,18 @@ beforeEach(async () => {
     if (request.method === "GET" && pathname === "/api/ontos/account") {
       return Response.json({ account: null });
     }
-    if (request.method === "GET" && pathname === "/kosik/dodaci-udaje") {
+    if (request.method === "GET" && pathname === "/cs/kosik/dodaci-udaje") {
       return new Response("<!doctype html><title>Dodací údaje</title>", {
         headers: { "content-type": "text/html" },
       });
     }
     return new Response("Unknown endpoint", { status: 404 });
   });
-  browserAt(`${network.origin}/kosik/doprava-platba`);
+  browserAt(`${network.origin}/cs/kosik/doprava-platba`);
 });
 const renderStep = async (child: ReactNode) => {
   await act(async () => {
-    render(
+    renderStorefront(
       <CartProvider storage={null}>
         <CheckoutProvider>
           <CartQuoteProvider>{child}</CartQuoteProvider>
@@ -81,10 +82,10 @@ it("offers owner shipping and payment methods without fictitious pickup location
   await act(async () => {
     await user.click(screen.getByRole("button", { name: "Dodací údaje" }));
   });
-  await waitFor(() => expect(window.location.pathname).toBe("/kosik/dodaci-udaje"));
+  await waitFor(() => expect(window.location.pathname).toBe("/cs/kosik/dodaci-udaje"));
   await settleBrowser();
   expect(
-    network.requests.some((request) => new URL(request.url).pathname === "/kosik/dodaci-udaje"),
+    network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/dodaci-udaje"),
   ).toBe(true);
 });
 it("shows initially empty editable addresses and blocks incomplete delivery data", async () => {
@@ -102,7 +103,7 @@ it("shows initially empty editable addresses and blocks incomplete delivery data
   await settleBrowser();
   expect(window.location.pathname).toBe(initialPath);
   expect(
-    network.requests.some((request) => new URL(request.url).pathname === "/kosik/shrnuti"),
+    network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/shrnuti"),
   ).toBe(false);
   await user.type(email, "entered@example.test");
   expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.email).toBe(

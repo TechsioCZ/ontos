@@ -1,3 +1,4 @@
+import type { CurrentMarketCatalogResponse } from '../../../../../../../shared/apis/current-market-catalog.ts';
 import { FederatedI18nBoundary } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useParams } from '@modern-js/plugin-tanstack/runtime';
 import { DetailList, DocumentTitle, PageHeader, SectionCard, Toaster } from '@app/admin-ui';
@@ -13,6 +14,7 @@ import csResource from '../../../../../../../locales/cs/commerce-market-catalog.
 import enResource from '../../../../../../../locales/en/commerce-market-catalog.json';
 import { MarketHistoryNotFoundProblemSchema } from '../../../../../../../shared/apis/market-history.ts';
 import type { MarketLifecycleResult } from '../../../../../../../shared/action-contracts.ts';
+import { currencyEligible } from '../../../../../../market-admin/currency-eligibility.ts';
 import { AssortmentSection } from '../../../../../../market-admin/assortment-section.tsx';
 import { definitionPeriodText } from '../../../../../../market-admin/definition-text.ts';
 import { EditMarketDialog, LifecycleDialog, RetireDialog } from '../../../../../../market-admin/market-dialogs.tsx';
@@ -189,6 +191,9 @@ const HistoryUnavailable = ({
   );
 };
 
+const marketInCatalog = (catalog: CurrentMarketCatalogResponse | undefined, marketId: string) =>
+  catalog?.markets.find((candidate) => candidate.marketRef.resourceId === marketId);
+
 const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput) => {
   const { language, text } = useMarketText();
   const navigate = useNavigate();
@@ -246,10 +251,8 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
       />
     );
   }
-  const catalogMarket =
-    catalog.state === 'ready'
-      ? catalog.value.markets.find((candidate) => candidate.marketRef.resourceId === marketId)
-      : undefined;
+  const currentCatalog = catalog.state === 'ready' ? catalog.value : undefined;
+  const catalogMarket = marketInCatalog(currentCatalog, marketId);
   const market = currentDefinition(catalogMarket, history.value);
   if (market === undefined) {
     return (
@@ -293,6 +296,7 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
         storefronts={storefronts.state === 'ready' ? storefronts.value.applications : []}
       />
       <AssortmentSection
+        currencyEligible={currencyEligible(input, currentCatalog)}
         input={input}
         market={market}
         onAwaitingApproval={awaitingApproval}

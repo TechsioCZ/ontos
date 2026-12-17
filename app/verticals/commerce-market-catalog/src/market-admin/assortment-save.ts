@@ -15,6 +15,7 @@ export interface OfferEdit {
 
 /** What the section's form keeps on screen: the price list and every offer changed since the server last had it. */
 export interface SectionDraft {
+  readonly currencyRequest?: boolean;
   readonly offers: Readonly<Record<string, OfferEdit>>;
   readonly pricing: MarketPricingForm;
 }
@@ -34,7 +35,9 @@ const samePricing = (left: MarketPricingForm, right: MarketPricingForm): boolean
 
 /** Two drafts are the same when the price list and each offer's state are the same. */
 export const sameSectionDraft = (left: SectionDraft, right: SectionDraft): boolean =>
-  samePricing(left.pricing, right.pricing) && offerStates(left) === offerStates(right);
+  Boolean(left.currencyRequest) === Boolean(right.currencyRequest) &&
+  samePricing(left.pricing, right.pricing) &&
+  offerStates(left) === offerStates(right);
 
 /** One price-list save: the market's new revision once committed; a change parked for approval is 'proposed'. */
 export const priceListSaveResult = (result: MarketCommandResult): RevisionedSaveResult =>
@@ -127,6 +130,7 @@ const partlySaved = (
   revision: number,
 ): PartlySaved<SectionDraft> => ({
   confirmed: {
+    currencyRequest: value.currencyRequest === true,
     offers: Object.fromEntries(
       Object.entries(value.offers).map(([productId, edit]) => [
         productId,

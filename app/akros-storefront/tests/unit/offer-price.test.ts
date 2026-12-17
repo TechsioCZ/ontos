@@ -1,3 +1,4 @@
+import { testMoney } from "../support/market-fixture";
 import { describe, expect, it } from "vitest";
 
 import { cs } from "@/i18n/cs";
@@ -5,11 +6,12 @@ import { describeOfferPrice, PRICE_UNAVAILABLE_LABEL } from "@/lib/format";
 import { toRemoteSuggestion } from "@/ontos/search-suggestions";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 
-const label = (input: Parameters<typeof describeOfferPrice>[0]) => describeOfferPrice(input).label;
+const label = (input: Parameters<typeof describeOfferPrice>[0]) =>
+  describeOfferPrice(input, testMoney).label;
 
 describe("describeOfferPrice", () => {
   it("formats a positive CZK price, with „od“ for variant ranges", () => {
-    expect(describeOfferPrice({ currency: "CZK", priceMinor: 12_100 })).toEqual({
+    expect(describeOfferPrice({ currency: "CZK", priceMinor: 12_100 }, testMoney)).toEqual({
       available: true,
       label: "121,00 Kč",
     });
@@ -26,7 +28,10 @@ describe("describeOfferPrice", () => {
   ])(
     "never prints 0,00 Kč for a %s price",
     (_name: string, priceMinor: number | null | undefined, reason: string) => {
-      const price = describeOfferPrice({ currency: "CZK", priceIsFrom: true, priceMinor });
+      const price = describeOfferPrice(
+        { currency: "CZK", priceIsFrom: true, priceMinor },
+        testMoney,
+      );
       expect(price).toEqual({ available: false, label: PRICE_UNAVAILABLE_LABEL, reason });
       expect(price.label).not.toMatch(/Kč|0,00/u);
     },
@@ -35,12 +40,12 @@ describe("describeOfferPrice", () => {
   it.each([undefined])(
     "refuses an unsupported or missing currency instead of formatting it",
     (currency: undefined) => {
-      expect(describeOfferPrice({ currency: "eur", priceMinor: 12_100 })).toEqual({
+      expect(describeOfferPrice({ currency: "eur", priceMinor: 12_100 }, testMoney)).toEqual({
         available: false,
         label: PRICE_UNAVAILABLE_LABEL,
         reason: "Cena je v nepodporované měně (EUR); e-shop prodává jen v Kč.",
       });
-      expect(describeOfferPrice({ currency, priceMinor: 12_100 })).toEqual({
+      expect(describeOfferPrice({ currency, priceMinor: 12_100 }, testMoney)).toEqual({
         available: false,
         label: PRICE_UNAVAILABLE_LABEL,
         reason: "OntOS pro tuto položku nevrátil měnu ceny.",
@@ -50,11 +55,14 @@ describe("describeOfferPrice", () => {
 
   it("keeps the catalog's own reason when the projection already marked the price unavailable", () => {
     expect(
-      describeOfferPrice({
-        currency: "CZK",
-        priceMinor: 12_100,
-        priceUnavailableReason: "OntOS pro tuto položku nevrátil cenu.",
-      }),
+      describeOfferPrice(
+        {
+          currency: "CZK",
+          priceMinor: 12_100,
+          priceUnavailableReason: "OntOS pro tuto položku nevrátil cenu.",
+        },
+        testMoney,
+      ),
     ).toEqual({
       available: false,
       label: PRICE_UNAVAILABLE_LABEL,

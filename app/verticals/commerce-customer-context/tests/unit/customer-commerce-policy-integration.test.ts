@@ -1,12 +1,15 @@
 import {
+  ActionRuntime,
   defineDatabaseIdentityEnrollment,
   getVerticalRuntimeEntrypoints,
   ReadHandlerUnavailable,
   ScopedRoutineInvocationError,
 } from '@app/core-runtime';
 import type { ContextAccessService, OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
+import { decodeActionEndpointHeaders, runGovernedActionHttp } from '@app/core-runtime/http/action-runner';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { Headers } from 'effect/http';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -15,6 +18,11 @@ import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/s
 import type { TestAccessOutcome } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
+import {
+  administerPurchaseCurrencyPolicyActionProblem as currencyProblem,
+  mapAdministerPurchaseCurrencyPolicyActionProblem,
+} from '../../api/administer-purchase-currency-policy-action-problems.ts';
+import { commerceCustomerContextApi } from '../../shared/api.ts';
 import { CommerceQuantityPolicyCurrentResponseSchema } from '../../shared/apis/commerce-quantity-policy-current.ts';
 import { MarketBootstrapPolicyCurrentResponseSchema } from '../../shared/apis/market-bootstrap-policy-current.ts';
 import { PaymentTermPolicyCurrentResponseSchema } from '../../shared/apis/payment-term-policy-current.ts';
@@ -696,6 +704,84 @@ describe('Customer Commerce Policy integration', () => {
     });
   });
 
+  it('exposes the registered currency mutation only as the owner POST', () => {
+    const { execute } = commerceCustomerContextApi.groups.administerPurchaseCurrencyPolicyAction.endpoints;
+    expect(execute.method).toBe('POST');
+    expect(execute.path).toBe('/commerce-customer-context/actions/administer-purchase-currency-policy');
+  });
+
+  it('distinguishes scope denial from stale writes without exposing owner diagnostics', () => {
+    for (const [code, status] of [
+      ['SCOPE_MISMATCH', 403],
+      ['GENERATION_CONFLICT', 409],
+      ['IDEMPOTENCY_CONFLICT', 409],
+      ['PERSISTENCE_UNAVAILABLE', 503],
+    ] as const) {
+      const problem = mapAdministerPurchaseCurrencyPolicyActionProblem(
+        new CustomerCommercePolicyAdministrationRejected({
+          code,
+          reason: 'private owner detail',
+          retryable: status === 503,
+        }),
+      );
+      expect(problem.status).toBe(status);
+      expect(problem.detail).not.toContain('private owner detail');
+    }
+  });
+
+  it.effect('refuses unauthenticated, unkeyed, proposal-only and wrong-seller currency writes before mutation', () =>
+    Effect.gen(function* currencyIngressDenials() {
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: commerceCustomerContextRegistration,
+      });
+      const attempt = (
+        authenticated: boolean,
+        endpointHeaders: Record<string, string>,
+        payload = purchaseCurrencyPayload,
+      ) =>
+        decodeActionEndpointHeaders(Headers.fromInput(endpointHeaders)).pipe(
+          Effect.orDie,
+          Effect.flatMap((decoded) =>
+            runGovernedActionHttp({
+              endpointHeaders: decoded,
+              internalProblem: currencyProblem.internal,
+              invalidCorrelationProblem: currencyProblem.invalid,
+              mapError: mapAdministerPurchaseCurrencyPolicyActionProblem,
+              payload,
+              principal: {
+                authenticate: () =>
+                  authenticated ? Effect.succeed(actionPrincipal) : Effect.fail(currencyProblem.authentication()),
+              },
+              registration: administerPurchaseCurrencyPolicyAction,
+              requestHeaders: {
+                authorization: Redacted.make('test-assertion'),
+                'x-correlation-id': 'currency-ingress-denials',
+              },
+            }),
+          ),
+          Effect.provideService(ActionRuntime, harness.runtime),
+          Effect.flip,
+        );
+      const keyed = { 'idempotency-key': purchaseCurrencyRevisionInput.idempotencyKey };
+      expect((yield* attempt(false, keyed)).status).toBe(401);
+      expect((yield* attempt(true, {})).status).toBe(428);
+      expect((yield* attempt(true, { ...keyed, 'x-action-intent': 'propose' })).status).toBe(403);
+      const wrongSeller = Schema.decodeUnknownSync(PurchaseCurrencyPolicyAdministrationPayloadSchema)({
+        ...purchaseCurrencyPayload,
+        revision: {
+          ...purchaseCurrencyRevisionInput,
+          scope: { kind: 'SELLER', sellingLegalEntityId: '20000000-0000-4000-8000-000000000002' },
+        },
+      });
+      expect(yield* attempt(true, keyed, wrongSeller)).toMatchObject({
+        code: 'purchase_currency_subject_scope_mismatch',
+        status: 403,
+      });
+      expect(harness.snapshot().committed).toHaveLength(0);
+    }),
+  );
+
   it.effect('commits every policy family through the real Action runtime', () =>
     Effect.gen(function* actionRuntimeSuccess() {
       const ownerServiceCalls: string[] = [];
@@ -750,15 +836,21 @@ describe('Customer Commerce Policy integration', () => {
               idempotencyKey: 'market-bootstrap-create-1',
             },
           }),
-          harness.runtime.runAction({
+          runGovernedActionHttp({
+            endpointHeaders: yield* decodeActionEndpointHeaders(
+              Headers.fromInput({ 'idempotency-key': purchaseCurrencyRevisionInput.idempotencyKey }),
+            ),
+            internalProblem: currencyProblem.internal,
+            invalidCorrelationProblem: currencyProblem.invalid,
+            mapError: mapAdministerPurchaseCurrencyPolicyActionProblem,
             payload: purchaseCurrencyPayload,
-            principal: actionPrincipal,
+            principal: { authenticate: () => Effect.succeed(actionPrincipal) },
             registration: administerPurchaseCurrencyPolicyAction,
-            transport: {
-              correlationId: 'purchase-currency-runtime-success',
-              idempotencyKey: purchaseCurrencyRevisionInput.idempotencyKey,
+            requestHeaders: {
+              authorization: Redacted.make('test-assertion'),
+              'x-correlation-id': 'purchase-currency-runtime-success',
             },
-          }),
+          }).pipe(Effect.provideService(ActionRuntime, harness.runtime)),
           harness.runtime.runAction({
             payload: paymentTermPayload,
             principal: actionPrincipal,
@@ -970,6 +1062,7 @@ describe('Customer Commerce Policy integration', () => {
         .pipe(Effect.flip);
 
       expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
+      expect(mapAdministerPurchaseCurrencyPolicyActionProblem(failure).status).toBe(403);
       expect(ownerServiceCalls).toBe(0);
       expect(harness.snapshot().committed).toHaveLength(0);
       expect(harness.snapshot().permissionDenials).toHaveLength(1);

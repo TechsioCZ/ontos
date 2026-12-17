@@ -21,6 +21,7 @@ import { CustomerOwnProfileReadApi, CustomerOwnProfileUpdateApi } from './portal
 // <generated-governed-http-api-imports>
 import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
+import { AdministerPurchaseCurrencyPolicyActionApi } from './apis/administer-purchase-currency-policy-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
 import { ArchiveCustomerGroupActionApi } from './apis/archive-customer-group-action.ts';
@@ -331,6 +332,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CommercePortalAuthStepUpApi
   | typeof CommercePortalAuthEnrollmentApi
   | typeof AddSavedAddressActionApi
+  | typeof AdministerPurchaseCurrencyPolicyActionApi
   | typeof AdmitCustomerGroupMembershipSnapshotActionApi
   | typeof ApplyCustomerGroupMembershipSourceActionApi
   | typeof ArchiveCustomerGroupActionApi
@@ -528,6 +530,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   // <generated-governed-http-api-additions>
   .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(AddSavedAddressActionApi)
+  .addHttpApi(AdministerPurchaseCurrencyPolicyActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
   .addHttpApi(ArchiveCustomerGroupActionApi)

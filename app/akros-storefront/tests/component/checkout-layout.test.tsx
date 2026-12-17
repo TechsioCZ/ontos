@@ -4,17 +4,13 @@ import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import assert from "node:assert/strict";
 import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";
-import { fixtureSnapshot } from "../support/storefront";
-import { BrandProvider } from "@/brand/brand-context";
-import { akros } from "@/brand/akros";
-import { toClientBrand } from "@/brand";
-import { CatalogProvider } from "@/ontos/catalog-provider";
+import { renderStorefront } from "../support/storefront";
 import { CartContent } from "@/features/cart/cart-content";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
@@ -90,7 +86,7 @@ beforeEach(async () => {
         totals: { netMinor: totalMinor - totalVatMinor, shippingMinor, totalMinor, totalVatMinor },
       });
     }
-    if (pathname === "/kosik/doprava-platba") {
+    if (pathname === "/cs/kosik/doprava-platba") {
       destination.resolve(null);
       await navigation.promise;
       return new Response("<!doctype html><title>Doprava a platba</title>", {
@@ -99,7 +95,7 @@ beforeEach(async () => {
     }
     return new Response("Unknown endpoint", { status: 404 });
   });
-  browserAt(`${network.origin}/kosik`);
+  browserAt(`${network.origin}/cs/kosik`);
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
@@ -119,25 +115,21 @@ afterEach(async () => {
 const renderCart = async (verifyCart = false, page = <CartContent />) => {
   const layout = <CheckoutLayout recommendations={[]}>{page}</CheckoutLayout>;
   await act(async () => {
-    render(
-      <BrandProvider brand={toClientBrand(akros, "cs")}>
-        <CatalogProvider snapshot={fixtureSnapshot}>
-          <NextRouter>
-            <CartProvider>
-              <CheckoutProvider>
-                {verifyCart ? (
-                  <CartQuoteProvider>
-                    <CartRevalidation />
-                    {layout}
-                  </CartQuoteProvider>
-                ) : (
-                  layout
-                )}
-              </CheckoutProvider>
-            </CartProvider>
-          </NextRouter>
-        </CatalogProvider>
-      </BrandProvider>,
+    renderStorefront(
+      <NextRouter>
+        <CartProvider>
+          <CheckoutProvider>
+            {verifyCart ? (
+              <CartQuoteProvider>
+                <CartRevalidation />
+                {layout}
+              </CartQuoteProvider>
+            ) : (
+              layout
+            )}
+          </CheckoutProvider>
+        </CartProvider>
+      </NextRouter>,
     );
   });
   await act(async () => {
@@ -306,7 +298,7 @@ describe("checkout cart composition", () => {
     expect(screen.getByRole("button", { name: "Objednat bez registrace" })).not.toBeNull();
     expect(screen.queryByRole("link", { name: "Vybrat dopravu a platbu" })).toBeNull();
     expect(screen.getByRole("link", { name: "Vytvořit účet" }).getAttribute("href")).toContain(
-      "/registrace",
+      "/cs/registrace",
     );
     expect(screen.getByRole("button", { name: "Doprava a platba" }).hasAttribute("disabled")).toBe(
       true,
@@ -319,7 +311,7 @@ describe("checkout cart composition", () => {
       Math.trunc(items.compareDocumentPosition(next) / Node.DOCUMENT_POSITION_FOLLOWING) % 2,
     ).not.toBe(0);
     expect(screen.getByRole("region", { name: "Vaše košíky" })).not.toBeNull();
-    expect(next.getAttribute("href")).toBe("/prihlaseni?returnTo=%2Fkosik");
+    expect(next.getAttribute("href")).toBe("/cs/prihlaseni?returnTo=%2Fkosik");
   });
 
   it("lets a verified customer continue without discarding the cart", async () => {
@@ -327,7 +319,7 @@ describe("checkout cart composition", () => {
     accountEmail = "customer@example.test";
     await renderCart();
     const next = await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
-    expect(next.getAttribute("href")).toBe("/kosik/doprava-platba");
+    expect(next.getAttribute("href")).toBe("/cs/kosik/doprava-platba");
     expect(screen.queryByRole("link", { name: "Přihlásit se" })).toBeNull();
     const storedCart = window.localStorage.getItem("akros-demo-cart-v3");
     assert.ok(storedCart !== null);
@@ -357,18 +349,20 @@ describe("checkout cart composition", () => {
     await navigationArrived;
     allowNavigation();
     await waitFor(() =>
-      expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/kosik/doprava-platba"),
+      expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/cs/kosik/doprava-platba"),
     );
     await network.idle();
     expect(
-      network.requests.some((request) => new URL(request.url).pathname === "/kosik/doprava-platba"),
+      network.requests.some(
+        (request) => new URL(request.url).pathname === "/cs/kosik/doprava-platba",
+      ),
     ).toBe(true);
   });
 
   it("keeps the selected carrier mounted but blocks progress until the new quote arrives", async () => {
     seedCart();
     sessionStorage.setItem("sf-checkout-guest", "true");
-    browserAt(`${network.origin}/kosik/doprava-platba`);
+    browserAt(`${network.origin}/cs/kosik/doprava-platba`);
     await renderCart(true, <DeliveryPaymentStep />);
     await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
     const originalSummary = getSummary();

@@ -427,6 +427,38 @@ it.effect('completes a partial trace from matching build inputs and runs with th
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect('loads an untraced public self-reference without declaring a dependency on itself', () =>
+  Effect.gen(function* completesPublicSelfReference() {
+    const unit = unitUnder(yield* temporaryRoot);
+    const packaged = path.join(unit, PACKAGED_DIRECTORY);
+    const manifest = manifestOf(TRACED_CONTRACTS, { '.': ENTRY_SUBPATH, './value': './src/value.ts' });
+    const traced = { [ENTRY_SOURCE]: `export { origin } from '${TRACED_CONTRACTS}/value';\n` };
+    const installed = yield* Effect.promise(() =>
+      writeWorkspacePackage(path.join(unit, 'node_modules'), manifest, {
+        ...traced,
+        'src/value.ts': "export const origin = 'self';\n",
+      }),
+    );
+    yield* Effect.promise(() =>
+      writeWorkspacePackage(path.join(installed, 'node_modules'), manifest, {
+        ...traced,
+        'src/value.ts': "export const origin = 'nested';\n",
+      }),
+    );
+    const directory = yield* Effect.promise(() => writeWorkspacePackage(packagedNodeModules(unit), manifest, traced));
+    yield* Effect.promise(() => writeProbe(packaged, originProbe(TRACED_CONTRACTS)));
+
+    yield* compilePackagedWorkspacePackages(unit);
+    expect((yield* Effect.promise(() => readExports(directory)))['./value']).toBe('./src/value.js');
+    yield* Effect.promise(() => rename(installed, `${installed}-retired-build-input`));
+    const after = runProbe(packaged);
+    expect(after.status).toBe(0);
+    const observed = Result.getOrThrow(Schema.decodeUnknownResult(OriginObservation)(after.stdout));
+    expect(observed.origin).toBe('self');
+    expect(resolvedInsidePackaged(observed.resolved, packaged)).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect('carries a workspace package that only a traced package declares and imports from TypeScript', () =>
   Effect.gen(function* carriesDeclaredWorkspaceImport() {
     const root = yield* temporaryRoot;
