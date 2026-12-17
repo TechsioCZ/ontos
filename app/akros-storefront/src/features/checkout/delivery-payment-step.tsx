@@ -1,7 +1,7 @@
 "use client";
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
-import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -11,56 +11,96 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { RadioGroup } from "@techsio/ui-kit/molecules/radio-group";
 import { RadioGroupLabel } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
-import { selectDelivery, selectPayment, validateMethods } from "@/features/checkout/checkout-state";
+import {
+  getDelivery,
+  getPayment,
+  selectDelivery,
+  selectPayment,
+} from "@/features/checkout/checkout-state";
 import { formatCheckoutPrice } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
-const methodErrorSelector = (invalid: { deliveryId?: string; paymentMethodId?: string }) => {
-  if (invalid.deliveryId !== undefined && invalid.deliveryId !== "") {
-    return 'input[name="delivery"]';
+/** What a method list shows instead of its options: one honest state each, never loading for a failure. */
+const MethodsPlaceholder = ({
+  count,
+  empty,
+  loaded,
+  loading,
+  status,
+}: {
+  count: number;
+  empty: ReactNode;
+  loaded: boolean;
+  loading: ReactNode;
+  status: ReturnType<typeof useCheckout>["methodsStatus"];
+}) => {
+  if (count > 0) {
+    return null;
   }
-  if (invalid.paymentMethodId !== undefined && invalid.paymentMethodId !== "") {
-    return 'input[name="payment"]';
+  if (!loaded) {
+    return status === "loading" ? (
+      <output aria-busy="true" data-sf-checkout-methods-state="loading">
+        {loading}
+      </output>
+    ) : null;
   }
-  return '[role="combobox"]';
+  return <output data-sf-checkout-methods-state="empty">{empty}</output>;
 };
 
 export const DeliveryPaymentStep = () => {
   const money = useMoney();
   const { checkout } = useDictionary();
   const copy = checkout.delivery;
-  const { draft, methods, methodsError, paymentMethods, updateDraft } = useCheckout();
+  const {
+    draft,
+    methods,
+    methodsError,
+    methodsLoaded,
+    methodsStatus,
+    paymentMethods,
+    retryMethods,
+    updateDraft,
+  } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
-  const formRef = useRef<HTMLFormElement>(null);
-  const [attempted, setAttempted] = useState(false);
-  const errors = attempted
-    ? validateMethods(draft, methods, paymentMethods, checkout.validation)
-    : {};
   const quote = useCartQuote();
-  const blocked = !methods.length || !paymentMethods.length || (quote ? !quote.canContinue : true);
+  const delivery = getDelivery(draft, methods);
+  const payment = getPayment(draft, paymentMethods);
+  // Continue exactly when the shown lists hold the chosen delivery and payment and OntOS confirmed the cart.
+  let blockedReason = "";
+  if (methodsLoaded && delivery === undefined && methods.length > 0) {
+    blockedReason = checkout.validation.deliveryRequired;
+  } else if (methodsLoaded && payment === undefined && paymentMethods.length > 0) {
+    blockedReason = checkout.validation.paymentRequired;
+  } else if (quote?.canContinue !== true) {
+    blockedReason = quote?.blockedReason ?? "";
+  }
+  const blocked = delivery === undefined || payment === undefined || quote?.canContinue !== true;
   return (
     <form
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (blocked) {
-          return;
+        if (!blocked) {
+          router.push(storeHref("/kosik/dodaci-udaje"));
         }
-        setAttempted(true);
-        const invalid = validateMethods(draft, methods, paymentMethods, checkout.validation);
-        if (Object.keys(invalid).length) {
-          const selector = methodErrorSelector(invalid);
-          requestAnimationFrame(() =>
-            formRef.current?.querySelector<HTMLElement>(selector)?.focus(),
-          );
-          return;
-        }
-        router.push(storeHref("/kosik/dodaci-udaje"));
       }}
-      ref={formRef}
     >
       <div className="sf-checkout-panel sf-checkout-section-stack" data-sf-checkout-methods>
+        {methodsStatus === "failed" && (
+          <div className="grid gap-3" data-sf-checkout-methods-state="failed" role="alert">
+            <p>{methodsError}</p>
+            <Button
+              className="w-fit"
+              onClick={retryMethods}
+              severity="secondary"
+              size="sm"
+              type="button"
+            >
+              {copy.retry}
+            </Button>
+          </div>
+        )}
         <section aria-labelledby="delivery-title">
           <h1 className="sf-checkout-section-heading" id="delivery-title">
             {copy.title}
@@ -75,7 +115,6 @@ export const DeliveryPaymentStep = () => {
             }}
             required
             size="sm"
-            validateStatus={errors.deliveryId === undefined ? "default" : "error"}
             value={draft.deliveryId}
           >
             <RadioGroupLabel className="sr-only">{copy.methodLabel}</RadioGroupLabel>
@@ -107,11 +146,14 @@ export const DeliveryPaymentStep = () => {
                 );
               })}
             </RadioGroup.ItemGroup>
-            {errors.deliveryId !== undefined && (
-              <RadioGroup.StatusText status="error">{errors.deliveryId}</RadioGroup.StatusText>
-            )}
           </RadioGroup>
-          {!methods.length && <output>{methodsError || copy.loading}</output>}
+          <MethodsPlaceholder
+            count={methods.length}
+            empty={copy.empty}
+            loaded={methodsLoaded}
+            loading={copy.loading}
+            status={methodsStatus}
+          />
           <StatusText className="sf-checkout-section-note" size="sm">
             {copy.carrierNote}
           </StatusText>
@@ -130,7 +172,6 @@ export const DeliveryPaymentStep = () => {
             }}
             required
             size="sm"
-            validateStatus={errors.paymentMethodId === undefined ? "default" : "error"}
             value={draft.paymentMethodId}
           >
             <RadioGroupLabel className="sr-only">{copy.paymentMethodLabel}</RadioGroupLabel>
@@ -154,11 +195,14 @@ export const DeliveryPaymentStep = () => {
                 </RadioGroup.Item>
               ))}
             </RadioGroup.ItemGroup>
-            {errors.paymentMethodId !== undefined && (
-              <RadioGroup.StatusText status="error">{errors.paymentMethodId}</RadioGroup.StatusText>
-            )}
           </RadioGroup>
-          {!paymentMethods.length && <output>{methodsError || copy.loading}</output>}
+          <MethodsPlaceholder
+            count={paymentMethods.length}
+            empty={copy.paymentEmpty}
+            loaded={methodsLoaded}
+            loading={copy.paymentLoading}
+            status={methodsStatus}
+          />
           <StatusText className="sf-checkout-section-note" size="sm">
             {copy.paymentNote}
           </StatusText>
@@ -178,7 +222,7 @@ export const DeliveryPaymentStep = () => {
         </LinkButton>
         <div className="sf-checkout-next">
           <Button
-            aria-describedby={blocked ? "methods-blocked" : undefined}
+            aria-describedby={blocked && blockedReason !== "" ? "methods-blocked" : undefined}
             data-sf-checkout-action
             disabled={blocked}
             severity="primary"
@@ -188,9 +232,9 @@ export const DeliveryPaymentStep = () => {
           >
             {copy.next}
           </Button>
-          {blocked && (
+          {blocked && blockedReason !== "" && (
             <StatusText id="methods-blocked" size="sm">
-              {quote?.blockedReason}
+              {blockedReason}
             </StatusText>
           )}
         </div>

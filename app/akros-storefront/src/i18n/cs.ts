@@ -427,6 +427,8 @@ export const cs = {
         "Ceny s DPH. Nové ceny použijeme až po vašem souhlasu; objednávka se zatím neodeslala.",
       priceChangedTitle: "Cena se změnila – přijmout novou cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
+      refreshFailed:
+        "Nové ověření v OntOS se teď nepodařilo. Ceny výše jsou z posledního ověření; před odesláním objednávky je OntOS ověří znovu.",
       retry: retryLabel,
       sectionLabel: "Ověření košíku v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,
@@ -515,16 +517,21 @@ export const cs = {
       back: "Vrátit se o krok zpět",
       carrierNote:
         "Rezervace dopravce, výdejní místa a termín doručení nejsou v OntOS dostupné. Volba dopravy se uloží do objednávky; automatickou expedici nezajišťuje.",
+      empty: "OntOS pro tento trh teď nenabízí žádnou dopravu. Košík zůstává zachovaný.",
       free: "Zdarma",
-      loading: "Načítám aktuální dopravu z OntOS…",
+      loading: "Načítám způsoby dopravy z OntOS…",
       methodLabel: "Způsob dopravy",
       next: "Dodací údaje",
       noOnlinePayment: "Platba není vybrána",
+      paymentEmpty:
+        "OntOS pro tento trh teď nenabízí žádný způsob platby. Košík zůstává zachovaný.",
+      paymentLoading: "Načítám způsoby platby z OntOS…",
       paymentMethodLabel: "Způsob platby",
       paymentNote:
         "Zvolený způsob platby se uloží k objednávce. U platby kartou se otevře testovací platební brána; platební údaje zde nezadáváte.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
+      retry: retryLabel,
       title: "Doprava",
     },
     demoNotice:
