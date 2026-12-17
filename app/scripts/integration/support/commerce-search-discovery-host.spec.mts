@@ -98,6 +98,15 @@ import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
 import { runDiscoveryRestriction } from './commerce-search-discovery-restriction.mts';
 import { runDiscoverySynonymRetirement } from './commerce-search-discovery-synonym.mts';
+import {
+  activateDiscoveryMerchandising,
+  activateDiscoveryOptions,
+  readDiscoveryActivations,
+  rollbackDiscoveryStorefront,
+} from './commerce-search-discovery-governance.mts';
+import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
+import { runDiscoveryLayering } from './commerce-search-discovery-layering.mts';
+import { runDiscoveryMerchandising } from './commerce-search-discovery-merchandising.mts';
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
 import {
@@ -448,6 +457,83 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     storefront,
     verify: cs.verify.pipe(Effect.andThen(en.verify)),
   };
+});
+
+/**
+ * I7/I8 (#1770, #1771) merchandising and rollback on the first storefront, then a second storefront of the same
+ * seller for I1/I8 (#1764, #1771) Tenant layering and G5 (#1701) activation during a rebuild. Runs last: it
+ * changes the first storefront's merchandising history and adds a storefront to the first Tenant.
+ */
+const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDiscoveryGovernance(
+  host: Host,
+  input: {
+    readonly guest: Parameters<typeof mintDiscoveryGuestClient>[0];
+    readonly previous: DiscoveryActivation;
+    readonly productIds: readonly [string, string | undefined];
+    readonly slice: Slice;
+  },
+) {
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
+  const { guest, previous, slice } = input;
+  const [pinnedProductId, secondProductId] = input.productIds;
+  if (secondProductId === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the second storefront Products'));
+  }
+  const governance = { compositionRevision, ownerBaseUrl, signBuyer };
+  const first = { ...governance, storefrontAppId: slice.storefrontAppId };
+  const { bearer: merchandisingBearer } = yield* mintDiscoveryGuestClient(guest);
+  // The first storefront's draft is at 9 and its generation at 7 after the synonym retirement.
+  yield* runDiscoveryMerchandising(
+    { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
+    {
+      activate: (rules) => activateDiscoveryMerchandising(first, rules, { expectedDraftVersion: 9, generation: 7 }),
+      history: readDiscoveryActivations(governance),
+      previous,
+      rollback: (source) => rollbackDiscoveryStorefront(first, source, 8),
+    },
+  );
+
+  // A second Guest-only storefront of the same seller, with its own client, Market and Czech lane.
+  const extra = yield* host.extraStorefront;
+  const secondAppId = randomUUID();
+  const { storefrontRegistrationId } = yield* registerStorefront({ ...host, storefront: extra }, secondAppId);
+  const { marketId } = yield* seedDiscoverySecondPolicy({
+    compositionRevision,
+    legalEntityId,
+    ownerBaseUrl,
+    productIds: [pinnedProductId, secondProductId],
+    signBuyer,
+    storefrontAppId: secondAppId,
+    storefrontRegistrationId,
+    tenantId,
+  });
+  yield* publishSlice(host, 'ENROLL', { languageTag: slice.languageTag, marketId, storefrontAppId: secondAppId });
+  const firstGuest = yield* mintDiscoveryGuestClient(guest);
+  const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
+  const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
+  const fresh = { expectedDraftVersion: 0, generation: 0 };
+  return yield* runDiscoveryLayering(
+    { first: firstGuest, second: secondGuest, synonymProductId: pinnedProductId },
+    {
+      activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }, fresh),
+      activateTenant: activateDiscoveryOptions(governance, { kind: 'TENANT' }, { defaultSort: 'TITLE_ASC' }, fresh),
+      rebuildFirst: (during) =>
+        Effect.gen(function* rebuildFirst() {
+          const reconciled = yield* requestSlice(host, 'RECONCILE', slice);
+          const { projectionRevision } = yield* runSlice(
+            host,
+            slice,
+            reconciled.expectedCatalogBasis,
+            reconciled.requestId,
+          );
+          const request = yield* requestSlice(host, 'REBUILD', slice);
+          return yield* interruptDiscoveryReplacement(
+            { ...host.worker, ...slice, ...request, admin, legalEntityId, projectionRevision, tenantId },
+            during,
+          );
+        }),
+    },
+  );
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
@@ -1035,10 +1121,30 @@ export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
   );
   // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
   const { bearer: synonymBearer } = yield* mintDiscoveryGuestClient(guest);
+  let retirement: DiscoveryActivation | undefined;
   yield* runDiscoverySynonymRetirement(
     { bearer: synonymBearer, d24BaseUrl: guest.d24BaseUrl, synonymProductId: renamedProductId },
-    { activate: (step) => activateDiscoveryLexicon({ ...access, storefrontAppId }, step) },
+    {
+      activate: (step) =>
+        activateDiscoveryLexicon({ ...access, storefrontAppId }, step).pipe(
+          Effect.tap((activation) =>
+            Effect.sync(() => {
+              retirement = activation;
+            }),
+          ),
+          Effect.asVoid,
+        ),
+    },
   );
+  if (retirement === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the synonym retirement activation'));
+  }
+  yield* runDiscoveryGovernance(host, {
+    guest,
+    previous: retirement,
+    productIds: [renamedProductId, limitProductIds[4]],
+    slice,
+  });
   return {
     ...recovery,
     ...inventory,

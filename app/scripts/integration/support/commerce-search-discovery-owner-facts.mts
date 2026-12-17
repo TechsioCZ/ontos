@@ -50,7 +50,9 @@ import {
   ActivateStorefrontSearchConfigurationActionApi,
   ActivateStorefrontSearchConfigurationActionConflictProblemSchema,
 } from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
+import { ActivateTenantSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/activate-tenant-search-configuration-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-configuration-draft-action.ts';
+import { SaveSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-merchandising-draft-action.ts';
 import { SaveSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-lexicon-draft-action.ts';
 import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
@@ -81,6 +83,7 @@ const actionContract = <Id extends string, Groups extends HttpApiGroup.Constrain
 const actionApis = {
   'activate-package-definition': actionContract(ActivatePackageDefinitionActionApi),
   'activate-storefront-search-configuration': actionContract(ActivateStorefrontSearchConfigurationActionApi),
+  'activate-tenant-search-configuration': actionContract(ActivateTenantSearchConfigurationActionApi),
   'add-product-category-assignment': actionContract(AddProductCategoryAssignmentActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
@@ -117,6 +120,7 @@ const actionApis = {
   'save-revision': actionContract(SaveRevisionActionApi),
   'save-search-configuration-draft': actionContract(SaveSearchConfigurationDraftActionApi),
   'save-search-lexicon-draft': actionContract(SaveSearchLexiconDraftActionApi),
+  'save-search-merchandising-draft': actionContract(SaveSearchMerchandisingDraftActionApi),
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),

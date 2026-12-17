@@ -72,6 +72,9 @@ const sharedStaffCapabilities = [
 const capabilityKeys = [
   ...sharedStaffCapabilities,
   'commerce.search.search-lexicon-draft.save',
+  'commerce.search.search-merchandising-draft.save',
+  'commerce.search.tenant-search-configuration.activate',
+  'commerce.search.search-configuration-revisions.read',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',
   'commerce.catalog.product-type.create',
@@ -395,6 +398,23 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   }
   const { credentials } = initial;
   const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
+  // A second, Guest-only storefront of the first seller needs its own enrolled client and key.
+  const extraStorefront = yield* Effect.cached(
+    Effect.gen(function* extraStorefront() {
+      const clientId = yield* seedDiscoveryClient(admin, first.tenantId);
+      yield* changeStorefrontClientEnrollment(executor, {
+        action: 'register',
+        identityProvider: false,
+        operator: authority.staffPrincipalId,
+        principalId: clientId,
+        reason: 'Second Czech storefront discovery',
+        rebindRevoked: false,
+        tenantId: first.tenantId,
+      });
+      const key = yield* managedKey('D26 discovery second storefront', clientId);
+      return { principalId: clientId, secret: key.secret };
+    }),
+  );
   // Guest token issuance needs only client and binding lookup, not a portal deployment grant.
   const second = yield* Effect.cached(
     Effect.gen(function* secondAuthority() {
@@ -417,6 +437,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       ONTOS_SHELL_GATEWAY_BASE_URL: shellApi,
     },
     executor,
+    extraStorefront,
     ...authority,
     // Core binds preview correlation from the governed Read header, not the Shell session assertion.
     portalEnvironment: {

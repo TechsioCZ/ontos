@@ -656,5 +656,6 @@ export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(f
   if (activation.generation !== generation + 1 || activation.revisionId !== revisionId) {
     return yield* unexpected(publish);
   }
-  return yield* Effect.void;
+  // The retirement is the activation a later rollback returns to.
+  return { activationId: activation.activationId, generation: activation.generation, revisionId };
 });
