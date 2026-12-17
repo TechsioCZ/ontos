@@ -2489,5 +2489,32 @@ it.effect.each(['search.full', 'search.suggestions'] as const)(
       const buyer = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
       expect([buyer.status, problemCode(buyer.text)]).toEqual([503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE']);
       expect(kindsOf(edge.owners.calls)).not.toContain('proof');
+      // The operator reads in the edge's own record which configuration was too small; the Guest's record names none.
+      const [guestRecord, buyerRecord] = recordsOf(edge.logs);
+      expect(buyerRecord).toMatchObject({
+        configurationReason: 'buyer_owner_attempts',
+        outcomeCode: 'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+      });
+      expect(guestRecord).not.toHaveProperty('configurationReason');
+    }),
+);
+
+it.effect.each(['search.full', 'search.suggestions'] as const)(
+  "keeps a Guest's refusals in their order: an unregistered origin or a retired storefront before an unreadable body (%s)",
+  (routeKey) =>
+    Effect.gen(function* guestOrder() {
+      const edge = yield* makeEdge();
+      const unreadable = '{"locale":';
+      const foreignOrigin = yield* edge.send(routeKey, {
+        headers: { origin: 'https://elsewhere.example.test' },
+        rawBody: unreadable,
+      });
+      expect([foreignOrigin.status, problemCode(foreignOrigin.text)]).toEqual([403, 'ORIGIN_NOT_ALLOWED']);
+      // A fresh edge, so no Current answer is shared from the request before.
+      const retiredEdge = yield* makeEdge();
+      retiredEdge.owners.answers.registry = 'NOT_CURRENT';
+      const retired = yield* retiredEdge.send(routeKey, { rawBody: unreadable });
+      expect([retired.status, problemCode(retired.text)]).toEqual([403, 'STOREFRONT_NOT_CURRENT']);
+      expect(kindsOf([...edge.owners.calls, ...retiredEdge.owners.calls])).not.toContain('search');
     }),
 );

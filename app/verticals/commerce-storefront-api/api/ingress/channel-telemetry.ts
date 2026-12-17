@@ -102,11 +102,20 @@ const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ max
  * body, address or query value, and any other property is dropped. It is a diagnostic, never proof
  * of a commit and never an authorization.
  */
+/** The edge configurations a request can find missing or too small, named for the operator who sets them. */
+export const StorefrontConfigurationReasonSchema = Schema.Literals(['buyer_owner_attempts', 'route_limits']);
+export type StorefrontConfigurationReason = typeof StorefrontConfigurationReasonSchema.Type;
+
 const ChannelRequestRecordSchema = Schema.Struct({
   actorKind: Schema.Literals(['application', 'b2b', 'guest', 'retail']),
   channel: Schema.optionalKey(StorefrontChannelSchema),
   clientPrincipalId: omittedWhenUnusable(clientPrincipalId),
   compositionRevision: omittedWhenUnusable(identifier),
+  /**
+   * Which edge configuration a `STOREFRONT_CONFIGURATION_UNAVAILABLE` answer lacked, for the operator: the route's
+   * limit entry, or an owner attempt budget too small for a business buyer's question. Never customer data.
+   */
+  configurationReason: Schema.optionalKey(StorefrontConfigurationReasonSchema),
   correlationId: StorefrontCorrelationIdSchema,
   /** The owner whose answer ended the request as it did: a delegation audience, never a customer value. */
   failedOwner: omittedWhenUnusable(identifier),

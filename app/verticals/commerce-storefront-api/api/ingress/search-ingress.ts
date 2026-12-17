@@ -83,6 +83,7 @@ import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import {
   callCustomerOwner,
   callStorefrontOwner,
+  noteConfigurationReason,
   publicRead,
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
@@ -651,6 +652,7 @@ const companyQuestion = Effect.fnUntraced(function* companyQuestion(
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
   if (admitted.value.maxOwnerAttempts < COMPANY_OWNER_ATTEMPTS) {
+    yield* noteConfigurationReason('buyer_owner_attempts');
     return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
   }
   const languageTag = Option.getOrUndefined(canonicalLocale(locale));

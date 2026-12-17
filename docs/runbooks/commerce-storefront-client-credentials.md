@@ -119,9 +119,13 @@ limits are **per instance**: N instances together admit N times a limit that say
   Set `search.list` to **at least 3** owner attempts (Registry, Customer Context for a Retail selection,
   then Search), or **at least 8** to enable `retail.pricing: "one_unit"` (also two purchasing contexts,
   Pricing alternatives, renewed proof and Search). A budget of 3–7 still serves ordinary listings.
-  `search.full` and `search.suggestions` need at least 2 each (Registry, Search). Their
-  `maxBodyBytes` bounds the JSON question. [Signed-in Retail listings](#signed-in-retail-listing)
-  never share the Guest assertion or binding cache.
+  `search.full` and `search.suggestions` need at least 2 each (Registry, Search) for Guests. A
+  [business buyer](#business-buyer-search) on the `B2B` Channel needs **at least 3** on all three Search routes
+  (Registry, Customer Context proof, Search); a route set to 2 keeps serving Guests and refuses buyers with
+  `503 STOREFRONT_CONFIGURATION_UNAVAILABLE`, recorded as `configurationReason: buyer_owner_attempts` (a missing
+  or unreadable route entry is recorded as `route_limits`). Their `maxBodyBytes` bounds the JSON question.
+  [Signed-in Retail listings](#signed-in-retail-listing) and business buyers never share the Guest assertion or
+  binding cache.
 
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
@@ -382,11 +386,40 @@ keys begin with `retail-payment-terms.` and
 and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
 makes up to three owner calls.
 
+### Business buyer search
+
+On the `B2B` Channel, `product-searches`, `searches` and `search-suggestions` answer only a signed-in
+representative searching for one company: `b2b: { counterpartyId, marketId }` and `Ontos-Customer-Session`
+on every page. The edge asks Customer Context for a discovery proof under the representative's own session;
+Commerce Search serves only that company's index. No prices.
+
+1. **Preflight.** In `ONTOS_STOREFRONT_ROUTE_LIMITS`, set `maxOwnerAttempts` ≥ 3 for `search.list`,
+   `search.full` and `search.suggestions`; 2 gives buyers `503 STOREFRONT_CONFIGURATION_UNAVAILABLE`
+   (`configurationReason: buyer_owner_attempts` in the request record) and still serves Guests. The Storefront
+   application must allow the `B2B` Channel. Keep the Storefront Client's `gateway-context` grant targeting
+   `commerce-customer-context`, as for [Retail](#signed-in-retail-listing).
+2. **Check access.** Core applies the template of `commerce.customer-context.counterparty-customer`
+   (Zástupce odběratele) only when it creates the Tenant's Role, so **an existing Counterparty Role gains
+   `commerce.customer-context.issue-storefront-discovery-proof.read` only by adoption**. Adopt the pending item
+   in **Novinky** (`/{lang}/access/changes`) for that Counterparty Role alone, or use the **Role** editor
+   (`/{lang}/access/roles`), exactly as for the Retail Role above: one added `run` / `all` cell, the affected
+   holders, no other change; then check a holder in **Proč?**. Without it every buyer is refused
+   `403 PROFILE_ACCESS_DENIED`.
+3. **Check the grants.** Each company needs an ACTIVE Counterparty purchasing profile, not under
+   reconciliation, and each representative an ACTIVE `counterparty.profile.read` grant for that company,
+   Counterparty-wide or for this storefront; Market restrictions must admit the requested Market. That is what
+   enrols the company for Search's company index and what Customer Context checks on every request; a missing
+   grant is `403 PROFILE_ACCESS_DENIED`.
+4. **Verify** from the backend with `Ontos-Channel: B2B`: company A's representative finds a Product only A may
+   see on all three routes, company B's representative and a B2C Guest do not, and a revoked grant answers
+   `403 PROFILE_ACCESS_DENIED` on the next request.
+
 ### Signed-in Retail listing
 
 Only `POST /storefront/v1/product-searches` (`search.list`, B2C) accepts `retail`. This is a public
-Product listing only: no private visibility or B2B access. Prices require explicit opt-in and separate
-customer permissions. Full Search and suggestions remain Guest-only.
+Product listing only: no private visibility. Prices require explicit opt-in and separate customer
+permissions. On B2C, Full Search and suggestions remain Guest-only; a company's search on B2B is
+[below](#business-buyer-search).
 
 1. **Preflight.** In `ONTOS_STOREFRONT_ROUTE_LIMITS`, check `maxOwnerAttempts` ≥ 3 for `search.list`
    **even for Guest**; 2 gives `503 STOREFRONT_CONFIGURATION_UNAVAILABLE`. Keep the Storefront

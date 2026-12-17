@@ -390,8 +390,12 @@ For this path verify `commerce.customer-context.customer-purchasing-context.read
 `commerce.pricing.customer-alternatives` role (`commerce.pricing.alternatives.read`), not Pricing decision access.
 Check the [binding and profile-read grant](../../../docs/runbooks/commerce-storefront-client-credentials.md#signed-in-retail-listing)
 on existing accounts. `search.full` and `search.suggestions` need at least 2 each
-(Registry, Search). Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
-before their holders can use signed-in discovery.
+(Registry, Search) for Guests; a business buyer's question on the `B2B` Channel needs 3 on every Search route
+(Registry, Customer Context proof, Search), and a route set to 2 serves Guests only and refuses buyers with
+`503 STOREFRONT_CONFIGURATION_UNAVAILABLE` (request record `configurationReason: buyer_owner_attempts`).
+Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
+before their holders can use signed-in discovery; existing Counterparty roles (Zástupce odběratele) require the same
+[adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md#business-buyer-search) for B2B search.
 
 For the Search `LINKS` reader only, opt in per language route in Storefront Registry. A path reservation
 never implies either capability. Set `servesTenantContent` only when the storefront serves and renders the

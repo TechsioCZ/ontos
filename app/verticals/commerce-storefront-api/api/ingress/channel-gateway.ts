@@ -88,7 +88,7 @@ import type {
   ReadRouteKey,
 } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, ownerFailureOf, recordChannelRequest } from './channel-telemetry.ts';
-import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
+import type { ChannelRequestRecord, OwnerTrail, StorefrontConfigurationReason } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
@@ -147,6 +147,8 @@ export class ChannelRequestState extends Context.Service<
   ChannelRequestState,
   {
     readonly answered: Ref.Ref<Outcome>;
+    /** The edge configuration a `STOREFRONT_CONFIGURATION_UNAVAILABLE` answer lacked, for the request record. */
+    readonly configurationReason?: Ref.Ref<StorefrontConfigurationReason | null>;
     readonly owners: Ref.Ref<OwnerTrail>;
     /** Whether this request repeats a change its owner had already recorded: `Idempotent-Replayed`. */
     readonly replayed?: Ref.Ref<boolean>;
@@ -156,6 +158,16 @@ export class ChannelRequestState extends Context.Service<
     readonly searchTimings?: Ref.Ref<SearchTimings>;
   }
 >()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
+
+/** Names, for the request record, the edge configuration a refusal of this request found missing or too small. */
+export const noteConfigurationReason = (reason: StorefrontConfigurationReason) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap((state) =>
+      Option.isSome(state) && state.value.configurationReason !== undefined
+        ? Ref.set(state.value.configurationReason, reason)
+        : Effect.void,
+    ),
+  );
 
 const elapsedMillis = (start: bigint, end: bigint) => Number((end - start) / 1_000_000n);
 
@@ -451,9 +463,12 @@ interface DelegationInput {
 }
 
 /**
- * Decide whether sharing is allowed before even the module-state lookup. Inspect only the presence of the selector
- * in the bounded body, after token and client admission. HttpApi still decodes the whole question strictly from
- * those same buffered bytes. A header alone never selects a customer (ADR-0034).
+ * Decide whether sharing is allowed before even the module-state lookup. The B2B Channel searches only for a
+ * company: its request is a customer's from the Channel header alone, so it neither uses nor fills a Guest share
+ * whatever its body says, and that header is admitted strictly with the others. On B2C only a listing inspects the
+ * presence of the Retail selector in the bounded body, after token and client admission; Full Search and suggestions
+ * read no body here, so a Guest's refusals keep their order. HttpApi still decodes the whole question strictly from
+ * those same buffered bytes. A header alone never selects a customer (ADR-0034): a B2B question names its company.
  */
 const discoveryOf = (
   routeKey: ChannelRouteKey,
@@ -463,16 +478,16 @@ const discoveryOf = (
   if (routeKey !== 'search.list' && routeKey !== 'search.full' && routeKey !== 'search.suggestions') {
     return Effect.undefined;
   }
-  // The B2B Channel searches only for a company, and a company selection is never a Guest question: neither shares.
-  const b2bChannel = request.headers['ontos-channel'] === 'B2B';
+  if (request.headers['ontos-channel'] === 'B2B') {
+    return Effect.succeed('b2b');
+  }
+  if (routeKey !== 'search.list') {
+    return Effect.succeed('guest');
+  }
   return request.json.pipe(
-    Effect.map((body): DelegationInput['discovery'] => {
-      const selects = (member: string) => Predicate.isObject(body) && Object.hasOwn(body, member);
-      if (b2bChannel || selects('b2b')) {
-        return 'b2b';
-      }
-      return routeKey === 'search.list' && selects('retail') ? 'retail' : 'guest';
-    }),
+    Effect.map((body) =>
+      Predicate.isObject(body) && Object.hasOwn(body, 'retail') ? ('retail' as const) : ('guest' as const),
+    ),
     Effect.catchTag('HttpServerError', (failure) =>
       refuse({ code: isBodyTooLarge(failure) ? 'REQUEST_TOO_LARGE' : 'REQUEST_INVALID' }),
     ),
@@ -950,7 +965,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
-  const state = { answered, owners, replayed, retryAfter };
+  const configurationReason = yield* Ref.make<StorefrontConfigurationReason | null>(null);
+  const state = { answered, configurationReason, owners, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
       Effect.map((repeat) =>
@@ -964,7 +980,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       return yield* fail({ code: 'INTERNAL_ERROR' });
     }
     const limits = yield* channelRouteLimits(routeKey).pipe(
-      Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
+      Effect.catchTag('ConfigError', () =>
+        Ref.set(configurationReason, 'route_limits').pipe(Effect.andThen(fail(configurationUnavailable))),
+      ),
     );
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
@@ -1106,8 +1124,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       question === undefined
         ? (yield* Clock.currentTimeMillis) - startedAt
         : elapsedMillis(question.start, yield* Clock.monotonicTimeNanos);
+    const reason = yield* Ref.get(configurationReason);
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
+      ...(reason === null ? undefined : { configurationReason: reason }),
       ...(question === undefined ? undefined : yield* Ref.get(question.timings)),
       ...outcome,
       ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),
