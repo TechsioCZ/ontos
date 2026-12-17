@@ -127,19 +127,11 @@ const deadlineFor = (routeKey: keyof typeof channelRoutes) => {
 const searchCapabilityOf = (routeKey: SearchRouteKey) =>
   channelRoutes[routeKey].ownerCalls.find((operation) => operation.startsWith('commerce.search.api.')) ?? '';
 
-const routeLimits = (listingAttempts: number, questionAttempts?: number) =>
+const routeLimits = (listingAttempts: number) =>
   JSON.stringify(
     Object.fromEntries(
       Struct.keys(channelRoutes).map((routeKey) => {
-        let maxOwnerAttempts = channelRouteOwnerAttempts(routeKey);
-        if (routeKey === 'search.list') {
-          maxOwnerAttempts = listingAttempts;
-        } else if (
-          questionAttempts !== undefined &&
-          (routeKey === 'search.full' || routeKey === 'search.suggestions')
-        ) {
-          maxOwnerAttempts = questionAttempts;
-        }
+        const maxOwnerAttempts = routeKey === 'search.list' ? listingAttempts : channelRouteOwnerAttempts(routeKey);
         return [routeKey, { deadlineMillis: deadlineFor(routeKey), maxBodyBytes, maxOwnerAttempts }];
       }),
     ),
@@ -308,7 +300,6 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 const makeEdge = Effect.fnUntraced(function* makeEdge(
   beforeModuleState: Effect.Effect<void> = Effect.void,
   listingAttempts = channelRouteOwnerAttempts('search.list'),
-  questionAttempts?: number,
 ) {
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
@@ -422,7 +413,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
           ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
           ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
-          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts, questionAttempts),
+          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts),
         }),
       ),
       Context.add(
@@ -2521,27 +2512,6 @@ describe('Business buyer search on the B2B Channel', () => {
       }),
   );
 });
-
-it.effect.each(['search.full', 'search.suggestions'] as const)(
-  "keeps a Guest's two-attempt budget valid and refuses a buyer it cannot carry before any proof (%s)",
-  (routeKey) =>
-    Effect.gen(function* guestBudget() {
-      const edge = yield* makeEdge(Effect.void, channelRouteOwnerAttempts('search.list'), 2);
-      scriptCompanies(edge.owners.answers, routeKey);
-      const guest = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
-      expect(guest.status).toBe(200);
-      const buyer = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
-      expect([buyer.status, problemCode(buyer.text)]).toEqual([503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE']);
-      expect(kindsOf(edge.owners.calls)).not.toContain('proof');
-      // The operator reads in the edge's own record which configuration was too small; the Guest's record names none.
-      const [guestRecord, buyerRecord] = recordsOf(edge.logs);
-      expect(buyerRecord).toMatchObject({
-        configurationReason: 'buyer_owner_attempts',
-        outcomeCode: 'STOREFRONT_CONFIGURATION_UNAVAILABLE',
-      });
-      expect(guestRecord).not.toHaveProperty('configurationReason');
-    }),
-);
 
 it.effect.each(['search.full', 'search.suggestions'] as const)(
   "keeps a Guest's refusals in their order: an unregistered origin or a retired storefront before an unreadable body (%s)",

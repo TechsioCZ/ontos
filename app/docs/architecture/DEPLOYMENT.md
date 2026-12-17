@@ -389,10 +389,9 @@ and customer purchasing contexts, customer Pricing alternatives, then a fresh pr
 For this path verify `commerce.customer-context.customer-purchasing-context.read` and the separate
 `commerce.pricing.customer-alternatives` role (`commerce.pricing.alternatives.read`), not Pricing decision access.
 Check the [binding and profile-read grant](../../../docs/runbooks/commerce-storefront-client-credentials.md#signed-in-retail-listing)
-on existing accounts. `search.full` and `search.suggestions` need at least 2 each
-(Registry, Search) for Guests; a business buyer's question on the `B2B` Channel needs 3 on every Search route
-(Registry, Customer Context proof, Search), and a route set to 2 serves Guests only and refuses buyers with
-`503 STOREFRONT_CONFIGURATION_UNAVAILABLE` (request record `configurationReason: buyer_owner_attempts`).
+on existing accounts. `search.full` and `search.suggestions` need at least 3 each (Storefront Registry, Customer
+Context proof for a business buyer on the `B2B` Channel, Commerce Search). A smaller value is an invalid limit: the
+route answers every caller `503 STOREFRONT_CONFIGURATION_UNAVAILABLE` (request record `configurationReason: route_limits`).
 Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
 before their holders can use signed-in discovery; existing Counterparty roles (Zástupce odběratele) require the same
 [adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md#business-buyer-search) for B2B search.

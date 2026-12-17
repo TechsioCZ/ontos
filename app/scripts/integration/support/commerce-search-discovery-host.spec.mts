@@ -161,24 +161,6 @@ const discoveryPreviewKeys = Effect.acquireRelease(
     }),
 );
 
-const RouteLimitsSchema = Schema.fromJsonString(
-  Schema.Record(
-    Schema.String,
-    Schema.Struct({ deadlineMillis: Schema.Number, maxBodyBytes: Schema.Number, maxOwnerAttempts: Schema.Number }),
-  ),
-);
-/** A business buyer's Full Search and suggestions need the Registry, Customer Context's proof and Search: 3 owner attempts. */
-const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: string) {
-  const limits = yield* Schema.decodeUnknownEffect(RouteLimitsSchema)(text);
-  const raised = Object.fromEntries(
-    Object.entries(limits).map(([route, limit]) => [
-      route,
-      route.startsWith('search.') ? { ...limit, maxOwnerAttempts: Math.max(limit.maxOwnerAttempts, 3) } : limit,
-    ]),
-  );
-  return yield* Schema.encodeEffect(RouteLimitsSchema)(raised);
-});
-
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
   options: { readonly companies?: boolean } = {},
 ) {
@@ -209,15 +191,6 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       ONTOS_STOREFRONT_ROUTE_LIMITS: Schema.String,
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
-  const edgeSettings =
-    options.companies === true
-      ? {
-          ...localEdge,
-          ONTOS_STOREFRONT_ROUTE_LIMITS: yield* companyRouteLimits(localEdge.ONTOS_STOREFRONT_ROUTE_LIMITS).pipe(
-            Effect.mapError(() => new Error('Discovery fixture: invalid Storefront route limits')),
-          ),
-        }
-      : localEdge;
   // Each owner's own log, redacted: an owner's refusal reason is printed only from here.
   const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
   const start = Effect.fnUntraced(function* start(owner: Owner) {
@@ -241,7 +214,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       owner === edge
         ? {
             ...configured,
-            ...edgeSettings,
+            ...localEdge,
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;

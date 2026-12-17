@@ -142,6 +142,16 @@ describe('Commerce Storefront route table', () => {
         expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
         expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);
       }
+      // Full Search and suggestions are deployed with their declared Registry, proof and Search attempts: a Guest-only
+      // budget would refuse every business buyer.
+      for (const routeKey of ['search.full', 'search.suggestions'] as const) {
+        expect(channelRouteOwnerAttempts(routeKey)).toBe(3);
+        for (const maxOwnerAttempts of [3, 2]) {
+          const search = { ...limits[routeKey], maxOwnerAttempts };
+          expect(yield* rejectsLimits({ ...limits, [routeKey]: search })).toBe(maxOwnerAttempts < 3);
+          expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit(routeKey)(search)))).toBe(maxOwnerAttempts < 3);
+        }
+      }
       // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
       const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
       expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);

@@ -103,7 +103,7 @@ const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ max
  * of a commit and never an authorization.
  */
 /** The edge configurations a request can find missing or too small, named for the operator who sets them. */
-export const StorefrontConfigurationReasonSchema = Schema.Literals(['buyer_owner_attempts', 'route_limits']);
+export const StorefrontConfigurationReasonSchema = Schema.Literals(['route_limits']);
 export type StorefrontConfigurationReason = typeof StorefrontConfigurationReasonSchema.Type;
 
 const ChannelRequestRecordSchema = Schema.Struct({

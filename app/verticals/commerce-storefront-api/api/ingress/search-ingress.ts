@@ -83,7 +83,6 @@ import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import {
   callCustomerOwner,
   callStorefrontOwner,
-  noteConfigurationReason,
   publicRead,
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
@@ -548,9 +547,6 @@ const answerable =
 const fullSearchRoute = 'search.full';
 const suggestionsRoute = 'search.suggestions';
 
-/** A business buyer's question asks Registry, then Customer Context for the proof, then Search: one attempt each. */
-const COMPANY_OWNER_ATTEMPTS = 3;
-
 /** The owner a customer's discovery proof is asked from. */
 const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
 
@@ -645,15 +641,6 @@ const companyQuestion = Effect.fnUntraced(function* companyQuestion(
   }
   if (channel.customer === undefined) {
     return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
-  }
-  // Registry, the proof and Search: a route deployed with a Guest's budget refuses the buyer before any proof.
-  const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
-  if (Option.isNone(admitted) || admitted.value.routeKey !== routeKey) {
-    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-  }
-  if (admitted.value.maxOwnerAttempts < COMPANY_OWNER_ATTEMPTS) {
-    yield* noteConfigurationReason('buyer_owner_attempts');
-    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
   }
   const languageTag = Option.getOrUndefined(canonicalLocale(locale));
   if (languageTag === undefined) {
