@@ -1,8 +1,11 @@
 import type { GuestDiscoverySliceBasisRequest } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { Clock, Effect, Option } from 'effect';
 
-import { planEnrolledSlices } from '../slice/planner.ts';
+import { planCounterpartySlices, planEnrolledSlices } from '../slice/planner.ts';
 import type {
+  CounterpartyBasisObservation,
+  CounterpartySlicePlan,
+  EnrolledCounterpartiesObservation,
   SliceBasisObservation,
   SliceDecision,
   SliceEnrollment,
@@ -10,7 +13,13 @@ import type {
   StoredSlice,
 } from '../slice/planner.ts';
 
-type SliceMutation = Extract<SliceDecision, { kind: 'KEEP' | 'PLAN' | 'RETIRE' }>;
+export type SliceMutation = Extract<SliceDecision, { kind: 'KEEP' | 'PLAN' | 'RETIRE' }>;
+
+/** What Customer Context says about the companies of one tuple: the B2B basis, and the enrolled set when eligible. */
+export interface CompanyObservation {
+  readonly basis: CounterpartyBasisObservation;
+  readonly enrolled: EnrolledCounterpartiesObservation | null;
+}
 
 interface PlanSlicesInput<E, R> {
   /** Persist only these exact-slice decisions, fenced by the current runner lease. */
@@ -18,9 +27,45 @@ interface PlanSlicesInput<E, R> {
   readonly deadlineMs: number;
   readonly enrollments: readonly { enrollment: SliceEnrollment; requestId: string }[];
   readonly readBasis: (request: GuestDiscoverySliceBasisRequest) => Effect.Effect<SliceBasisObservation, E, R>;
+  /** Never fails: an owner that cannot answer is an UNAVAILABLE observation. */
+  readonly readCompanies: (enrollment: SliceEnrollment) => Effect.Effect<CompanyObservation, never, R>;
   readonly readSlices: Effect.Effect<readonly StoredSlice[], E, R>;
   readonly scope: SlicePlanningScope;
 }
+
+/** Only a plan, a retirement or a revised basis writes; an unchanged or refused decision leaves the slice alone. */
+const mutationsOf = (decisions: readonly SliceDecision[]): readonly SliceMutation[] =>
+  decisions.flatMap((decision) =>
+    decision.kind === 'PLAN' || decision.kind === 'RETIRE' || (decision.kind === 'KEEP' && decision.basisChanged)
+      ? [decision]
+      : [],
+  );
+
+const logUndecided = (enrollment: SliceEnrollment, plan: Exclude<CounterpartySlicePlan, { kind: 'DECIDED' }>) =>
+  Effect.logInfo('Company discovery slices of a tuple stay unchanged until Customer Context decides them').pipe(
+    Effect.annotateLogs({ outcome: plan.kind, reason: plan.reason, storefrontAppId: enrollment.storefrontAppId }),
+  );
+
+/**
+ * The company slice mutations of one tuple. An undecided tuple keeps every company slice exactly as it is: an
+ * unavailable owner never retires a company and never plans one.
+ */
+export const companyMutations = Effect.fn('CommerceSearch.planCompanySlices')(function* companyMutations<R>(
+  input: {
+    readonly enrollment: SliceEnrollment;
+    readonly readCompanies: PlanSlicesInput<never, R>['readCompanies'];
+    readonly scope: SlicePlanningScope;
+  },
+  slices: readonly StoredSlice[],
+) {
+  const { basis, enrolled } = yield* input.readCompanies(input.enrollment);
+  const plan = planCounterpartySlices({ basis, enrolled, enrollment: input.enrollment, scope: input.scope, slices });
+  if (plan.kind !== 'DECIDED') {
+    yield* logUndecided(input.enrollment, plan);
+    return [];
+  }
+  return mutationsOf(plan.decisions);
+});
 
 export const groupEnrollments = <A>(items: readonly A[], enrollmentOf: (item: A) => SliceEnrollment) => {
   const units = new Map<string, A[]>();
@@ -38,6 +83,45 @@ export const groupEnrollments = <A>(items: readonly A[], enrollmentOf: (item: A)
   }
   return [...units.values()];
 };
+
+/**
+ * Re-decide the company slices of every tuple the seller has ever planned a slice for, retired ones included, so a
+ * company that joins gets its slice and one that leaves loses it at the next reconciliation pass. Each tuple commits
+ * on its own; one undecided tuple leaves the others free to move.
+ */
+export const maintainCompanySlices = Effect.fn('CommerceSearch.maintainCompanySlices')(function* maintain<E, R>(input: {
+  readonly apply: (decisions: readonly SliceMutation[]) => Effect.Effect<void, E, R>;
+  readonly deadlineMs: number;
+  readonly readCompanies: PlanSlicesInput<E, R>['readCompanies'];
+  readonly readSlices: Effect.Effect<readonly StoredSlice[], E, R>;
+  readonly scope: SlicePlanningScope;
+}) {
+  const slices = yield* input.readSlices;
+  const tuples = groupEnrollments(
+    slices.map(({ key }) => ({
+      languageTag: key.languageTag,
+      marketId: key.marketId,
+      storefrontAppId: key.storefrontAppId,
+    })),
+    (enrollment) => enrollment,
+  ).flatMap((group) => group.slice(0, 1));
+  const decideTuple = Effect.fn('CommerceSearch.maintainTupleCompanies')(function* decideTuple(
+    enrollment: SliceEnrollment,
+  ) {
+    // Tuples past the turn deadline wait for the next pass.
+    if ((yield* Clock.currentTimeMillis) >= input.deadlineMs) {
+      return;
+    }
+    const mutations = yield* companyMutations(
+      { enrollment, readCompanies: input.readCompanies, scope: input.scope },
+      yield* input.readSlices,
+    );
+    if (mutations.length > 0) {
+      yield* input.apply(mutations);
+    }
+  });
+  yield* Effect.forEach(tuples, decideTuple, { concurrency: 1, discard: true });
+});
 
 /** An explicit enrollment is a hint, never a proof of eligibility or a complete seller inventory. */
 export const planSlicesStep = Effect.fn('CommerceSearch.planSlicesStep')(function* plan<E, R>(
@@ -67,12 +151,13 @@ export const planSlicesStep = Effect.fn('CommerceSearch.planSlicesStep')(functio
       if (decisions.some(({ kind }) => kind === 'REFUSED')) {
         return true;
       }
-      const mutations = decisions.flatMap((decision) =>
-        decision.kind === 'PLAN' || decision.kind === 'RETIRE' || (decision.kind === 'KEEP' && decision.basisChanged)
-          ? [decision]
-          : [],
+      // The companies of the tuple are decided alongside its Guest slice but never hold the enrollment: the
+      // reconciliation pass decides them again for every known tuple.
+      const companies = yield* companyMutations(
+        { enrollment, readCompanies: input.readCompanies, scope: input.scope },
+        slices,
       );
-      yield* input.apply(mutations, requestIds);
+      yield* input.apply([...mutationsOf(decisions), ...companies], requestIds);
       return false;
     });
     return yield* unit;

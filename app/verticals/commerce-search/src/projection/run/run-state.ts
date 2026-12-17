@@ -17,7 +17,7 @@ import {
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
 import { SliceMetricLayoutSchema } from '../../configuration/lifecycle/lane-routines.ts';
 import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routines.ts';
-import { DiscoverySliceKeySchema } from '../slice/identity.ts';
+import { DiscoverySliceCounterpartyIdSchema, DiscoverySliceKeySchema } from '../slice/identity.ts';
 import type { StoredSlice } from '../slice/planner.ts';
 import { runRoutines } from './routines.sql.ts';
 import { RunStateService } from './run-state-service.ts';
@@ -60,12 +60,14 @@ const rejectedRow = (routineKey: string) => (cause: unknown) =>
   unavailable(`Projection routine ${routineKey} returned a row outside its contract`, cause);
 
 const requestIdSchema = RequestSearchProjectionWorkResultSchema.fields.requestId;
+const sliceIdSchema = Schema.String.pipe(Schema.brand('DiscoverySliceId'));
+/** A lane rebuild the runner queues itself names its exact slice; an Action request names only its tuple. */
 const QueuedRequestSchema = Schema.Struct({
   request: RequestSearchProjectionWorkPayloadSchema,
   requestId: requestIdSchema,
+  sliceId: Schema.optionalKey(sliceIdSchema),
 });
 const isRequestIdList = Schema.is(Schema.Array(requestIdSchema));
-const sliceIdSchema = Schema.String.pipe(Schema.brand('DiscoverySliceId'));
 const pageRow = Schema.Struct({
   cursorAfter: Schema.Unknown,
   documentCount: Schema.Number,
@@ -124,6 +126,8 @@ const RunRecordSectionSchema = Schema.Literals([
 export type RunRecordSection = typeof RunRecordSectionSchema.Type;
 const ReconcileLaneRowSchema = Schema.Struct({
   catalogBasis: CatalogSearchBasisSchema,
+  // The one company a B2B lane serves; absent for the Guest lane.
+  counterpartyId: Schema.OptionFromNullOr(DiscoverySliceCounterpartyIdSchema),
   coverageDigest: GuestCoverageDigestSchema,
   coverageSetId: GuestCoverageSetIdSchema,
   evidenceKey: DiscoveryLaneEvidenceKeySchema,
@@ -647,6 +651,8 @@ export const makeRunState = (
   sealLane: (input: Parameters<typeof sealLane>[1]) => sealLane(invoker, input),
   stageLaneSuccessor: (input: Parameters<typeof stageLaneSuccessor>[1]) => stageLaneSuccessor(invoker, input),
   upsertSlicePlan: (input: {
+    /** The one company a B2B slice serves; null plans the B2C Guest slice. */
+    counterpartyId: string | null;
     languageTag: string;
     marketId: string;
     plannedFrom: { readonly metricLayout: SliceMetricLayout; readonly [evidence: string]: Schema.Json };
@@ -661,6 +667,7 @@ export const makeRunState = (
           input.marketId,
           input.languageTag,
           { ...input.plannedFrom, metricLayout },
+          input.counterpartyId,
         ]),
       ),
     ),

@@ -502,10 +502,13 @@ describe('guest discovery context', () => {
         'market_id',
         'channel',
         'language_tag',
-        'subject_class',
       ];
       const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 2})`).join(' and ');
-      expect(statement?.sql).toContain(`where (${where})`);
+      expect(statement?.sql).toContain(`where (${where} and `);
+      // A Guest key resolves only the Guest slice of the tuple, never a company's slice.
+      expect(statement?.sql).toContain(
+        `(((${slice}."subject_class" = $8) and ((${slice}."counterparty_id" is null)))))`,
+      );
       const tupleParams = [
         guest.tenantId,
         guest.sellingLegalEntityId,
@@ -557,6 +560,21 @@ describe('guest discovery context', () => {
         channel,
         languageTag,
         guest.subject.kind,
+        2,
+      ]);
+      // A company key resolves exactly that company's slice on the B2B tuple, never the Guest slice.
+      const company = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      yield* directory.lookup({ ...guest, channel: 'B2B', counterpartyId: company.toUpperCase() });
+      expect(statements[4]?.sql).toContain(
+        `(((${slice}."subject_class" = $8) and (${slice}."counterparty_id" = $9))))`,
+      );
+      expect(statements[4]?.params).toEqual([
+        'RETIRED',
+        ...tupleParams.slice(0, 4),
+        'B2B',
+        guest.languageTag,
+        'COUNTERPARTY',
+        company,
         2,
       ]);
     }),

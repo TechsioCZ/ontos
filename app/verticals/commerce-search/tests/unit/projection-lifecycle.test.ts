@@ -3,6 +3,8 @@ import {
   GuestCoverageBuildResponseSchema,
   GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
+import { CounterpartyCoverageSliceSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
+import type { CounterpartyCoverageBuildRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import { catalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { catalogSearchDocumentDigestInput } from '@app/catalog-selection-contracts/catalog-search-source-contract';
@@ -44,6 +46,8 @@ import {
   discoveryProjectionWorker,
 } from '../../src/projection/run/registration.ts';
 import type { DiscoveryActivationRunEvidence } from '../../src/projection/run/registration.ts';
+import { audienceCoverage } from '../../src/projection/slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../../src/projection/slice/coverage.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -2130,5 +2134,65 @@ it.effect('admits only SQL bigint fences when resuming page receipts', () =>
     expect(yield* Ref.get(commands)).toEqual(written);
     expect(yield* Ref.get(publications)).toBe(0);
     return yield* Effect.void;
+  }),
+);
+
+const companyA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const companyB = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const companySlice = (counterpartyId: string) =>
+  Schema.decodeUnknownSync(
+    CounterpartyCoverageSliceSchema,
+    parse,
+  )({
+    channel: 'B2B',
+    counterpartyId,
+    languageTag: basis.locale,
+    marketId: 'market-eu',
+    storefrontAppId: storefrontId,
+  });
+
+/** The run builds through its own company's coverage; the Guest build is never reachable from a company lane. */
+const companyPorts = (
+  ports: DiscoveryRebuildPorts,
+  slice: DiscoveryCoverageSlice,
+  seen: { readonly asked: string[]; readonly offered: string[] },
+): DiscoveryRebuildPorts => {
+  const counterparty = (request: CounterpartyCoverageBuildRequest) =>
+    Effect.suspend(() => {
+      seen.asked.push(`company:${'slice' in request ? request.slice.counterpartyId : 'continued'}`);
+      if (request.step === pageTag) {
+        seen.offered.push(...request.productRefs.map(({ resourceId }) => resourceId));
+      }
+      return ports.owners.coverage(request);
+    });
+  const guest = () => Effect.sync(() => seen.asked.push('guest')).pipe(Effect.andThen(Effect.fail(crash)));
+  return { ...ports, owners: { ...ports.owners, coverage: audienceCoverage({ counterparty, guest }, slice) } };
+};
+
+it.effect('a company index holds exactly the Products Assortment sealed for that company, and no other audience', () =>
+  Effect.gen(function* verify() {
+    const asked: string[] = [];
+    const offered: string[] = [];
+    // Assortment seals the offered Product for company A.
+    const a = yield* setup('positive');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...a.run, slice: companySlice(companyA) },
+        companyPorts(a.ports, companySlice(companyA), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(yield* a.browse()).toEqual([productRef.resourceId]);
+    // Catalog offers company B the same Product, but B's sealed set excludes it: B's index stays without it.
+    const b = yield* setup('hidden');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...b.run, slice: companySlice(companyB) },
+        companyPorts(b.ports, companySlice(companyB), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(offered).toEqual([productRef.resourceId, productRef.resourceId]);
+    expect(yield* b.browse()).toEqual([]);
+    expect(asked).not.toContain('guest');
+    expect(asked).toEqual(expect.arrayContaining([`company:${companyA}`, `company:${companyB}`, 'company:continued']));
   }),
 );

@@ -18,6 +18,7 @@ import type { GroupRoutineReads } from './group-readers.ts';
 import type {
   DiscoveryGuest,
   DiscoveryLaneKey,
+  GuestLaneKey,
   ServingLane,
   SliceDirectory,
   StorefrontFenceReads,
@@ -49,7 +50,7 @@ type LaneRead = { readonly kind: 'unread' | 'failed' } | { readonly kind: 'resol
 
 /** A request that reads its lane before any admission, keyed by the trusted relay alone (P-5). */
 export interface DeferredAdmission {
-  readonly key: DiscoveryLaneKey;
+  readonly key: GuestLaneKey;
   readonly lane: Ref.Ref<LaneRead>;
   readonly verdict: Ref.Ref<CoverageVerdict>;
 }
@@ -121,15 +122,16 @@ export const canonicalLanguage = (languageTag: string): string | undefined => {
 };
 
 /**
- * The slice key an admitted Guest would be served under, from the trusted relay alone. Customer Context admits only
- * this tenant, seller, storefront, B2C channel, canonical language and (when named) market, so the key is exact
- * except for an unnamed market, which the directory resolves only when one live slice exists.
+ * The Guest lane key an admitted Guest would be served under, from the trusted relay alone. Customer Context admits
+ * only this tenant, seller, storefront, B2C channel, canonical language and (when named) market, so the key is exact
+ * except for an unnamed market, which the directory resolves only when one live slice exists. It names no company, so
+ * it never resolves a company's lane.
  */
 export const unadmittedLaneKey = (
   scope: OperationalScope,
   languageTag: string,
   requestedMarketId: RequestedMarketId | undefined,
-): Option.Option<DiscoveryLaneKey> => {
+): Option.Option<GuestLaneKey> => {
   const relay = storefrontEdgeRelay(scope);
   if (relay === undefined) {
     return Option.none();
@@ -200,7 +202,7 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
 });
 
 export const readDiscoveryContext = Effect.fn('CommerceSearch.readDiscoveryContext')(function* readDiscoveryContext(
-  key: DiscoveryLaneKey,
+  key: GuestLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
@@ -250,14 +252,14 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
     retail === undefined
       ? (context.deferredAdmission?.key ??
         (yield* admitDiscoveryGuest(languageTag, context, requestedMarketId).pipe(timeGuestPhase('admission'))))
-      : {
+      : ({
           channel: retail.channel,
           languageTag: retail.languageTag,
           marketId: retail.marketId,
           sellingLegalEntityId: retail.sellingLegalEntityId,
           storefrontAppId: retail.storefrontAppId,
           tenantId: retail.tenantId,
-        };
+        } satisfies GuestLaneKey);
   const work = select(key);
   if (work.kind === 'empty') {
     return work.result;

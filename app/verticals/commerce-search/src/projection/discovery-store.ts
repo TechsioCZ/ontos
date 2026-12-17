@@ -13,13 +13,16 @@ import { DiscoveryLaneStores, DiscoveryLaneStoresLive } from './lane-build/core-
 import { deliveryLaneBuildPorts } from './lane-build/live.ts';
 import { catchUpStep, reconcileStep, recoverStep, retireStep } from './lane-build/maintenance.ts';
 import { DiscoveryBuildSourcesLive, DiscoveryBuildSourcesService } from './owner-sources/clients.ts';
+import { CounterpartyDiscoverySourcesLive, CounterpartyDiscoverySourcesService } from './owner-sources/counterparty.ts';
+import type { CounterpartyDiscoverySources } from './owner-sources/counterparty.ts';
 import { RunStateLive } from './run/run-state.ts';
 import type { RunState } from './run/run-state.ts';
 import { RunStateService } from './run/run-state-service.ts';
-import { planSlicesStep } from './runner/plan-step.ts';
+import { maintainCompanySlices, planSlicesStep } from './runner/plan-step.ts';
+import type { CompanyObservation } from './runner/plan-step.ts';
 import type { RunnerSteps } from './runner/run.ts';
 import { RunnerStoreLive } from './runner/store.ts';
-import type { SliceBasisObservation, SliceDecision } from './slice/planner.ts';
+import type { SliceBasisObservation, SliceDecision, SliceEnrollment } from './slice/planner.ts';
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
@@ -58,6 +61,7 @@ const applyDecision = Effect.fn('CommerceSearch.applyDiscoverySliceDecision')(fu
   const { basisKey, key } = decision;
   const sliceId = decision.kind === 'KEEP' ? decision.sliceId : (decision.retiredSliceId ?? (yield* crypto.uuidV4()));
   const planned = yield* state.upsertSlicePlan({
+    counterpartyId: key.subjectClass === 'COUNTERPARTY' ? key.counterpartyId : null,
     languageTag: key.languageTag,
     marketId: key.marketId,
     plannedFrom: { basis: 'eligible', basisKey, metricLayout: noMetrics },
@@ -95,9 +99,67 @@ const readStoredSlices = (runState: RunStateService['Service'], withLease: StepI
 
 type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 
+const companiesUnavailable = (cause: unknown) =>
+  Effect.logWarning('Customer Context could not decide the company slices of a tuple', cause).pipe(
+    Effect.as({ outcome: 'UNAVAILABLE' } as const),
+  );
+
+/**
+ * The B2B basis of the tuple, and only for an eligible basis the complete enrolled set of its storefront. A failed
+ * read is an UNAVAILABLE observation: it proves nothing about any company.
+ */
+type CompanySources = Pick<CounterpartyDiscoverySources, 'enrolledCounterparties' | 'sliceBasis'>;
+
+const observed = (
+  basis: CompanyObservation['basis'],
+  enrolled: CompanyObservation['enrolled'],
+): CompanyObservation => ({ basis, enrolled });
+
+const readEnrolled = (companies: CompanySources, storefrontAppId: string, basis: CompanyObservation['basis']) =>
+  Effect.matchEffect(companies.enrolledCounterparties({ storefrontAppId }), {
+    onFailure: (failure) => Effect.map(companiesUnavailable(failure), (list) => observed(basis, list)),
+    onSuccess: (list) => Effect.succeed(observed(basis, list)),
+  });
+
+export const readCompanies =
+  (companies: CompanySources) =>
+  (enrollment: SliceEnrollment): Effect.Effect<CompanyObservation> =>
+    Effect.matchEffect(
+      companies.sliceBasis({
+        channel: 'B2B',
+        languageTag: enrollment.languageTag,
+        marketId: enrollment.marketId,
+        storefrontAppId: enrollment.storefrontAppId,
+      }),
+      {
+        onFailure: (failure) => Effect.map(companiesUnavailable(failure), (basis) => observed(basis, null)),
+        onSuccess: (basis) =>
+          basis.outcome === 'ELIGIBLE_PROJECTION_BASIS'
+            ? readEnrolled(companies, enrollment.storefrontAppId, basis)
+            : Effect.succeed(observed(basis, null)),
+      },
+    );
+
+/** Re-decide every known tuple's company slices; each tuple's decisions commit in their own leased transaction. */
+const maintainCompanies =
+  (runState: RunStateService['Service'], companies: CompanySources, seller: SellerIdentity) =>
+  ({ deadlineMs, withLease }: Pick<StepInput, 'deadlineMs' | 'withLease'>) =>
+    maintainCompanySlices({
+      apply: (decisions) => withLease((scope) => applyDecisions(runState, scope, decisions)),
+      deadlineMs,
+      readCompanies: readCompanies(companies),
+      readSlices: readStoredSlices(runState, withLease),
+      scope: { sellingLegalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
+    }).pipe(
+      Effect.matchEffect({
+        onFailure: (failure) => Effect.logWarning('Company discovery slices could not be maintained', failure),
+        onSuccess: () => Effect.void,
+      }),
+    );
+
 /** An enrollment is a hint, Customer Context decides; the decisions commit with exactly the requests that named them. */
 const planStep =
-  (runState: RunStateService['Service'], owners: Owners, seller: SellerIdentity) =>
+  (runState: RunStateService['Service'], owners: Owners, companies: CompanySources, seller: SellerIdentity) =>
   ({ completeEnrollment, deadlineMs, requests, withLease }: StepInput) =>
     planSlicesStep({
       apply: (decisions, requestIds) =>
@@ -107,6 +169,7 @@ const planStep =
         request.kind === 'ENROLL' ? [{ enrollment: request, requestId }] : [],
       ),
       readBasis: (request) => readObservation(owners.sliceBasis, request),
+      readCompanies: readCompanies(companies),
       readSlices: readStoredSlices(runState, withLease),
       scope: { sellingLegalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
     });
@@ -134,12 +197,15 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
 ) {
   const runState = yield* RunStateService;
   const sources = yield* DiscoveryBuildSourcesService;
+  const companySources = yield* CounterpartyDiscoverySourcesService;
   const stores = yield* DiscoveryLaneStores;
   const capabilities = yield* CommerceSearchCapabilities;
   return (seller: SellerIdentity): RunnerSteps<StepFailure> => {
     const owners = sources.forDelivery({ context, legalEntityId: seller.legalEntityId });
+    const companies = companySources.forDelivery({ context, legalEntityId: seller.legalEntityId });
     const delivery = {
       capabilities,
+      companies,
       context,
       leaseDurationMs: options.leaseDurationMs,
       owners,
@@ -150,8 +216,8 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
     return {
       buildRequestedLanes: (input) => buildRequestedLanes(deliveryLaneBuildPorts(delivery, input), input),
       catchUp: catchUpStep(owners),
-      plan: planStep(runState, owners, seller),
-      reconcile: reconcileStep(delivery),
+      plan: planStep(runState, owners, companies, seller),
+      reconcile: reconcileStep(delivery, maintainCompanies(runState, companies, seller)),
       recover: recoverStep(runState),
       retire: retireStep(runState, owners),
     };
@@ -166,6 +232,7 @@ export const discoveryProjectionStoreLive = Layer.mergeAll(
   RunnerStoreLive,
   RunStateLive,
   DiscoveryBuildSourcesLive,
+  CounterpartyDiscoverySourcesLive,
   DiscoveryLaneStoresLive,
   commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates),
 );

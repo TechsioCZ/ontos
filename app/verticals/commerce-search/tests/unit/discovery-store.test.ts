@@ -25,6 +25,8 @@ import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from 
 import { discoveryRunnerSteps } from '../../src/projection/discovery-store.ts';
 import { DiscoveryLaneStores } from '../../src/projection/lane-build/core-store.ts';
 import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources/clients.ts';
+import { CounterpartyDiscoverySourcesService } from '../../src/projection/owner-sources/counterparty.ts';
+import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { RunStateLive } from '../../src/projection/run/run-state.ts';
 import { ProjectionContinuationWakeLive } from '../../src/projection/runner/continuation-wake.ts';
@@ -79,6 +81,31 @@ const discoveryOwners = (answer: Effect.Effect<SliceBasis, InstanceType<typeof C
   sliceBasis: () => answer,
 });
 
+const companyA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const companyB = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const ownerDown = new CoreSearchProjectionUnavailable({
+  code: 'core_search_projection_unavailable',
+  reason: 'Customer Context cannot answer for companies',
+});
+/** The deployed state: no company owner answers, so no company slice is ever planned or retired. */
+const unavailableCompanies: CounterpartyDiscoverySources = {
+  coverage: () => Effect.die('Planning never builds coverage'),
+  enrolledCounterparties: () => Effect.fail(ownerDown),
+  sliceBasis: () => Effect.fail(ownerDown),
+};
+const enrolledCompanies = (...counterpartyIds: string[]): CounterpartyDiscoverySources => ({
+  ...unavailableCompanies,
+  enrolledCounterparties: () => Effect.succeed({ counterpartyIds, generation: 'v1:g', outcome: 'ENROLLED' }),
+  sliceBasis: () =>
+    Effect.succeed({
+      basis: {
+        basisKey: `v1:${'b'.repeat(64)}`,
+        tuple: { channel: 'B2B', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
+      },
+      outcome: 'ELIGIBLE_PROJECTION_BASIS',
+    }),
+});
+
 const unusedStore: RunnerStore = {
   acknowledge: () => Effect.die('unused'),
   claimLease: () => Effect.die('unused'),
@@ -108,6 +135,7 @@ const planInput = (
 const fixture = (
   answer: Effect.Effect<SliceBasis, InstanceType<typeof CoreSearchProjectionUnavailable>>,
   stored: readonly object[] = [],
+  companies: CounterpartyDiscoverySources = unavailableCompanies,
 ) => {
   const dialect = new PgDialect();
   const writes: { readonly name: string; readonly params: readonly unknown[] }[] = [];
@@ -153,6 +181,7 @@ const fixture = (
     return (yield* discoveryRunnerSteps(context, { leaseDurationMs: 300_000 }))({ legalEntityId: sellerKey, tenantId });
   }).pipe(
     Effect.provideService(DiscoveryBuildSourcesService, { forDelivery: () => discoveryOwners(answer) }),
+    Effect.provideService(CounterpartyDiscoverySourcesService, { forDelivery: () => companies }),
     Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
     Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );
@@ -172,6 +201,67 @@ it.effect(
       expect(writes[0]?.params).toEqual(expect.arrayContaining(['cz-shop', 'cz', 'cs-CZ']));
       expect(JSON.stringify(writes[0]?.params)).toContain(`v1:${'a'.repeat(64)}`);
     }),
+);
+
+it.effect('plans one slice per enrolled company beside the Guest slice of the tuple', () =>
+  Effect.gen(function* plansCompanies() {
+    const { completed, input, steps, writes } = fixture(
+      Effect.succeed(eligible),
+      [],
+      enrolledCompanies(companyA, companyB),
+    );
+    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+    expect(completed).toEqual([[requestId]]);
+    expect(writes.map(({ name }) => name)).toEqual([
+      runRoutines.upsertSlicePlan.name,
+      runRoutines.upsertSlicePlan.name,
+      runRoutines.upsertSlicePlan.name,
+    ]);
+    // The Guest slice names no company; each company slice names exactly its own Counterparty.
+    expect(writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
+  }),
+);
+
+it.effect('an unavailable company owner neither holds the enrollment nor touches any company slice', () =>
+  Effect.gen(function* keepsCompanies() {
+    const companySlice = {
+      basisKey: `v1:${'b'.repeat(64)}`,
+      key: { ...sliceKey, channel: 'B2B', counterpartyId: companyA, subjectClass: 'COUNTERPARTY' },
+      retired: false,
+      sliceId: '00000000-0000-4000-8000-0000000000c1',
+    };
+    const { completed, input, steps, writes } = fixture(Effect.succeed(eligible), [companySlice]);
+    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+    expect(completed).toEqual([[requestId]]);
+    expect(writes.map(({ params }) => params.at(-1))).toEqual([null]);
+  }),
+);
+
+it.effect('a company the enrolment no longer lists loses its slice, and only that company', () =>
+  Effect.gen(function* retiresALeavingCompany() {
+    const slice = (counterpartyId: string, sliceId: string) => ({
+      basisKey: `v1:${'b'.repeat(64)}`,
+      key: { ...sliceKey, channel: 'B2B', counterpartyId, subjectClass: 'COUNTERPARTY' },
+      retired: false,
+      sliceId,
+    });
+    const leaving = '00000000-0000-4000-8000-0000000000c1';
+    const staying = '00000000-0000-4000-8000-0000000000c2';
+    const { input, steps, writes } = fixture(
+      Effect.succeed(eligible),
+      [
+        { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
+        slice(companyA, leaving),
+        slice(companyB, staying),
+      ],
+      enrolledCompanies(companyB),
+    );
+    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+    expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+    expect(writes[0]?.params).toContain(leaving);
+    expect(writes[0]?.params).not.toContain(staying);
+    expect(writes[0]?.params).not.toContain(storedSliceId);
+  }),
 );
 
 it.effect('retires the stored slice when the owner proves the tuple no longer applies', () =>

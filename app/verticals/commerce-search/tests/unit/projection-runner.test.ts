@@ -20,6 +20,9 @@ const first = '6b3cd2ad-0750-4b67-8494-c819fcc1d402';
 const second = 'c9b38867-a2ca-458e-8abb-f6123f815c8f';
 const leaseDurationMs = 10_000;
 
+/** No company owner answers: the Guest planning of these tests never decides a company. */
+const noCompanies = () => Effect.succeed({ basis: { outcome: 'UNAVAILABLE' as const }, enrolled: null });
+
 const tuple = { languageTag: 'cs-CZ', marketId: 'cz', storefrontAppId: '7d7506dd-70d8-47e5-be2a-65615d8af230' };
 const payload = Schema.decodeUnknownSync(RequestSearchProjectionWorkPayloadSchema);
 const enroll = payload({ ...tuple, kind: 'ENROLL' }, PROJECTION_WORK_PARSE_OPTIONS);
@@ -340,6 +343,7 @@ it.effect('plans only explicitly enrolled tuples with fresh exact owner proof', 
         { enrollment, requestId: second },
       ],
       readBasis,
+      readCompanies: noCompanies,
       readSlices: Effect.succeed([]),
       scope,
     });
@@ -752,6 +756,7 @@ const slowPlanner = () => {
           }),
         );
       },
+      readCompanies: noCompanies,
       readSlices: withLease(() => Effect.succeed([])),
       scope,
     });

@@ -1,9 +1,5 @@
 import { GuestCoverageBuildIdSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type {
-  GuestCoverageBuildResponse,
-  GuestCoverageSeal,
-  GuestCoverageSlice,
-} from '@app/assortment-contracts/guest-discovery-coverage';
+import type { GuestCoverageBuildResponse, GuestCoverageSeal } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CATALOG_SEARCH_REF_LIMIT,
   catalogSearchBasisStamp,
@@ -24,6 +20,8 @@ import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
 import { completeCatalogRows } from '../owner-sources/catalog-rows.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
+import { beginRequest, statusRequest } from '../slice/coverage.ts';
+import type { DiscoveryCoverageBuildRequest, DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { encodeDiscoveryLaneCoverage } from './activation-proof.ts';
 import { catchUpDiscoveryLane, invalidatedSince } from './catch-up.ts';
 import type { DiscoveryCatchUpPorts, DiscoveryStagingCatchUp } from './catch-up.ts';
@@ -67,7 +65,13 @@ type RunStateWrite<K extends 'finishRun' | 'recordRunPage' | 'sealLane' | 'stage
 
 type CoreStore = Pick<CoreSearchProjectionStoreService, 'readGenerationForWorker' | 'rebuildGeneration'>;
 type Activation = ReturnType<CoreStore['rebuildGeneration']>;
-type OwnerSources = Pick<ReturnType<typeof makeDiscoveryBuildSources>, 'catalog' | 'coverage'>;
+/** Catalog, and the coverage build of exactly the run's own audience (the Guest slice or one company's). */
+interface OwnerSources {
+  readonly catalog: ReturnType<typeof makeDiscoveryBuildSources>['catalog'];
+  readonly coverage: (
+    request: DiscoveryCoverageBuildRequest,
+  ) => Effect.Effect<GuestCoverageBuildResponse, ReturnType<typeof unavailable>>;
+}
 
 export interface DiscoveryRebuildPorts {
   readonly catchUp?: DiscoveryCatchUpPorts;
@@ -139,7 +143,7 @@ export interface ClaimedDiscoveryRun {
   readonly sellingLegalEntityId: string;
   /** The delivery controls deferral before starting the next whole page. */
   readonly shouldDefer: Effect.Effect<boolean>;
-  readonly slice: GuestCoverageSlice;
+  readonly slice: DiscoveryCoverageSlice;
 }
 
 const rejectsBuild = (response: GuestCoverageBuildResponse, step: typeof begin | typeof page | typeof seal) =>
@@ -159,7 +163,7 @@ const startBuild = Effect.fn('CommerceSearch.startDiscoveryBuild')(function* sta
     return yield* invalidDiscoveryRun('Invalid Assortment build version');
   }
   {
-    const started = yield* owners.coverage({ buildId, buildVersion, catalogBasis, slice, step: begin });
+    const started = yield* owners.coverage(beginRequest(slice, { buildId, buildVersion, catalogBasis }));
     if (rejectsBuild(started, begin)) {
       return restart;
     }
@@ -425,11 +429,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
   if (!sameCatalogSearchBasis(fresh.basis, terminalBasis)) {
     return false;
   }
-  const answer = yield* owners.coverage({
-    seal: { digest: proof.digest, setId: proof.setId },
-    slice: run.slice,
-    step: statusStep,
-  });
+  const answer = yield* owners.coverage(statusRequest(run.slice, { digest: proof.digest, setId: proof.setId }));
   if (answer.step === statusStep && answer.outcome === 'STALE') {
     return false;
   }
@@ -715,7 +715,8 @@ const activateDiscoveryRun = Effect.fn('CommerceSearch.activateDiscoveryRun')(fu
   const proof = evidence.build.result.seal;
   const baseEvidence = evidence;
   const catchUp = Effect.fn('CommerceSearch.catchUpCompletedDiscoveryRun')(function* catchUp() {
-    if (ports.catchUp === undefined) {
+    // A company lane is never patched forward: it is rebuilt against a fresh seal of its own company.
+    if (ports.catchUp === undefined || slice.channel !== 'B2C') {
       return abandoned;
     }
     const resume = yield* ports.readCatchUp(run);

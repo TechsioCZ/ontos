@@ -332,6 +332,10 @@ const inMemoryStores = (registrations: readonly CoreSearchProjectionRegistration
     Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
   );
 
+/** Covered changes patch only a Guest lane; a company lane is rebuilt against a fresh seal instead. */
+const guestSliceOf = ({ slice }: DiscoveryActivationRunEvidence) =>
+  Schema.decodeUnknownSync(GuestCoverageSliceSchema)(slice);
+
 /** One terminal owner PATCH with its own identity and nonempty affected set. */
 const patch = (
   run: DiscoveryActivationRunEvidence,
@@ -358,7 +362,7 @@ const patch = (
       patchId: part.patchId,
       previous: { digest: previousSeal.digest, setId: previousSeal.setId },
       productRefs,
-      slice: run.slice,
+      slice: guestSliceOf(run),
       step: 'PATCH',
       terminal: true,
     },
@@ -472,7 +476,7 @@ const coveredChangeSetup = Effect.fnUntraced(function* coveredChangeSetup() {
     mutationKeys: [productId, otherId],
     rebuildVersion: '1',
     scope: run.scope,
-    slice: run.slice,
+    slice: guestSliceOf(run),
     unit,
   };
   const changeProof = (changeKey: typeof firstKey, mutationKeys: readonly string[]) =>

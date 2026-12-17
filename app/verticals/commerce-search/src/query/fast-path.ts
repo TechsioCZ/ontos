@@ -134,6 +134,7 @@ export interface StorefrontFastHandle {
   ) => Effect.Effect<VerifiedDiscoveryRelease, Unavailable, R>;
 }
 
+/** One memo per lane audience: a company's lane never shares a memo with the Guest lane or another company. */
 const memoKey = (key: DiscoveryLaneKey, registration: string | undefined): string =>
   [
     key.tenantId,
@@ -142,6 +143,7 @@ const memoKey = (key: DiscoveryLaneKey, registration: string | undefined): strin
     key.channel,
     key.languageTag,
     key.marketId ?? '',
+    ...(key.counterpartyId === undefined ? [] : [key.counterpartyId]),
     registration ?? '',
   ]
     .map((part) => `${String(part.length)}:${part}`)

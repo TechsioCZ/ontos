@@ -158,7 +158,7 @@ const fixture = Effect.gen(function* projectionFixture() {
     return {
       enroll: (slice: string) =>
         run(client<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
-        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb)`),
+        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb, null::uuid)`),
       promote: (lane: string, binding: string | null, fingerprint = profile) =>
         run(client`select * from commerce_search.commerce_search_promote_lane(
         ${tenant}, ${seller}, ${lane}, ${binding}::jsonb, 0, ${fingerprint})`),
@@ -1246,6 +1246,49 @@ it.live('serializes first runner claims across commit and rollback of an uncommi
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
+it.live('keeps one slice per company of a tuple beside its Guest slice, and the Guest slice names no company', () =>
+  Effect.gen(function* verifyCompanySlices() {
+    const { first, tenant } = yield* fixture;
+    const seller = crypto.randomUUID();
+    const companyA = crypto.randomUUID();
+    const companyB = crypto.randomUUID();
+    const enroll = (slice: string, company: string | null) =>
+      scope(
+        first,
+        tenant,
+        seller,
+        first<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
+        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb, ${company}::uuid)`,
+      );
+    const [guest] = yield* enroll(crypto.randomUUID(), null);
+    const [a] = yield* enroll(crypto.randomUUID(), companyA);
+    const [b] = yield* enroll(crypto.randomUUID(), companyB);
+    // Planning a company again keeps its own slice identity; the Guest slice stays one per tuple.
+    const [aAgain] = yield* enroll(crypto.randomUUID(), companyA);
+    const [guestAgain] = yield* enroll(crypto.randomUUID(), null);
+    expect(new Set([guest?.sliceId, a?.sliceId, b?.sliceId]).size).toBe(3);
+    expect(aAgain?.sliceId).toBe(a?.sliceId);
+    expect(guestAgain?.sliceId).toBe(guest?.sliceId);
+    const stored = yield* scope(
+      first,
+      tenant,
+      seller,
+      first<{ channel: string; counterpartyId: string | null; subjectClass: string }>`select channel,
+        counterparty_id::text as "counterpartyId", subject_class as "subjectClass"
+        from commerce_search.discovery_slices where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}
+        order by counterparty_id nulls first`,
+    );
+    expect(stored).toEqual([
+      { channel: 'B2C', counterpartyId: null, subjectClass: 'GUEST' },
+      ...[companyA, companyB].toSorted().map((counterpartyId) => ({
+        channel: 'B2B',
+        counterpartyId,
+        subjectClass: 'COUNTERPARTY',
+      })),
+    ]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
 it.live('preserves opaque Market spellings and rejects invalid stored enrollment shapes', () =>
   Effect.gen(function* verifyEnrollment() {
     const { first, tenant } = yield* fixture;
@@ -1256,7 +1299,7 @@ it.live('preserves opaque Market spellings and rejects invalid stored enrollment
         tenant,
         seller,
         first<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
-        ${tenant}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${market}, 'cs', ${knownLayout}::jsonb)`,
+        ${tenant}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${market}, 'cs', ${knownLayout}::jsonb, null::uuid)`,
       );
     const [upper] = yield* enroll('sample-store', 'OpaqueMarket');
     const [lower] = yield* enroll('sample-store', 'opaquemarket');

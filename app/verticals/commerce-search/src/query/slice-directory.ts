@@ -6,7 +6,7 @@ import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { coreSearchGenerationCurrentSql } from '@app/core-runtime/search/structured/live';
 import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
@@ -43,12 +43,39 @@ export type DiscoveryGuest = Pick<
 >;
 
 /**
- * A slice key whose market may be open: before admission names the storefront's default market, only the one live
- * slice of the storefront, channel and language identifies a lane.
+ * The key of the public Guest lane, whose market may be open: before admission names the storefront's default market,
+ * only the one live slice of the storefront, channel and language identifies a lane. It names no company, so it never
+ * resolves a company's lane.
  */
-export type DiscoveryLaneKey = Omit<DiscoveryGuest, 'marketId'> & { readonly marketId?: DiscoveryGuest['marketId'] };
+export type GuestLaneKey = Omit<DiscoveryGuest, 'marketId'> & {
+  readonly counterpartyId?: undefined;
+  readonly marketId?: DiscoveryGuest['marketId'];
+};
+
+/**
+ * The key of exactly one company's lane: the B2B tuple and the one Counterparty its index is sealed for. It resolves
+ * only that company's slice, never the Guest slice and never another company's. No admission builds one yet: serving a
+ * company lane needs its own admission and live seal verification, so every serving reader below takes only a
+ * Guest lane key.
+ */
+export type CompanyLaneKey = Omit<GuestLaneKey, 'channel' | 'counterpartyId'> & {
+  readonly channel: 'B2B';
+  readonly counterpartyId: string;
+};
+
+export type DiscoveryLaneKey = CompanyLaneKey | GuestLaneKey;
 
 const guestSubjectClass: GuestStorefrontDiscoveryContext['subject']['kind'] = 'GUEST';
+const companySubjectClass = 'COUNTERPARTY';
+
+/** The slices of exactly the key's audience: the Guest slice, or the one company's slice. */
+const sameAudience = (key: DiscoveryLaneKey) =>
+  key.counterpartyId === undefined
+    ? and(eq(discoverySlices.subjectClass, guestSubjectClass), isNull(discoverySlices.counterpartyId))
+    : and(
+        eq(discoverySlices.subjectClass, companySubjectClass),
+        eq(discoverySlices.counterpartyId, key.counterpartyId.toLowerCase()),
+      );
 const decodeMarketId = Schema.decodeUnknownOption(GuestStorefrontDiscoveryContextSchema.fields.marketId);
 
 export type ServingLane = Omit<
@@ -127,7 +154,7 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
               : eq(discoverySlices.marketId, key.marketId),
             eq(discoverySlices.channel, key.channel),
             eq(discoverySlices.languageTag, key.languageTag),
-            eq(discoverySlices.subjectClass, guestSubjectClass),
+            sameAudience(key),
           ),
         )
         .limit(2)
@@ -406,7 +433,7 @@ type NotServingStage = typeof NotServingStageSchema.Type;
 /** The slice entry's lane as published at `published` (the lane row or its staged successor), checked at `now`. */
 export const decodeServingEntry = (
   entry: Option.Option<DirectoryEntry>,
-  key: DiscoveryLaneKey,
+  key: GuestLaneKey,
   now: DateTime.Utc,
   published: (lane: LaneRow) => LaneRow,
   selection?: LaneSelection,
@@ -476,7 +503,7 @@ export const decodeServingEntry = (
 };
 
 const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
-  key: DiscoveryLaneKey,
+  key: GuestLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
@@ -492,7 +519,7 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
 });
 
 export const readServingLane = (
-  key: DiscoveryLaneKey,
+  key: GuestLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,

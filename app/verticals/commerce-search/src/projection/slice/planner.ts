@@ -1,16 +1,16 @@
 import { Schema } from 'effect';
 
-import { canonicalSliceUuid, discoverySliceIdentity } from './identity.ts';
-import type { DiscoverySliceKey } from './identity.ts';
+import { DiscoverySliceCounterpartyIdSchema, canonicalSliceUuid, discoverySliceIdentity } from './identity.ts';
+import type { CounterpartyDiscoverySliceKey, DiscoverySliceKey, GuestDiscoverySliceKey } from './identity.ts';
 
 /** The verified scope of the projection work: one Tenant and one selling Legal Entity. */
-export type SlicePlanningScope = Pick<DiscoverySliceKey, 'sellingLegalEntityId' | 'tenantId'>;
+export type SlicePlanningScope = Pick<GuestDiscoverySliceKey, 'sellingLegalEntityId' | 'tenantId'>;
 
 /** An explicit tuple named by the governed action. It is a hint, not owner proof. */
-export type SliceEnrollment = Pick<DiscoverySliceKey, 'languageTag' | 'marketId' | 'storefrontAppId'>;
+export type SliceEnrollment = Pick<GuestDiscoverySliceKey, 'languageTag' | 'marketId' | 'storefrontAppId'>;
 
 /** The exact tuple Customer Context confirmed. The Guest subject class is implied by the read. */
-export type SliceBasisTuple = Omit<DiscoverySliceKey, 'subjectClass'>;
+export type SliceBasisTuple = Omit<GuestDiscoverySliceKey, 'subjectClass'>;
 
 /**
  * Structural view of the Customer Context `guest-discovery-slice-basis` answer for one enrollment.
@@ -72,7 +72,7 @@ export interface SlicePlanInput {
   readonly slices: readonly StoredSlice[];
 }
 
-const enrolledKey = (scope: SlicePlanningScope, enrollment: SliceEnrollment): DiscoverySliceKey => ({
+const enrolledKey = (scope: SlicePlanningScope, enrollment: SliceEnrollment): GuestDiscoverySliceKey => ({
   channel: 'B2C',
   languageTag: enrollment.languageTag,
   marketId: enrollment.marketId,
@@ -99,7 +99,7 @@ const sameObservation = (left: SliceBasisObservation, right: SliceBasisObservati
 const refusal = (
   scope: SlicePlanningScope,
   enrollment: SliceEnrollment,
-  tuple: SliceBasisTuple,
+  tuple: Omit<SliceBasisTuple, 'channel'>,
 ): SliceRefusal | undefined => {
   if (!(sameUuid(tuple.tenantId, scope.tenantId) && sameUuid(tuple.sellingLegalEntityId, scope.sellingLegalEntityId))) {
     return 'ANOTHER_SELLER';
@@ -174,4 +174,129 @@ export const planEnrolledSlices = ({ candidates, scope, slices }: SlicePlanInput
           },
     ];
   });
+};
+
+/** The exact B2B tuple Customer Context confirmed for a storefront slice. It names no company. */
+export type CounterpartyBasisTuple = Omit<SliceBasisTuple, 'channel'> & { readonly channel: 'B2B' };
+
+/**
+ * Structural view of the Customer Context B2B slice basis answer for one enrolled tuple. Only an eligible basis is
+ * owner proof that the tuple is a B2B slice; it says nothing about which companies are enrolled on it.
+ */
+export type CounterpartyBasisObservation =
+  | {
+      readonly basis: { readonly basisKey: string; readonly tuple: CounterpartyBasisTuple };
+      readonly outcome: 'ELIGIBLE_PROJECTION_BASIS';
+    }
+  | { readonly outcome: 'NOT_APPLICABLE' }
+  | { readonly outcome: 'UNAVAILABLE' };
+
+/**
+ * Structural view of the Customer Context list of Counterparties enrolled for B2B discovery on one storefront: the
+ * whole set at one owner generation, every page read, or nothing. A partial list is never an observation.
+ */
+export type EnrolledCounterpartiesObservation =
+  | { readonly counterpartyIds: readonly string[]; readonly generation: string; readonly outcome: 'ENROLLED' }
+  | { readonly outcome: 'UNAVAILABLE' };
+
+export interface CounterpartySlicePlanInput {
+  readonly basis: CounterpartyBasisObservation;
+  /** Read only for an eligible basis; null when it was not read. */
+  readonly enrolled: EnrolledCounterpartiesObservation | null;
+  readonly enrollment: SliceEnrollment;
+  readonly scope: SlicePlanningScope;
+  readonly slices: readonly StoredSlice[];
+}
+
+export type CounterpartySlicePlan =
+  | { readonly decisions: readonly SliceDecision[]; readonly kind: 'DECIDED' }
+  | { readonly kind: 'REFUSED'; readonly reason: SliceRefusal }
+  | { readonly kind: 'UNRESOLVED'; readonly reason: 'BASIS_UNAVAILABLE' | 'ENROLMENT_UNAVAILABLE' };
+
+const isCounterpartyId = Schema.is(DiscoverySliceCounterpartyIdSchema);
+
+const companyKey = (
+  scope: SlicePlanningScope,
+  enrollment: SliceEnrollment,
+  counterpartyId: CounterpartyDiscoverySliceKey['counterpartyId'],
+): CounterpartyDiscoverySliceKey => ({
+  channel: 'B2B',
+  counterpartyId,
+  languageTag: enrollment.languageTag,
+  marketId: enrollment.marketId,
+  sellingLegalEntityId: canonicalSliceUuid(scope.sellingLegalEntityId),
+  storefrontAppId: enrollment.storefrontAppId,
+  subjectClass: 'COUNTERPARTY',
+  tenantId: canonicalSliceUuid(scope.tenantId),
+});
+
+/** The stored live company slices of exactly this seller and tuple, whichever company each serves. */
+const liveCompanySlicesOf = (
+  slices: readonly StoredSlice[],
+  scope: SlicePlanningScope,
+  enrollment: SliceEnrollment,
+): readonly { readonly key: CounterpartyDiscoverySliceKey; readonly sliceId: string }[] =>
+  slices.flatMap(({ key, retired, sliceId }) =>
+    !retired &&
+    key.subjectClass === 'COUNTERPARTY' &&
+    sameUuid(key.tenantId, scope.tenantId) &&
+    sameUuid(key.sellingLegalEntityId, scope.sellingLegalEntityId) &&
+    key.storefrontAppId === enrollment.storefrontAppId &&
+    key.marketId === enrollment.marketId &&
+    key.languageTag === enrollment.languageTag
+      ? [{ key, sliceId }]
+      : [],
+  );
+
+/**
+ * Decides the company slices of one enrolled B2B tuple: one slice per Counterparty Customer Context lists as enrolled,
+ * never one shared by two companies and never the Guest slice.
+ *
+ * Customer Context decides twice. The B2B basis says whether the tuple is a B2B slice at all: NOT_APPLICABLE retires
+ * every live company slice of the tuple, UNAVAILABLE proves nothing and changes nothing, and a basis for another
+ * seller, Market or tuple is refused. Only for an eligible basis does the enrolled list count: each listed company
+ * keeps its live slice or gets a planned one, and a live company slice whose Counterparty the complete list no longer
+ * names is retired, so a company that leaves loses its index at once. An unreadable or malformed list proves nothing.
+ * Guest slices and slices of other tuples are never touched.
+ */
+export const planCounterpartySlices = ({
+  basis,
+  enrolled,
+  enrollment,
+  scope,
+  slices,
+}: CounterpartySlicePlanInput): CounterpartySlicePlan => {
+  const live = liveCompanySlicesOf(slices, scope, enrollment);
+  if (basis.outcome === 'UNAVAILABLE') {
+    return { kind: 'UNRESOLVED', reason: 'BASIS_UNAVAILABLE' };
+  }
+  if (basis.outcome === 'NOT_APPLICABLE') {
+    return {
+      decisions: live.map(({ key, sliceId }) => ({ key, kind: 'RETIRE', sliceId })),
+      kind: 'DECIDED',
+    };
+  }
+  const reason = refusal(scope, enrollment, basis.basis.tuple);
+  if (reason !== undefined || basis.basis.tuple.channel !== 'B2B') {
+    return { kind: 'REFUSED', reason: reason ?? 'ANOTHER_TUPLE' };
+  }
+  if (enrolled === null || enrolled.outcome === 'UNAVAILABLE' || !enrolled.counterpartyIds.every(isCounterpartyId)) {
+    return { kind: 'UNRESOLVED', reason: 'ENROLMENT_UNAVAILABLE' };
+  }
+  const { basisKey } = basis.basis;
+  const companies = [...new Set(enrolled.counterpartyIds.filter(isCounterpartyId))];
+  const stored = new Map(slices.map((slice) => [discoverySliceIdentity(slice.key), slice]));
+  const kept = companies.map((counterpartyId): SliceDecision => {
+    const key = companyKey(scope, enrollment, counterpartyId);
+    const slice = stored.get(discoverySliceIdentity(key));
+    if (slice === undefined || slice.retired) {
+      return { basisKey, key, kind: 'PLAN', retiredSliceId: slice?.sliceId ?? null };
+    }
+    return { basisChanged: slice.basisKey !== basisKey, basisKey, key, kind: 'KEEP', sliceId: slice.sliceId };
+  });
+  const listed = new Set(companies);
+  const left = live.flatMap(({ key, sliceId }): SliceDecision[] =>
+    listed.has(key.counterpartyId) ? [] : [{ key, kind: 'RETIRE', sliceId }],
+  );
+  return { decisions: [...kept, ...left], kind: 'DECIDED' };
 };

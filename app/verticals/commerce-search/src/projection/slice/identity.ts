@@ -33,16 +33,28 @@ const languageTag = Schema.String.check(
   }),
 );
 
-const sliceKeyFields = Schema.Struct({
+/** The Party Registry Counterparty one company's index is sealed for, in its one canonical lowercase spelling. */
+const counterpartyIdText = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
+export const DiscoverySliceCounterpartyIdSchema = counterpartyIdText.pipe(
+  Schema.brand('DiscoverySliceCounterpartyId'),
+  Schema.decodeTo(counterpartyIdText),
+);
+
+const tupleFields = { languageTag, marketId, sellingLegalEntityId, storefrontAppId, tenantId };
+const guestKeyFields = Schema.Struct({
+  ...tupleFields,
   channel: Schema.Literal('B2C'),
-  languageTag,
-  marketId,
-  sellingLegalEntityId,
-  storefrontAppId,
+  // A Guest key carrying a company would otherwise decode as the Guest slice and drop the company unnoticed.
+  counterpartyId: Schema.optionalKey(Schema.Never),
   subjectClass: Schema.Literal('GUEST'),
-  tenantId,
 });
-const sliceKeyNames = new Set(Object.keys(sliceKeyFields.fields));
+const counterpartyKeyFields = Schema.Struct({
+  ...tupleFields,
+  channel: Schema.Literal('B2B'),
+  counterpartyId: DiscoverySliceCounterpartyIdSchema,
+  subjectClass: Schema.Literal('COUNTERPARTY'),
+});
+const sliceKeyNames = new Set([...Object.keys(guestKeyFields.fields), ...Object.keys(counterpartyKeyFields.fields)]);
 const onlySliceKeyNames = Schema.Record(Schema.String, Schema.Unknown).check(
   Schema.makeFilter((value) =>
     Object.keys(value).every((name) => sliceKeyNames.has(name))
@@ -52,14 +64,30 @@ const onlySliceKeyNames = Schema.Record(Schema.String, Schema.Unknown).check(
 );
 
 /**
- * Natural key of one Guest discovery slice. Tenant and selling Legal Entity come from the verified
- * scope of the projection work, never from a payload. The language is the exact canonical tag, not
- * a language family, and the Market is explicit: there is no default or first eligible Market.
- * A property outside the key is rejected by the schema itself, whatever options the caller decodes
- * with, so no further dimension can ride along unnoticed.
+ * Natural key of one discovery slice: the public Guest slice of a B2C tuple, or the slice of exactly one company
+ * (Counterparty) on a B2B tuple. Tenant and selling Legal Entity come from the verified scope of the projection work,
+ * never from a payload. The language is the exact canonical tag, not a language family, and the Market is explicit:
+ * there is no default or first eligible Market. A company slice is never shared: two Counterparties of one tuple
+ * are two slices, and neither is ever the Guest slice. A property outside the key is rejected by the schema itself,
+ * whatever options the caller decodes with, so no further dimension can ride along unnoticed.
  */
-export const DiscoverySliceKeySchema = onlySliceKeyNames.pipe(Schema.decodeTo(sliceKeyFields));
+export const DiscoverySliceKeySchema = onlySliceKeyNames.pipe(
+  Schema.decodeTo(Schema.Union([guestKeyFields, counterpartyKeyFields])),
+);
 export type DiscoverySliceKey = typeof DiscoverySliceKeySchema.Type;
+export type GuestDiscoverySliceKey = Extract<DiscoverySliceKey, { readonly subjectClass: 'GUEST' }>;
+export type CounterpartyDiscoverySliceKey = Extract<DiscoverySliceKey, { readonly subjectClass: 'COUNTERPARTY' }>;
+export type DiscoverySliceCounterpartyId = CounterpartyDiscoverySliceKey['counterpartyId'];
+
+/** The audience a slice serves: the public Guest, or one named company. */
+export type DiscoverySliceAudience =
+  | { readonly subjectClass: 'GUEST' }
+  | { readonly counterpartyId: string; readonly subjectClass: 'COUNTERPARTY' };
+
+export const discoverySliceAudience = (key: DiscoverySliceKey): DiscoverySliceAudience =>
+  key.subjectClass === 'GUEST'
+    ? { subjectClass: 'GUEST' }
+    : { counterpartyId: key.counterpartyId, subjectClass: 'COUNTERPARTY' };
 
 /**
  * The one spelling of a Tenant or selling Legal Entity identifier. A UUID is the same value in
@@ -71,7 +99,8 @@ export const canonicalSliceUuid = (value: string): string => value.toLowerCase()
 /**
  * One text per natural key. Every part carries its length, so a Market identifier that contains
  * the separator cannot collide with another slice. Tenant and selling Legal Entity enter in their
- * canonical spelling, so the letter case of a UUID never makes a second slice.
+ * canonical spelling, so the letter case of a UUID never makes a second slice. A company slice adds its
+ * Counterparty as the last part; the Guest identity is unchanged by the company dimension.
  */
 export const discoverySliceIdentity = (key: DiscoverySliceKey): string =>
   [
@@ -82,6 +111,7 @@ export const discoverySliceIdentity = (key: DiscoverySliceKey): string =>
     key.channel,
     key.languageTag,
     key.subjectClass,
+    ...(key.subjectClass === 'GUEST' ? [] : [canonicalSliceUuid(key.counterpartyId)]),
   ]
     .map((part) => `${part.length}:${part}`)
     .join('|');

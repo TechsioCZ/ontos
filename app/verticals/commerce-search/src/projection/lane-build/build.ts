@@ -27,6 +27,13 @@ const sameTuple = (slice: LaneWorkSlice, request: RunnerRequest['request']) =>
   slice.marketId === request.marketId &&
   slice.storefrontAppId === request.storefrontAppId;
 
+/**
+ * A REBUILD the runner queued for one lane names its slice and rebuilds only that slice, so a company's stale seal
+ * never rebuilds the Guest slice or another company. An Action REBUILD names a tuple and covers all of its slices.
+ */
+const namesSlice = (slice: LaneWorkSlice, { request, sliceId }: Pick<RunnerRequest, 'request' | 'sliceId'>) =>
+  sliceId === undefined ? sameTuple(slice, request) : sliceId === slice.sliceId;
+
 const needsBuild = (slice: LaneWorkSlice) =>
   Option.isNone(slice.servingLaneId) || slice.lanes.some(({ run }) => Option.isSome(run));
 
@@ -36,8 +43,8 @@ const needsBuild = (slice: LaneWorkSlice) =>
  * without an owner change, but must not jump the queue ahead of an explicit request or unfinished work.
  */
 export const laneTargets = (work: LaneWork, requests: readonly RunnerRequest[]): readonly LaneTarget[] => {
-  const rebuilds = requests.flatMap(({ request }) => (request.kind === 'REBUILD' ? [request] : []));
-  const rebuilt = (slice: LaneWorkSlice) => rebuilds.some((request) => sameTuple(slice, request));
+  const rebuilds = requests.filter(({ request }) => request.kind === 'REBUILD');
+  const rebuilt = (slice: LaneWorkSlice) => rebuilds.some((entry) => namesSlice(slice, entry));
   return [
     ...work.slices.flatMap((slice) => (rebuilt(slice) ? [{ rebuild: true, sliceId: slice.sliceId }] : [])),
     ...work.slices.flatMap((slice) =>
@@ -190,11 +197,11 @@ export const buildRequestedLanes = Effect.fn('CommerceSearch.buildRequestedLanes
     if (slice === undefined) {
       return true;
     }
-    const ids = input.requests.flatMap(({ request, requestId }) =>
-      request.kind === 'REBUILD' &&
-      sameTuple(slice, request) &&
-      work.slices.every((other) => !sameTuple(other, request) || finished.has(other.sliceId))
-        ? [requestId]
+    const ids = input.requests.flatMap((entry) =>
+      entry.request.kind === 'REBUILD' &&
+      namesSlice(slice, entry) &&
+      work.slices.every((other) => !namesSlice(other, entry) || finished.has(other.sliceId))
+        ? [entry.requestId]
         : [],
     );
     if (ids.length > 0) {

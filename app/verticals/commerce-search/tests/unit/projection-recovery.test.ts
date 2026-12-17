@@ -163,6 +163,7 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
     validUntilMs: 20_000,
   };
   const ports: DiscoveryReconciliationPorts = {
+    maintainCompanies: Effect.void,
     owners: {
       catalog: (request) => {
         if (Predicate.isTagged(request, 'BY_REFS')) {

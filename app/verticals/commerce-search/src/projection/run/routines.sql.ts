@@ -341,11 +341,11 @@ export const runRoutines = {
     [],
     `"laneId" uuid, "catalogBasis" jsonb, "coverageSetId" uuid, "coverageDigest" text, "sliceBasisKey" text,
       "validUntilMs" text, "releaseDeadlineMs" text, "evidenceKey" text, "languageTag" text, "marketId" text,
-      "storefrontAppId" text`,
+      "storefrontAppId" text, "counterpartyId" uuid`,
     `
     SELECT l.lane_id, l.catalog_basis, l.coverage_set_id, l.coverage_digest, l.slice_basis_key,
       ${epochMs('l.valid_until')}::text, ${epochMs('l.release_deadline')}::text, ${laneEvidenceKey},
-      s.language_tag, s.market_id, s.storefront_app_id
+      s.language_tag, s.market_id, s.storefront_app_id, s.counterparty_id
     FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
     WHERE ${servingLane}
     ORDER BY l.lane_id`,
@@ -421,6 +421,7 @@ export const runRoutines = {
       ),
       'slices', coalesce((
         SELECT jsonb_agg(jsonb_build_object(
+          'channel', s.channel, 'counterpartyId', s.counterparty_id,
           'languageTag', s.language_tag, 'marketId', s.market_id, 'servingLaneId', s.serving_lane_id,
           'sliceId', s.slice_id, 'state', s.state, 'storefrontAppId', s.storefront_app_id,
           'lanes', coalesce((
@@ -462,7 +463,8 @@ export const runRoutines = {
       'channel', s.channel, 'languageTag', s.language_tag, 'marketId', s.market_id,
       'sellingLegalEntityId', s.selling_legal_entity_id, 'storefrontAppId', s.storefront_app_id,
       'subjectClass', s.subject_class, 'tenantId', s.tenant_id
-    )
+    ) || CASE WHEN s.counterparty_id IS NULL THEN '{}'::jsonb
+      ELSE jsonb_build_object('counterpartyId', s.counterparty_id) END
     FROM commerce_search.discovery_slices s
     WHERE ${sliceScope}
     ORDER BY s.slice_id`,
@@ -569,6 +571,8 @@ export const runRoutines = {
   // Queue one REBUILD of the lane's slice under the live lease, only while the lane still serves with
   // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry. Success
   // is the append itself or the identical entry already pending under the same fence, never the lane alone.
+  // The entry names its slice: the rebuild of one company's (or the Guest) lane never rebuilds another slice
+  // of the same tuple.
   requestLaneRebuild: routine(
     'request_lane_rebuild',
     [text, uuid, text],
@@ -578,13 +582,15 @@ export const runRoutines = {
       SELECT jsonb_build_object(
           'kind', 'REBUILD', 'languageTag', s.language_tag, 'marketId', s.market_id,
           'storefrontAppId', s.storefront_app_id
-        ) AS request, ${rebuildRequestId} AS request_id
+        ) AS request, ${rebuildRequestId} AS request_id, s.slice_id
       FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
       CROSS JOIN LATERAL (SELECT md5(l.lane_id::text || ':' || $5) AS digest) h
       WHERE ${servingLane} AND l.lane_id = $4 AND ${laneEvidenceKey} = $5
     ), appended AS (
       UPDATE commerce_search.projection_runners runner
-      SET requested = runner.requested || jsonb_build_array(jsonb_build_object('request', t.request, 'requestId', t.request_id))
+      SET requested = runner.requested || jsonb_build_array(jsonb_build_object(
+        'request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id
+      ))
       FROM target t
       WHERE ${runnerLease} AND NOT EXISTS (
         SELECT 1 FROM ${queueEntries} WHERE entry.item->>'requestId' = t.request_id
@@ -594,7 +600,8 @@ export const runRoutines = {
       SELECT true FROM commerce_search.projection_runners runner, target t
       WHERE ${runnerLease} AND EXISTS (
         SELECT 1 FROM ${queueEntries}
-        WHERE ${isPendingEntry} AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id)
+        WHERE ${isPendingEntry}
+          AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id)
       )
     )
     SELECT EXISTS (SELECT 1 FROM appended) OR EXISTS (SELECT 1 FROM pending)`,
@@ -694,15 +701,18 @@ export const runRoutines = {
     RETURNING true`,
     `${lockRunner(successorLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
   ),
+  // $8 is the one company a B2B slice serves; none plans the B2C Guest slice.
   upsertSlicePlan: routine(
     'upsert_slice_plan',
-    [uuid, text, text, text, json],
+    [uuid, text, text, text, json, { ...uuid, nullable: true }],
     '"sliceId" uuid',
     `
     INSERT INTO commerce_search.discovery_slices AS s
-      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class, state, planned_from)
-    VALUES ($1, $2, $3, $4, $5, $6, 'B2C', 'GUEST', 'PLANNED', $7)
-    ON CONFLICT (tenant_id, storefront_app_id, market_id, channel, selling_legal_entity_id, language_tag, subject_class)
+      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class,
+       counterparty_id, state, planned_from)
+    VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $8 IS NULL THEN 'B2C' ELSE 'B2B' END,
+      CASE WHEN $8 IS NULL THEN 'GUEST' ELSE 'COUNTERPARTY' END, $8, 'PLANNED', $7)
+    ON CONFLICT ON CONSTRAINT commerce_search_discovery_slices_natural_uk
     DO UPDATE SET state = CASE WHEN s.state = 'RETIRED' THEN 'PLANNED' ELSE s.state END,
         retired_at = NULL, planned_from = EXCLUDED.planned_from, updated_at = statement_timestamp()
     WHERE ${sliceScope}
@@ -791,36 +801,19 @@ export const SELLER_LANE_REPLACEMENT_SQL = [runRoutines.promoteLane, runRoutines
   .join(statementBreakpoint);
 
 /**
- * The runner queue, seller reads, lease release, notice wake, reconciliation pass and run write-ahead
- * records, created once after the lane core basis migration together with projection_runners.reconcile_pass
- * and projection_runners.notice_generation,
- * and the claim that hands a released lease only to a newer runner key, replacing the installed claim.
+ * The company slice: the plan names its Counterparty, the slice reads, the lane work and the reconciled lanes carry
+ * it, and a lane rebuild names its exact slice. Two routines change their signature and are recreated with their
+ * grants; the others keep theirs.
  */
-export const RUNNER_WIRING_ROUTINE_SQL = [
-  ...[
-    runRoutines.acknowledgeRequests,
-    runRoutines.enqueueRequest,
-    runRoutines.noteRunnerWake,
-    runRoutines.readClaimStatus,
-    runRoutines.readLaneSlice,
-    runRoutines.readPendingSlices,
-    runRoutines.readReconcileLanes,
-    runRoutines.readReconcileSchedule,
-    runRoutines.readRequests,
-    runRoutines.readRunPages,
-    runRoutines.readRunRecord,
-    runRoutines.readSlices,
-    runRoutines.releaseRunnerLease,
-    runRoutines.requestLaneRebuild,
-    runRoutines.rotateRequests,
-    runRoutines.writeReconcilePass,
-    runRoutines.writeRunRecord,
-  ].map((definition) => renderRoutine(definition)),
-  renderRoutine(runRoutines.claimRunnerLease, replaceKeepAcl),
+export const COUNTERPARTY_SLICE_ROUTINE_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb);',
+  renderRoutine(runRoutines.upsertSlicePlan),
+  'DROP FUNCTION commerce_search.commerce_search_read_reconcile_lanes(uuid, uuid);',
+  renderRoutine(runRoutines.readReconcileLanes),
+  ...[runRoutines.readLaneWork, runRoutines.readSlices, runRoutines.requestLaneRebuild].map((definition) =>
+    renderRoutine(definition, replaceKeepAcl),
+  ),
 ].join(statementBreakpoint);
-
-/** The seller's lane work read of the lane-building runner, created once after the runner wiring. */
-export const LANE_BUILD_ROUTINE_SQL = renderRoutine(runRoutines.readLaneWork);
 
 /** The successor publication a runner stages before its Core commit, created once after the lane build. */
 export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);

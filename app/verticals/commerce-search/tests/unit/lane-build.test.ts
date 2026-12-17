@@ -36,6 +36,7 @@ import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
 import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { LaneDescriptor, LaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
+import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
 import { catchUpStep, reconcileStep, recoverStep } from '../../src/projection/lane-build/maintenance.ts';
 import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
@@ -83,6 +84,8 @@ const workJson = (servingLane = lane()) => ({
   slices: [
     {
       ...tuple,
+      channel: 'B2C',
+      counterpartyId: null,
       lanes: [],
       servingLaneId: null,
       sliceId: plannedSliceId,
@@ -90,6 +93,8 @@ const workJson = (servingLane = lane()) => ({
     },
     {
       ...servingTuple,
+      channel: 'B2C',
+      counterpartyId: null,
       lanes: [servingLane],
       servingLaneId,
       sliceId: servingSliceId,
@@ -129,6 +134,13 @@ const fixtureSlices = (servingLane = lane()) =>
   );
 
 const plannedLaneId = '00000000-0000-4000-8000-0000000000a1';
+
+/** The Guest fixtures never reach a company owner. */
+const noCompanies: CounterpartyDiscoverySources = {
+  coverage: () => Effect.die('unused'),
+  enrolledCounterparties: () => Effect.die('unused'),
+  sliceBasis: () => Effect.die('unused'),
+};
 const requestedLane = fixtureSlices(lane({ laneId: plannedLaneId, sealRevision: '0', state: 'REQUESTED' })).pipe(
   Effect.flatMap(({ serving }) => {
     const [requested] = serving.lanes;
@@ -413,6 +425,7 @@ const catalogBasis = {
 const servingLaneRow = {
   ...servingTuple,
   catalogBasis,
+  counterpartyId: null,
   coverageDigest: `v1-${'a'.repeat(64)}`,
   coverageSetId: '99999999-9999-4999-8999-999999999999',
   evidenceKey: '7:3:2',
@@ -534,6 +547,7 @@ it.effect('the idle layout check compares the active Core generation with the ef
       deliveryLaneBuildPorts(
         {
           capabilities,
+          companies: noCompanies,
           context,
           leaseDurationMs: 300_000,
           owners: {
@@ -577,6 +591,7 @@ const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
     const ports = deliveryLaneBuildPorts(
       {
         capabilities,
+        companies: noCompanies,
         context,
         leaseDurationMs: 300_000,
         owners: {
@@ -716,107 +731,111 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
   const unit = yield* discoveryProjectionUnit({ laneId: servingLaneId, tenantId });
   const published = mode === 'matching' || mode === 'changed';
   const reads: string[] = [];
-  const reconcile = reconcileStep({
-    context: worker,
-    owners: {
-      catalog: (query) =>
-        Effect.sync(() => {
-          if (Predicate.isTagged(query, 'BY_REFS')) {
-            reads.push('refs');
-            expect(query.productRefs).toEqual([productRef]);
-            return Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
-              _tag: 'REFS',
-              basis: catalogBasis,
-              rows: [candidateHead],
-            });
-          }
-          expect(Predicate.isTagged(query, 'ROOT')).toBe(true);
-          expect(query).toMatchObject({ limit: 1, locale: catalogBasis.locale });
-          return published
-            ? Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
-                _tag: 'PAGE',
+  const reconcile = reconcileStep(
+    {
+      companies: noCompanies,
+      context: worker,
+      owners: {
+        catalog: (query) =>
+          Effect.sync(() => {
+            if (Predicate.isTagged(query, 'BY_REFS')) {
+              reads.push('refs');
+              expect(query.productRefs).toEqual([productRef]);
+              return Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+                _tag: 'REFS',
                 basis: catalogBasis,
-                interval: { _tag: 'ROOT', throughProductId: productRef.resourceId },
-                position: { _tag: 'SUFFIX_EXHAUSTED' },
                 rows: [candidateHead],
-              })
-            : catalogPage('1');
-        }),
-      coverage: (query) =>
-        Effect.sync(() => {
-          const seal = { digest: servingLaneRow.coverageDigest, setId: servingLaneRow.coverageSetId };
-          expect(query).toEqual({ seal, slice: servingSlice, step: 'STATUS' });
-          return Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
-            outcome: 'CURRENT',
-            seal: {
-              ...seal,
-              catalogBasis: catalogSearchBasisStamp(catalogBasis),
-              classificationBasis: 'classification-1',
-              policyEpoch: 'policy-1',
-              sliceBasisKey: servingLaneRow.sliceBasisKey,
-              validFrom: '1970-01-01T00:00:00.000Z',
-              validUntil: '2100-01-01T00:00:00.000Z',
-            },
-            step: 'STATUS',
-          });
-        }),
-      sliceBasis: (query) =>
-        Effect.sync(() => {
-          expect(query).toEqual(servingSlice);
-          return Schema.decodeUnknownSync(GuestDiscoverySliceBasisOutcomeSchema)({
-            basis: {
-              basisKey: servingLaneRow.sliceBasisKey,
-              interval: {},
-              revisions: {
-                marketAssociationId: 'association',
-                marketAssociationRevision: 1,
-                marketDefinitionRevisionId: 'definition',
-                registryOwnerRevision: 'registry',
-              },
-              storefrontApplicationId: plannedSliceId,
-              tuple: { ...servingSlice, sellingLegalEntityId: seller, tenantId },
-            },
-            outcome: 'ELIGIBLE_PROJECTION_BASIS',
-          });
-        }),
-    },
-    seller: { legalEntityId: seller, tenantId },
-    stores: {
-      forRegistration: (registration) =>
-        Effect.succeed({
-          ...makeInMemoryCoreSearchProjectionStore([registration]),
-          readRebuildPageForWorker: (page, verified) =>
-            Effect.gen(function* readPage() {
-              reads.push('core');
-              expect(verified).toBe(worker);
-              expect(page).toEqual({
-                expectedActiveRevision: '3',
-                expectedInvalidationRevision: '2',
-                limit: CATALOG_SEARCH_REF_LIMIT,
-                offset: 0,
-                unit,
               });
-              if (mode === 'unavailable') {
-                return yield* new CoreSearchProjectionUnavailable({
-                  code: 'core_search_projection_unavailable',
-                  reason: 'Core offline',
+            }
+            expect(Predicate.isTagged(query, 'ROOT')).toBe(true);
+            expect(query).toMatchObject({ limit: 1, locale: catalogBasis.locale });
+            return published
+              ? Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+                  _tag: 'PAGE',
+                  basis: catalogBasis,
+                  interval: { _tag: 'ROOT', throughProductId: productRef.resourceId },
+                  position: { _tag: 'SUFFIX_EXHAUSTED' },
+                  rows: [candidateHead],
+                })
+              : catalogPage('1');
+          }),
+        coverage: (query) =>
+          Effect.sync(() => {
+            const seal = { digest: servingLaneRow.coverageDigest, setId: servingLaneRow.coverageSetId };
+            expect(query).toEqual({ seal, slice: servingSlice, step: 'STATUS' });
+            return Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+              outcome: 'CURRENT',
+              seal: {
+                ...seal,
+                catalogBasis: catalogSearchBasisStamp(catalogBasis),
+                classificationBasis: 'classification-1',
+                policyEpoch: 'policy-1',
+                sliceBasisKey: servingLaneRow.sliceBasisKey,
+                validFrom: '1970-01-01T00:00:00.000Z',
+                validUntil: '2100-01-01T00:00:00.000Z',
+              },
+              step: 'STATUS',
+            });
+          }),
+        sliceBasis: (query) =>
+          Effect.sync(() => {
+            expect(query).toEqual(servingSlice);
+            return Schema.decodeUnknownSync(GuestDiscoverySliceBasisOutcomeSchema)({
+              basis: {
+                basisKey: servingLaneRow.sliceBasisKey,
+                interval: {},
+                revisions: {
+                  marketAssociationId: 'association',
+                  marketAssociationRevision: 1,
+                  marketDefinitionRevisionId: 'definition',
+                  registryOwnerRevision: 'registry',
+                },
+                storefrontApplicationId: plannedSliceId,
+                tuple: { ...servingSlice, sellingLegalEntityId: seller, tenantId },
+              },
+              outcome: 'ELIGIBLE_PROJECTION_BASIS',
+            });
+          }),
+      },
+      seller: { legalEntityId: seller, tenantId },
+      stores: {
+        forRegistration: (registration) =>
+          Effect.succeed({
+            ...makeInMemoryCoreSearchProjectionStore([registration]),
+            readRebuildPageForWorker: (page, verified) =>
+              Effect.gen(function* readPage() {
+                reads.push('core');
+                expect(verified).toBe(worker);
+                expect(page).toEqual({
+                  expectedActiveRevision: '3',
+                  expectedInvalidationRevision: '2',
+                  limit: CATALOG_SEARCH_REF_LIMIT,
+                  offset: 0,
+                  unit,
                 });
-              }
-              if (mode === 'drift') {
-                return 'drift' as const;
-              }
-              return published
-                ? [
-                    {
-                      resourceId: productRef.resourceId,
-                      sourceRevision: mode === 'matching' ? candidateHead.docDigest : 'c'.repeat(64),
-                    },
-                  ]
-                : [];
-            }),
-        }),
+                if (mode === 'unavailable') {
+                  return yield* new CoreSearchProjectionUnavailable({
+                    code: 'core_search_projection_unavailable',
+                    reason: 'Core offline',
+                  });
+                }
+                if (mode === 'drift') {
+                  return 'drift' as const;
+                }
+                return published
+                  ? [
+                      {
+                        resourceId: productRef.resourceId,
+                        sourceRevision: mode === 'matching' ? candidateHead.docDigest : 'c'.repeat(64),
+                      },
+                    ]
+                  : [];
+              }),
+          }),
+      },
     },
-  });
+    () => Effect.void,
+  );
   const result = yield* reconcile(turnOf(withLease));
   expect(reads).toEqual(published ? ['core', 'refs'] : ['core']);
   expect(result.pending).toBe(mode === 'unavailable');

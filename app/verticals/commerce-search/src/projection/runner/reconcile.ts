@@ -11,7 +11,10 @@ import { Clock, Effect, Option, Predicate, Result } from 'effect';
 
 import { PROJECTION_RECONCILIATION_INTERVAL_MS } from '../../configuration/lifecycle/status.ts';
 
-import type { GuestDiscoverySources as Sources } from '../owner-sources/clients.ts';
+import type { GuestCoverageBuildResponse } from '@app/assortment-contracts/guest-discovery-coverage';
+
+import type { GuestDiscoverySources } from '../owner-sources/clients.ts';
+import type { DiscoveryCoverageSlice, DiscoveryCoverageStatusRequest } from '../slice/coverage.ts';
 
 import type { RunnerRequest } from './run.ts';
 
@@ -19,8 +22,23 @@ interface ReconcileInput {
   readonly deadlineMs: number;
   readonly requests: readonly RunnerRequest[];
 }
-type Request<K extends keyof Sources> = Parameters<Sources[K]>[0];
-type OwnerFailure = Effect.Error<ReturnType<Sources['catalog']>>;
+type OwnerFailure = Effect.Error<ReturnType<GuestDiscoverySources['catalog']>>;
+
+/** What one lane's slice basis owner answers; only the outcome and the basis key decide a lane. */
+type LaneBasisAnswer =
+  | { readonly basis: { readonly basisKey: string }; readonly outcome: 'ELIGIBLE_PROJECTION_BASIS' }
+  | { readonly outcome: 'NOT_APPLICABLE' }
+  | { readonly outcome: 'UNAVAILABLE' };
+
+/** The owner reads of a lane, each answered by the owner of that lane's own audience (Guest or one company). */
+interface Sources {
+  readonly catalog: GuestDiscoverySources['catalog'];
+  readonly coverage: (
+    request: DiscoveryCoverageStatusRequest,
+  ) => Effect.Effect<GuestCoverageBuildResponse, OwnerFailure>;
+  readonly sliceBasis: (slice: DiscoveryCoverageSlice) => Effect.Effect<LaneBasisAnswer, OwnerFailure>;
+}
+type Request<K extends 'catalog'> = Parameters<Sources[K]>[0];
 
 interface DocumentEvidence {
   readonly docDigest: string;
@@ -29,13 +47,13 @@ interface DocumentEvidence {
 
 export interface DiscoveryReconciliationLane {
   readonly catalogBasis: CatalogSearchBasis;
-  readonly coverage: Extract<Request<'coverage'>, { step: 'STATUS' }>;
+  readonly coverage: DiscoveryCoverageStatusRequest;
   /** Changes whenever the pinned generation or its serving evidence changes. */
   readonly evidenceKey: string;
   readonly laneId: string;
   /** The lane's local release horizon (a merchandising edge), earlier than the seal it never shortens. */
   readonly releaseDeadlineMs?: number;
-  readonly slice: Request<'sliceBasis'>;
+  readonly slice: DiscoveryCoverageSlice;
   readonly sliceBasisKey: string;
   /** The end of the Assortment seal the lane serves under. */
   readonly validUntilMs?: number;
@@ -72,6 +90,11 @@ export interface ReconciliationPass {
 }
 
 export interface DiscoveryReconciliationPorts {
+  /**
+   * Re-decide the company slices of every known tuple from Customer Context's B2B basis and enrolment. Runs once per
+   * enrolled pass (periodic, explicit or after a notice); it never fails and never holds the pass.
+   */
+  readonly maintainCompanies: Effect.Effect<void>;
   readonly owners: Sources;
   /** Return drift for corrupt serving evidence; fail to retry an unavailable or stale snapshot. */
   readonly readDigests: (
@@ -315,6 +338,9 @@ export const reconcileDiscoveryLanes = Effect.fn('CommerceSearch.reconcileDiscov
   // Replacing an existing entry resets its stamps without moving its place in line.
   const remaining = new Map(pass.remaining.map((work) => [work.laneId, work]));
   if (intervalDue || due.length > 0 || fresh.length > 0 || noticed) {
+    if (intervalDue || fresh.length > 0 || noticed) {
+      yield* ports.maintainCompanies;
+    }
     mergeEnrollment(current, remaining, enrolled, due, { fresh, intervalDue, noticed });
     checkpoint = {
       enrolledExpiries: [...enrolled.values()].filter(({ laneId }) => lanes.has(laneId)),

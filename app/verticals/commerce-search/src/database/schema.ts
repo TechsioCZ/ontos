@@ -412,6 +412,8 @@ class DiscoverySliceTables {
     'discovery_slices',
     {
       channel: text('channel').notNull(),
+      /** The one company (Party Registry Counterparty) a B2B slice is sealed for; none for the Guest slice. */
+      counterpartyId: uuid('counterparty_id'),
       languageTag: text('language_tag').notNull(),
       marketId: text('market_id').notNull(),
       plannedFrom: jsonb('planned_from').notNull(),
@@ -428,22 +430,31 @@ class DiscoverySliceTables {
     },
     (table) => [
       primaryKey({ columns: [table.tenantId, table.sliceId], name: 'commerce_search_discovery_slices_pk' }),
-      unique('commerce_search_discovery_slices_natural_uk').on(
-        table.tenantId,
-        table.storefrontAppId,
-        table.marketId,
-        table.channel,
-        table.sellingLegalEntityId,
-        table.languageTag,
-        table.subjectClass,
-      ),
+      unique('commerce_search_discovery_slices_natural_uk')
+        .on(
+          table.tenantId,
+          table.storefrontAppId,
+          table.marketId,
+          table.channel,
+          table.sellingLegalEntityId,
+          table.languageTag,
+          table.subjectClass,
+          table.counterpartyId,
+        )
+        .nullsNotDistinct(),
       foreignKey({
         columns: [table.tenantId, table.sliceId, table.servingLaneId],
         foreignColumns: this.servingLaneKey(),
         name: 'commerce_search_discovery_slices_serving_fk',
       }).onDelete('restrict'),
-      check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C'])),
-      check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST'])),
+      check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C', 'B2B'])),
+      check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST', 'COUNTERPARTY'])),
+      // The Guest slice is B2C and names no company; a company slice is B2B and names exactly one.
+      check(
+        'commerce_search_discovery_slices_audience_ck',
+        sql`(${table.channel} = 'B2C' and ${table.subjectClass} = 'GUEST' and ${table.counterpartyId} is null)
+        or (${table.channel} = 'B2B' and ${table.subjectClass} = 'COUNTERPARTY' and ${table.counterpartyId} is not null)`,
+      ),
       check(
         'commerce_search_discovery_slices_state_ck',
         isOneOf(table.state, ['PLANNED', 'BUILDING', ACTIVE, RETIRED]),

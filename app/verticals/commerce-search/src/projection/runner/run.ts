@@ -17,6 +17,8 @@ import { groupEnrollments } from './plan-step.ts';
 export interface RunnerRequest {
   readonly request: RequestSearchProjectionWorkPayload;
   readonly requestId: string;
+  /** Present only on a lane rebuild the runner queued itself: it names exactly one slice of the tuple. */
+  readonly sliceId?: string;
 }
 
 type ProjectionUnavailable = InstanceType<typeof CoreSearchProjectionUnavailable>;

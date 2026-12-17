@@ -26,6 +26,7 @@ const tenantId = '00000000-0000-4000-8000-000000000001';
 const legalEntityId = '00000000-0000-4000-8000-000000000002';
 const otherSeller = '00000000-0000-4000-8000-000000000003';
 const sliceA = '00000000-0000-4000-8000-000000000004';
+const companyId = '00000000-0000-4000-8000-0000000000c0';
 const sliceB = '00000000-0000-4000-8000-000000000005';
 const laneId = '00000000-0000-4000-8000-000000000006';
 const runId = '00000000-0000-4000-8000-000000000007';
@@ -113,6 +114,7 @@ describe('projection run state', () => {
       };
       const plan = {
         ...slice,
+        counterpartyId: companyId,
         languageTag: 'cs-CZ',
         marketId: 'Český-trh:Retail',
         plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: {}, metrics: [] } },
@@ -195,6 +197,7 @@ describe('projection run state', () => {
           plan.marketId,
           plan.languageTag,
           expect.objectContaining({ oid: 3802, value: plan.plannedFrom }),
+          companyId,
         ],
         [tenantId, legalEntityId, sliceA],
         [tenantId, legalEntityId, sliceA, laneId, 'profile', boundJson(binding)],
@@ -408,6 +411,7 @@ describe('projection run state', () => {
       const { scoped, statements } = recording();
       const result = yield* Effect.flip(
         makeRunState(scoped(legalEntityId)).upsertSlicePlan({
+          counterpartyId: null,
           languageTag: 'cs-CZ',
           marketId: 'Český-trh:Retail',
           plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: { price: 'price' }, metrics: [] } },
@@ -420,9 +424,23 @@ describe('projection run state', () => {
     }),
   );
 
+  it('plans the Guest slice without a company and a company slice only on B2B for exactly one Counterparty', () => {
+    expect(sqlFor('upsertSlicePlan')).toContain(
+      `VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $8 IS NULL THEN 'B2C' ELSE 'B2B' END,
+      CASE WHEN $8 IS NULL THEN 'GUEST' ELSE 'COUNTERPARTY' END, $8, 'PLANNED', $7)`,
+    );
+    expect(runRoutines.upsertSlicePlan.parameters.at(-1)).toEqual({ nullable: true, source: 'input', type: 'uuid' });
+  });
+
+  it('queues a lane rebuild that names its exact slice, so no other slice of the tuple is rebuilt', () => {
+    expect(sqlFor('requestLaneRebuild')).toContain(
+      `'request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id`,
+    );
+  });
+
   it('re-enrolls a retired slice without replacing its identity or advancing its version', () => {
     expect(sqlFor('upsertSlicePlan')).toMatch(
-      /^uuid, uuid, uuid, text, text, text, jsonb\)[\s\S]*DO UPDATE SET state = CASE WHEN s\.state = 'RETIRED' THEN 'PLANNED' ELSE s\.state END,\s+retired_at = NULL, planned_from = EXCLUDED\.planned_from, updated_at = statement_timestamp\(\)\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2\s+RETURNING s\.slice_id/u,
+      /^uuid, uuid, uuid, text, text, text, jsonb, uuid\)[\s\S]*ON CONFLICT ON CONSTRAINT commerce_search_discovery_slices_natural_uk\s+DO UPDATE SET state = CASE WHEN s\.state = 'RETIRED' THEN 'PLANNED' ELSE s\.state END,\s+retired_at = NULL, planned_from = EXCLUDED\.planned_from, updated_at = statement_timestamp\(\)\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2\s+RETURNING s\.slice_id/u,
     );
   });
 
@@ -435,6 +453,7 @@ describe('projection run state', () => {
       yield* state.requestLane(request);
       yield* state.retireSlice({ sliceId: sliceA });
       yield* state.upsertSlicePlan({
+        counterpartyId: null,
         languageTag: 'cs-CZ',
         marketId: 'Český-trh:Retail',
         plannedFrom: { basis: 'eligible', metricLayout: { metricBindings: {}, metrics: [] } },

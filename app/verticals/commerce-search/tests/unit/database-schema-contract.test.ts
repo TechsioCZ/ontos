@@ -34,10 +34,9 @@ import {
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
-  LANE_BUILD_ROUTINE_SQL,
+  COUNTERPARTY_SLICE_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
-  RUNNER_WIRING_ROUTINE_SQL,
   SEAL_LANE_TRANSITION_SQL,
   SELLER_LANE_REPLACEMENT_SQL,
 } from '../../src/projection/run/routines.sql.ts';
@@ -373,7 +372,7 @@ describe('Commerce Search database contract', () => {
       'rotate_requests(uuid, uuid, text, uuid[])',
       'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz)',
       'stage_lane_successor(uuid, uuid, uuid, jsonb, bigint, text)',
-      'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)',
+      'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb, uuid)',
       'write_reconcile_pass(uuid, uuid, text, jsonb, bigint, bigint)',
       'write_run_record(uuid, uuid, text, uuid, text, jsonb, jsonb)',
     ].map((signature) => `GRANT EXECUTE ON FUNCTION commerce_search.commerce_search_${signature} TO ontos_runtime;`);
@@ -438,6 +437,16 @@ describe('Commerce Search database contract', () => {
         '20261205040230_lane_core_basis',
         '76bfc208506cef4543539a6df8b0e4d48accba5b864b117f819b332a73ac7ff5',
         '514bde5cd75dc3a36f79fc16ea409d8f7676a9d826df2c5baf450e19b4958ad8',
+      ],
+      [
+        '20261209151410_runner_wiring',
+        'daa8ffd8dba6d7c85d2a22492e1dc79bcc58aebd048d3888607c88a93666f5ce',
+        '8b231ce285098586e0d049d998c2fdda06980cb75d59dd918ec1a5240116228e',
+      ],
+      [
+        '20261209175622_lane_build',
+        '2a922c20bb85caf316bf3f7151b2e83eb9506c45874f9787e1351b4a5288d949',
+        '3888e07cc1b1ae099196767b0c4a1de8bb3b3a1b4f98efbcd2633d59b4432ab1',
       ],
     ] as const;
     expect(migrationFolders().slice(0, historical.length)).toEqual(historical.map(([folder]) => folder));
@@ -539,15 +548,6 @@ describe('Commerce Search database contract', () => {
     const [laneCoreBasis, folder] = folders.slice(5, 7);
     expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
     expect(folder).toMatch(/_runner_wiring$/u);
-    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed).toBe(
-      [
-        'ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "notice_generation" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint',
-        'ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "reconcile_pass" jsonb;',
-        '--> statement-breakpoint',
-        `${RUNNER_WIRING_ROUTINE_SQL}\n`,
-      ].join('\n'),
-    );
     const finalSnapshot = decodeSnapshot(snapshot(folder));
     const predecessor = decodeSnapshot(snapshot(laneCoreBasis));
     expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
@@ -577,8 +577,6 @@ describe('Commerce Search database contract', () => {
     const [runnerWiring, folder] = migrationFolders().slice(6, 8);
     expect(runnerWiring).toMatch(/_runner_wiring$/u);
     expect(folder).toMatch(/_lane_build$/u);
-    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed).toBe(`${LANE_BUILD_ROUTINE_SQL}\n`);
     const finalSnapshot = decodeSnapshot(snapshot(folder));
     const predecessor = decodeSnapshot(snapshot(runnerWiring));
     expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
@@ -624,8 +622,7 @@ describe('Commerce Search database contract', () => {
 
   it('replaces seller promotion and request after configuration freshness without changing tables or grants', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(11);
-    const [configuration, folder] = folders.slice(9);
+    const [configuration, folder] = folders.slice(9, 11);
     expect(configuration).toBe('20261215070000_configuration_lane_freshness');
     expect(folder).toMatch(/_seller_lane_freshness$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -634,6 +631,28 @@ describe('Commerce Search database contract', () => {
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('adds the company of a B2B slice after the seller lane freshness and recreates the routines that carry it', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(12);
+    const [sellerFreshness, folder] = folders.slice(10);
+    expect(sellerFreshness).toMatch(/_seller_lane_freshness$/u);
+    expect(folder).toMatch(/_counterparty_slices$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed.endsWith(`--> statement-breakpoint\n${COUNTERPARTY_SLICE_ROUTINE_SQL}\n`)).toBe(true);
+    const ddl = installed.slice(0, installed.indexOf(COUNTERPARTY_SLICE_ROUTINE_SQL));
+    expect(ddl).toContain('"discovery_slices" ADD COLUMN "counterparty_id" uuid;');
+    expect(ddl).toContain(`CHECK ("channel" in ('B2C', 'B2B'))`);
+    expect(ddl).toContain(`CHECK ("subject_class" in ('GUEST', 'COUNTERPARTY'))`);
+    expect(ddl).toContain(`("channel" = 'B2C' and "subject_class" = 'GUEST' and "counterparty_id" is null)`);
+    expect(ddl).toContain(`("channel" = 'B2B' and "subject_class" = 'COUNTERPARTY' and "counterparty_id" is not null)`);
+    const predecessor = decodeSnapshot(snapshot(sellerFreshness));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toContainEqual(
+      expect.objectContaining({ entityType: 'columns', name: 'counterparty_id', notNull: false, type: 'uuid' }),
+    );
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -943,7 +962,7 @@ describe('Commerce Search database contract', () => {
 });
 
 describe('Commerce Search projection schema', () => {
-  it('keeps one slice for the complete tenant-qualified discovery tuple', () => {
+  it('keeps one slice for the complete tenant-qualified discovery tuple and its one company', () => {
     expect(uniqueColumns(discoverySlices)).toEqual([
       [
         'tenant_id',
@@ -953,11 +972,13 @@ describe('Commerce Search projection schema', () => {
         'selling_legal_entity_id',
         'language_tag',
         'subject_class',
+        'counterparty_id',
       ],
     ]);
+    // A NULL company is one value: the Guest slice of a tuple stays unique.
     expect(migrationStatements()).toContainEqual(
       expect.stringContaining(
-        'UNIQUE("tenant_id","storefront_app_id","market_id","channel","selling_legal_entity_id","language_tag","subject_class")',
+        'UNIQUE NULLS NOT DISTINCT("tenant_id","storefront_app_id","market_id","channel","selling_legal_entity_id","language_tag","subject_class","counterparty_id")',
       ),
     );
   });
@@ -1003,6 +1024,7 @@ describe('Commerce Search projection schema', () => {
     expect(projectionTables.map(columnTypes)).toEqual([
       [
         'channel:text:true',
+        'counterparty_id:uuid:false',
         'language_tag:text:true',
         'market_id:text:true',
         'planned_from:jsonb:true',

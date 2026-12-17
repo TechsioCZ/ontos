@@ -33,6 +33,8 @@ import type {
   OutboxWorkerHandlerContext,
 } from '@app/core-runtime';
 import { CoreSearchCoveredChangeSchema } from '@app/core-runtime/search/catch-up/contracts';
+import { statusRequest } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice, DiscoveryCoverageStatusRequest } from '../slice/coverage.ts';
 import type {
   CoreSearchCatchUpStoreService,
   CoreSearchCoveredChange,
@@ -311,7 +313,8 @@ export interface DiscoveryActivationRunEvidence {
   readonly catalogTraversal: DiscoveryCatalogTraversal;
   readonly covered?: DiscoveryCoveredRunEvidence;
   readonly scope: BuildScope;
-  readonly slice: GuestCoverageSlice;
+  /** The Guest slice or the one company the run's seal was built for. */
+  readonly slice: DiscoveryCoverageSlice;
   readonly stage: {
     /** Commitments to ordered nonempty page fingerprints, recorded independently of one another. */
     readonly acknowledgedFingerprint: string;
@@ -328,7 +331,7 @@ export interface DiscoveryActivationEvidence {
   /** Invoke protected Assortment STATUS using the same authenticated build scope. */
   readonly readBuildStatus: (
     scope: BuildScope,
-    request: Extract<GuestCoverageBuildRequest, { step: 'STATUS' }>,
+    request: DiscoveryCoverageStatusRequest,
     context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<GuestCoverageBuildResponse, EvidenceUnavailable>;
   /** Protected Catalog read under build authority; do not use the storefront release verifier. */
@@ -413,22 +416,14 @@ const matchesAcknowledgedProgress = (
   progress.digest === input.expectedDigest;
 
 const verifyOwnerEvidence = Effect.fn('CommerceSearch.verifyDiscoveryOwnerEvidence')(function* verify(
-  { scope, slice }: { readonly scope: BuildScope; readonly slice: GuestCoverageSlice },
+  { scope, slice }: { readonly scope: BuildScope; readonly slice: DiscoveryCoverageSlice },
   basis: Basis,
   seal: GuestCoverageSeal,
   context: OutboxWorkerHandlerContext,
   evidence: DiscoveryActivationEvidence,
 ) {
   const status = yield* evidence
-    .readBuildStatus(
-      scope,
-      {
-        seal: { digest: seal.digest, setId: seal.setId },
-        slice,
-        step: 'STATUS',
-      },
-      context,
-    )
+    .readBuildStatus(scope, statusRequest(slice, { digest: seal.digest, setId: seal.setId }), context)
     .pipe(Effect.mapError((cause) => invalid('Discovery build status is unavailable', cause)));
   if (status.step !== 'STATUS' || status.outcome !== 'CURRENT' || !sameSeal(status.seal, seal)) {
     return yield* invalid('Discovery build seal is not current');
@@ -478,7 +473,7 @@ const samePlainData = (left: CallerData, right: CallerData): boolean => {
   );
 };
 
-const matchesPatch = (patch: DiscoveryPatchEvidence, slice: GuestCoverageSlice): boolean => {
+const matchesPatch = (patch: DiscoveryPatchEvidence, slice: DiscoveryCoverageSlice): boolean => {
   const { fromBasis, previousSeal, request, response, toBasis } = patch;
   const requestedById = Map.groupBy(request.productRefs, (ref) => ref.resourceId);
   return (
@@ -505,7 +500,7 @@ const matchesPatch = (patch: DiscoveryPatchEvidence, slice: GuestCoverageSlice):
 const matchesPatchChain = (
   interval: DiscoveryCoveredRunEvidence['interval'],
   initial: { readonly basis: Basis; readonly seal: GuestCoverageSeal },
-  slice: GuestCoverageSlice,
+  slice: DiscoveryCoverageSlice,
   start: bigint,
   proof: DiscoveryCoveredLaneCoverage,
 ): boolean => {
