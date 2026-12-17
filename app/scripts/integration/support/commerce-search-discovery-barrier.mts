@@ -123,10 +123,20 @@ export const interruptDiscoveryReplacement = Effect.fn('Discovery.interruptRepla
   return projectionRevision;
 }, Effect.scoped);
 
+// Backends queued behind the staging statement itself, not behind the fixture's lane lock.
+const behindStage = (admin: Statement.Constructor, stage: number) => admin<{ readonly pid: number }>`
+  select pid from pg_stat_activity where datname=current_database() and backend_type='client backend'
+    and pid <> pg_backend_pid() and ${stage}::integer=any(pg_blocking_pids(pid))`;
+
 /**
- * Hold a REBUILD of the serving lane exactly where its staged successor waits to go live, run `during` there, then let
+ * Hold a REBUILD of the serving lane exactly where its staged successor waits to go live, start `during` there, then let
  * it go live. Unlike the interruption above it neither cancels nor proves the lane's generation history, so it also
  * holds a lane that has been rebuilt before. Answers the serving revision after the rebuild went live.
+ *
+ * The waiting staging statement keeps the seller's runner and the lane's slice locked, as it does for its few
+ * milliseconds in production, and Core cancels it after its statement timeout. Work that serializes with it, such as a
+ * configuration activation, may queue behind it: the hold then ends while the successor still waits, the staging
+ * commits and `during` completes after it. Otherwise `during` completes while the successor still waits.
  */
 export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(function* holdReplacement<R>(
   input: Input,
@@ -153,22 +163,43 @@ export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(f
   const { idle } = yield* runDiscoveryCycleAround(
     input,
     Effect.gen(function* whileHeld() {
-      yield* discoveryWaiter(input.admin, holder).pipe(
+      const waiter = yield* discoveryWaiter(input.admin, holder).pipe(
         Effect.mapError(waiterUnavailable),
         Effect.flatMap(checkDiscoveryWaiter),
         Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (row) => row !== null }),
         Effect.timeoutOrElse({ duration: '45 seconds', orElse: () => Effect.fail(failure('no staged successor')) }),
       );
-      yield* during;
-      // The same staged successor must still be waiting: nothing went live while `during` ran.
-      const still = yield* discoveryWaiter(input.admin, holder).pipe(
+      if (waiter === null) {
+        return yield* Effect.fail(failure('missing successor waiter'));
+      }
+      // The same staged successor must still be waiting: nothing went live before the hold ends.
+      const stillWaiting = discoveryWaiter(input.admin, holder).pipe(
         Effect.mapError(waiterUnavailable),
         Effect.flatMap(checkDiscoveryWaiter),
+        Effect.flatMap((still) =>
+          still?.pid === waiter.pid && still.started === waiter.started
+            ? Effect.void
+            : Effect.fail(failure('the staged successor stopped waiting while held')),
+        ),
       );
-      if (still === null) {
-        return yield* Effect.fail(failure('the staged successor stopped waiting while held'));
+      const running = yield* Effect.forkChild(during);
+      const queued = behindStage(input.admin, waiter.pid).pipe(
+        Effect.mapError(waiterUnavailable),
+        Effect.repeat({
+          schedule: Schedule.spaced('50 millis'),
+          until: (rows) => rows.length > 0,
+        }),
+      );
+      const first = yield* Effect.raceFirst(
+        Fiber.join(running).pipe(Effect.as('completed' as const)),
+        queued.pipe(Effect.as('queued' as const)),
+      );
+      yield* stillWaiting;
+      yield* Fiber.interrupt(lock);
+      if (first === 'queued') {
+        yield* Fiber.join(running);
       }
-      return yield* Fiber.interrupt(lock);
+      return yield* Effect.void;
     }),
   );
   if (idle.projectionRevision === input.projectionRevision) {
