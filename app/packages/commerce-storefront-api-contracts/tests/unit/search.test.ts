@@ -117,6 +117,36 @@ describe('Storefront Product listing selection', () => {
       ],
     });
   });
+
+  it('keeps Product filters, facets and order to the listing, so Full Search and Suggestions refuse them', () => {
+    const brandId = '80000000-0000-4000-8000-0000000000b1';
+    const categoryId = '80000000-0000-4000-8000-0000000000c1';
+    const productAsks = [
+      { filters: { brandIds: [brandId] } },
+      { filters: { categoryIds: [categoryId] } },
+      { facets: true },
+      { sort: 'TITLE_ASC' },
+    ];
+    expect(Object.keys(StorefrontSearchRequestSchema.fields)).toStrictEqual([
+      'b2b',
+      'cursor',
+      'limit',
+      'locale',
+      'query',
+    ]);
+    expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual(['b2b', 'locale', 'query']);
+    for (const ask of productAsks) {
+      // The listing takes each of these Product asks with the same question.
+      expect(Option.isSome(decodeListing({ ...question, ...ask })), JSON.stringify(ask)).toBe(true);
+      for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
+        // A Product filter never narrows Categories or Content: the question is refused, not answered unfiltered.
+        expect(
+          Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, ...ask })),
+          JSON.stringify(ask),
+        ).toBe(true);
+      }
+    }
+  });
 });
 
 const listing = <Item>(item: Item) => ({ items: [item], sort: 'RELEVANCE', state: 'results', total: 1 });
