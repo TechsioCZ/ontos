@@ -438,11 +438,12 @@ export const projectSearchAnswer = (
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
-      results: ({ categories, content, products, state }) =>
+      results: ({ categories, content, groupOrder, products, state }) =>
         projectProductPage(products, channel).pipe(
           Effect.map((page) => ({
             categories: projectGroup(projectCategory)(categories),
             content: projectGroup(projectContent)(content),
+            groupOrder,
             products: page,
             state,
           })),

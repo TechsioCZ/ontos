@@ -30,7 +30,7 @@ const products = {
 const ready = { items: [], state: 'ready' };
 const answers: readonly Schema.JsonObject[] = [
   { ...products, sort: 'RELEVANCE', state: 'results' },
-  { categories: ready, content: ready, products, state: 'results' },
+  { categories: ready, content: ready, groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'], products, state: 'results' },
   {
     groups: [
       { group: 'PRODUCTS', items: products.items },

@@ -9,6 +9,7 @@ import {
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import {
   discoveryAxisSku,
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
@@ -110,6 +111,7 @@ const questions = (input: Input, mode: Mode) => {
       answer: {
         categories: { items: categoryHits, state: 'ready' },
         content: { items: contentHits, state: 'ready' },
+        groupOrder: discoveryDefaultGroupOrder,
         products: { items, total },
         state: 'results',
       },

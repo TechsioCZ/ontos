@@ -209,6 +209,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
           body: JSON.stringify({
             categories,
             content: { items: [], state: 'ready' },
+            groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
             products: { items: [], total: 0 },
             state: 'results',
           }),

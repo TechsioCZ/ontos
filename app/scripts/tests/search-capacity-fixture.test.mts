@@ -153,6 +153,7 @@ describe('Search capacity fixture manifest', () => {
             JSON.stringify({
               categories: { items: [], state: 'ready' },
               content: { items: [], state: 'ready' },
+              groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
               products: {
                 items: [
                   {

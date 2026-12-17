@@ -4434,6 +4434,11 @@
                 ],
                 "state": "ready"
               },
+              "groupOrder": [
+                "PRODUCTS",
+                "CATEGORIES",
+                "CONTENT"
+              ],
               "products": {
                 "items": [
                   {

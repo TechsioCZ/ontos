@@ -2433,6 +2433,69 @@ describe('commerce discovery groups', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('orders Full Search groups as configured, changing nothing else in the answer or its reads', () =>
+    Effect.gen(function* configuredOrder() {
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      };
+      const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+        identity: {
+          categoryRef: {
+            moduleId: 'commerce.catalog',
+            resourceId: id('2'),
+            resourceType: 'commerce.catalog.product-category',
+            tenantId,
+          },
+          kind: categoryKind,
+        },
+        title: 'Furniture',
+      });
+      // Content is empty and still has its configured place: the order never depends on what a group holds.
+      const readers = { categories: () => Effect.succeed([category]), content: () => Effect.succeed([]) };
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'] as const;
+      const answer = Effect.fnUntraced(function* answer(patch?: { readonly groupOrder: typeof reordered }) {
+        const selected = yield* fixture(patch === undefined ? { states } : { patch, states });
+        const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
+        const suggestions = yield* selected.provide(runSuggestions(query, selected.options, selected.context, readers));
+        return { full, requests: selected.requests, suggestions };
+      });
+      const standard = yield* answer();
+      const configured = yield* answer({ groupOrder: reordered });
+      const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
+      expect(standard.full).toMatchObject({ groupOrder });
+      expect(configured.full).toMatchObject({ groupOrder: reordered });
+      // A default storefront answers exactly the keyed groups it answered before, plus the default order.
+      expect(Object.keys(standard.full).toSorted()).toEqual([
+        'categories',
+        'content',
+        'groupOrder',
+        'products',
+        'state',
+      ]);
+      expect(standard.full).toMatchObject({
+        categories: { hits: [category], state: 'ready' },
+        content: { hits: [], state: 'ready' },
+        state: 'results',
+      });
+      expect({ ...configured.full, groupOrder }).toEqual(standard.full);
+      // The same Core requests; only the configuration binding differs, as for any configuration change.
+      const unbound = (requests: typeof standard.requests) =>
+        requests.map(({ binding: _binding, ...request }) => request);
+      expect(unbound(configured.requests)).toEqual(unbound(standard.requests));
+      expect(configured.requests).toHaveLength(standard.requests.length);
+      // Suggestions keep following the same configured order, as their own ordered list.
+      expect(
+        standard.suggestions.state === 'suggestions' && standard.suggestions.groups.map(({ group }) => group),
+      ).toEqual(groupOrder);
+      expect(
+        configured.suggestions.state === 'suggestions' && configured.suggestions.groups.map(({ group }) => group),
+      ).toEqual(reordered);
+    }),
+  );
+
   it.effect('suppresses an explicitly disabled autocomplete operation and zero Product quota without Core', () =>
     Effect.gen(function* checkSuppression() {
       const off = yield* fixture({ patch: { autocompleteEnabled: false } });

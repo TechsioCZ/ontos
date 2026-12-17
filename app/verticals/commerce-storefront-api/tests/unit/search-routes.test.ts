@@ -71,6 +71,9 @@ import {
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { portalSession } from './storefront-wire-edge.ts';
 
+/** The default group order: what every storefront without an explicit order answers. */
+const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'] as const;
+
 /*
  * The three Commerce Search questions behind the whole edge boundary over HTTP: a signed storefront token, the
  * required route limits, Registry, Portal, Customer Context and Search behind one recording transport. The API is the
@@ -1079,6 +1082,7 @@ const productAnswer = (route: SearchRouteKey, hit: Schema.JsonObject) => {
       : {
           categories: { state: 'disabled' },
           content: { state: 'disabled' },
+          groupOrder,
           products: { hits, state: 'ready' },
           state: 'results',
         },
@@ -1802,6 +1806,7 @@ describe('Commerce Search routes: the answer', () => {
           'search.full': {
             categories: { state: 'disabled' },
             content: { state: 'disabled' },
+            groupOrder,
             products: { items },
             state: 'results',
           },
@@ -1880,6 +1885,7 @@ describe('Commerce Search routes: the answer', () => {
               : {
                   categories: { state: 'disabled' },
                   content: { state: 'disabled' },
+                  groupOrder,
                   products: { ...products, state: 'ready' },
                   state: 'results',
                 },
@@ -1955,6 +1961,7 @@ describe('Commerce Search routes: the answer', () => {
             ? {
                 categories: { hits: [category], state: 'ready' },
                 content: { state: 'disabled' },
+                groupOrder,
                 products: { hits: [productHit], state: 'ready' },
                 state: 'results',
               }
@@ -2162,6 +2169,7 @@ describe('Commerce Search routes: the answer', () => {
       edge.owners.answers.search = searchAnswer({
         categories: { hits: [categoryHit], state: 'ready' },
         content: { hits: [contentHit, linkedGuide, unroutedGuide], state: 'ready' },
+        groupOrder,
         products: { hits: [productHit], next: 'products-2', state: 'ready', total: { kind: 'exact', value: 1 } },
         state: 'results',
       });
@@ -2170,6 +2178,7 @@ describe('Commerce Search routes: the answer', () => {
       expect(JSON.parse(answered.text)).toEqual({
         categories: { items: [publicCategory], state: 'ready' },
         content: { items: [publicContent, publicGuide, publicUnroutedGuide], state: 'ready' },
+        groupOrder,
         products: { items: [publicProduct], nextCursor: 'products-2', total: 1 },
         state: 'results',
       });
@@ -2243,6 +2252,7 @@ describe('Commerce Search routes: the answer', () => {
           hits: [{ ...contentHit, link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } }],
           state: 'ready',
         },
+        groupOrder,
         products: {
           hits: [{ ...productHit, link: { navigationHint: 'not_applied', state: 'available', url: address } }],
           state: 'ready',
@@ -2260,11 +2270,47 @@ describe('Commerce Search routes: the answer', () => {
           items: [{ ...publicContent, link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } }],
           state: 'ready',
         },
+        groupOrder,
         products: {
           items: [{ ...publicProduct, link: { navigationHint: 'not_applied', state: 'available', url: address } }],
         },
         state: 'results',
       });
+    }),
+  );
+
+  it.effect('passes the configured group order through as given, a disabled group in its place', () =>
+    Effect.gen(function* configuredOrder() {
+      const edge = yield* makeEdge();
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'];
+      edge.owners.answers.search = searchAnswer({
+        categories: { state: 'disabled' },
+        content: { hits: [], state: 'ready' },
+        groupOrder: reordered,
+        products: { hits: [], state: 'ready' },
+        state: 'results',
+      });
+      const answered = yield* edge.send('search.full', { body: questionOf('search.full', 'drill') });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.text)).toEqual({
+        categories: { state: 'disabled' },
+        content: { items: [], state: 'ready' },
+        groupOrder: reordered,
+        products: { items: [] },
+        state: 'results',
+      });
+      // An answer that names no order, or a group twice, is not a Full Search answer.
+      const unordered = {
+        categories: { state: 'disabled' },
+        content: { hits: [], state: 'ready' },
+        products: { hits: [], state: 'ready' },
+        state: 'results',
+      };
+      for (const answer of [unordered, { ...unordered, groupOrder: ['CONTENT', 'CONTENT', 'PRODUCTS'] }]) {
+        edge.owners.answers.search = searchAnswer(answer);
+        const refused = yield* edge.send('search.full', { body: questionOf('search.full', 'drill') });
+        expect([refused.status, problemCode(refused.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+      }
     }),
   );
 
@@ -2274,6 +2320,7 @@ describe('Commerce Search routes: the answer', () => {
       edge.owners.answers.search = searchAnswer({
         categories: { state: 'disabled' },
         content: { hits: [], state: 'ready' },
+        groupOrder,
         products: { hits: [], state: 'ready' },
         state: 'results',
       });
@@ -2282,6 +2329,7 @@ describe('Commerce Search routes: the answer', () => {
       expect(JSON.parse(answered.text)).toEqual({
         categories: { state: 'disabled' },
         content: { items: [], state: 'ready' },
+        groupOrder,
         products: { items: [] },
         state: 'results',
       });

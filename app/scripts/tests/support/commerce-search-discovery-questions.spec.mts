@@ -81,7 +81,13 @@ export const productReply = (route: string, items: Schema.JsonObject[], total?: 
     return { ...products, sort: 'RELEVANCE', state: 'results' };
   }
   if (route === 'searches') {
-    return { categories: ready, content: ready, products, state: 'results' };
+    return {
+      categories: ready,
+      content: ready,
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products,
+      state: 'results',
+    };
   }
   return {
     groups: [

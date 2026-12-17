@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
-import { discoveryExpectedFacts, discoveryPrivateFacts } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryDefaultGroupOrder,
+  discoveryExpectedFacts,
+  discoveryPrivateFacts,
+} from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 
 type Catalog = Parameters<typeof verifyDiscoveryListing>[0];
@@ -50,6 +54,7 @@ const answers = {
       Schema.Struct({
         categories: ready,
         content: ready,
+        groupOrder: Schema.Tuple(discoveryDefaultGroupOrder.map((name) => Schema.Literal(name))),
         products: Schema.Struct({ items, total: Schema.optionalKey(Schema.Literal(0)) }),
         state: Schema.Literal('results'),
       }),

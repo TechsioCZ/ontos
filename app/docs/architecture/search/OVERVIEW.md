@@ -415,7 +415,7 @@ continuation.
 **Preview, compare and explain (Guest only).** A staff member with the preview grant
 (`commerce.search.preview.authorize`) receives a single-use receipt bound to the exact request; the storefront edge
 presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
-(Product refs and totals). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
+(Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
 `in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
 match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what
 Core probes codes with). Explain reads nothing beyond the two released pages,
@@ -425,6 +425,8 @@ none) or undisclosed matches, and a word prefix stays `direct` as Core's structu
 
 ### Groups and live policy decisions on the fast path
 
+- **Group order.** The effective `groupOrder` orders the suggestion groups and is stated as `groupOrder` on every
+  Full Search answer, from the same configuration the answer was computed under; it adds no read.
 - **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
   `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
   The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they

@@ -81,6 +81,7 @@ export const hiddenPairClient = (
       Schema.Struct({
         categories: Schema.JsonObject,
         content: Schema.JsonObject,
+        groupOrder: Schema.Array(Schema.String),
         products: Schema.Struct({ items: Schema.Array(Schema.JsonObject) }),
         state: Schema.String,
       }),

@@ -36,6 +36,7 @@ const hits = [
 const full = (items: readonly Schema.JsonObject[], content: readonly Schema.JsonObject[] = []) => ({
   categories: { items, state: 'ready' },
   content: { items: content, state: 'ready' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: { items: content.length === 0 ? [] : [title] },
   state: 'results',
 });
@@ -287,6 +288,7 @@ describe('D24 Guest Current Category and selected Content', () => {
 const onlyFull = (items: readonly Schema.JsonObject[]) => ({
   categories: disabled,
   content: disabled,
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: { items },
   state: 'results',
 });

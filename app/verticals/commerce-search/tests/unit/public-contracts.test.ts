@@ -220,10 +220,16 @@ describe('Commerce Search public contracts', () => {
     const result = {
       categories: { state: 'disabled' },
       content: { hits: [], state: 'ready' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
       products,
       state: 'results',
     };
     expect(Option.isSome(full(result))).toBe(true);
+    expect(Option.isSome(full({ ...result, groupOrder: ['CONTENT', 'CATEGORIES', 'PRODUCTS'] }))).toBe(true);
+    for (const groupOrder of [undefined, [], ['PRODUCTS', 'CATEGORIES'], ['PRODUCTS', 'PRODUCTS', 'CONTENT']]) {
+      expect(Option.isNone(full({ ...result, groupOrder }))).toBe(true);
+    }
+    expect(Option.isNone(full({ ...result, groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT', 'STAFF'] }))).toBe(true);
     expect(Option.isSome(full({ ...result, products: { ...products, total: { kind: 'exact', value: 1 } } }))).toBe(
       true,
     );

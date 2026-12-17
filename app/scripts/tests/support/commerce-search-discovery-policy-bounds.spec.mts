@@ -56,6 +56,7 @@ export const boundsReplies = (mode: 'default' | 'maximum') => {
     {
       categories: { items: categories, state: 'ready' },
       content: { items: content, state: 'ready' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
       products: { items: ranked, total: 6 },
       state: 'results',
     },

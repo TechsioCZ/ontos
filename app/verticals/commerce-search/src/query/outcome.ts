@@ -11,6 +11,7 @@ import {
   StorefrontProductSuggestionsSchema,
   StorefrontSearchCategoriesReadySchema,
   StorefrontSearchContentReadySchema,
+  StorefrontSearchGroupOrderSchema,
   StorefrontSearchProductPageSchema,
   StorefrontSortKeySchema,
   StorefrontSuggestionsResponseSchema,
@@ -71,6 +72,7 @@ export type DiscoveryResponse = typeof DiscoveryResponseSchema.Type;
 const FullSearchOutcomeSchema = Schema.Struct({
   categories: categoryEvaluation,
   content: contentEvaluation,
+  groupOrder: StorefrontSearchGroupOrderSchema,
   kind: Schema.Literal('full_search'),
   products: Schema.Union([StorefrontSearchProductPageSchema, UnavailableSchema]),
 });
@@ -132,13 +134,14 @@ const mapDecodedOutcome = Effect.fnUntraced(function* mapDecodedOutcome(outcome:
       disabled: () => Effect.succeed({ state: disabledState }),
       discarded: () => Effect.fail(unavailable()),
       empty_query: () => Effect.succeed({ state: emptyState }),
-      full_search: ({ categories, content, products }) => {
+      full_search: ({ categories, content, groupOrder, products }) => {
         if (categories.state === unavailableState || content.state === unavailableState || 'state' in products) {
           return Effect.fail(unavailable());
         }
         return Effect.succeed({
           categories: publicGroup(categories),
           content: publicGroup(content),
+          groupOrder,
           products: { ...products, state: readyState },
           state: resultsState,
         });

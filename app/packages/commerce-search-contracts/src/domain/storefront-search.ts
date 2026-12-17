@@ -179,9 +179,21 @@ const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits
 export const StorefrontSearchCategoriesReadySchema = readyGroup(Schema.Array(CommerceSearchCategoryHitSchema));
 export const StorefrontSearchContentReadySchema = readyGroup(Schema.Array(CommerceSearchContentHitSchema));
 
+export const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGORIES', 'CONTENT']);
+/**
+ * The order the effective configuration of the answer gives its groups: each group exactly once, a disabled or
+ * empty one included. It states configuration only, never what a group holds.
+ */
+export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
+  Schema.makeFilter(
+    (groups) => groups.length === StorefrontSearchGroupSchema.literals.length && new Set(groups).size === groups.length,
+  ),
+);
+
 export const StorefrontFullSearchResultsSchema = Schema.Struct({
   categories: Schema.Union([StorefrontSearchCategoriesReadySchema, StorefrontSearchDisabledSchema]),
   content: Schema.Union([StorefrontSearchContentReadySchema, StorefrontSearchDisabledSchema]),
+  groupOrder: StorefrontSearchGroupOrderSchema,
   products: Schema.Struct({ ...StorefrontSearchProductPageSchema.fields, state: Schema.Literal(readyState) }),
   state: Schema.Literal('results'),
 });

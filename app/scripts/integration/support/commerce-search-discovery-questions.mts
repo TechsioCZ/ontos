@@ -9,6 +9,7 @@ import { verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code
 import type { DiscoveryCodeSlice } from './commerce-search-discovery-code-evidence.mts';
 import {
   discoveryAxisSku,
+  discoveryDefaultGroupOrder,
   discoveryDualSku,
   discoveryExpectedFacts,
   discoveryFormerSku,
@@ -284,7 +285,7 @@ const expected = (
       : { items };
   const ready = { items: [], state: 'ready' };
   return route === 'searches'
-    ? { categories: ready, content: ready, products, state: 'results' }
+    ? { categories: ready, content: ready, groupOrder: discoveryDefaultGroupOrder, products, state: 'results' }
     : { ...products, sort: 'RELEVANCE', state: 'results' };
 };
 

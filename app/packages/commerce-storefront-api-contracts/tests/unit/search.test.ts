@@ -237,7 +237,15 @@ describe('Product listing display prices', () => {
       const items = [item];
       const disabled = { state: 'disabled' };
       expect(
-        Option.isSome(full({ categories: disabled, content: disabled, products: { items }, state: 'results' })),
+        Option.isSome(
+          full({
+            categories: disabled,
+            content: disabled,
+            groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+            products: { items },
+            state: 'results',
+          }),
+        ),
       ).toBe(!('prices' in item));
       expect(Option.isSome(suggest({ groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' }))).toBe(
         !('prices' in item),

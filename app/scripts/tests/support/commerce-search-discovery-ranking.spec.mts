@@ -40,6 +40,7 @@ const questions: { body: Reply['body']; payload: Schema.JsonObject; route: strin
     body: {
       categories: { state: 'disabled' },
       content: { state: 'disabled' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
       products: { items: [...relevance], total: 6 },
       state: 'results',
     },

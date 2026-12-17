@@ -7890,6 +7890,20 @@
           "required": false,
           "type": "string"
         },
+        "200.groupOrder": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.groupOrder[]": {
+          "enum": [
+            "CATEGORIES",
+            "CONTENT",
+            "PRODUCTS"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.products": {
           "enum": [],
           "required": false,

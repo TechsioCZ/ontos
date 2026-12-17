@@ -86,6 +86,7 @@ const results = (): DiscoveryResponse =>
   fullOf({
     categories: { hits: [categoryHit(40)], state: 'ready' },
     content: { hits: [tenantContent(), contentHit(50), tenantContent('en')], state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products: { hits: [productHit(10), productHit(11)], state: 'ready' },
     state: 'results',
   });

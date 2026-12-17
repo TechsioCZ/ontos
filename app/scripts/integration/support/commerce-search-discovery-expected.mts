@@ -78,6 +78,9 @@ export const discoverySecondCorpus = Object.freeze({
 });
 
 /** Equal public titles force the final identity tie-break independently of the lexical tier. */
+/** No journey configures a group order, so every Full Search answers the OntOS default. */
+export const discoveryDefaultGroupOrder = Object.freeze(['PRODUCTS', 'CATEGORIES', 'CONTENT'] as const);
+
 export const discoveryRankingCorpus = Object.freeze({
   products: Object.freeze([
     'Potah stolu',

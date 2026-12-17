@@ -32,9 +32,11 @@ const hitFixture = {
 };
 const request = { languageTag: 'cs-CZ', query: 'vrták' };
 const disabled = { setting: 'TENANT', state: 'disabled' };
+const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
 const fullZero = {
   categories: { hits: [], state: 'ready' },
   content: { hits: [], state: 'ready' },
+  groupOrder,
   kind: 'full_search',
   products: { hits: [] },
 };
@@ -128,6 +130,7 @@ describe('operation-specific strict intent decoding', () => {
           ).toEqual({
             categories: fullZero.categories,
             content: fullZero.content,
+            groupOrder,
             products: { hits: index === 0 ? [] : [hit], state: 'ready' },
             state: 'results',
           });
@@ -209,9 +212,21 @@ describe('public outcome mapping', () => {
       expect(response).toEqual({
         categories: { state: 'disabled' },
         content: { state: 'disabled' },
+        groupOrder,
         products: { hits: [hit], state: 'ready' },
         state: 'results',
       });
+      // Disabled groups keep their configured place: the order states configuration, never contents.
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'];
+      expect(
+        yield* mapDiscoveryOutcome(intent, {
+          ...fullZero,
+          categories: disabled,
+          content: disabled,
+          groupOrder: reordered,
+          products: { hits: [hit] },
+        }),
+      ).toEqual({ ...response, groupOrder: reordered });
       expect(yield* mapDiscoveryOutcome(suggestionIntent, { kind: 'disabled', setting: 'STOREFRONT' })).toEqual({
         state: 'disabled',
       });
@@ -246,11 +261,15 @@ describe('public outcome mapping', () => {
   it.effect('an enabled group missing its capability fails the operation, never disabled or []', () =>
     Effect.gen(function* scenario() {
       const intent = yield* decodeFullSearch(request);
+      const { groupOrder: _order, ...unordered } = fullZero;
       const cases = [
         { ...fullZero, categories: { state: 'unavailable' } },
         { ...fullZero, content: { state: 'unavailable' } },
         { ...fullZero, products: { state: 'unavailable' } },
         { ...fullZero, categories: { state: 'disabled' } },
+        unordered,
+        { ...fullZero, groupOrder: ['PRODUCTS', 'CATEGORIES'] },
+        { ...fullZero, groupOrder: ['PRODUCTS', 'PRODUCTS', 'CONTENT'] },
         { kind: 'disabled' },
       ];
       yield* Effect.forEach(cases, (outcome) => expectUnavailable(intent, outcome), { concurrency: 'unbounded' });

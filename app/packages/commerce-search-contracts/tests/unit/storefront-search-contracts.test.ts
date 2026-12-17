@@ -184,10 +184,16 @@ it('answers only the declared result states', () => {
   const result = {
     categories: { state: 'disabled' },
     content: { hits: [], state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products,
     state: 'results',
   };
   expect(Option.isSome(full(result))).toBe(true);
+  // Every group exactly once, in the configured order; a disabled group keeps its place.
+  expect(Option.isSome(full({ ...result, groupOrder: ['CATEGORIES', 'CONTENT', 'PRODUCTS'] }))).toBe(true);
+  for (const groupOrder of [undefined, ['PRODUCTS', 'CONTENT'], ['PRODUCTS', 'CONTENT', 'CONTENT'], ['STAFF']]) {
+    expect(Option.isNone(full({ ...result, groupOrder }))).toBe(true);
+  }
   // A group is off only by an explicit setting; an unavailable or forced-off group is not a public state.
   expect(Option.isNone(full({ ...result, categories: { state: 'unavailable' } }))).toBe(true);
   expect(Option.isNone(full({ ...result, content: { state: 'forced_off' } }))).toBe(true);

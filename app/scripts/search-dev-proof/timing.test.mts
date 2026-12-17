@@ -219,6 +219,7 @@ const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | '
       Schema.decodeUnknownSync(StorefrontSearchResponseSchema)({
         categories: disabled,
         content: disabled,
+        groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
         products: { items },
         state: 'results',
       });

@@ -7,6 +7,7 @@ import { discoveryContentFieldRevision } from './commerce-search-discovery-confi
 import type { DiscoveryContentFieldActivation } from './commerce-search-discovery-configuration.mts';
 import { isDiscoveryContentDetail } from './commerce-search-discovery-content-detail.mts';
 import {
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryPrivateFacts,
@@ -184,6 +185,7 @@ export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(fun
         !isDeepStrictEqual(full, {
           categories: { items: [], state: 'ready' },
           content: visible ? { items, state: 'ready' } : { state: 'disabled' },
+          groupOrder: discoveryDefaultGroupOrder,
           products: { items: [], total: 0 },
           state: 'results',
         })

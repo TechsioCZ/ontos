@@ -206,6 +206,8 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       const response = yield* mapDiscoveryOutcome(intent, {
         categories: categoryResult,
         content: contentResult,
+        // The order of the configuration this answer was computed under, never of the groups' contents.
+        groupOrder: binding.configuration.options.groupOrder,
         kind: intent.kind,
         products: publicProductPage(result.page, hits),
       });

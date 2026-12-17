@@ -30644,6 +30644,17 @@
                             }
                           ]
                         },
+                        "groupOrder": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "PRODUCTS",
+                              "CATEGORIES",
+                              "CONTENT"
+                            ]
+                          }
+                        },
                         "products": {
                           "type": "object",
                           "properties": {
@@ -30924,6 +30935,7 @@
                       "required": [
                         "categories",
                         "content",
+                        "groupOrder",
                         "products",
                         "state"
                       ],
@@ -31096,7 +31108,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
+        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {

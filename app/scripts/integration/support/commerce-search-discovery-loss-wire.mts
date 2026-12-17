@@ -5,12 +5,13 @@ import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
-  discoveryUnavailableLink,
   discoveryInventory,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -51,6 +52,7 @@ const ready = (catalog: LossInput['catalog']) => {
     searches: {
       categories: { items: [], state: 'ready' },
       content: { items: [], state: 'ready' },
+      groupOrder: discoveryDefaultGroupOrder,
       products: { items, total: 1 },
       state: 'results',
     },

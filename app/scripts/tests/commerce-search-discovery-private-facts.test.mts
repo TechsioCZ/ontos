@@ -18,7 +18,13 @@ const input = {
   projectionRevision: randomUUID(),
 };
 const ready = { items: [], state: 'ready' };
-const results = { categories: ready, content: ready, products: { items: [], total: 0 }, state: 'results' };
+const results = {
+  categories: ready,
+  content: ready,
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+  products: { items: [], total: 0 },
+  state: 'results',
+};
 const groups = ['PRODUCTS', 'CATEGORIES', 'CONTENT'].map((group) => ({ group, items: [] }));
 const suggestions = { groups, state: 'suggestions' };
 const journey = (change?: (headers: Headers, correlation: string, index: number) => Response | null) => {

@@ -20,7 +20,13 @@ import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec
 import { exactSku } from './commerce-search-discovery-retail.spec.mts';
 
 const ready = { items: [], state: 'ready' };
-const results = { categories: ready, content: ready, products: { items: [], total: 0 }, state: 'results' };
+const results = {
+  categories: ready,
+  content: ready,
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+  products: { items: [], total: 0 },
+  state: 'results',
+};
 const groups = ['PRODUCTS', 'CATEGORIES', 'CONTENT'].map((group) => ({ group, items: [] }));
 const suggestions = { groups, state: 'suggestions' };
 const page = (offset: number, suffix: string) => ({

@@ -87,6 +87,7 @@ const groups = [
     body: {
       categories: { items: [], state: 'ready' },
       content: { state: 'disabled' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
       products: { items, total: 2 },
       state: 'results',
     },

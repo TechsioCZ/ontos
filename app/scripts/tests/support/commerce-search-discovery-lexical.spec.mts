@@ -74,7 +74,13 @@ const answer = (route: string, items: (typeof questions)[number]['items'], activ
   }
   if (route === 'searches') {
     const section: Schema.Json = active ? { state: 'disabled' } : { items: [], state: 'ready' };
-    return { categories: section, content: section, products, state: 'results' };
+    return {
+      categories: section,
+      content: section,
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products,
+      state: 'results',
+    };
   }
   const group = { group: 'PRODUCTS', items };
   return {

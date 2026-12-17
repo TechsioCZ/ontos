@@ -10,6 +10,7 @@ import {
 } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { allAxisGroups, matchesAxisListing, validAxisIds } from './commerce-search-discovery-axis.mts';
 import {
+  discoveryDefaultGroupOrder,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryUnavailableLink,
@@ -250,6 +251,7 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
           isDeepStrictEqual(search, {
             categories: { items: categories, state: 'ready' },
             content: { items, state: 'ready' },
+            groupOrder: discoveryDefaultGroupOrder,
             products: { items: products, total: products.length },
             state: 'results',
           }),

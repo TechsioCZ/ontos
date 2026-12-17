@@ -66,6 +66,7 @@ const full = (
   ok({
     categories: extra.categories ?? ready([]),
     content: extra.content ?? ready([]),
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products: extra.total === undefined ? { items: products } : { items: products, total: extra.total },
     state: 'results',
   });

@@ -5,6 +5,7 @@ import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
@@ -115,7 +116,13 @@ const expected = (
   return {
     'product-searches': { ...products, sort: 'RELEVANCE', state: 'results' },
     'search-suggestions': { groups, state: 'suggestions' },
-    searches: { categories: section, content: section, products, state: 'results' },
+    searches: {
+      categories: section,
+      content: section,
+      groupOrder: discoveryDefaultGroupOrder,
+      products,
+      state: 'results',
+    },
   };
 };
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));

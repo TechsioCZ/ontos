@@ -60,7 +60,13 @@ const context = {
 };
 const strict = { onExcessProperty: 'error' } as const;
 const ready = { hits: [], state: 'ready' };
-const safeZero = { categories: ready, content: ready, products: ready, state: 'results' };
+const safeZero = {
+  categories: ready,
+  content: ready,
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+  products: ready,
+  state: 'results',
+};
 const publicHit = { ...productHit, matchReasons: [] };
 const languageTag = 'cs';
 const listing = storefrontProductSearchOperation;

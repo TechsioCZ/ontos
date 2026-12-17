@@ -167,6 +167,7 @@ describe('Storefront search diagnostics (D26 H6)', () => {
         json(200, {
           categories: { state: 'disabled' },
           content: { state: 'disabled' },
+          groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
           products: { hits: [], state: 'ready' },
           state: 'results',
         }),

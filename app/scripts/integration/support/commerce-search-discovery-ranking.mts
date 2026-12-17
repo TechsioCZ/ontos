@@ -11,6 +11,7 @@ import type {
   DiscoveryRefusedPolicyProof,
 } from './commerce-search-discovery-configuration.mts';
 import {
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryPrivateFacts,
@@ -97,7 +98,13 @@ const questions = (ids: typeof RankingIds.Type) => {
     before: [
       listing(items),
       {
-        answer: { categories: disabled, content: disabled, products: { items, total }, state: 'results' },
+        answer: {
+          categories: disabled,
+          content: disabled,
+          groupOrder: discoveryDefaultGroupOrder,
+          products: { items, total },
+          state: 'results',
+        },
         body,
         route: 'searches',
       },

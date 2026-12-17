@@ -8,6 +8,7 @@ import { isDiscoveryContentDetail, isDiscoveryContentMissing } from './commerce-
 import type { DiscoveryPublication } from './commerce-search-discovery-content.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import {
+  discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryPrivateFacts,
@@ -133,6 +134,7 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
       !isDeepStrictEqual(full.body, {
         categories: { items: [], state: 'ready' },
         content: { items, state: 'ready' },
+        groupOrder: discoveryDefaultGroupOrder,
         products: { items: [], total: 0 },
         state: 'results',
       })

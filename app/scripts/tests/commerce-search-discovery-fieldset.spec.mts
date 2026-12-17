@@ -167,6 +167,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
         : {
             categories: { items: [], state: 'ready' },
             content: disabled ? { state: 'disabled' } : { items, state: 'ready' },
+            groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
             products: { items: [], total: 0 },
             state: 'results',
           };

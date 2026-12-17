@@ -6,13 +6,14 @@ import { storefrontProblemCatalogue } from '../../../packages/commerce-storefron
 import { StorefrontApplicationIdSchema } from '../../../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
 import { isDiscoveryStorefrontActivation } from './commerce-search-discovery-configuration.mts';
 import {
+  discoveryDefaultGroupOrder,
   discoveryDeniedProduct,
   discoveryEnglish,
   discoveryExpectedFacts,
-  discoveryUnavailableLink,
   discoveryLimitCorpus,
   discoveryPrivateFacts,
   discoverySecondCorpus,
+  discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof, isDiscoveryMembershipProof } from './commerce-search-discovery-groups.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
@@ -309,6 +310,7 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
       !isDeepStrictEqual(full, {
         categories: { items: [], state: 'ready' },
         content: { state: 'disabled' },
+        groupOrder: discoveryDefaultGroupOrder,
         products: { items, total: 2 },
         state: 'results',
       })

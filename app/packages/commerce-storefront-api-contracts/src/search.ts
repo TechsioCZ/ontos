@@ -483,9 +483,21 @@ export type StorefrontSearchCategoryGroup = typeof StorefrontSearchCategoryGroup
 export const StorefrontSearchContentGroupSchema = readyGroup(StorefrontSearchContentSchema);
 export type StorefrontSearchContentGroup = typeof StorefrontSearchContentGroupSchema.Type;
 
+const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGORIES', 'CONTENT']);
+/**
+ * The order to present the groups in, as the Tenant or storefront configured it (Products, Categories, Content by
+ * default): every group exactly once, a disabled or empty one included. It never depends on what a group holds.
+ */
+export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
+  Schema.makeFilter(
+    (groups) => groups.length === StorefrontSearchGroupSchema.literals.length && new Set(groups).size === groups.length,
+  ),
+);
+
 export const StorefrontSearchResultsSchema = Schema.Struct({
   categories: StorefrontSearchCategoryGroupSchema,
   content: StorefrontSearchContentGroupSchema,
+  groupOrder: StorefrontSearchGroupOrderSchema,
   products: Schema.Struct({
     items: Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
     ...productPageFields,
@@ -571,7 +583,7 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
           ownerOperations: [companyProof, STOREFRONT_SEARCH],
           permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${companyPermission}`,
           positive: searchTests,
-          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state. ${companyPurpose} Categories and Content stay the public ones.`,
+          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${companyPurpose} Categories and Content stay the public ones.`,
         }),
         list: publicRead({
           audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },

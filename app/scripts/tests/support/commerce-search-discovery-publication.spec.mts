@@ -38,6 +38,7 @@ export const detail = {
 export const full = (items: readonly Schema.JsonObject[]) => ({
   categories: { items: [], state: 'ready' },
   content: { items, state: 'ready' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: { items: [], total: 0 },
   state: 'results',
 });
