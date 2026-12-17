@@ -264,12 +264,14 @@ interface MemoSlot {
   readonly memos: Ref.Ref<Memos>;
 }
 
-const forget = ({ key, memos }: MemoSlot, part: MemoPart) =>
-  Ref.update(memos, ({ admissions, asking, lanes }) =>
-    part === 'admission'
-      ? { admissions: withoutEntry(admissions, key), asking, lanes }
-      : { admissions, asking, lanes: withoutEntry(lanes, key) },
-  );
+// A delayed fence can reject only the entries it observed, not replacements made by another read.
+const forgetObserved = ({ key, memos }: MemoSlot, { admission, lane }: Partial<Prepared>) =>
+  Ref.update(memos, ({ admissions, asking, lanes }) => ({
+    admissions:
+      admission !== undefined && admissions.get(key) === admission ? withoutEntry(admissions, key) : admissions,
+    asking,
+    lanes: lane !== undefined && lanes.get(key) === lane ? withoutEntry(lanes, key) : lanes,
+  }));
 
 const askingKey = ({ key }: MemoSlot, part: MemoPart) => `${part}\u0000${key}`;
 
@@ -376,7 +378,9 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   return yield* makeAlone(slot, {
     make: make.pipe(
       Effect.catchIf(Schema.is(QueryUnavailable), () => Effect.succeed(cached)),
-      Effect.tapError(() => forget(slot, 'admission')),
+      Effect.tapError(() =>
+        Ref.update(slot.memos, (memos) => ({ ...memos, admissions: withoutEntry(memos.admissions, slot.key) })),
+      ),
     ),
     part: 'admission',
     reread: kept,
@@ -496,7 +500,7 @@ const makeHandle = ({
   const { scope } = context;
   const moved = (part: MemoPart) =>
     Ref.set(signal, 'moved').pipe(
-      Effect.andThen(forget(slot, part)),
+      Effect.andThen(forgetObserved(slot, part === 'admission' ? { admission } : { lane })),
       Effect.andThen(fenceUnavailable(scope, part === 'lane' ? 'FastLaneMoved' : 'FastAdmissionMoved')),
     );
   const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope, 'FastUndecided')));
@@ -625,11 +629,7 @@ const makeHandle = ({
         Option.isSome(generations) &&
         sameGenerations(generations.value, admission.generations) &&
         admissionLive(admission, now);
-      yield* Ref.update(slot.memos, ({ admissions, asking, lanes }) => ({
-        admissions: !retain && admissions.get(slot.key) === admission ? withoutEntry(admissions, slot.key) : admissions,
-        asking,
-        lanes: lanes.get(slot.key) === lane ? withoutEntry(lanes, slot.key) : lanes,
-      }));
+      yield* forgetObserved(slot, retain ? { lane } : { admission, lane });
       yield* Ref.set(signal, 'moved');
       return yield* fenceUnavailable(scope, 'FastLaneMoved');
     }),
