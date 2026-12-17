@@ -22,7 +22,11 @@ import {
 } from '../modules/application-composition.ts';
 import type { ApplicationComposition, ApplicationCompositionModule } from '../modules/application-composition.ts';
 import { OntosModuleDeploymentContractSchema } from '../modules/manifest.ts';
-import type { OntosModuleActivation, OntosModuleDeploymentContract } from '../modules/manifest.ts';
+import type {
+  OntosModuleActivation,
+  OntosModuleDeploymentContract,
+  OutboxDeliveryContract,
+} from '../modules/manifest.ts';
 import { extractVerticalRuntimeSafeDescriptors } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration, VerticalRuntimeSafeDescriptors } from '../modules/runtime-registration.ts';
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '../modules/module-dependency-contracts.ts';
@@ -35,6 +39,8 @@ interface ModuleContractFixtureOptions<Subscription extends object> {
   readonly moduleId: string;
   /** The Action keys the module may act for as an Originator; absent declares none. */
   readonly originatorActions?: readonly string[];
+  /** Each worker's delivery terms, as the contract generator writes them (`extractOutboxDeliveryContracts`). */
+  readonly outboxDeliveryContracts?: readonly OutboxDeliveryContract[];
   readonly outboxSubscriptions?: readonly Subscription[];
   readonly supportedStates?: OntosModuleActivation['supportedStates'];
 }
@@ -46,6 +52,7 @@ export const makeModuleContractFixture = <Subscription extends object = never>({
   description = `${moduleId} module`,
   displayName = moduleId,
   originatorActions = [],
+  outboxDeliveryContracts,
   outboxSubscriptions = [],
   supportedStates = ['inactive', 'active'],
 }: ModuleContractFixtureOptions<Subscription>) => ({
@@ -85,7 +92,8 @@ export const makeModuleContractFixture = <Subscription extends object = never>({
       },
     },
   },
-  runtime: { outboxSubscriptions },
+  runtime:
+    outboxDeliveryContracts === undefined ? { outboxSubscriptions } : { outboxDeliveryContracts, outboxSubscriptions },
   schemaVersion: '2' as const,
 });
 

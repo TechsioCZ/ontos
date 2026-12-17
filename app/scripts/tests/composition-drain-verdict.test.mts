@@ -270,7 +270,7 @@ describe('what each check of a drain asks', () => {
   const sets: DrainConsumerSets = {
     carriedOverWorkerKeys: [live.workerKey],
     coreSystemConsumers: [live, changed],
-    idleCarriedOverWorkerKeys: [live.workerKey, 'integration.symmy.execute-symmy-job'],
+    idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
     liveCoreSystemConsumers: [live],
   };
   const window = drainWindow({ budgetMs: 300_000, leaseRemainingMs: 3_600_000, startedAtMs: 1_000_000 });
@@ -281,7 +281,8 @@ describe('what each check of a drain asks', () => {
       budgetMs: 300_000,
       carriedOverWorkerKeys: [live.workerKey],
       coreSystemConsumers: [live],
-      idleCarriedOverWorkerKeys: [live.workerKey, 'integration.symmy.execute-symmy-job'],
+      idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
+      liveCoreSystemConsumers: [live],
       remainingMs: 200_000,
     });
   });

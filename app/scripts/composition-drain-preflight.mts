@@ -85,6 +85,7 @@ const preflight = (budgetMs: number, limit: number) =>
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           limit,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
         }),
       ],
       { concurrency: 1 },
@@ -121,6 +122,7 @@ const preflight = (budgetMs: number, limit: number) =>
       carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
       coreSystemConsumers: sets.liveCoreSystemConsumers,
       idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+      liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
     });
     const described = describeUndrainableOutboxWork(undrainable.filter((delivery) => delivery.reason !== 'dead'));
     // Each phase takes a different publication path; the verdict asks what that path itself checks.

@@ -1,26 +1,53 @@
 /**
- * Which worker keys may carry their idle Outbox work over to the next release, and what a refusal tells the operator.
- * The SQL predicate itself is proven against PostgreSQL in `scripts/integration/outbox-release-carry-over.test.mts`.
+ * Which worker keys may carry their tried Outbox work over to the next release, the pins that make a payload schema
+ * change without a new topic version fail CI, and what a refusal tells the operator. The SQL predicate itself is
+ * proven against PostgreSQL in `scripts/integration/outbox-release-carry-over.test.mts`.
  */
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { releaseCarryOverKeys } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import type { ApprovedOutboxSubscription } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { OutboxSubscriptionAuthoritySchema } from '../../packages/core-runtime/src/modules/manifest.ts';
-import { isVersionedOutboxTopic } from '../../packages/core-runtime/src/outbox/carry-over.ts';
+import type { OutboxDeliveryTerms } from '../../packages/core-runtime/src/modules/manifest.ts';
+import {
+  isVersionedOutboxTopic,
+  PRE_TERMS_DELIVERY_PROOFS,
+} from '../../packages/core-runtime/src/outbox/carry-over.ts';
 import {
   CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
   corePrincipalLifecycleSubscription,
 } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 import { describeUndrainableOutboxWork } from '../../packages/core-runtime/src/outbox/undrainable-work.ts';
 import type { UndrainableOutboxDelivery } from '../../packages/core-runtime/src/outbox/undrainable-work.ts';
+import {
+  TENANT_WORKER_REGISTRIES,
+  tenantWorkerDeliveryContracts,
+} from './support/outbox-worker-delivery-contracts.mts';
 
+const appRoot = path.resolve(import.meta.dirname, '../..');
+/** The SHA-256 of a file's bytes in this checkout. */
+const contentSha256 = (relative: string) =>
+  createHash('sha256')
+    .update(readFileSync(path.join(appRoot, relative)))
+    .digest('hex');
 const SYMMY = 'integration.symmy';
 const SYMMY_JOB_WORKER = 'integration.symmy.execute-symmy-job';
 const SYMMY_TOPIC = 'integration.symmy.job-admitted';
+const SYMMY_TERMS: OutboxDeliveryTerms = {
+  maxAttempts: 60,
+  payloadSchemaSha256: 'da959bc73288ee6133af1422825f810d4b08bbc73424f952cbbb1fdbbb61f7bf',
+};
 /** Subscriptions exactly as the authority stores and compares them. */
 const stored = Schema.decodeUnknownSync(Schema.Array(OutboxSubscriptionAuthoritySchema));
-const core = stored(CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS);
+const core: readonly ApprovedOutboxSubscription[] = stored(CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).map((subscription) => ({
+  delivery: null,
+  subscription,
+}));
 const symmyJobWorker = {
   consumerModuleKey: SYMMY,
   entrypoint: {
@@ -35,19 +62,26 @@ const symmyJobWorker = {
   topic: `${SYMMY_TOPIC}.v1`,
   workerKey: SYMMY_JOB_WORKER,
 } as const;
-/** What a next release may change about the Symmy job worker's descriptor. */
-interface SymmyDescriptorChange {
+
+/** What a next release may change about the Symmy job worker. */
+interface SymmyChange {
+  readonly delivery?: OutboxDeliveryTerms | 'none';
   readonly entrypointKey?: string;
   readonly topic?: string;
 }
-const symmy = (change: SymmyDescriptorChange = {}) =>
+const symmy = (change: SymmyChange = {}): readonly ApprovedOutboxSubscription[] =>
   stored([
     {
       ...symmyJobWorker,
       entrypoint: { ...symmyJobWorker.entrypoint, entrypointKey: change.entrypointKey ?? SYMMY_JOB_WORKER },
       topic: change.topic ?? symmyJobWorker.topic,
     },
-  ]);
+  ]).map((subscription) => ({
+    delivery: change.delivery === 'none' ? null : (change.delivery ?? SYMMY_TERMS),
+    subscription,
+  }));
+const idleKeys = (approved: readonly ApprovedOutboxSubscription[], next: readonly ApprovedOutboxSubscription[]) =>
+  releaseCarryOverKeys(approved, next).idleCarriedOverWorkerKeys;
 
 const MESSAGE_ID = '07b86ca7-f53c-4e73-80a1-0c642e6ae18b';
 const SCHEDULED = 'scheduled-beyond-budget';
@@ -64,28 +98,78 @@ const row = (reason: UndrainableOutboxDelivery['reason']): UndrainableOutboxDeli
 });
 
 describe('release carry-over keys', () => {
-  it('carries idle work of an identical tenant-module descriptor, and untouched work of Core only', () => {
+  it('carries tried work of an identical tenant-module descriptor with identical delivery terms', () => {
     const keys = releaseCarryOverKeys([...core, ...symmy()], [...core, ...symmy()]);
-    expect(keys.idleCarriedOverWorkerKeys).toContain(SYMMY_JOB_WORKER);
+    expect(keys.idleCarriedOverWorkerKeys).toEqual([SYMMY_JOB_WORKER]);
     expect(keys.carriedOverWorkerKeys).not.toContain(SYMMY_JOB_WORKER);
+    // Core's own keys carry only untouched work: they publish no delivery terms.
     expect(keys.carriedOverWorkerKeys).toContain(corePrincipalLifecycleSubscription.workerKey);
-    expect(keys.idleCarriedOverWorkerKeys).toContain(corePrincipalLifecycleSubscription.workerKey);
   });
 
-  it('keeps blocking a key whose descriptor changed or that the next release no longer ships', () => {
-    expect(releaseCarryOverKeys(symmy(), symmy({ topic: `${SYMMY_TOPIC}.v2` })).idleCarriedOverWorkerKeys).toEqual([]);
-    const renamedEntrypoint = symmy({ entrypointKey: 'integration.symmy.run-job' });
-    expect(releaseCarryOverKeys(symmy(), renamedEntrypoint).idleCarriedOverWorkerKeys).toEqual([]);
-    expect(releaseCarryOverKeys(symmy(), core).idleCarriedOverWorkerKeys).toEqual([]);
+  it('keeps blocking a changed descriptor, payload schema or attempt budget', () => {
+    expect(idleKeys(symmy(), symmy({ topic: `${SYMMY_TOPIC}.v2` }))).toEqual([]);
+    expect(idleKeys(symmy(), symmy({ entrypointKey: 'integration.symmy.run-job' }))).toEqual([]);
+    expect(idleKeys(symmy(), core)).toEqual([]);
+    expect(idleKeys(symmy(), symmy({ delivery: { ...SYMMY_TERMS, payloadSchemaSha256: 'a'.repeat(64) } }))).toEqual([]);
+    expect(idleKeys(symmy(), symmy({ delivery: { ...SYMMY_TERMS, maxAttempts: 10 } }))).toEqual([]);
+    // A next release that publishes no terms proves nothing.
+    expect(idleKeys(symmy(), symmy({ delivery: 'none' }))).toEqual([]);
   });
 
-  it('requires a versioned topic, because the descriptor does not prove the payload schema', () => {
+  it('requires a versioned topic', () => {
     const unversioned = symmy({ topic: SYMMY_TOPIC });
-    expect(releaseCarryOverKeys(unversioned, unversioned).idleCarriedOverWorkerKeys).toEqual([]);
+    expect(idleKeys(unversioned, unversioned)).toEqual([]);
     expect(isVersionedOutboxTopic(`${SYMMY_TOPIC}.v1`)).toBe(true);
     expect(isVersionedOutboxTopic(`${SYMMY_TOPIC}.v12`)).toBe(true);
     expect(isVersionedOutboxTopic(SYMMY_TOPIC)).toBe(false);
     expect(isVersionedOutboxTopic('integration.symmy.v1.job-admitted')).toBe(false);
+  });
+
+  it('accepts a pre-terms authority only where a proof names that exact worker and topic', () => {
+    // STABLE's authority (written before releases published terms) and a next release with the proven terms.
+    expect(idleKeys(symmy({ delivery: 'none' }), symmy())).toEqual([SYMMY_JOB_WORKER]);
+    // The proof does not stretch to other terms, another topic, or another worker.
+    expect(idleKeys(symmy({ delivery: 'none' }), symmy({ delivery: { ...SYMMY_TERMS, maxAttempts: 59 } }))).toEqual([]);
+    const v2 = symmy({ delivery: 'none', topic: `${SYMMY_TOPIC}.v2` });
+    expect(idleKeys(v2, v2)).toEqual([]);
+  });
+});
+
+describe('payload schema pins', () => {
+  it('reads every owner worker registry', () => {
+    const owners = readdirSync(path.join(appRoot, 'verticals')).filter((owner) =>
+      existsSync(path.join(appRoot, 'verticals', owner, 'src', 'workers', 'index.ts')),
+    );
+    expect(Object.keys(TENANT_WORKER_REGISTRIES).toSorted()).toEqual(owners.toSorted());
+  });
+
+  it('pins every tenant worker payload schema to its topic version', () => {
+    const pins: unknown = JSON.parse(
+      readFileSync(path.join(appRoot, 'scripts/tests/outbox-worker-payload-schema-pins.json'), 'utf-8'),
+    );
+    const actual = Object.fromEntries(
+      tenantWorkerDeliveryContracts().map(({ payloadSchemaSha256, topic, workerKey }) => [
+        workerKey,
+        { payloadSchemaSha256, topic },
+      ]),
+    );
+    // A changed payload schema under an unchanged topic fails here: give the changed shape a new topic version
+    // (`.v<N+1>`) and pin it, so tried work of the old version never reaches a handler that reads it differently.
+    expect(actual).toEqual(pins);
+  });
+
+  it('keeps each pre-terms proof true of the code being released', () => {
+    const contracts = tenantWorkerDeliveryContracts();
+    for (const proof of PRE_TERMS_DELIVERY_PROOFS) {
+      expect(contracts.find(({ workerKey }) => workerKey === proof.workerKey)).toEqual(proof);
+    }
+    // The Symmy proof rests on these sources being byte-identical to 93a8c77fa33570b0ce40f5070d4e4acbefecf2ef.
+    expect(contentSha256('verticals/symmy-integration/shared/outbox/integration-symmy-job-admitted-v1.ts')).toBe(
+      'ebbb6377e34794fa46c415eb058dcb87fe6647b1e61284e3f86e19fd92ba8d70',
+    );
+    expect(contentSha256('verticals/symmy-integration/shared/domain/symmy-job-identities.ts')).toBe(
+      'df965244b5517045231c0e1a8bb38e3f52267c3f6204c7e6d6736008622179ef',
+    );
   });
 });
 
@@ -93,7 +177,8 @@ describe('a refusal names the supported action', () => {
   it('says why a backing-off row did not carry over and how to move it', () => {
     const described = describeUndrainableOutboxWork([row(SCHEDULED)]);
     expect(described).toContain(`--message-id ${MESSAGE_ID}`);
-    expect(described).toContain('its worker descriptor differs between the two releases');
+    expect(described).toContain('payload schema or attempt budget differs');
+    expect(described).toContain('topic carries no `.v<N>` version');
     expect(described).toContain('node scripts/outbox-retry-pending-delivery.mts');
   });
 

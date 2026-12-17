@@ -13,8 +13,8 @@ import type { CoreDbExecutor } from '../db/types.ts';
 import { carriesOverToNextRelease } from './carry-over.ts';
 import type { ReleaseCarryOverKeys } from './carry-over.ts';
 import { stalledLongerThanBudget } from './undrainable-work.ts';
-import { activeMessageTenant, backgroundEligibleConsumer } from './repository.ts';
-import type { OutboxConsumerKey } from './repository.ts';
+import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
+import type { OutboxConsumerKey } from './consumer-eligibility.ts';
 
 /**
  * How one outstanding delivery meets the next release's drain.

@@ -10,6 +10,7 @@ import type {
 import type { AnyActionRegistration } from '../actions/definition.ts';
 import type { AnyOutboxWorkerRegistration } from '../outbox/definition.ts';
 import { validateOutboxWorkerRegistrations } from '../outbox/definition.ts';
+import { outboxDeliveryContractOf } from '../outbox/delivery-contract.ts';
 import type { AnyReadRegistration } from '../reads/definition.ts';
 import { getReadCalls, isReadRegistration } from '../reads/definition.ts';
 import { declaredCallsIssues } from './module-dependency-contracts.ts';
@@ -23,6 +24,7 @@ import type {
   OntosOutboxSubscriptionContract,
   OntosOperationContract,
   OntosModuleRequirements,
+  OutboxDeliveryContract,
 } from './manifest.ts';
 import {
   OntosActionContractSchema,
@@ -393,6 +395,19 @@ export const getVerticalRuntimeContractProjection = (registration: VerticalRunti
 export const getVerticalRuntimeEntrypoints = (
   registration: VerticalRuntimeRegistration,
 ): VerticalRuntimeEntrypointBindings => requirePrivateRuntime(registration).entrypoints;
+
+/**
+ * Build-tool seam: each worker's delivery contract (payload schema fingerprint and attempt budget), computed on
+ * demand so that loading a module never derives JSON Schemas.
+ */
+export const extractOutboxDeliveryContracts = (
+  registration: VerticalRuntimeRegistration,
+): readonly OutboxDeliveryContract[] =>
+  Object.freeze(
+    requirePrivateRuntime(registration)
+      .outboxWorkers.map(({ descriptor }) => outboxDeliveryContractOf(descriptor))
+      .toSorted((left, right) => left.workerKey.localeCompare(right.workerKey)),
+  );
 
 /**
  * Build-tool seam. Returns copied, frozen data and never returns a handler or Schema value: the descriptors the

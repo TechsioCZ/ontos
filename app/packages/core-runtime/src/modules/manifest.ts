@@ -234,22 +234,55 @@ export const OntosOutboxSubscriptionContractSchema = Schema.Struct({
   workerKey: OntosModuleIdSchema,
 });
 
+/**
+ * The delivery contract of one Outbox worker key: the fingerprint of the payload schema its handler decodes with
+ * (`outboxPayloadSchemaSha256`) and its attempt budget. Published with the subscriptions so that a retried delivery
+ * crosses a release boundary only to a release that decodes and budgets it identically.
+ */
+export const OutboxDeliveryTermsSchema = Schema.Struct({
+  maxAttempts: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
+  payloadSchemaSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
+export type OutboxDeliveryTerms = typeof OutboxDeliveryTermsSchema.Type;
+export const OutboxDeliveryContractSchema = Schema.Struct({
+  ...OutboxDeliveryTermsSchema.fields,
+  workerKey: OntosModuleIdSchema,
+});
+export type OutboxDeliveryContract = typeof OutboxDeliveryContractSchema.Type;
+
+const CoreOutboxSubscriptionAuthoritySchema = Schema.Struct({
+  consumerModuleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
+  entrypoint: Schema.Struct({
+    access: Schema.Literal('background'),
+    authorization: Schema.Struct({ kind: Schema.Literal('owner_local_background') }),
+    entrypointKey: OntosModuleIdSchema,
+    moduleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
+    role: Schema.Literal('worker'),
+    scope: Schema.Literal('system'),
+  }),
+  producerModuleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
+  topic: OntosModuleIdSchema,
+  workerKey: OntosModuleIdSchema,
+});
+
 /** Internal matching authority also carries Core-owned workers; public module contracts stay tenant-only. */
 export const OutboxSubscriptionAuthoritySchema = Schema.Union([
   OntosOutboxSubscriptionContractSchema,
+  CoreOutboxSubscriptionAuthoritySchema,
+]);
+
+/**
+ * One entry of an authority's `subscriptions_json`: an approved subscription and, where the publishing release
+ * declared them, its delivery terms. Authorities written before delivery terms existed carry none.
+ */
+export const StoredOutboxSubscriptionSchema = Schema.Union([
   Schema.Struct({
-    consumerModuleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
-    entrypoint: Schema.Struct({
-      access: Schema.Literal('background'),
-      authorization: Schema.Struct({ kind: Schema.Literal('owner_local_background') }),
-      entrypointKey: OntosModuleIdSchema,
-      moduleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
-      role: Schema.Literal('worker'),
-      scope: Schema.Literal('system'),
-    }),
-    producerModuleKey: OntosModuleIdSchema.check(Schema.isPattern(/^core\./u)),
-    topic: OntosModuleIdSchema,
-    workerKey: OntosModuleIdSchema,
+    ...OntosOutboxSubscriptionContractSchema.fields,
+    delivery: Schema.optionalKey(OutboxDeliveryTermsSchema),
+  }),
+  Schema.Struct({
+    ...CoreOutboxSubscriptionAuthoritySchema.fields,
+    delivery: Schema.optionalKey(OutboxDeliveryTermsSchema),
   }),
 ]);
 
@@ -691,6 +724,8 @@ export const OntosModuleDeploymentContractSchema = Schema.Struct({
   deployment: OntosDeploymentIdentitySchema,
   manifest: OntosSerializedModuleManifestSchema,
   runtime: Schema.Struct({
+    /** Absent in contracts built before delivery contracts existed; such a module's work never carries over. */
+    outboxDeliveryContracts: Schema.optionalKey(Schema.Array(OutboxDeliveryContractSchema)),
     outboxSubscriptions: Schema.Array(OntosOutboxSubscriptionContractSchema),
   }),
   schemaVersion: Schema.Literal(ONTOS_MODULE_CONTRACT_SCHEMA_VERSION),

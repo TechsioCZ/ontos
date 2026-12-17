@@ -1,0 +1,266 @@
+{
+  "commerce.customer-context.execute-privacy-measure-worker": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
+  "commerce.customer-context.observe-counterparty-invitation-communication-outcome": {
+    "payloadSchemaSha256": "024865105d7555c03cb9083c7e7026ef79726736db8a81c491111b4155b2ce31",
+    "topic": "commerce.customer-context.counterparty-invitation-communication-observation-requested.v1"
+  },
+  "commerce.customer-context.reconcile-party-merge": {
+    "payloadSchemaSha256": "8940acf8fb7ff59b9ddc2bd589633e056a118b61cbe17c8bf617ee7860a17c64",
+    "topic": "party.registry.party-merged.v1"
+  },
+  "commerce.customer-context.request-counterparty-invitation-communication": {
+    "payloadSchemaSha256": "c3e29bb4b5a1eda3923c3f035c9fb6fbf29d9fc405aaa542cc0843e7cf3e60da",
+    "topic": "commerce.customer-context.counterparty-invitation-delivery-requested.v1"
+  },
+  "commerce.customer-context.submit-counterparty-invitation-communication-request": {
+    "payloadSchemaSha256": "024865105d7555c03cb9083c7e7026ef79726736db8a81c491111b4155b2ce31",
+    "topic": "commerce.customer-context.counterparty-invitation-communication-requested.v1"
+  },
+  "commerce.customer-context.submit-portal-auth-communication-request": {
+    "payloadSchemaSha256": "5b2d400f02050f402fe96047852a7ea7e9f0f0f286b4a9075e98a8af19bca9f9",
+    "topic": "commerce.customer-context.portal-auth-communication-requested.v1"
+  },
+  "commerce.inventory.execute-commitment-protection-establishment": {
+    "payloadSchemaSha256": "8dc4717c8f159782893484e127aa7cf6696e81f356ba3ebd736b564efdb209f1",
+    "topic": "commerce.inventory.commitment-protection-establishment-requested.v1"
+  },
+  "commerce.inventory.execute-inventory-reservation-create": {
+    "payloadSchemaSha256": "426bf0c21748e34be8f0b2b5cb56ea30cd4250912bdfc60ca21131b4546c2e5b",
+    "topic": "commerce.inventory.inventory-reservation-create-requested.v1"
+  },
+  "commerce.inventory.execute-inventory-reservation-release": {
+    "payloadSchemaSha256": "5c2ca0517cdfb50eb4774527ca3efab19c661fda81752d766ec89e00bfd864a9",
+    "topic": "commerce.inventory.inventory-reservation-release-requested.v1"
+  },
+  "commerce.inventory.execute-reservation-confirmation-issuance": {
+    "payloadSchemaSha256": "451767f4833395a4728b54e71b67074c1cf0cca46f6bdb4538ff06ab57e4d162",
+    "topic": "commerce.inventory.reservation-confirmation-issuance-requested.v1"
+  },
+  "commerce.inventory.execute-stock-issue": {
+    "payloadSchemaSha256": "213d0a75d98e9aea573e1f9e3561f1c1806ca3512309586cb9a87e9772c651cb",
+    "topic": "commerce.inventory.stock-issue-requested.v1"
+  },
+  "commerce.inventory.execute-stock-receipt": {
+    "payloadSchemaSha256": "213d0a75d98e9aea573e1f9e3561f1c1806ca3512309586cb9a87e9772c651cb",
+    "topic": "commerce.inventory.stock-receipt-requested.v1"
+  },
+  "commerce.order.finalize-order-work": {
+    "payloadSchemaSha256": "f566456a34e09dc3fddfba82018fa079510922ed4088d42b01b134f7ab5b469b",
+    "topic": "commerce.order.finalization-work"
+  },
+  "commerce.search.observe-assortment-binding-created": {
+    "payloadSchemaSha256": "dba3b37eb7ba845c86c0cbc48189dc5b8831696908f29998b542e0d3ee4a0ad8",
+    "topic": "commerce.assortment.binding-created.v1"
+  },
+  "commerce.search.observe-assortment-binding-ended": {
+    "payloadSchemaSha256": "79971a93254c4ada1548f2cfd5f2735d0c6283ba94b707112610ab5c5c1af6e6",
+    "topic": "commerce.assortment.binding-ended.v1"
+  },
+  "commerce.search.observe-assortment-binding-replaced": {
+    "payloadSchemaSha256": "80332997207bfe8eed6702ef80d06eab4de54e4270e78dcf0580776f15222092",
+    "topic": "commerce.assortment.binding-replaced.v1"
+  },
+  "commerce.search.observe-assortment-boundary-created": {
+    "payloadSchemaSha256": "b6118b5dbd5d3cb1f74239048bf90f08c86bda48bfdecfb3a3431b189deaf971",
+    "topic": "commerce.assortment.boundary-created.v1"
+  },
+  "commerce.search.observe-assortment-boundary-ended": {
+    "payloadSchemaSha256": "03ff20fb9b35d5d3961b4400e400c1153b27a09ab0a968cfb8890b2979b33792",
+    "topic": "commerce.assortment.boundary-ended.v1"
+  },
+  "commerce.search.observe-assortment-boundary-replaced": {
+    "payloadSchemaSha256": "125952cb7f6ce7bdd1de0846eac2bd3ea901db9d39003f24cc71cf04b1c1e2e0",
+    "topic": "commerce.assortment.boundary-replaced.v1"
+  },
+  "commerce.search.observe-assortment-rule-created": {
+    "payloadSchemaSha256": "fbbac073e263429ce811035096e1b65618f99f6a1cce51441eaeeb0d2cf41e8e",
+    "topic": "commerce.assortment.rule-created.v1"
+  },
+  "commerce.search.observe-assortment-rule-retired": {
+    "payloadSchemaSha256": "d71c26de8e6ea93131e5e2aa97ecd6bf36b3519f49d6865eca515b2ce3c4a211",
+    "topic": "commerce.assortment.rule-retired.v1"
+  },
+  "commerce.search.observe-assortment-rule-revision-created": {
+    "payloadSchemaSha256": "40d87b86ead4ca434aa5d54c61453bd438a1b5819551f21bf981eec2ca18f260",
+    "topic": "commerce.assortment.rule-revision-created.v1"
+  },
+  "commerce.search.observe-catalog-brand-descriptive-changed": {
+    "payloadSchemaSha256": "2a50fc09d0afc783f85f043b559ba032d96043470a036d9046d0227c9414adc2",
+    "topic": "commerce.catalog.brand-descriptive-changed.v1"
+  },
+  "commerce.search.observe-catalog-package-definition-revised": {
+    "payloadSchemaSha256": "320aca0ebc617db374584ce61cbfa41bc6a8dc250afbc6b397dbb8969159a711",
+    "topic": "commerce.catalog.package-definition-revised.v1"
+  },
+  "commerce.search.observe-catalog-product-category-changed": {
+    "payloadSchemaSha256": "9c194217ffd3a7a38b911c8ad0fbbc2ae94a4eb2d3983d8810217c8ebd241143",
+    "topic": "commerce.catalog.product-category-changed.v1"
+  },
+  "commerce.search.observe-catalog-product-configuration-published": {
+    "payloadSchemaSha256": "dbcd800124e375b427baff2471b61dffee7c58ebaba7817a6ac7df077a89a6bf",
+    "topic": "commerce.catalog.product-configuration-published.v1"
+  },
+  "commerce.search.observe-catalog-product-description-changed": {
+    "payloadSchemaSha256": "3e2249e6db8d144c51cf2db31b6169b80d96d6b123e8342ff347abc768c091df",
+    "topic": "commerce.catalog.product-description-changed.v1"
+  },
+  "commerce.search.observe-catalog-product-lifecycle-changed": {
+    "payloadSchemaSha256": "957a9cc8391244b26112ba6662ac4a013a5ced005920ccebae053b5069c38c92",
+    "topic": "commerce.catalog.product-lifecycle-changed.v1"
+  },
+  "commerce.search.observe-catalog-product-relationship-changed": {
+    "payloadSchemaSha256": "7ef3d5672202c976e6f6064c063424714987d238d709074f5591bbcd70483efc",
+    "topic": "commerce.catalog.product-relationship-changed.v1"
+  },
+  "commerce.search.observe-catalog-product-unit-revised": {
+    "payloadSchemaSha256": "938c7468ca5e65ec161291819090782ce49662baceed4b73bbc5c6b42fbc4cf9",
+    "topic": "commerce.catalog.product-unit-revised.v1"
+  },
+  "commerce.search.observe-catalog-selection-source-changed": {
+    "payloadSchemaSha256": "aaf4731ee9176c47eead2c5ea044f815ffa80cb42859907deec3d20d5ed97252",
+    "topic": "commerce.catalog.selection-source-changed.v1"
+  },
+  "commerce.search.observe-catalog-set-composition-revised": {
+    "payloadSchemaSha256": "6fa58dfb357710374fb9c65359c65a43227554b90a04568e865299be76a56082",
+    "topic": "commerce.catalog.set-composition-revised.v1"
+  },
+  "commerce.search.observe-catalog-variant-axes-changed": {
+    "payloadSchemaSha256": "36d724be50b0d2beeaf9cf91ce613dda1cdc84a7a19f222ed47f32391cd4e8ef",
+    "topic": "commerce.catalog.variant-axes-changed.v1"
+  },
+  "commerce.search.observe-customer-context-market-bootstrap-policy-changed": {
+    "payloadSchemaSha256": "3b68b26c91f1fe26a1124113863f76931461b8f582b8472f26c5cc7bbd141499",
+    "topic": "commerce.customer-context.market-bootstrap-policy.changed"
+  },
+  "commerce.search.run-search-projection-work": {
+    "payloadSchemaSha256": "6e4fb0e237694c97d5ee0a20fa2e3d3225826fb79a0514c438af537b2e1d616a",
+    "topic": "commerce.search.projection-work-requested.v1"
+  },
+  "communications.core.prepare-message-handoff": {
+    "payloadSchemaSha256": "4964ad7fe5211fa9177b003cc5a3b6914d915fc7bb7b477a67fa2a8444a75b6f",
+    "topic": "communications.core.message-handoff-requested.v1"
+  },
+  "communications.core.receive-privacy-measure": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
+  "communications.core.reconcile-provider-evidence": {
+    "payloadSchemaSha256": "d690584f66822e568c1cafd3375c25762b4d1bff2f39b6c73ea327dcf880fcba",
+    "topic": "communications.core.provider-observation-recorded.v1"
+  },
+  "communications.core.report-privacy-owner-outcome": {
+    "payloadSchemaSha256": "0693810782eecddcb166fa5df03ac09238aeeb840dbd3427480f8cd4f89f9600",
+    "topic": "communications.core.owner-execution-evidence-recorded.v1"
+  },
+  "communications.core.request-message-handoff": {
+    "payloadSchemaSha256": "bacc0a78d0ad416584aee9aa8a42d43023985489de8750f9d0a9fd03a4b6c488",
+    "topic": "communications.core.message-intent-prepared.v1"
+  },
+  "finance.billing.draft-invoice-from-won-opportunity": {
+    "payloadSchemaSha256": "0d967a6de78e6115b03e2314b7da11188b4b026b868e2e145885139e3a699d70",
+    "topic": "sales.pipeline.opportunity-stage-changed.v1"
+  },
+  "integration.symmy.execute-symmy-job": {
+    "payloadSchemaSha256": "da959bc73288ee6133af1422825f810d4b08bbc73424f952cbbb1fdbbb61f7bf",
+    "topic": "integration.symmy.job-admitted.v1"
+  },
+  "integration.symmy.symmy-job-privacy-dispatch": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
+  "party.registry.execute-privacy-measure-worker": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
+  "party.registry.project-contact-point-added-to-search": {
+    "payloadSchemaSha256": "7d8c0ac7e4488ad9489a8f1062a0d37b625de9ec69e204302c8c138b8be565c0",
+    "topic": "party.registry.contact-point-added.v1"
+  },
+  "party.registry.project-contact-point-ended-to-search": {
+    "payloadSchemaSha256": "7d8c0ac7e4488ad9489a8f1062a0d37b625de9ec69e204302c8c138b8be565c0",
+    "topic": "party.registry.contact-point-ended.v1"
+  },
+  "party.registry.project-contact-point-updated-to-search": {
+    "payloadSchemaSha256": "7d8c0ac7e4488ad9489a8f1062a0d37b625de9ec69e204302c8c138b8be565c0",
+    "topic": "party.registry.contact-point-updated.v1"
+  },
+  "party.registry.project-counterparty-created-to-search": {
+    "payloadSchemaSha256": "7aa7ff520c4df2e3337d4ace03f72ac5cd1a1ee155c86b89648367c04b607c1d",
+    "topic": "party.registry.counterparty-created.v1"
+  },
+  "party.registry.project-counterparty-role-added-to-search": {
+    "payloadSchemaSha256": "be1da9d72a88ec02643019c020669c551cd5c59f9c90ba8fbbe49cabec3eadbb",
+    "topic": "party.registry.counterparty-role-added.v1"
+  },
+  "party.registry.project-counterparty-role-ended-to-search": {
+    "payloadSchemaSha256": "3e145aae237f1e971a92c6b733865ecae50b8c5025980c98c26295328011a859",
+    "topic": "party.registry.counterparty-role-ended.v1"
+  },
+  "party.registry.project-official-identifier-added-to-search": {
+    "payloadSchemaSha256": "757a34366f9c4e89ad61f968bd285986ede9f0910419e7a3e46d52f547db9c9e",
+    "topic": "party.registry.official-identifier-added.v1"
+  },
+  "party.registry.project-official-identifier-ended-to-search": {
+    "payloadSchemaSha256": "757a34366f9c4e89ad61f968bd285986ede9f0910419e7a3e46d52f547db9c9e",
+    "topic": "party.registry.official-identifier-ended.v1"
+  },
+  "party.registry.project-official-identifier-updated-to-search": {
+    "payloadSchemaSha256": "757a34366f9c4e89ad61f968bd285986ede9f0910419e7a3e46d52f547db9c9e",
+    "topic": "party.registry.official-identifier-updated.v1"
+  },
+  "party.registry.project-party-archived-to-search": {
+    "payloadSchemaSha256": "043012e1b251bcb47b51e7105405f7529bb87376788a1006b8200ee9b8568a9d",
+    "topic": "party.registry.party-archived.v1"
+  },
+  "party.registry.project-party-created-to-search": {
+    "payloadSchemaSha256": "043012e1b251bcb47b51e7105405f7529bb87376788a1006b8200ee9b8568a9d",
+    "topic": "party.registry.party-created.v1"
+  },
+  "party.registry.project-party-fact-corrected-to-search": {
+    "payloadSchemaSha256": "8e4687b4ca5e081f2b5ad6b3e68152b00fea19d515a05fafe2761e603faecb3c",
+    "topic": "party.registry.party-fact-corrected.v1"
+  },
+  "party.registry.project-party-unarchived-to-search": {
+    "payloadSchemaSha256": "043012e1b251bcb47b51e7105405f7529bb87376788a1006b8200ee9b8568a9d",
+    "topic": "party.registry.party-unarchived.v1"
+  },
+  "party.registry.project-party-updated-to-search": {
+    "payloadSchemaSha256": "043012e1b251bcb47b51e7105405f7529bb87376788a1006b8200ee9b8568a9d",
+    "topic": "party.registry.party-updated.v1"
+  },
+  "party.registry.rebuild-search": {
+    "payloadSchemaSha256": "6d11eea63e6ab9f7f0bafd86eb45f0c5bef4ece6d5e7c8c7325bbc614dfac0be",
+    "topic": "party.registry.search-rebuild-requested.v1"
+  },
+  "payment.core.execute-gateway-operation": {
+    "payloadSchemaSha256": "f6d99cc1a730a1b59c98c7bec1d95a701741ec257544fcd6ad8371624b3fa874",
+    "topic": "payment.core.operation-requested.v1"
+  },
+  "payment.core.process-provider-notification": {
+    "payloadSchemaSha256": "26ce5f02d42b71b1be9757162faca5e27c05a35e4576fd07a73ea00710d048d7",
+    "topic": "payment.core.provider-notification-captured.v1"
+  },
+  "payment.core.recover-gateway-operation": {
+    "payloadSchemaSha256": "1e4abb4a8ce6004430804aa467766f42dd937175994013f271e9862fe2edc6c1",
+    "topic": "payment.core.operation-recovery-requested.v1"
+  },
+  "privacy.core.privacy-measure-dispatch": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
+  "privacy.core.retention-evaluation": {
+    "payloadSchemaSha256": "1f8ca5cf98b7832857326388a943a53e1638dd71427636527ef0856fce572364",
+    "topic": "privacy.retention.evaluation.requested"
+  },
+  "projects.core.rebuild-search": {
+    "payloadSchemaSha256": "6d11eea63e6ab9f7f0bafd86eb45f0c5bef4ece6d5e7c8c7325bbc614dfac0be",
+    "topic": "projects.core.search-rebuild-requested.v1"
+  },
+  "projects.core.refresh-search": {
+    "payloadSchemaSha256": "6d11eea63e6ab9f7f0bafd86eb45f0c5bef4ece6d5e7c8c7325bbc614dfac0be",
+    "topic": "projects.core.search-refresh-requested.v1"
+  }
+}

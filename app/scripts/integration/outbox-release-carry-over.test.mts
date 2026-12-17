@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Clock, DateTime, Deferred, Duration, Effect, Layer, Option, Schema } from 'effect';
+import { Clock, DateTime, Deferred, Duration, Effect, Layer, Option, Ref, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -50,6 +50,7 @@ import {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
 } from '../../packages/core-runtime/src/outbox/definition.ts';
+import { outboxDeliveryContractOf } from '../../packages/core-runtime/src/outbox/delivery-contract.ts';
 import { classifyDrainWork, listDrainWork } from '../../packages/core-runtime/src/outbox/drain-preflight.ts';
 import { makeOutboxRepository } from '../../packages/core-runtime/src/outbox/repository.ts';
 import { defineOutboxWorkerEntry } from '../../packages/core-runtime/src/outbox/process.ts';
@@ -74,6 +75,10 @@ const consumer = 'consumer.fixture';
 const TOPIC_V1 = 'producer.fixture.job-admitted.v1';
 const TOPIC_V2 = 'producer.fixture.job-admitted.v2';
 const WORKER_KEY = `${consumer}.execute-job`;
+/** How a refusal names a tried delivery that cannot cross to the next release. */
+const SCHEDULED_BEYOND_BUDGET = 'scheduled-beyond-budget';
+/** The build marker of the release that replaces the retiring one. */
+const NEXT_BUILD = `${FIXTURE_NAME}-new`;
 /** Half an hour, as the Symmy job worker backs off: far beyond the five-minute drain budget. */
 const BACKOFF_MS = 1_800_000;
 
@@ -81,8 +86,20 @@ class CarryOverFixtureFailure extends Schema.TaggedError<CarryOverFixtureFailure
   reason: Schema.String,
 }) {}
 
-/** The worker as a release ships it: same descriptor in both releases unless the topic changes. */
-const workerFor = (topic: string, outcome: 'fails' | 'succeeds') =>
+/** What a release may change about the worker, and what its handler does in that release. */
+interface WorkerVariant {
+  readonly handle: Effect.Effect<void, CarryOverFixtureFailure>;
+  readonly maxAttempts?: number;
+  /** A changed payload schema under the same topic: the amount in decimal instead of minor units. */
+  readonly payload?: 'minor-units' | 'decimal';
+  readonly topic?: string;
+}
+const refused = Effect.fail(new CarryOverFixtureFailure({ reason: 'workload_binding_not_active' }));
+const MinorUnitsPayload = Schema.Struct({ amount: Schema.Int, id: Schema.String });
+const DecimalPayload = Schema.Struct({ amount: Schema.String, id: Schema.String });
+
+/** The worker as a release ships it: same descriptor and delivery terms in both releases unless `variant` changes one. */
+const workerFor = (variant: WorkerVariant) =>
   defineOutboxWorker(
     {
       consumerModuleKey: consumer,
@@ -94,16 +111,18 @@ const workerFor = (topic: string, outcome: 'fails' | 'succeeds') =>
         role: 'worker',
       }),
       leaseDurationMs: 30_000,
-      payloadSchema: Schema.Struct({ id: Schema.String }),
+      payloadSchema: variant.payload === 'decimal' ? DecimalPayload : MinorUnitsPayload,
       producerModuleKey: producer,
-      retryPolicy: { initialBackoffMs: BACKOFF_MS, maxAttempts: 60, maxBackoffMs: BACKOFF_MS, multiplier: 2 },
-      topic,
+      retryPolicy: {
+        initialBackoffMs: BACKOFF_MS,
+        maxAttempts: variant.maxAttempts ?? 60,
+        maxBackoffMs: BACKOFF_MS,
+        multiplier: 2,
+      },
+      topic: variant.topic ?? TOPIC_V1,
       workerKey: WORKER_KEY,
     },
-    () =>
-      outcome === 'fails'
-        ? Effect.fail(new CarryOverFixtureFailure({ reason: 'workload_binding_not_active' }))
-        : Effect.void,
+    () => variant.handle,
   );
 
 /** A release: one owner module whose contract declares exactly `workers`, under its own build marker. */
@@ -119,6 +138,8 @@ const releaseWith = Effect.fn('carryOverRelease')(function* carryOverRelease(
       appId: FIXTURE_NAME,
       buildMarker,
       moduleId: consumer,
+      // Exactly what the contract generator publishes for these workers.
+      outboxDeliveryContracts: workers.map(({ descriptor }) => outboxDeliveryContractOf(descriptor)),
       outboxSubscriptions: subscriptions,
     }),
   );
@@ -188,7 +209,7 @@ const fixture = Effect.gen(function* carryOverFixture() {
     purpose: 'publication-release-carry-over',
   });
   yield* isolated.migrateCoreSchema();
-  const retiring = yield* releaseWith(`${FIXTURE_NAME}-old`, [workerFor(TOPIC_V1, 'fails')], 3600);
+  const retiring = yield* releaseWith(`${FIXTURE_NAME}-old`, [workerFor({ handle: refused })], 3600);
   yield* isolated.publishInitialComposition(retiring.snapshot);
   const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
@@ -269,7 +290,7 @@ const fixture = Effect.gen(function* carryOverFixture() {
         .insert(outboxMessages)
         .values({
           domainEventId: Option.getOrThrow(Option.fromNullishOr(event)).id,
-          payloadJson: { id: tenantId },
+          payloadJson: { amount: 1250, id: tenantId },
           producerModuleKey: producer,
           tenantId,
           topic: TOPIC_V1,
@@ -324,6 +345,7 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
     carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
     coreSystemConsumers: sets.liveCoreSystemConsumers,
     idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+    liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
   });
   const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));
   return {
@@ -333,13 +355,36 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
   };
 });
 
+const authorityRevision = (f: Effect.Success<typeof fixture>) => f.authority.pipe(Effect.map((rows) => rows[0]));
+
+/** Publishes `next` and returns the refusal; the authority must be exactly as before. */
+const expectRefusedPublication = Effect.fn('carryOverRefused')(function* expectRefusedPublication(
+  f: Effect.Success<typeof fixture>,
+  next: Release,
+) {
+  const failure = yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
+    Effect.provide(f.layer),
+    Effect.flip,
+  );
+  expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
+  expect(yield* authorityRevision(f)).toMatchObject({
+    durableWorkAdmission: 'open',
+    phase: 'active',
+    revision: f.retiring.snapshot.composition.revision,
+  });
+  expect(yield* f.delivery).toMatchObject({ attemptRows: 1, attemptsCount: 1, status: 'pending' });
+  return Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
+});
+
+const succeeds = Effect.void;
+
 it.layer(services, { excludeTestServices: true })('a tenant-module delivery backing off across a release', (suite) => {
   suite.effect(
-    'carries over under an identical descriptor: the release publishes and its host runs the next attempt once',
+    'carries over under an identical descriptor and delivery terms: the release publishes and its host runs it once',
     () =>
       Effect.gen(function* carriesOverIdleDelivery() {
         const f = yield* fixture;
-        const next = yield* releaseWith(`${FIXTURE_NAME}-new`, [workerFor(TOPIC_V1, 'succeeds')], 7200);
+        const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
         const view = yield* drainView(f, next.snapshot);
         expect(view.sets.idleCarriedOverWorkerKeys).toContain(WORKER_KEY);
         expect(view).toMatchObject({ blockers: 0, outcome: 'carry-over' });
@@ -347,7 +392,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
           Effect.provide(f.layer),
         );
-        expect((yield* f.authority)[0]).toMatchObject({
+        expect(yield* authorityRevision(f)).toMatchObject({
           durableWorkAdmission: 'open',
           phase: 'active',
           revision: next.snapshot.composition.revision,
@@ -370,41 +415,102 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
       }),
   );
 
-  suite.effect('still refuses before admission closes when the next release changed the descriptor', () =>
+  suite.effect('still refuses when the next release changed the descriptor (a new topic version)', () =>
     Effect.gen(function* refusesChangedDescriptor() {
       const f = yield* fixture;
-      const next = yield* releaseWith(`${FIXTURE_NAME}-changed`, [workerFor(TOPIC_V2, 'succeeds')], 7200);
-      const view = yield* drainView(f, next.snapshot);
-      expect(view.sets.idleCarriedOverWorkerKeys).not.toContain(WORKER_KEY);
-      expect(view).toMatchObject({ blockers: 1, outcome: 'block' });
-
-      const failure = yield* publishApplicationCompositionAuthoritySnapshot(
-        next.snapshot,
-        Effect.void,
-        Effect.void,
-      ).pipe(Effect.provide(f.layer), Effect.flip);
-      expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
-      const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
+      const next = yield* releaseWith(
+        `${FIXTURE_NAME}-topic`,
+        [workerFor({ handle: succeeds, topic: TOPIC_V2 })],
+        7200,
+      );
+      expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 1, outcome: 'block' });
+      const reason = yield* expectRefusedPublication(f, next);
       expect(reason).toContain('drain was not started: durable admission is unchanged');
       expect(reason).toContain(
         `scheduled-beyond-budget: --tenant-id ${f.tenantId} --message-id ${f.messageId} --worker-key ${WORKER_KEY}`,
       );
       // The refusal names the supported action, not just the row.
-      expect(reason).toContain('its worker descriptor differs between the two releases');
       expect(reason).toContain('outbox-retry-pending-delivery.mts');
-      expect((yield* f.authority)[0]).toMatchObject({
-        durableWorkAdmission: 'open',
-        phase: 'active',
-        revision: f.retiring.snapshot.composition.revision,
-      });
-      expect(yield* f.delivery).toMatchObject({ attemptRows: 1, attemptsCount: 1, status: 'pending' });
+    }),
+  );
+
+  suite.effect('still refuses when the payload schema changed under the same topic name', () =>
+    Effect.gen(function* refusesChangedPayloadSchema() {
+      const f = yield* fixture;
+      // Minor units became a decimal string, and the topic kept its name: the stored payload would decode cleanly
+      // under nothing but a wrong reading, so it must finish on the release that wrote it.
+      const next = yield* releaseWith(
+        `${FIXTURE_NAME}-payload`,
+        [workerFor({ handle: succeeds, payload: 'decimal' })],
+        7200,
+      );
+      const view = yield* drainView(f, next.snapshot);
+      expect(view.sets.idleCarriedOverWorkerKeys).not.toContain(WORKER_KEY);
+      expect(view).toMatchObject({ blockers: 1, outcome: 'block' });
+      expect(yield* expectRefusedPublication(f, next)).toContain(SCHEDULED_BEYOND_BUDGET);
+    }),
+  );
+
+  suite.effect('still refuses when the next release lowers the attempt budget', () =>
+    Effect.gen(function* refusesChangedBudget() {
+      const f = yield* fixture;
+      // Under a lower budget the next claim could mark the row dead without running it.
+      const next = yield* releaseWith(
+        `${FIXTURE_NAME}-budget`,
+        [workerFor({ handle: succeeds, maxAttempts: 1 })],
+        7200,
+      );
+      expect((yield* drainView(f, next.snapshot)).sets.idleCarriedOverWorkerKeys).not.toContain(WORKER_KEY);
+      expect(yield* expectRefusedPublication(f, next)).toContain(SCHEDULED_BEYOND_BUDGET);
+    }),
+  );
+
+  suite.effect('does not carry over without delivery terms the retiring authority approved', () =>
+    Effect.gen(function* refusesWithoutApprovedTerms() {
+      const f = yield* fixture;
+      // An authority written before releases published delivery terms; no proof covers this fixture worker.
+      yield* f.admin.executor.execute(
+        sql`update ${applicationCompositionAuthority}
+            set subscriptions_json = (select jsonb_agg(entry - 'delivery') from jsonb_array_elements(subscriptions_json::jsonb) as entry)::json
+            where ${applicationCompositionAuthority.authorityKey} = 'active'`,
+        'objects',
+      );
+      const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
+      expect((yield* drainView(f, next.snapshot)).sets.idleCarriedOverWorkerKeys).not.toContain(WORKER_KEY);
+      expect(yield* expectRefusedPublication(f, next)).toContain(SCHEDULED_BEYOND_BUDGET);
+    }),
+  );
+
+  suite.effect('still refuses a tried delivery whose consumer is not live in its tenant', () =>
+    Effect.gen(function* refusesWithoutLiveConsumer() {
+      const f = yield* fixture;
+      const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
+      // Due now, so only the consumer decides: a deactivated module is named, never parked with no owner.
+      yield* f.admin.executor
+        .update(outboxDeliveries)
+        .set({ availableAt: sql`clock_timestamp()` })
+        .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
+      yield* f.admin.executor
+        .update(tenantModuleStates)
+        .set({ state: 'inactive' })
+        .where(eq(tenantModuleStates.tenantId, f.tenantId));
+      expect(yield* drainView(f, next.snapshot)).toMatchObject({ outcome: 'block' });
+      expect(yield* expectRefusedPublication(f, next)).toContain(`no-eligible-consumer: --tenant-id ${f.tenantId}`);
+      // An inactive tenant is refused the same way.
+      yield* f.admin.executor
+        .update(tenantModuleStates)
+        .set({ state: 'active' })
+        .where(eq(tenantModuleStates.tenantId, f.tenantId));
+      yield* f.admin.executor.update(tenants).set({ status: 'suspended' }).where(eq(tenants.tenantId, f.tenantId));
+      expect(yield* drainView(f, next.snapshot)).toMatchObject({ outcome: 'block' });
+      expect(yield* expectRefusedPublication(f, next)).toContain(`no-eligible-consumer: --tenant-id ${f.tenantId}`);
     }),
   );
 
   suite.effect('drains a claimed delivery on the retiring release as before', () =>
     Effect.gen(function* drainsClaimedDelivery() {
       const f = yield* fixture;
-      const next = yield* releaseWith(`${FIXTURE_NAME}-new`, [workerFor(TOPIC_V1, 'succeeds')], 7200);
+      const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
       const carried = yield* f.delivery;
       // A host of the retiring release is running it right now.
       yield* f.admin.executor
@@ -418,18 +524,58 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         })
         .where(eq(outboxDeliveries.outboxDeliveryId, carried.outboxDeliveryId));
       expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 1, outcome: 'drain' });
-      // Once it settles back into its backoff, it is idle again and carries over.
-      yield* f.admin.executor
-        .update(outboxDeliveries)
-        .set({
-          availableAt: sql`clock_timestamp() + interval '30 minutes'`,
-          claimedAt: null,
-          claimedBy: null,
-          claimExpiresAt: null,
-          status: 'pending',
-        })
-        .where(eq(outboxDeliveries.outboxDeliveryId, carried.outboxDeliveryId));
-      expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 0, outcome: 'carry-over' });
     }),
+  );
+
+  suite.effect(
+    're-drains when a live retiring host claims the row before the promote, and runs it exactly once more',
+    () =>
+      Effect.gen(function* redrainsClaimedCarryOver() {
+        const f = yield* fixture;
+        const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
+        const release = yield* Deferred.make<true>();
+        // The retiring release's own host, whose owner refuses again once let go.
+        const retiringHost = yield* releaseWith(
+          `${FIXTURE_NAME}-old`,
+          [workerFor({ handle: Deferred.await(release).pipe(Effect.andThen(refused)) })],
+          3600,
+        );
+        const calls = yield* Ref.make(0);
+        // The publication observes legacy absence once at the enter-draining fence and once right before the promote:
+        // between the drained poll and the promote, the retiring host claims the carried-over row.
+        const claimBeforePromote = Effect.gen(function* claimBeforePromoteEffect() {
+          if ((yield* Ref.updateAndGet(calls, (seen) => seen + 1)) !== 2) {
+            return;
+          }
+          yield* f.admin.executor
+            .update(outboxDeliveries)
+            .set({ availableAt: sql`clock_timestamp()` })
+            .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
+          yield* runHostCycle(f.runtime, { ...retiringHost, snapshot: f.retiring.snapshot }).pipe(Effect.forkDetach);
+          yield* f.delivery.pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced('50 millis'),
+              until: (row) => row.status === 'processing',
+            }),
+          );
+          // The owner answers a few seconds later, while the promote is already waiting for it.
+          yield* Effect.sleep('3 seconds').pipe(Effect.andThen(Deferred.succeed(release, true)), Effect.forkDetach);
+        });
+        yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, claimBeforePromote).pipe(
+          Effect.provide(f.layer),
+        );
+        expect(yield* Ref.get(calls)).toBeGreaterThanOrEqual(2);
+        expect(yield* authorityRevision(f)).toMatchObject({
+          phase: 'active',
+          revision: next.snapshot.composition.revision,
+        });
+        // The retiring host ran it exactly once more, and it crossed again idle, for the next release to run.
+        expect(yield* f.delivery).toMatchObject({
+          attemptRows: 2,
+          attemptsCount: 2,
+          claimedBy: null,
+          status: 'pending',
+        });
+      }),
   );
 });

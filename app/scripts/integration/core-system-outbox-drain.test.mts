@@ -603,6 +603,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
       });
       // Two core-system subscriptions consume `principal-lifecycle-changed.v1`: the authorization reconcile and
       // the People search projection. Both are Core's own untouched work, so both carry over.
@@ -622,6 +623,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
         }),
       ).toHaveLength(0);
 
@@ -635,6 +637,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
       });
       const blockedRow = blocked.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY);
       if (blockedRow === undefined) {
@@ -648,6 +651,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
         }),
       ).toHaveLength(1);
 
@@ -663,6 +667,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
       });
       expect(aged.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY)?.reason).toBe('no-eligible-consumer');
       return yield* Effect.void;
@@ -824,6 +829,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
       });
       const redriven = rows.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey);
       if (redriven === undefined) {
@@ -844,6 +850,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
       });
       expect(undrainable.map(({ workerKey }) => workerKey)).toContain(corePrincipalLifecycleSubscription.workerKey);
       expect(undrainable.map(({ reason }) => reason)).toContain('unclaimed-longer-than-budget');
@@ -940,8 +947,8 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
   suite.effect('stops a running drain at once when its owner defers a delivery past the deadline', () =>
     Effect.gen(function* stopsOnDeferredDelivery() {
       const f = yield* fixture();
-      // The retiring authority approved a different descriptor under this key, so the deferred row cannot carry over
-      // to the next release (under an identical descriptor it would, and the publication would proceed).
+      // The retiring authority approved a different descriptor under this key; tried core work never carries over
+      // in any case (Core publishes no delivery terms), so the running drain stops on the deferral at once.
       yield* f.admin.executor.execute(
         sql`update ${applicationCompositionAuthority}
             set subscriptions_json = (
@@ -1095,17 +1102,18 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
         });
         return undrainable.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey)?.reason;
       });
-      // Attempted once and backing off for a day: idle under an identical descriptor, so the next release runs it.
+      // Attempted once and backing off for a day. Core's own keys publish no delivery terms, so tried core work never
+      // crosses a release: it is refused under an identical descriptor and under a changed one alike.
       yield* f.admin.executor.execute(
         sql`update ${outboxDeliveries} set attempts_count = 1, available_at = clock_timestamp() + interval '1 day'
             where ${outboxDeliveries.workerKey} = ${corePrincipalLifecycleSubscription.workerKey}`,
         'objects',
       );
-      expect(yield* reasonFor()).toBeUndefined();
-      // The same row under a descriptor the next release changed must finish here, and it cannot inside the budget.
+      expect(yield* reasonFor()).toBe('scheduled-beyond-budget');
       expect(yield* reasonFor(changed)).toBe('scheduled-beyond-budget');
       // Claimed by a host that vanished: its lease expired two hours ago and no live host has taken it back.
       yield* f.admin.executor.execute(

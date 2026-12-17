@@ -31,8 +31,8 @@ import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { carriesOverToNextRelease } from './carry-over.ts';
 import type { ReleaseCarryOverKeys } from './carry-over.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
-import { activeMessageTenant, backgroundEligibleConsumer } from './repository.ts';
-import type { OutboxConsumerKey } from './repository.ts';
+import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
+import type { OutboxConsumerKey } from './consumer-eligibility.ts';
 
 /**
  * Why one delivery would never finish inside the drain's budget.
@@ -197,7 +197,7 @@ const UNDRAINABLE_REMEDIES = {
   'no-eligible-consumer':
     'make its consumer claimable again: activate the consumer module in that tenant or reactivate the tenant',
   'scheduled-beyond-budget':
-    'it waits for its next attempt but cannot cross to the next release, because its worker descriptor differs between the two releases, its topic carries no `.v<N>` version, or its message carries completion debt of the retiring revision; once its cause is repaired, make it due now on the running release with `node scripts/outbox-retry-pending-delivery.mts --tenant-id … --message-id … --worker-key … --operator … --reason …` and deploy again',
+    'it waits for an attempt due after the drain budget and cannot cross to the next release: its worker descriptor, payload schema or attempt budget differs between the two releases (or the running release never published them and no pre-terms proof covers the worker), its topic carries no `.v<N>` version (such topics, e.g. `commerce.order.finalization-work`, `privacy.measure.dispatched`, `privacy.retention.evaluation.requested`, always block while they back off), or its message carries completion debt of the retiring revision; once its cause is repaired, make it due now on the running release with `node scripts/outbox-retry-pending-delivery.mts --tenant-id … --message-id … --worker-key … --operator … --reason …` and deploy again, or wait until it finishes or is dead and resolve it with `pnpm outbox:dead-delivery`',
   'unclaimed-longer-than-budget':
     'no host takes this worker key: restore the Outbox Worker host that serves it (see DEPLOYMENT.md, "Outbox work that cannot drain")',
 } as const satisfies Readonly<Record<UndrainableOutboxReason, string>>;
