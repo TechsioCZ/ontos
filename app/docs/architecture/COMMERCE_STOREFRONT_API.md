@@ -26,6 +26,8 @@ Shell's side of [Storefront Client identity](#storefront-client-identity) is _Im
 last checked at revision `666edb33f7` and have not been checked again except where a section says otherwise; the file
 and the named symbol are the anchor, a line may have moved.
 
+The [ADR-0041 endpoint audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md) records the current operation inventory, composition guarantees and verification evidence.
+
 ## Deployment shape
 
 _Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
