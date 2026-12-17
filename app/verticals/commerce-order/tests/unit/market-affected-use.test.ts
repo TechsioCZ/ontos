@@ -8,7 +8,9 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { marketAffectedUseRead } from '../../src/api/market-affected-use.read.ts';
+import { isCommittableAttemptStatus, isProposalOpenAt } from '../../shared/domain/order-commitment.ts';
 import {
+  classifyOrderMarketUse,
   orderMarketAffectedUse,
   orderMarketAffectedUseScope,
   orderMarketUsePredicateRef,
@@ -132,4 +134,43 @@ it('is a protected Legal Entity read that only Customer Context relays under the
     subject: 'rights',
   });
   expect(descriptor.accessDeclaration?.key).toBe('commerce.order.market-use.assess');
+});
+
+const assessedAt = DateTime.makeUnsafe('2026-12-17T10:00:00.000Z');
+const attempt = (attemptId: string, proposalExpiresAt: string) => ({
+  attemptId,
+  proposalExpiresAt: DateTime.makeUnsafe(proposalExpiresAt),
+});
+
+it('treats a READY Attempt whose proposal expired as history, because no commit path accepts it any more', () => {
+  expect(classifyOrderMarketUse(assessedAt, 3, [attempt('abandoned', '2026-12-17T09:59:59.999Z')])).toEqual({
+    historyCount: 3,
+    liveAttemptIds: [],
+    liveCount: 0,
+  });
+});
+
+it('treats a PRECOMMIT_FAILED Attempt under an open proposal as live, because it can still be retried', () => {
+  expect(isCommittableAttemptStatus('PRECOMMIT_FAILED')).toBe(true);
+  expect(classifyOrderMarketUse(assessedAt, 2, [attempt('retryable', '2026-12-17T10:00:00.001Z')])).toEqual({
+    historyCount: 1,
+    liveAttemptIds: ['retryable'],
+    liveCount: 1,
+  });
+});
+
+it('ends live use at the proposal expiry instant, where every commit path refuses', () => {
+  expect(isProposalOpenAt(DateTime.makeUnsafe('2026-12-17T10:00:00.000Z'), assessedAt)).toBe(false);
+  expect(classifyOrderMarketUse(assessedAt, 1, [attempt('at-boundary', '2026-12-17T10:00:00.000Z')])).toEqual({
+    historyCount: 1,
+    liveAttemptIds: [],
+    liveCount: 0,
+  });
+});
+
+it('never treats a committed or cancelled Attempt as committable', () => {
+  expect(['READY', 'PRECOMMIT_FAILED', 'COMMITTED', 'CANCELLED'].filter(isCommittableAttemptStatus)).toEqual([
+    'READY',
+    'PRECOMMIT_FAILED',
+  ]);
 });

@@ -9,14 +9,44 @@ import type {
   MarketAffectedUseResponse,
 } from '@app/commerce-order-contracts/market-affected-use';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import { acceptanceBundles, commitmentAttempts } from '../db/schema.ts';
+import {
+  CommittableAttemptStatusSchema,
+  isProposalOpenAt,
+  OrderCommitmentIdSchema,
+} from '../../shared/domain/order-commitment.ts';
 
 /** The Market an Attempt is bound to: its Bundle's frozen purchase proposal context. */
 const bundleMarketId = sql<string>`${acceptanceBundles.snapshot}->'proposal'->'context'->>'marketId'`;
-/** The contract's rule: only an Attempt whose commitment has not concluded is a live use. */
-const isLiveAttempt = sql<boolean>`${commitmentAttempts.status} = 'READY'`;
+const committableStatus = sql`${commitmentAttempts.status} IN (${sql.join(
+  CommittableAttemptStatusSchema.literals.map((status) => sql`${status}`),
+  sql`, `,
+)})`;
+
+/** An Attempt the Commitment Gate may still commit, with the proposal expiry every commit path enforces. */
+const CommittableAttemptsSchema = Schema.Array(
+  Schema.Struct({ attemptId: OrderCommitmentIdSchema, proposalExpiresAt: Schema.DateTimeUtcFromString }),
+);
+export type CommittableAttempt = (typeof CommittableAttemptsSchema.Type)[number];
+
+/**
+ * The contract's rule, decided by the same predicates the commit paths use: an Attempt is a live use exactly
+ * while it can still commit (committable status and proposal still open at the assessed instant); every other
+ * Attempt of the Market is retained history.
+ */
+export const classifyOrderMarketUse = (
+  evaluatedAt: DateTime.Utc,
+  attemptCount: number,
+  committable: readonly CommittableAttempt[],
+): Pick<OrderMarketUseTally, 'historyCount' | 'liveAttemptIds' | 'liveCount'> => {
+  const live = committable.flatMap(({ attemptId, proposalExpiresAt }) =>
+    isProposalOpenAt(proposalExpiresAt, evaluatedAt) ? [attemptId] : [],
+  );
+  return { historyCount: attemptCount - live.length, liveAttemptIds: live, liveCount: live.length };
+};
 
 export interface OrderMarketUseTally {
   readonly digest: string;
@@ -117,24 +147,25 @@ export const orderMarketAffectedUseService = (transaction: ScopedTransactionExec
       eq(commitmentAttempts.legalEntityId, legalEntityId),
       sql`${bundleMarketId} = ${marketId}`,
     );
-    // One statement, so the live count and its named references describe the same snapshot.
-    const [tally] = yield* transaction
+    // One statement, so the count, the digest and the committable Attempts describe the same snapshot.
+    const [row] = yield* transaction
       .select({
+        attemptCount: sql<number>`count(*)::int`.mapWith(Number),
+        committable: sql<unknown>`coalesce(jsonb_agg(jsonb_build_object('attemptId', ${commitmentAttempts.attemptId}, 'proposalExpiresAt', ${acceptanceBundles.snapshot}->'proposal'->>'expiresAt') ORDER BY ${commitmentAttempts.attemptId}) FILTER (WHERE ${committableStatus}), '[]'::jsonb)`,
         // Status and identity both enter the digest, so a concluded commitment changes the evidence.
         digest: sql<string>`encode(sha256(convert_to(${predicateRef} || chr(0) || coalesce(string_agg(${commitmentAttempts.attemptId} || '=' || ${commitmentAttempts.status}, ',' ORDER BY ${commitmentAttempts.attemptId}), ''), 'UTF8')), 'hex')`,
-        historyCount: sql<number>`(count(*) FILTER (WHERE NOT (${isLiveAttempt})))::int`.mapWith(Number),
-        liveAttemptIds: sql<
-          string[]
-        >`coalesce((array_agg(${commitmentAttempts.attemptId} ORDER BY ${commitmentAttempts.attemptId}) FILTER (WHERE ${isLiveAttempt}))[1:${sql.raw(String(MARKET_AFFECTED_USE_REFERENCE_LIMIT))}], ARRAY[]::text[])`,
-        liveCount: sql<number>`(count(*) FILTER (WHERE ${isLiveAttempt}))::int`.mapWith(Number),
       })
       .from(commitmentAttempts)
       .innerJoin(acceptanceBundles, bundleJoin)
       .where(inMarket)
       .pipe(Effect.mapError(unavailable));
-    if (tally === undefined) {
+    if (row === undefined) {
       return yield* unavailable();
     }
+    const committable = yield* Schema.decodeUnknownEffect(CommittableAttemptsSchema)(row.committable).pipe(
+      Effect.mapError(unavailable),
+    );
+    const tally = { digest: row.digest, ...classifyOrderMarketUse(input.evaluatedAt, row.attemptCount, committable) };
     return orderMarketAffectedUse(input, legalEntityId, tally);
   }),
 });

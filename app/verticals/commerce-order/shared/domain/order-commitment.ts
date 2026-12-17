@@ -5,7 +5,7 @@ import {
   OrderCommitmentApprovalRequestSnapshotSchema,
   PurchaseProposalRevisionSchema,
 } from '@app/commerce-customer-context/api/order-commitment-approval-evidence';
-import { Schema } from 'effect';
+import { DateTime, Schema } from 'effect';
 import {
   OrderServiceApprovalEvidenceResponseSchema,
   OrderServiceApprovalTerminalWitnessSchema,
@@ -81,6 +81,20 @@ export const OrderAcceptanceBundleSchema = Schema.Struct({
   storefrontId: OrderCommitmentIdSchema,
 });
 export type OrderAcceptanceBundle = typeof OrderAcceptanceBundleSchema.Type;
+
+/**
+ * The Attempt statuses from which the Order Commitment Gate may still request proof for and commit an Order.
+ * A `PRECOMMIT_FAILED` Attempt is retried; only `COMMITTED` and `CANCELLED` are concluded.
+ */
+export const CommittableAttemptStatusSchema = Schema.Literals(['READY', 'PRECOMMIT_FAILED']);
+export const isCommittableAttemptStatus = Schema.is(CommittableAttemptStatusSchema);
+
+/**
+ * Every commit path (preparation verification, proof request and the Commitment Gate) refuses at or after the
+ * frozen proposal's expiry, so an Attempt can still commit only strictly before it.
+ */
+export const isProposalOpenAt = (proposalExpiresAt: DateTime.Utc, at: DateTime.Utc): boolean =>
+  DateTime.toEpochMillis(at) < DateTime.toEpochMillis(proposalExpiresAt);
 
 export const OrderCommitmentAttemptSchema = Schema.Struct({
   binding: OrderFinalBindingSchema,

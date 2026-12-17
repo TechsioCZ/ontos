@@ -9,13 +9,14 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
  * Commerce Order's affected use of one Commerce Market, read by Customer Context before a Market retires.
  *
  * Rule (Order owner): an Order Acceptance Bundle is bound to the Market of its frozen purchase proposal
- * (`proposal.context.marketId`). Its Order Commitment Attempt is a live use while it is `READY`: the
- * commitment has not concluded and the Gate may still commit an Order in the Market, so retirement is
- * blocked until it commits, fails before commitment, or is cancelled. A `COMMITTED`, `PRECOMMIT_FAILED` or
- * `CANCELLED` Attempt is retained history: a committed Order keeps its Market as accepted history and
- * never needs the Market to stay current. A pending preparation that has no Bundle yet names no Market; it
- * becomes a `READY` Attempt only under its CURRENT Customer Context purchase proposal, which already blocks
- * retirement in Customer Context's own evidence.
+ * (`proposal.context.marketId`). Its Order Commitment Attempt is a live use exactly while the Commitment Gate
+ * may still commit it: its status is `READY` or `PRECOMMIT_FAILED` (a failed pre-commit is retried) and the
+ * frozen proposal has not expired at the assessed instant, because every commit path refuses at or after that
+ * expiry. Every other Attempt is retained history: a `COMMITTED` Order keeps its Market as accepted history, a
+ * `CANCELLED` Attempt is concluded, and an Attempt whose proposal expired can never commit even if its buyer
+ * never returns to conclude it. A pending preparation that has no Bundle yet names no Market; it becomes an
+ * Attempt only under its CURRENT Customer Context purchase proposal, which already blocks retirement in Customer
+ * Context's own evidence.
  */
 export const ORDER_MARKET_AFFECTED_USE_SOURCE_ID = 'commerce.order.market-affected-use' as const;
 
