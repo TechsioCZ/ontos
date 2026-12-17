@@ -122,8 +122,10 @@ describe('Search capacity fixture manifest', () => {
         storefrontAppId: facts.storefrontAppId,
       };
       const check = (patch: Partial<typeof slice>) =>
-        judgeAnswer(question, JSON.stringify({ reconciliationIntervalMs: 1000, slices: [{ ...slice, ...patch }] }))
-          .kind;
+        judgeAnswer(
+          question,
+          JSON.stringify({ groupUnits: [], reconciliationIntervalMs: 1000, slices: [{ ...slice, ...patch }] }),
+        ).kind;
       expect(check({})).toBe('answered');
       for (const patch of [
         { storefrontAppId: id(10) },
