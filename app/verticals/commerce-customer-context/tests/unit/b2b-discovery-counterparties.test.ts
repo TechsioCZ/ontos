@@ -219,6 +219,29 @@ it.effect('answers unavailable, never an empty or shortened list, when the enrol
   }),
 );
 
+it.effect('names every admissible company as the owner stores it, so one spelling never hides the others', () =>
+  Effect.gen(function* admissibleSpelling() {
+    // A B2B admission accepts an upper-case Counterparty id and compares it exactly with the stored one.
+    const shouted = { ...counterparty(7), counterpartyId: counterparty(7).counterpartyId.toUpperCase() };
+    const all = [counterparty(1), shouted, counterparty(2)];
+    const owner = store(all);
+    const first = yield* enrolledPage(yield* owner.run({ limit: 2, storefrontAppId }));
+    // Bytewise order puts 'C' before 'c'.
+    expect(first.counterparties).toEqual([shouted, counterparty(1)]);
+    expect(first.next).toEqual({ counterpartyId: counterparty(1).counterpartyId, generation: first.generation });
+    const { collected } = yield* walk(owner, 2);
+    expect(collected).toEqual([shouted, counterparty(1), counterparty(2)]);
+    const resumed = yield* enrolledPage(
+      yield* owner.run({
+        after: { counterpartyId: shouted.counterpartyId, generation: first.generation },
+        limit: 5,
+        storefrontAppId,
+      }),
+    );
+    expect(resumed.counterparties).toEqual([counterparty(1), counterparty(2)]);
+  }),
+);
+
 it.effect('refuses every caller but a seller-scoped discovery build worker admitted for this read', () =>
   Effect.gen(function* callers() {
     const owner = store([counterparty(1)]);
@@ -244,12 +267,15 @@ it('takes no Tenant, seller or caller-chosen identity on the wire and bounds the
   const position = { counterpartyId: counterparty(1).counterpartyId, generation: `v1:${'b'.repeat(64)}` };
   expect(Option.getOrUndefined(decode(request))).toEqual(request);
   expect(Option.isSome(decode({ ...request, after: position }))).toBe(true);
+  // A position names a Counterparty exactly as a B2B admission accepts it, in either case.
+  const upper = { ...position, counterpartyId: position.counterpartyId.toUpperCase() };
+  expect(Option.isSome(decode({ ...request, after: upper }))).toBe(true);
   for (const invalid of [
     { ...request, tenantId },
     { ...request, sellingLegalEntityId: seller },
     { ...request, limit: 0 },
     { ...request, limit: 201 },
-    { ...request, after: { ...position, counterpartyId: position.counterpartyId.toUpperCase() } },
+    { ...request, after: { ...position, counterpartyId: 'company-1' } },
     { ...request, after: { ...position, generation: 'v1:short' } },
     { ...request, storefrontAppId: 'B2B Shop' },
   ]) {

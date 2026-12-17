@@ -6,6 +6,10 @@
 -- The generation is a digest of exactly that set, so it moves when a Counterparty joins or leaves it, and only then.
 -- One statement reads the set, its generation and the page, so a page always belongs to the generation it carries.
 -- Order and position compare the Counterparty id bytewise (COLLATE "C"), never by a locale.
+-- The stored Counterparty id is free text. A B2B admission names a Counterparty only by an id of the UUID shape its
+-- request schema accepts (Effect `Schema.isUUID()`, either case) and compares it exactly with the stored text, and it
+-- states the profile id in the same shape. A company stored under any other spelling can never be admitted, so it is
+-- not enrolled; no stored spelling can make the list unreadable for the other companies.
 CREATE FUNCTION "commerce_customer_context"."list_b2b_discovery_counterparties"(
   p_tenant_id uuid,
   p_legal_entity_id uuid,
@@ -17,6 +21,10 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, commerce_customer_context, pg_temp
 AS $routine$
+DECLARE
+  v_admissible_id CONSTANT text :=
+    '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}'
+    || '|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$';
 BEGIN
   PERFORM assert_profile_operation_scope(p_tenant_id,p_legal_entity_id);
   IF p_storefront_resource_id IS NULL OR btrim(p_storefront_resource_id) = '' OR p_take IS NULL
@@ -33,6 +41,8 @@ BEGIN
          AND parent.customer_profile_id=profile.counterparty_purchasing_profile_id
        WHERE profile.tenant_id=p_tenant_id AND profile.legal_entity_id=p_legal_entity_id
          AND parent.lifecycle='ACTIVE'
+         AND profile.counterparty_resource_id ~ v_admissible_id
+         AND profile.counterparty_purchasing_profile_id::text ~ v_admissible_id
          AND EXISTS (
            SELECT 1
              FROM counterparty_commerce_access_grants grant_row

@@ -6,7 +6,7 @@ import {
   GuestMaterialFactsSchema,
   GuestProjectionTupleSchema,
 } from './guest-projection-basis.ts';
-import { strictDiscoveryWire } from './storefront-discovery-proof.ts';
+import { counterpartyId as admissibleCounterpartyId, strictDiscoveryWire } from './storefront-discovery-proof.ts';
 
 const { languageTag, marketId, sellingLegalEntityId, storefrontAppId, tenantId } = GuestProjectionTupleSchema.fields;
 const { storefrontApplicationId } = GuestMaterialFactsSchema.fields;
@@ -62,16 +62,15 @@ export type B2bDiscoverySliceBasisOutcome = typeof B2bDiscoverySliceBasisOutcome
 /** The most Counterparties one page of the enrolment list carries. */
 export const MAX_B2B_DISCOVERY_COUNTERPARTIES_PAGE = 200;
 
-const lowercaseUuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
-/** The Party Registry Counterparty, in the canonical lowercase spelling the list is ordered by. */
-export const B2bDiscoveryCounterpartyIdSchema = lowercaseUuid.pipe(
-  Schema.brand('B2bDiscoveryCounterpartyId'),
-  Schema.decodeTo(lowercaseUuid),
-);
-/** The company's Counterparty purchasing profile in Customer Context, the `profileId` a B2B admission names. */
-export const B2bDiscoveryCounterpartyProfileIdSchema = lowercaseUuid.pipe(
+const uuid = Schema.String.check(Schema.isUUID());
+/**
+ * The company's Counterparty purchasing profile in Customer Context, in the shape the `profileId` of a B2B admission
+ * has. The Counterparty itself is named with exactly the identity a B2B admission accepts (`counterpartyId`), so an
+ * enrolled company is always one a buyer can be admitted for, spelled as the owner stores it.
+ */
+export const B2bDiscoveryCounterpartyProfileIdSchema = uuid.pipe(
   Schema.brand('B2bDiscoveryCounterpartyProfileId'),
-  Schema.decodeTo(lowercaseUuid),
+  Schema.decodeTo(uuid),
 );
 const generationText = Schema.String.check(Schema.isPattern(/^v1:[a-f0-9]{64}$/u));
 /**
@@ -83,15 +82,18 @@ export const B2bDiscoveryEnrolmentGenerationSchema = generationText.pipe(
   Schema.decodeTo(generationText),
 );
 
-/** Where the next page starts: strictly after `counterpartyId`, valid only while the set is still `generation`. */
+/**
+ * Where the next page starts: strictly after `counterpartyId` in bytewise order, valid only while the set is still
+ * `generation`. Admissible identities are ASCII, so bytewise order is also JavaScript's string order.
+ */
 export const B2bDiscoveryCounterpartiesPositionSchema = Schema.Struct({
-  counterpartyId: B2bDiscoveryCounterpartyIdSchema,
+  counterpartyId: admissibleCounterpartyId,
   generation: B2bDiscoveryEnrolmentGenerationSchema,
 });
 export type B2bDiscoveryCounterpartiesPosition = typeof B2bDiscoveryCounterpartiesPositionSchema.Type;
 
 export const B2bDiscoveryEnrolledCounterpartySchema = Schema.Struct({
-  counterpartyId: B2bDiscoveryCounterpartyIdSchema,
+  counterpartyId: admissibleCounterpartyId,
   profileId: B2bDiscoveryCounterpartyProfileIdSchema,
 });
 export type B2bDiscoveryEnrolledCounterparty = typeof B2bDiscoveryEnrolledCounterpartySchema.Type;

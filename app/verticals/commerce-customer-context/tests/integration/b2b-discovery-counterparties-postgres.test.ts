@@ -5,7 +5,8 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Context, Effect, Layer, Redacted } from 'effect';
+import { B2bDiscoveryEnrolledCounterpartySchema } from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
+import { Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
@@ -86,13 +87,14 @@ it.live(
           );
 
         const company = (options: {
+          readonly counterpartyId?: string;
           readonly legalEntityId?: string;
           readonly lifecycle?: 'ACTIVE' | 'SUSPENDED';
           readonly tenantId?: string;
         }) =>
           Effect.gen(function* seedCompany() {
             const profileId = randomUUID();
-            const counterpartyId = randomUUID();
+            const counterpartyId = options.counterpartyId ?? randomUUID();
             const tenant = options.tenantId ?? fixture.tenantId;
             const seller = options.legalEntityId ?? fixture.legalEntityId;
             yield* admin`insert into commerce_customer_context.customer_profiles(tenant_id,legal_entity_id,customer_profile_id,profile_kind,lifecycle,revision) values(${tenant}::uuid,${seller}::uuid,${profileId}::uuid,'COUNTERPARTY',${options.lifecycle ?? 'ACTIVE'},1)`;
@@ -186,6 +188,27 @@ it.live(
         yield* admin`insert into commerce_customer_context.profile_reconciliation_cases(tenant_id,legal_entity_id,profile_reconciliation_case_id,action_invocation_id,actor_principal_id,canonicalization_evidence,canonical_party_resource_id,colliding_profile_id,merge_resource_id,profile_kind,source_correlation_ref,source_profile_id,target_subject,trigger) values(${fixture.tenantId}::uuid,${fixture.legalEntityId}::uuid,${caseId}::uuid,${randomUUID()}::uuid,${fixture.manager.principalId}::uuid,'{"kind":"INTERNAL_OWNER_FIXTURE"}'::jsonb,${randomUUID()},${collisionId}::uuid,'internal-b2b-enrolment-review','COUNTERPARTY','internal-b2b-enrolment-review',${late.profileId}::uuid,'{}'::jsonb,'IMPORT_CORRELATION')`;
         yield* admin`insert into commerce_customer_context.profile_reconciliation_case_members(tenant_id,legal_entity_id,profile_reconciliation_case_id,customer_profile_id,member_position,observed_lifecycle) values(${fixture.tenantId}::uuid,${fixture.legalEntityId}::uuid,${caseId}::uuid,${late.profileId}::uuid,0,'ACTIVE')`;
         expect(yield* all(shop)).toEqual(full);
+
+        // The stored Counterparty id is free text. A company stored under an id no B2B admission can name is not
+        // enrolled and leaves the generation alone; it never makes the list unreadable for the other companies.
+        const admissible = Schema.is(B2bDiscoveryEnrolledCounterpartySchema.fields.counterpartyId);
+        const inadmissible = [`legacy-${randomUUID()}`, `${randomUUID().slice(0, 14)}0${randomUUID().slice(15)}`];
+        for (const counterpartyId of inadmissible) {
+          expect(admissible(counterpartyId)).toBe(false);
+          yield* grant(yield* company({ counterpartyId }), readPermission, null);
+        }
+        expect(yield* all(shop)).toEqual(full);
+        // An upper-case id is one an admission accepts and matches exactly: it is enrolled as stored, in byte order.
+        const shouted = yield* company({ counterpartyId: randomUUID().toUpperCase() });
+        expect(admissible(shouted.counterpartyId)).toBe(true);
+        yield* grant(shouted, readPermission, shop);
+        const withShouted = yield* all(shop);
+        expect(withShouted.ids).toEqual([...full.ids, shouted.counterpartyId].toSorted());
+        expect(withShouted.generation).not.toBe(full.generation);
+        const opening = yield* page(shop, undefined, 1);
+        expect(opening.counterparties.map(({ counterpartyId }) => counterpartyId)).toEqual(withShouted.ids.slice(0, 1));
+        const rest = yield* page(shop, withShouted.ids[0], 201);
+        expect(rest.counterparties.map(({ counterpartyId }) => counterpartyId)).toEqual(withShouted.ids.slice(1));
 
         const [privileges] = yield* admin<{
           raw: boolean;

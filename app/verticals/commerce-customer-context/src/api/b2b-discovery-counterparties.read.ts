@@ -37,8 +37,8 @@ const answer = (result: B2bDiscoveryCounterpartiesResponse) =>
  * The Counterparties enrolled for B2B discovery on one storefront of the verified Tenant and seller, one page at a
  * time. Enrolled means what step-1 admission rests on, before any person or Market: an ACTIVE Counterparty purchasing
  * profile, not under an open reconciliation, with at least one ACTIVE `counterparty.profile.read` grant that is
- * Counterparty-wide or for exactly this storefront. Whether a given person may search, and in which Market, is still
- * decided per request by the signed-in discovery context.
+ * Counterparty-wide or for exactly this storefront, stored under ids a B2B admission can name. Whether a given person
+ * may search, and in which Market, is still decided per request by the signed-in discovery context.
  */
 export const runB2bDiscoveryCounterparties = Effect.fn('B2bDiscoveryCounterparties.run')(function* run(
   input: B2bDiscoveryCounterpartiesRequest,
