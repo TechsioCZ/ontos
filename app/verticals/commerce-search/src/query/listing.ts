@@ -57,6 +57,7 @@ import type { DiscoveryIntent } from './request.ts';
 import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 export const productGroup = 'PRODUCTS';
+const DIRECT = 'direct';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
 const decodeHit = Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS);
 
@@ -66,6 +67,23 @@ const decodeReleasedTarget = Schema.decodeUnknownOption(Schema.Struct({ target: 
   onExcessProperty: 'ignore',
 });
 const decodeRevision = Schema.decodeUnknownOption(RetrievalMergedHitSchema.fields.revision, QUERY_PARSE_OPTIONS);
+
+/**
+ * The public mechanism of a text reason. Core ranks a word-prefix match as `direct`; its slot
+ * evidence names the roles that needed the prefix, and the reason of such a role says `prefix`.
+ */
+const publicMechanism = (
+  hit: CoreSearchStructuredHit,
+  { match }: StructuredMatchObservation['witness'],
+  reason: string,
+) => {
+  if (reason === EXACT_PUBLIC_TITLE) {
+    return 'exact_title';
+  }
+  const wordPrefix =
+    reason === DIRECT && match.kind !== 'code' && hit.slots?.[match.slot]?.prefixRoles?.includes(match.role) === true;
+  return wordPrefix ? 'prefix' : reason;
+};
 
 /** The public reason of one displayable match, if its evidence may be disclosed at all. */
 const publicReason = (
@@ -117,7 +135,7 @@ const publicReason = (
     ...locus,
     field: witness.basis.field,
     kind: 'text',
-    mechanism: entry.reason === EXACT_PUBLIC_TITLE ? 'exact_title' : entry.reason,
+    mechanism: publicMechanism(hit, witness, entry.reason),
   });
 };
 

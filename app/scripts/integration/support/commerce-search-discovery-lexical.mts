@@ -49,7 +49,8 @@ const question = (locale: string, query: string, ...matches: (typeof title)[]) =
 const before = [question(intent.languageTag, 'TV držák'), question(discoveryEnglish.languageTag, 'golden')];
 const czech = [
   question(intent.languageTag, 'drzak', title),
-  question(intent.languageTag, 'sten drzak', description, title),
+  // "sten" only starts the description word "stěna": a word-prefix match, ranked as direct.
+  question(intent.languageTag, 'sten drzak', { ...description, mechanism: 'PREFIX' }, title),
   question(intent.languageTag, 'zidlemi', morphology),
   question(intent.languageTag, 'detskeho stolu', morphology),
   question(intent.languageTag, 'TV držák', { ...description, mechanism: 'SYNONYM' }, title),

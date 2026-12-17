@@ -43,7 +43,7 @@ const before = [cs('TV držák'), en('golden')];
 const questions = [
   ...before,
   cs('drzak', title),
-  cs('sten drzak', description, title),
+  cs('sten drzak', text(description.field, 'PREFIX'), title),
   cs('zidlemi', morphology),
   cs('detskeho stolu', morphology),
   cs('TV držák', text(description.field, 'SYNONYM'), title),

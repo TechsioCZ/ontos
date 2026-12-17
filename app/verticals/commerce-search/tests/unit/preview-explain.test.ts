@@ -269,8 +269,8 @@ describe('Explain of a preview answer', () => {
       const expected = [
         ['1', 'exact_title'],
         ['2', 'direct'],
-        // Core's structured evidence reports a word prefix as `direct`; Explain does not refine it.
-        ['6', 'direct'],
+        // Core ranks a word prefix in the direct tier; its slot evidence tells the prefix apart.
+        ['6', 'prefix'],
         ['3', 'morphology'],
         ['4', 'synonym'],
         ['5', 'typo'],
@@ -312,6 +312,32 @@ describe('Explain of a preview answer', () => {
       expect([second, first].map((hit) => hit.kind === 'in_answer' && hit.matches.map(({ reason }) => reason))).toEqual(
         page.storefrontReasons,
       );
+    }),
+  );
+
+  it.effect('says prefix only for the field the query word starts, and direct for the field it equals', () =>
+    Effect.gen(function* prefixPerField() {
+      const page = yield* explain('sten', [
+        { description: 'sten', digit: '1', title: 'stenarium' },
+        { digit: '2', title: 'stenarium' },
+      ]);
+      expect(page.of(productRef('1'))).toEqual({
+        kind: 'in_answer',
+        matches: [
+          { queryTerms: ['sten'], reason: text('PRODUCT_TITLE', 'prefix') },
+          { queryTerms: ['sten'], reason: text('PRODUCT_DESCRIPTION', 'direct') },
+        ],
+        pinned: false,
+        position: 1,
+      });
+      expect(page.of(productRef('2'))).toMatchObject({
+        matches: [{ queryTerms: ['sten'], reason: text('PRODUCT_TITLE', 'prefix') }],
+      });
+      expect(
+        [page.of(productRef('1')), page.of(productRef('2'))].map(
+          (hit) => hit.kind === 'in_answer' && hit.matches.map(({ reason }) => reason),
+        ),
+      ).toEqual(page.storefrontReasons);
     }),
   );
 
