@@ -14,6 +14,8 @@ import { staffSample, storefrontSample, summarizeTiming, timeKind } from './timi
 const productId = '10000000-0000-4000-8000-000000000001';
 const tenantId = '10000000-0000-4000-8000-000000000002';
 const item = { matches: [], name: 'Product', productId };
+const target = { productId, productName: item.name };
+const stale = { ...item, name: 'Starý název' };
 const other = { ...item, productId: tenantId };
 const productPage = (items: readonly JsonBody[], total?: number, nextCursor?: string) => {
   const page = total === undefined ? { items } : { items, total };
@@ -39,7 +41,11 @@ for (const route of ['listing', 'full', 'suggestions'] as const) {
         }
         return { groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' };
       };
-      const admit = storefrontSample(route, productId);
+      const admit = storefrontSample(route, target);
+      expect(admit(encoded(page([stale]))).ok).toBe(false);
+      expect(admit(encoded(page([other, stale]))).ok).toBe(false);
+      expect(admit(encoded(page([item, item]))).ok).toBe(false);
+      expect(admit(encoded(page([item, stale]))).ok).toBe(false);
       if (route !== 'suggestions') {
         expect(admit(encoded(page([other, item], 1))).ok).toBe(false);
         expect(admit(encoded(page([other, item], 2))).ok).toBe(true);
@@ -143,7 +149,7 @@ it.effect('only storefront reports correlate the earliest maximum, never console
     }
     const missing = { ...(yield* offlineExchange()), elapsedMs: 100, ok: true };
     expect(summarizeTiming(fullKind, [first, missing, tie])).not.toHaveProperty('slowestCorrelationId');
-    yield* timeKind(fullKind, 1, Effect.succeed(storefrontSample('full', productId)(maximum)));
+    yield* timeKind(fullKind, 1, Effect.succeed(storefrontSample('full', target)(maximum)));
     expect(yield* (yield* ProofRecorder).timings).toMatchObject([{ slowestCorrelationId: correlationId }]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
@@ -158,10 +164,7 @@ it.effect('counts each sample once, retaining transport times and rejecting sche
       Effect.sync(() => {
         const status = statuses[calls] ?? null;
         calls += 1;
-        return storefrontSample(
-          'full',
-          productId,
-        )({ ...encoded(fullPage([item]), status === null ? 50 : calls), status });
+        return storefrontSample('full', target)({ ...encoded(fullPage([item]), status === null ? 50 : calls), status });
       }),
     );
     expect(calls).toBe(4);
@@ -198,7 +201,7 @@ it.effect('attributes both phases to the first slowest exchange, not the longest
       Effect.sync(() => {
         const phase = phases[calls] ?? { elapsedMs: 10, headerWaitMs: 5 };
         calls += 1;
-        return storefrontSample('full', productId)({ ...encoded(fullPage([item])), ...phase });
+        return storefrontSample('full', target)({ ...encoded(fullPage([item])), ...phase });
       }),
     );
     expect(calls).toBe(20);
@@ -221,7 +224,7 @@ it.effect('retains actual timings without inventing search samples when credenti
         Effect.flatMap((attempt) =>
           attempt === 2
             ? Effect.fail({ body: '', elapsedMs: 99, status: 503 })
-            : Effect.succeed(storefrontSample('full', productId)(encoded(fullPage([item]), 7))),
+            : Effect.succeed(storefrontSample('full', target)(encoded(fullPage([item]), 7))),
         ),
       ),
     );

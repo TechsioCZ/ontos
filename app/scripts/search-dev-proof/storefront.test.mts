@@ -2,11 +2,36 @@ import { Duration, Effect, Fiber, Redacted, Ref } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { pollSearch, scopedBearer } from './storefront.mts';
+import type { JsonBody } from './http.mts';
+import { oldNameGone, pollSearch, renameResult, scopedBearer } from './storefront.mts';
 
 const readLatency = '500 millis';
 const issue = Effect.sync(() => Redacted.make('offline'));
 const answer = (status: number | null) => ({ body: '{"state":"suggestions","groups":[]}', elapsedMs: 0, status });
+const listing = (value: JsonBody) => ({ ...answer(200), body: JSON.stringify(value) });
+
+it.effect('proves old-name removal only from a complete listing without a rename outage', () =>
+  Effect.gen(function* removal() {
+    const productId = '10000000-0000-4000-8000-000000000001';
+    const empty = { items: [], sort: 'RELEVANCE', state: 'results' };
+    const complete = listing({ ...empty, total: 0 });
+    for (const first of [
+      answer(503),
+      listing(empty),
+      listing({ ...empty, items: [{ matches: [], name: 'Previous', productId }], total: 1 }),
+    ]) {
+      let calls = 0;
+      const fiber = yield* pollSearch('listing', oldNameGone(productId), Duration.seconds(2), issue, () => {
+        calls += 1;
+        return Effect.succeed(calls === 1 ? first : complete);
+      }).pipe(Effect.forkChild);
+      yield* TestClock.adjust('1 second');
+      const outcome = yield* Fiber.join(fiber);
+      expect(outcome).toMatchObject({ answer: complete, attempts: 2, passes: true });
+      expect(renameResult(outcome).passes).toBe(first.status === 200);
+    }
+  }),
+);
 
 it.effect('reads immediately and stops on transport, redirects, client errors, success or a zero timeout', () =>
   Effect.gen(function* terminal() {

@@ -9,7 +9,15 @@ import { check, record, recordTiming } from './report.mts';
 import type { ProofTiming, TimingKind } from './report.mts';
 import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffProofResult, StaffSearchMode } from './staff.mts';
-import { edgeRequest, issueToken, productsOf, questionOf, scopedBearer, timedBearer } from './storefront.mts';
+import {
+  edgeRequest,
+  issueToken,
+  matchesProduct,
+  productsOf,
+  questionOf,
+  scopedBearer,
+  timedBearer,
+} from './storefront.mts';
 import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 
 /*
@@ -117,10 +125,11 @@ export const staffSample = (mode: StaffSearchMode, target: StaffTarget, tenantId
   answer,
   ok: judgeStaffAnswer(mode, answer, target, 'visible', false, tenantId).passes,
 });
-export const storefrontSample = (route: StorefrontRoute, productId: string) => (answer: Exchange) => ({
-  answer,
-  ok: Option.exists(productsOf(route, answer), (page) => page.productIds.includes(productId)),
-});
+export const storefrontSample =
+  (route: StorefrontRoute, target: Pick<StorefrontProofResult, 'productId' | 'productName'>) => (answer: Exchange) => ({
+    answer,
+    ok: Option.exists(productsOf(route, answer), (page) => matchesProduct(page, target)),
+  });
 
 export interface TimingInput {
   readonly config: DevProofConfig;
@@ -148,7 +157,8 @@ export const runTimings = (input: TimingInput) =>
     if (Option.isNone(input.storefront)) {
       return;
     }
-    const { client, productId, query } = input.storefront.value;
+    const storefront = input.storefront.value;
+    const { client, query } = storefront;
     const http = yield* HttpClient.HttpClient;
     const routes: readonly (readonly [TimingKind, StorefrontRoute, string])[] = [
       ['storefront.listing', 'listing', query],
@@ -164,7 +174,7 @@ export const runTimings = (input: TimingInput) =>
         input.samples,
         next.pipe(
           Effect.flatMap((bearer) => exchange(http, edgeRequest(input.config, route, bearer, questionOf(route, text)))),
-          Effect.map(storefrontSample(route, productId)),
+          Effect.map(storefrontSample(route, storefront)),
         ),
       );
     });

@@ -198,14 +198,22 @@ const consistentTotal = (page: {
   readonly total?: number;
 }) => consistentFirstPage(page.items.length, page.total, page.nextCursor);
 
-/** The Product ids an answer of a route names, and the answer's key fields. */
-export const productsOf = (
-  route: StorefrontRoute,
-  answer: Exchange,
-): Option.Option<{
+interface ProductAnswer {
+  readonly completeListing: boolean;
   readonly fields: ProofFields;
   readonly productIds: readonly string[];
-}> => {
+  readonly products: readonly { readonly name: string; readonly productId: string }[];
+}
+
+export const matchesProduct = (
+  page: ProductAnswer,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+) => {
+  const hits = page.products.filter(({ productId }) => productId === target.productId);
+  return hits.length === 1 && hits[0]?.name === target.productName;
+};
+
+export const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Option<ProductAnswer> => {
   if (answer.status !== 200) {
     return Option.none();
   }
@@ -213,8 +221,10 @@ export const productsOf = (
     return decodeListing(answer.body).pipe(
       Option.filter(consistentTotal),
       Option.map((page) => ({
+        completeListing: page.nextCursor === undefined && page.total === page.items.length,
         fields: { items: page.items.length, state: page.state, total: page.total ?? null },
         productIds: page.items.map(({ productId }) => productId),
+        products: page.items,
       })),
     );
   }
@@ -222,6 +232,7 @@ export const productsOf = (
     return decodeFull(answer.body).pipe(
       Option.filter((page) => consistentTotal(page.products)),
       Option.map((page) => ({
+        completeListing: false,
         fields: {
           categories: page.categories.state,
           content: page.content.state,
@@ -230,6 +241,7 @@ export const productsOf = (
           total: page.products.total ?? null,
         },
         productIds: page.products.items.map(({ productId }) => productId),
+        products: page.products.items,
       })),
     );
   }
@@ -237,12 +249,14 @@ export const productsOf = (
     Option.map((page) => {
       const products = page.groups.flatMap((group) => (group.group === 'PRODUCTS' ? group.items : []));
       return {
+        completeListing: false,
         fields: {
           groups: page.groups.map(({ group }) => group).join(',') || 'none',
           products: products.length,
           state: page.state,
         },
         productIds: products.map(({ productId }) => productId),
+        products,
       };
     }),
   );
@@ -688,6 +702,15 @@ interface PollOutcome {
   readonly passes: boolean;
 }
 
+/** A successful final read cannot erase an interruption during a rename. */
+export const renameResult = (outcome: PollOutcome): PollOutcome => ({
+  ...outcome,
+  passes: outcome.passes && outcome.non200 === 0,
+});
+
+export const oldNameGone = (productId: string) => (ids: readonly string[], page: ProductAnswer) =>
+  page.completeListing && !ids.includes(productId);
+
 export const timedBearer = <R,>(
   issue: Effect.Effect<Parameters<typeof bearerRevision>[0], never, R>,
   client: Parameters<typeof bearerRevision>[1],
@@ -735,7 +758,7 @@ export const scopedBearer = <R,>(issue: Effect.Effect<Redacted.Redacted, Exchang
 
 export const pollSearch = <R,>(
   route: StorefrontRoute,
-  holds: (productIds: readonly string[]) => boolean,
+  holds: (productIds: readonly string[], page: ProductAnswer) => boolean,
   timeout: Duration.Duration | 'once',
   issue: Effect.Effect<Redacted.Redacted, Exchange, R>,
   search: (bearer: Redacted.Redacted) => Effect.Effect<Exchange>,
@@ -764,7 +787,7 @@ export const pollSearch = <R,>(
         const elapsedMs = (yield* Clock.currentTimeMillis) - started;
         const passes =
           (timeoutMs === undefined || elapsedMs <= timeoutMs) &&
-          Option.exists(products, ({ productIds }) => holds(productIds));
+          Option.exists(products, (page) => holds(page.productIds, page));
         return { answer, attempts, elapsedMs, non200, passes, products, statuses };
       });
       return yield* Effect.repeat(read, {
@@ -812,7 +835,7 @@ const pollRoute = (
   client: StorefrontClient,
   route: StorefrontRoute,
   query: string,
-  holds: (productIds: readonly string[]) => boolean,
+  holds: (productIds: readonly string[], page: ProductAnswer) => boolean,
   timeout: Duration.Duration | 'once',
 ) =>
   Effect.gen(function* pollRouteWithClient() {
@@ -921,6 +944,7 @@ export interface StorefrontProofInput {
 export interface StorefrontProofResult {
   readonly client: StorefrontClient;
   readonly productId: string;
+  readonly productName: string;
   /** The run's Product's current word on the storefront, which the timings search for. */
   readonly query: string;
 }
@@ -959,7 +983,14 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
     const product = input.product.value;
     const session = input.actor.value;
-    const found = (productIds: readonly string[]) => productIds.includes(product.productId);
+    const targetFor = (query: string): StorefrontProofResult => ({
+      client,
+      productId: product.productId,
+      productName: productFacts(query, product.ordinal).name,
+      query,
+    });
+    const initial = targetFor(product.marker);
+    const found = (_ids: readonly string[], page: ProductAnswer) => matchesProduct(page, initial);
     const activated = yield* ownerStep(
       PHASE,
       `catalog prepares product ${product.productId} for guest detail`,
@@ -1066,15 +1097,17 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
     if (Option.isNone(renameDone)) {
-      return Option.some<StorefrontProofResult>({ client, productId: product.productId, query: product.marker });
+      return Option.some(initial);
     }
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
-    const byNewName = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+    const current = targetFor(renamed);
+    const foundRenamed = (_ids: readonly string[], page: ProductAnswer) => matchesProduct(page, current);
+    const byNewName = yield* pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout);
     yield* recordPoll(
       `rename reaches the served lane: "${renamed}" finds the Product`,
       `${product.productId} among the items, every answer meanwhile HTTP 200`,
       renamed,
-      { ...byNewName, passes: byNewName.passes && byNewName.non200 === 0 },
+      renameResult(byNewName),
     );
     yield* openProduct(config, client, product, renamed);
     const oldGone = yield* pollRoute(
@@ -1082,14 +1115,14 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       client,
       'listing',
       product.marker,
-      (productIds) => !found(productIds),
+      oldNameGone(product.productId),
       input.freshnessTimeout,
     );
     yield* recordPoll(
       `old name "${product.marker}" no longer finds the Product`,
-      `${product.productId} absent`,
+      `${product.productId} absent from a complete listing, every answer meanwhile HTTP 200`,
       product.marker,
-      oldGone,
+      renameResult(oldGone),
     );
     if (Option.isSome(input.renameCategory)) {
       // A shared change (a rename of the Category the Product hangs under): while the runner rebuilds the lane, the
@@ -1103,14 +1136,14 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         () => ({ shared: true }),
       );
       if (Option.isSome(sharedDone)) {
-        const afterShared = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+        const afterShared = yield* pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout);
         yield* recordPoll(
           `after the category rename the re-sealed lane serves "${renamed}" again`,
           `${product.productId} among the items, every answer meanwhile HTTP 200`,
           renamed,
-          { ...afterShared, passes: afterShared.passes && afterShared.non200 === 0 },
+          renameResult(afterShared),
         );
       }
     }
-    return Option.some<StorefrontProofResult>({ client, productId: product.productId, query: renamed });
+    return Option.some(current);
   });

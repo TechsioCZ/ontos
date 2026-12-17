@@ -58,6 +58,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    Before that, Catalog gives the run Variant a SKU `SKU-00<n>` and a GTIN, both guest lookup keys: while
    the Product is unpublished no search by their start names it; once it is served, the SKU's start in lower case and past
    its dash, and the GTIN's leading digits, find it in the listing and the suggestions. A Catalog rename of its `cs` name must reach the serving lane (new word finds it, old word no longer does).
+   Only a listing with no next cursor and an explicit total equal to the item count proves absence by Product ID.
    Before and after the rename, the guest Product detail must return the current Czech name, the same Variant and
    its Catalog piece unit. A search hit alone does not count as a successful open.
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
@@ -67,7 +68,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
-   machine, network included. For each storefront route, `slowestCorrelationId` in the private JSON identifies
+   machine, network included. Each storefront timing and positive word check requires exactly one hit for the run
+   Product ID, with its current `cs` name on that hit, in listing items, full search Products or the PRODUCTS
+   suggestion group. For each storefront route, `slowestCorrelationId` in the private JSON identifies
    the same request as `slowestIndex` and `slowestPhases` when the edge supplied a UUIDv4. Match that ID to the
    private `Commerce storefront request` log to compare edge and client durations. Neither identifies owner cost.
 
