@@ -14,9 +14,14 @@ import type {
 import { ConsumerTargetSchema, encodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import { Effect, Option, Schema } from 'effect';
 import { contentTargetOf } from '../ingress/content-scope.ts';
-import { answerDetail } from './read-products.ts';
-import { readLinkedContent, answerList } from './read-content.ts';
-import { readArticle, readHomepage, readProductDetail } from './read-page.ts';
+import { answerRead, answerProductRead, answerList } from './read-content.ts';
+import {
+  readArticle,
+  readHomepage,
+  readProductDetail,
+  readIdentifierProduct,
+  withArticleMetadata,
+} from './read-page.ts';
 
 type Read<Input, Result, Work extends Effect.Effect<unknown, unknown, unknown>> = (
   input: Input,
@@ -40,7 +45,7 @@ const invalid = { code: 'REQUEST_INVALID' } as const;
 export const readProduct: Read<
   ProductRequest,
   StorefrontProductDetailResult,
-  ReturnType<typeof answerDetail> | ReturnType<typeof readProductDetail>
+  ReturnType<typeof readIdentifierProduct> | ReturnType<typeof readProductDetail>
 > = Effect.fn('Storefront.readProduct')(function* readProduct(
   { params, query }: ProductRequest,
   channel: StorefrontChannelRequestContext,
@@ -52,7 +57,7 @@ export const readProduct: Read<
     if (byPath || locale === undefined) {
       return yield* channel.refuse(invalid);
     }
-    return yield* answerDetail({ params, query: { ...selectors, locale } }, channel);
+    return yield* readIdentifierProduct({ params, query: { ...selectors, locale } }, channel);
   }
   if (byPath) {
     if (query.language !== undefined) {
@@ -73,7 +78,7 @@ export const readProduct: Read<
 export const readContent: Read<
   ContentRequest,
   StorefrontContentReadResult,
-  ReturnType<typeof readLinkedContent> | ReturnType<typeof readArticle>
+  ReturnType<typeof answerRead> | ReturnType<typeof withArticleMetadata> | ReturnType<typeof readArticle>
 > = Effect.fn('Storefront.readContent')(function* readContent(
   { params, query }: ContentRequest,
   channel: StorefrontChannelRequestContext,
@@ -85,7 +90,9 @@ export const readContent: Read<
     if (byPath || query.language === undefined) {
       return yield* channel.refuse(invalid);
     }
-    return yield* readLinkedContent({ params, query: { ...query, language: query.language } }, channel);
+    const selected = { ...query, language: query.language };
+    const content = yield* answerRead({ params, query: selected }, channel);
+    return yield* withArticleMetadata(content, selected, channel);
   }
   if (byPath) {
     if (query.language !== undefined) {
@@ -121,4 +128,12 @@ export const listContent: Read<
     { query: query.path === undefined ? { ...selected, resource: 'homepage' } : selected },
     channel,
   );
+});
+
+export const readProductContent = Effect.fn('Storefront.readProductContent')(function* readProductContent(
+  request: Parameters<typeof answerProductRead>[0],
+  channel: StorefrontChannelRequestContext,
+) {
+  const content = yield* answerProductRead(request, channel);
+  return yield* withArticleMetadata(content, request.query, channel);
 });

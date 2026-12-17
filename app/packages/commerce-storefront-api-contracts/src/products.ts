@@ -23,6 +23,7 @@ import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 import {
+  StorefrontResourceUrlFields,
   LocalizedProductQuerySchema,
   LocalizedProductResponseSchema,
   localizedSelectors,
@@ -96,7 +97,7 @@ export const StorefrontProductDetailInputSchema = Schema.Struct({
 );
 export type StorefrontProductDetailInput = typeof StorefrontProductDetailInputSchema.Type;
 export const StorefrontProductDetailResultSchema = Schema.Union([
-  StorefrontProductsDetailResponseSchema,
+  Schema.Struct({ ...StorefrontProductsDetailResponseSchema.fields, ...StorefrontResourceUrlFields }),
   LocalizedProductResponseSchema,
 ]);
 export type StorefrontProductDetailResult = typeof StorefrontProductDetailResultSchema.Type;
