@@ -836,6 +836,13 @@ it.live(
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
       const shown = yield* seed('Židle dřevěné', 'none');
       yield* seed('Dřevěné židle', 'none');
+      // Fully granted with the same label, but retired: a retired Category is never answered.
+      const retired = yield* seed('Židle dřevěné', 'none');
+      yield* admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, retired],
+      );
       // Another Tenant's fully granted Category is never answered.
       yield* seedPublicCategory(admin, yield* uuid, 'Židle dřevěné', 'none');
       const search = (query: string, wordPrefix: boolean, limit: number) =>
