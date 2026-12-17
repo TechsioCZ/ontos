@@ -42,11 +42,6 @@ import { ApprovalOwnerGatewayLive } from '../src/services/approval-owner-gateway
 import { OrderFinalSourceVerificationLive } from '../src/services/order-final-source-verification.service.ts';
 import { OrderFinalizationPricingCartLive } from '../src/integrations/order-finalization-pricing-cart.ts';
 import { FinalizationTaxPaymentTermsLive } from '../src/integrations/finalization-tax-payment-terms.ts';
-import {
-  GatewayAssertionRedemptionDatabaseLive,
-  gatewayAssertionRedemptionPgClient,
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
-} from './auth/gateway-assertion-redemption.ts';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
@@ -55,6 +50,11 @@ import { OrderStaffFirstBuildLive } from '../src/services/order-staff-index.serv
 import { commerceOrderStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  gatewayAssertionRedemptionPgClient,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
@@ -63,6 +63,7 @@ import { commitOrderActionApiLive } from './commit-order-action-server.ts';
 import { committedOrderApprovalEvidenceReadApiLive } from './committed-order-approval-evidence-read-server.ts';
 import { completeOrderApprovalConsumptionActionApiLive } from './complete-order-approval-consumption-action-server.ts';
 import { completeOrderPreparationActionApiLive } from './complete-order-preparation-action-server.ts';
+import { marketAffectedUseReadApiLive } from './market-affected-use-read-server.ts';
 import { orderCommitmentStateReadApiLive } from './order-commitment-state-read-server.ts';
 import { orderDetailReadApiLive } from './order-detail-read-server.ts';
 import { orderFinalizationWorkReadApiLive } from './order-finalization-work-read-server.ts';
@@ -191,6 +192,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   committedOrderApprovalEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   completeOrderApprovalConsumptionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   completeOrderPreparationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  marketAffectedUseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderCommitmentStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderFinalizationWorkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -205,6 +207,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+  ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
