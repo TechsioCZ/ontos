@@ -53,7 +53,8 @@ const refusedInput = json(400, {
   title: 'Invalid request',
   type: 'about:blank',
 });
-const hit = (id: string, name = productName) => ({ matches: [], name, productId: id });
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const hit = (id: string, name = productName) => ({ link: unavailableLink, matches: [], name, productId: id });
 const listing = (items: JsonValue[], extra: Record<string, JsonValue> = {}) =>
   ok({ items, sort: 'RELEVANCE', state: 'results', ...extra });
 const ready = (items: JsonValue[]) => ({ items, state: 'ready' });
@@ -120,9 +121,9 @@ it.effect('tells results, no results, blank, invalid and unavailable apart and n
     expect(outcomeOf('listing', listing([hit(productId)], { total: 1 }))).toBe(Outcome.Results);
     expect(outcomeOf('full', full([], { categories: disabled, content: disabled }))).toBe(Outcome.NoResults);
     expect(outcomeOf('full', full([], { total: 2 }))).toBe(Outcome.Malformed);
-    expect(outcomeOf('full', full([], { categories: ready([{ categoryId, name: SCREWDRIVERS }]) }))).toBe(
-      Outcome.Results,
-    );
+    expect(
+      outcomeOf('full', full([], { categories: ready([{ categoryId, link: unavailableLink, name: SCREWDRIVERS }]) })),
+    ).toBe(Outcome.Results);
     expect(outcomeOf('suggestions', suggestions([{ group: 'PRODUCTS', items: [] }]))).toBe(Outcome.NoResults);
     expect(outcomeOf('suggestions', ok(disabled))).toBe('disabled');
     expect(outcomeOf('suggestions', refusedInput)).toBe('invalid');
@@ -243,8 +244,8 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     expect(
       fullVerdicts(
         full([], {
-          categories: ready([{ categoryId, name: SCREWDRIVERS }]),
-          content: ready([{ contentId: 'c-1', language: 'cs', name: 'Návod', useKey: 'navod' }]),
+          categories: ready([{ categoryId, link: unavailableLink, name: SCREWDRIVERS }]),
+          content: ready([{ contentId: 'c-1', language: 'cs', link: unavailableLink, name: 'Návod', useKey: 'navod' }]),
         }),
       ),
     ).toEqual(['PASS', 'FAIL', 'FAIL']);
@@ -252,9 +253,11 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
 
     expect(suggestedVerdict(suggestions([{ group: 'PRODUCTS', items: [hit(otherId, 'jiný')] }]))).toBe('PASS');
     expect(suggestedVerdict(suggestions([{ group: 'PRODUCTS', items: [hit(productId)] }]))).toBe('FAIL');
-    expect(suggestedVerdict(suggestions([{ group: 'CATEGORIES', items: [{ categoryId, name: SCREWDRIVERS }] }]))).toBe(
-      'FAIL',
-    );
+    expect(
+      suggestedVerdict(
+        suggestions([{ group: 'CATEGORIES', items: [{ categoryId, link: unavailableLink, name: SCREWDRIVERS }] }]),
+      ),
+    ).toBe('FAIL');
     expect(suggestedVerdict(ok(disabled))).toBe('BLOCKED');
     expect(suggestedVerdict(ok({ state: 'empty_query' }))).toBe('BLOCKED');
   }),

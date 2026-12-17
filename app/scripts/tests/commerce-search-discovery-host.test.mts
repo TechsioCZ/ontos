@@ -23,7 +23,9 @@ const {
   1: { intent },
 } = discoveryExpectedFacts['guest-czech-mug'];
 const skuReason = { code: 'SKU', historical: false, kind: 'code' };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 const title = {
+  link: unavailableLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
   name: intent.permittedTitle,
   productId: catalog.permitted,

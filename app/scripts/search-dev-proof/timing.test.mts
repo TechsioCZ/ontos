@@ -22,6 +22,8 @@ import type { ProofRecord } from './seed.mts';
 import { judgeStorefrontAnswer, pollFilteredListing } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+
 const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
 const otherTenant = { legalEntityId: 'other', tenantId: '2324e814-2274-41bc-92bf-10803cb30c8a' };
 const account = (key: ProofAccountKey): ProofAccount => ({
@@ -120,7 +122,7 @@ it.effect('proves old-name absence only from a complete, answered listing and by
   Effect.sync(() => {
     const target = { productId: 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9', productName: 'Current title' };
     const miss = { items: [], sort: 'RELEVANCE', state: 'results' };
-    const stale = { matches: [], name: 'Previous title', productId: target.productId };
+    const stale = { link: unavailableLink, matches: [], name: 'Previous title', productId: target.productId };
     const gone = (body: JsonBody, status = 200) =>
       Option.exists(
         judgeStorefrontAnswer('listing', { body: JSON.stringify(body), elapsedMs: 1, status }, target, 'absent'),
@@ -157,7 +159,7 @@ const storefrontFixture = () => {
   const query = 'orchid';
   const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
   const productName = 'orchid Bílá orchidej';
-  const product = { matches: [], name: productName, productId };
+  const product = { link: unavailableLink, matches: [], name: productName, productId };
   const assignedCategoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
   const category = (count: number, categoryId = assignedCategoryId) => ({
     count,
@@ -224,7 +226,7 @@ const storefrontTimingsFor = (scenario: 'facets' | 'products' | 'unassigned' | '
     const suggest = (...items: (typeof product)[]) =>
       suggestions({ groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' });
     const wrongGroup = suggestions({
-      groups: [{ group: 'CATEGORIES', items: [{ categoryId: productId, name: productName }] }],
+      groups: [{ group: 'CATEGORIES', items: [{ categoryId: productId, link: unavailableLink, name: productName }] }],
       state: 'suggestions',
     });
     const empty = { state: 'empty_query' };

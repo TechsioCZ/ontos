@@ -55,7 +55,8 @@ const config: DevProofConfig = {
 
 const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
 const productName = 'orchid Bílá orchidej';
-const product = { matches: [], name: productName, productId };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const product = { link: unavailableLink, matches: [], name: productName, productId };
 const served: StorefrontProofResult = { client: storefrontClient, productId, productName, query: 'orchid' };
 
 /** One scripted answer: JSON, an HTML page, or no answer at all (a transport failure). */

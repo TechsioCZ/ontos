@@ -75,6 +75,7 @@ const facts: CapacitySeedFacts = {
   },
 };
 
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 const decodedManifest = Effect.gen(function* decodedManifest() {
   const text = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* buildCapacityManifest(facts));
   return yield* decodeCapacityFixtureManifest(text);
@@ -93,7 +94,7 @@ describe('Search capacity fixture manifest', () => {
           browse,
           JSON.stringify({
             facets: { items: [], state: 'ready' },
-            items: [{ matches: [], name: 'Test', productId }],
+            items: [{ link: unavailableLink, matches: [], name: 'Test', productId }],
             sort: 'TITLE_DESC',
             state: 'results',
             total,
@@ -154,6 +155,7 @@ describe('Search capacity fixture manifest', () => {
                 items: [
                   {
                     exactTarget,
+                    link: unavailableLink,
                     matches: [{ code, historical: false, kind: 'code' }],
                     name: 'Test',
                     productId,
