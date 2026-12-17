@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -12,6 +12,9 @@ const TEST_SOURCE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const TEST_DIRECTORY = /(?:^|[/\\])(?:tests?|__tests__)[/\\]/u;
 // These are dependency, VCS, and emitted-artifact boundaries, not source ownership exemptions.
 const ARTIFACT_DIRECTORIES = new Set(['node_modules', '.git', '.codex', '.output', '.cache', 'dist', 'coverage']);
+// scripts/generate-ontos-module-contract.mts bundles each owner in a scoped `.ontos-contract-*` directory
+// beside its sources while concurrent checks read the same tree.
+const ARTIFACT_DIRECTORY_PREFIX = '.ontos-contract-';
 const NODE_ENTRY = /^node (?<entry>\.\/[A-Za-z0-9_./-]+\.[cm]?[jt]s)$/u;
 
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -569,17 +572,20 @@ function sourceFiles(owner: string): string[] | null {
     if (directory === undefined || visited.has(directory)) continue;
     visited.add(directory);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (ARTIFACT_DIRECTORIES.has(entry.name)) continue;
+      if (ARTIFACT_DIRECTORIES.has(entry.name) || (entry.isDirectory() && entry.name.startsWith(ARTIFACT_DIRECTORY_PREFIX))) continue;
       const filename = path.join(directory, entry.name);
-      const information = lstatSync(filename);
+      const source = SOURCE_EXTENSIONS.includes(path.extname(filename));
+      // The listing's own entry type classifies each name, so unrelated build state written or removed
+      // concurrently (tsbuildinfo, resolved configs) is never inspected.
+      if (!entry.isSymbolicLink() && !entry.isDirectory() && !(entry.isFile() && source)) continue;
       const canonical = realpathSync(filename);
       if (!within(owner, canonical)) return null;
-      if (information.isSymbolicLink()) {
+      if (entry.isSymbolicLink()) {
         // A source alias cannot create a second package boundary or hide an incoming consumer.
         if (statSync(filename).isDirectory()) directories.push(canonical);
-        else if (SOURCE_EXTENSIONS.includes(path.extname(filename))) result.add(canonical);
-      } else if (information.isDirectory()) directories.push(filename);
-      else if (information.isFile() && SOURCE_EXTENSIONS.includes(path.extname(filename))) result.add(filename);
+        else if (source) result.add(canonical);
+      } else if (entry.isDirectory()) directories.push(filename);
+      else result.add(filename);
     }
   }
   return [...result];

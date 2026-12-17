@@ -89,6 +89,10 @@ valid.push(
   scenario('test consumers do not turn the tooling root into a production service', command, [
     { path: 'tests/audit.test.mts', source: inspectConsumer },
   ]),
+  scenario('a module-contract bundle still being written is an emitted artifact, not a consumer', command, [
+    { path: 'verticals/owner/.ontos-contract-Ab12/entry.mts', source: inspectConsumer },
+    { path: 'verticals/owner/.ontos-contract-Ab12/bundle.mjs', source: 'export const manifest = {' },
+  ]),
   scenario(
     'native freeze preserves nested eager data objects and arrays',
     command.replace(
