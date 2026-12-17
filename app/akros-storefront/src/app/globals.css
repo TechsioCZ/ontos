@@ -872,9 +872,8 @@ body {
 }
 
 .sf-route-loading__header {
-  height: var(--sf-header-height);
-  background: var(--color-base);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 10%);
+  position: relative;
+  z-index: 0;
 }
 
 .sf-variant-purchase__status {
