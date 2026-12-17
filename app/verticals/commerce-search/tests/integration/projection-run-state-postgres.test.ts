@@ -2038,6 +2038,24 @@ it.live('points a serving slice only at a serving group unit and retires a unit 
     expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: null }]);
     expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
+
+    // A pointer never outlives its unit's serving (finding 4): attach keeps a current pointer only while it serves.
+    const [retiredUnit, lastUnit] = [crypto.randomUUID(), crypto.randomUUID()];
+    expect(yield* units((state) => state.requestUnit(current, retiredUnit))).toBe(true);
+    yield* serve(retiredUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    yield* admin`update commerce_search.discovery_group_units set state = 'RETIRED', build = null
+      where tenant_id = ${tenant} and unit_id = ${retiredUnit}`;
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    // Nor its slice: a retired slice keeps no pointer, so a revived one starts without.
+    expect(yield* units((state) => state.requestUnit(current, lastUnit))).toBe(true);
+    yield* serve(lastUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: lastUnit }]);
+    expect(yield* ops.retire(slice)).toEqual(applied);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([lastUnit]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 

@@ -38,6 +38,7 @@ import {
   COUNTERPARTY_SLICE_ROUTINE_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
   GROUP_POINTER_ROUTINE_SQL,
+  GROUP_POINTER_SERVING_SQL,
   GROUP_UNIT_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
@@ -743,14 +744,31 @@ describe('Commerce Search database contract', () => {
 
   it('adds the routines that point slices at serving group units, retire and rebuild them, without schema changes', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(15);
-    const [units, folder] = folders.slice(13);
+    const [units, folder] = folders.slice(13, 15);
     expect(units).toMatch(/_discovery_group_units$/u);
     expect(folder).toMatch(/_group_unit_pointers$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `${GROUP_POINTER_ROUTINE_SQL}\n`,
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    // The pointer routine was replaced by the next migration; retirement and rebuild are as installed here.
+    expect(installed).toContain(
+      'CREATE FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb)',
     );
+    expect(installed.endsWith(`${GROUP_POINTER_ROUTINE_SQL}\n`)).toBe(true);
     const predecessor = decodeSnapshot(snapshot(units));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('keeps group pointers on serving units: a retired slice clears its own, attach keeps only a serving one', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(16);
+    const [pointers, folder] = folders.slice(14);
+    expect(pointers).toMatch(/_group_unit_pointers$/u);
+    expect(folder).toMatch(/_group_pointer_serving$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${GROUP_POINTER_SERVING_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(pointers));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);

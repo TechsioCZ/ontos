@@ -165,7 +165,7 @@ const wantedGroups = `SELECT w->>'storefrontAppId' AS storefront, w->>'languageT
         w->>'profileFingerprint' AS fingerprint
       FROM jsonb_array_elements($4) AS wanted(w)`;
 // The pointer of one group of slice s: the SERVING unit of the wanted profile; the current pointer while that unit does
-// not serve yet; none when the configuration does not ask for the group.
+// not serve yet, and only while the current one still serves; none when the configuration does not ask for the group.
 const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
         SELECT 1 FROM wanted w WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
       ) THEN coalesce((
@@ -174,7 +174,10 @@ const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
           AND u.storefront_app_id = w.storefront AND u.language_tag = w.language AND u.group_kind = w.grp
           AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
         WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
-      ), s.${column}) END`;
+      ), (
+        SELECT u.unit_id FROM commerce_search.discovery_group_units u
+        WHERE u.tenant_id = s.tenant_id AND u.unit_id = s.${column} AND u.state = 'SERVING'
+      )) END`;
 const groupNaturalKey = `${groupScope} AND u.storefront_app_id = $5 AND u.language_tag = $6
         AND u.group_kind = $7 AND u.profile_fingerprint = $8 AND u.state <> 'RETIRED'`;
 
@@ -755,7 +758,8 @@ export const runRoutines = {
     `
     WITH retired_slice AS (
       UPDATE commerce_search.discovery_slices s
-      SET state = 'RETIRED', retired_at = statement_timestamp(), updated_at = statement_timestamp(), serving_lane_id = NULL
+      SET state = 'RETIRED', retired_at = statement_timestamp(), updated_at = statement_timestamp(), serving_lane_id = NULL,
+          category_unit_id = NULL, content_unit_id = NULL
       WHERE ${liveSlice} AND ${sliceById}
       RETURNING s.tenant_id, s.slice_id
     ), retired_lanes AS (
@@ -1043,11 +1047,18 @@ export const GROUP_UNIT_ROUTINE_SQL = [
   .map((definition) => renderRoutine(definition))
   .join(statementBreakpoint);
 
-/** The slices' group pointers and the group units' rebuild and retirement (D26), runner routines alone. */
-export const GROUP_POINTER_ROUTINE_SQL = [
-  runRoutines.attachGroupUnits,
-  runRoutines.retireGroupUnits,
-  runRoutines.rebuildGroupUnits,
-]
+/**
+ * A slice's group pointer names only a unit that serves (D26 review finding 4): a retired slice keeps no pointer, and
+ * attach falls back to the current pointer only while that unit still serves.
+ */
+export const GROUP_POINTER_SERVING_SQL = [runRoutines.attachGroupUnits, runRoutines.retireSlice]
+  .map((definition) => renderRoutine(definition, replaceKeepAcl))
+  .join(statementBreakpoint);
+
+/**
+ * The group units' retirement and rebuild (D26), runner routines alone: the end of the migration that also created
+ * the first pointer routine, which `GROUP_POINTER_SERVING_SQL` replaced.
+ */
+export const GROUP_POINTER_ROUTINE_SQL = [runRoutines.retireGroupUnits, runRoutines.rebuildGroupUnits]
   .map((definition) => renderRoutine(definition))
   .join(statementBreakpoint);
