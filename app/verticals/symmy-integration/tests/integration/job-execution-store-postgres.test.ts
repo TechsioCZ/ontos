@@ -87,10 +87,10 @@ const sha256Digest = (value: string) =>
     Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))).toString('hex'),
   );
 
-/** The pinned effect with another command and, when given, the target it was resolved onto. */
-const pinnedWith = (effect: SymmyPinnedEffect, intent: Schema.Json, originalTarget: Schema.Json | null) => {
+/** The pinned effect with its resolved command and target. */
+const pinnedWith = (effect: SymmyPinnedEffect, intent: Schema.Json, originalTarget: Schema.Json) => {
   const encoded = Schema.encodeSync(SymmyPinnedEffectSchema)(effect);
-  const ref = originalTarget === null ? encoded.ref : { ...encoded.ref, originalTarget };
+  const ref = { ...encoded.ref, originalTarget };
   return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({ ...encoded, intent, ref });
 };
 
@@ -1383,22 +1383,9 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );
 
-it.effect('records the company ICO resolved onto the profile of its own item, and refuses any other resolution', () =>
+it.live('records the company ICO resolved onto the profile of its own item, and refuses any other resolution', () =>
   Effect.gen(function* verifyIcoResolution() {
-    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-    const admin = yield* openDatabase(connections.admin.connectionString);
-    const tenantId = crypto.randomUUID();
-    const scope = makeScope(tenantId, crypto.randomUUID());
-    yield* Effect.addFinalizer(() =>
-      admin
-        .delete(symmyJobEffects)
-        .where(eq(symmyJobEffects.tenantId, tenantId))
-        .pipe(
-          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-          Effect.orDie,
-        ),
-    );
+    const { admin, admit, scoped, tenantId } = yield* jobAdmissionFixture;
     const commerce = 'commerce.customer-context';
     const profileRef = {
       moduleId: commerce,
@@ -1439,6 +1426,7 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
             {
               dependsOn: ['counterparty-profile'],
               effectKey: 'ico-set',
+              intent: dependent,
               operation: {
                 entrypointKey: `${commerce}.change-organization-customer-profile-ico`,
                 moduleId: commerce,
@@ -1456,27 +1444,13 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
         },
       ],
     });
-    yield* admin.insert(symmyJobRoutes).values({
-      active: true,
-      fixtureIds: ['internal-ico'],
-      fixturePlan,
-      mappingVersion: 'mapping-original',
-      principalId: scope.principalId,
-      routeId: crypto.randomUUID(),
-      routeKey: 'productsBatch',
-      routeRevision: 'route-original',
-      tenantId,
-    });
-    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
-    const admitted = yield* scoped((admission) =>
-      admission.admit({ fixtureId: 'internal-ico', idempotencyKey: 'internal-ico-key', routeKey: 'productsBatch' }),
-    );
+    const admitted = yield* admit('internal-ico', 'customersBatch', fixturePlan);
     const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
     const [profile, ico] = job.plan.items[0]?.effects ?? [];
     if (profile === undefined || ico === undefined) {
       return yield* Effect.die('the customer item must plan the profile and its ICO');
     }
+    expect(ico).toMatchObject({ intent: dependent });
     const profileToken = crypto.randomUUID();
     const profileClaim = yield* scoped((_admission, execution) =>
       execution.claim(job.jobId, profile.ref.effectId, profileToken),
@@ -1498,12 +1472,6 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
     ).toBe(true);
     const token = crypto.randomUUID();
     const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, ico.ref.effectId, token));
-    // Fixture admission pins no intent, so the dependent command is grafted onto the claimed effect, as a real admission
-    // of the customer plan stores it (a claim needs the stored effect to equal the pinned one, so it follows the claim).
-    yield* admin
-      .update(symmyJobEffects)
-      .set({ effect: pinnedWith(ico, dependent, null) })
-      .where(eq(symmyJobEffects.effectId, ico.ref.effectId));
     const resolution = {
       intent: {
         _tag: 'OrganizationCustomerProfileIco',
@@ -1579,17 +1547,14 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
     // The same resolution is recorded once: asking again for it answers the same, another one is not applied.
     expect(Result.getOrNull(yield* record(resolved))).toBe(true);
     return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
-it.effect(
+it.live(
   'pins a product-dependent Inventory provisioning command once and resumes its exact target after interruption',
   () =>
     Effect.gen(function* provisionResolution() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const tenantId = crypto.randomUUID();
-      const scope = makeScope(tenantId, crypto.randomUUID());
+      const { admin, admit, scoped, tenantId } = yield* jobAdmissionFixture;
       const inventoryRef = inventoryRefFor(tenantId);
       const policyRef = inventoryRef('source-provisioning-policy');
       const source = {
@@ -1621,16 +1586,11 @@ it.effect(
         resourceType: 'commerce.catalog.variant',
         tenantId,
       };
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyJobEffects)
-          .where(eq(symmyJobEffects.tenantId, tenantId))
-          .pipe(
-            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-            Effect.orDie,
-          ),
-      );
+      const dependent = {
+        _tag: 'CatalogProductDependentEffect',
+        parent: { effectKey: 'product-create', itemKey: 'product-0' },
+        request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
+      };
       const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
         items: [
           {
@@ -1646,6 +1606,7 @@ it.effect(
               {
                 dependsOn: ['product-create'],
                 effectKey: 'inventory-provision',
+                intent: dependent,
                 operation: {
                   entrypointKey: 'commerce.inventory.provision-source-stock-item',
                   moduleId: 'commerce.inventory',
@@ -1658,30 +1619,12 @@ it.effect(
           },
         ],
       });
-      yield* admin.insert(symmyJobRoutes).values({
-        active: true,
-        fixtureIds: ['provisioning-resolution'],
-        fixturePlan,
-        mappingVersion: 'mapping-1',
-        principalId: scope.principalId,
-        routeId: crypto.randomUUID(),
-        routeKey: 'productsBatch',
-        routeRevision: 'r1',
-        tenantId,
-      });
-      const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-        withScopedStores(connections.runtime.connectionString, scope, run);
-      const admitted = yield* scoped((admission) =>
-        admission.admit({
-          fixtureId: 'provisioning-resolution',
-          idempotencyKey: 'provisioning-resolution',
-          routeKey: 'productsBatch',
-        }),
-      );
+      const admitted = yield* admit('provisioning-resolution', 'productsBatch', fixturePlan);
       const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
       const [parent, provision] = job.plan.items[0]?.effects ?? [];
       assert.isDefined(parent);
       assert.isDefined(provision);
+      expect(provision).toMatchObject({ intent: dependent });
       const parentToken = crypto.randomUUID();
       const parentClaim = yield* scoped((_admission, execution) =>
         execution.claim(job.jobId, parent.ref.effectId, parentToken),
@@ -1701,15 +1644,6 @@ it.effect(
       );
       const token = crypto.randomUUID();
       const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, provision.ref.effectId, token));
-      const dependent = {
-        _tag: 'CatalogProductDependentEffect',
-        parent: { effectKey: 'product-create', itemKey: 'product-0' },
-        request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
-      };
-      yield* admin
-        .update(symmyJobEffects)
-        .set({ effect: pinnedWith(provision, dependent, null) })
-        .where(eq(symmyJobEffects.effectId, provision.ref.effectId));
       const native = {
         _tag: 'InventoryProvision',
         payload: Schema.encodeSync(ProvisionSourceStockItemPayloadSchema)(
@@ -1794,12 +1728,13 @@ it.effect(
         routineKey: 'symmy-job.record-resolved-effect',
       });
       const refreshed = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(job.jobId)));
+      expect(refreshed.plan).toEqual(job.plan);
       const saved = refreshed.effects.find(({ effect }) => effect.ref.effectId === provision.ref.effectId);
       expect(Option.getOrUndefined(saved?.resolvedEffect ?? Option.none())).toMatchObject({
         intent: native,
         ref: { originalTarget: policyRef },
       });
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
 it.effect(
