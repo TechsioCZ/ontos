@@ -62,7 +62,10 @@ of deployment or generator for an external channel.
   record it reads from Registry on every token request and every exchange; it keeps no copy. Amended 11 December
   2026 (owner ruling, read-only storefront search only): the exchanges of product searches, searches and search
   suggestions share one binding read per verified calling credential and client for at most five seconds, per Shell
-  process, and a failed read is never kept, so a revoked binding may keep serving searches up to five seconds. Every
+  process, and a failed read is never kept, so a revoked binding may keep reaching Commerce Search for up to five
+  seconds plus the edge's hold of the search read assertion. Revoking a binding advances the Storefront Registry
+  generation in the same transaction (amended 17 December 2026), so Commerce Search admits the next such search
+  again, against Registry's own binding read, and refuses it: no search answer outlives the revocation. Every
   other exchange, every write and staff search keep the per-exchange read. A storefront client
   credential never regains direct use when the binding ends. Core keeps the client's workload bindings, which
   are Core's own table: they are written by the operator command after, and from, the Registry record, and one

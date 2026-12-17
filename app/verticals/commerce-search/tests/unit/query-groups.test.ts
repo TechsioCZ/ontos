@@ -3889,6 +3889,33 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
   }
+  // The owner writes that end a warm Guest admission: Storefront Registry's for a revoked client binding or a retired
+  // application, Market Catalog's for a retired Market or an ended storefront association. Each advances its owner's
+  // generation in the write's own transaction; the fence reads it in the statement that releases the page.
+  for (const [change, owner] of [
+    ['a revoked client binding or a retired application', 'registry'],
+    ['a retired Market or an ended storefront association', 'markets'],
+  ] as const) {
+    it.effect.each(['listing', 'full', 'suggestions'] as const)(
+      `refuses the next warm Guest %s after ${change}`,
+      (operation) =>
+        Effect.gen(function* refuseAfterOwnerChange() {
+          const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+          const memo = yield* makeMemo;
+          const read = () => answer(selected, operations[operation], memo);
+          yield* yield* read();
+          // Customer Context would refuse the Guest now, yet nothing asks it while the generations stand: the owner's
+          // generation is the only signal that ends a warm admission.
+          selected.guestAnswer.denied = true;
+          yield* yield* read();
+          selected.ownerGenerations[owner] = '2';
+          const start = selected.events.length;
+          const refused = yield* read();
+          expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
+          expect(selected.events.slice(start)).toContain('call:guest');
+        }).pipe(Effect.provide(keyring)),
+    );
+  }
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();

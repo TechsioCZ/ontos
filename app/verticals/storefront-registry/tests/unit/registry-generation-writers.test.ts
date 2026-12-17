@@ -24,12 +24,18 @@ const writes = (body: string, table: string) =>
   new RegExp(`(?:insert\\s+into|update|delete\\s+from)\\s+(?:"?storefront_registry"?\\.)?"?${table}"?\\b`, 'iu').test(
     body,
   );
+/** A binding that stops being ACTIVE ends a Guest admission; a new binding admits nothing an answer refused. */
+const endsBinding = (body: string) =>
+  /(?:update|delete\s+from)\s+(?:"?storefront_registry"?\.)?"?storefront_client_bindings"?\b/iu.test(body);
 
-it('advances the Registry generation in every routine that writes a storefront application or revision', () => {
-  const writers = [...routines].filter(([, body]) => guestRelevant.some((table) => writes(body, table)));
+it('advances the Registry generation in every routine that writes a storefront application or ends a binding', () => {
+  const writers = [...routines].filter(
+    ([, body]) => guestRelevant.some((table) => writes(body, table)) || endsBinding(body),
+  );
   expect(writers.map(([name]) => name).toSorted()).toEqual([
     'register_storefront_application',
     'revise_storefront_application',
+    'revoke_storefront_client_binding',
   ]);
   for (const [name, body] of writers) {
     expect(body, name).toMatch(/storefront_registry\.advance_generation\(/u);

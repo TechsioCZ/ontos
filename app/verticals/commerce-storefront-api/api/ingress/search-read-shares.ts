@@ -6,9 +6,10 @@
  * or a failure is asked again by the next request. A Retail listing bypasses both held and in-flight answers for every
  * page.
  *
- * A suspended or retired Storefront still stops searching at the next request: Commerce Search admits every search
- * against Storefront Registry itself (its Guest admission, and the Registry generation it is admitted under), so only
- * the origin list the edge checks may lag the Registry by up to five seconds.
+ * A suspended or retired Storefront, or a revoked client binding, still stops searching at the next request: Commerce
+ * Search admits every search against Storefront Registry itself (its Guest admission, and the Registry generation it
+ * is admitted under, which a revocation advances), so only the origin list the edge checks may lag the Registry by up
+ * to five seconds.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
