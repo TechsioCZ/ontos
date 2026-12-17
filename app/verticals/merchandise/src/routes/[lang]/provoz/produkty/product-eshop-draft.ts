@@ -1,6 +1,6 @@
 // The draft of the "E-shop a obrázky" tab and the commands one Uložit sends for it.
 import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
-import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
+import type { LocalizedNames, TranslatedLocale } from '@app/merchandise-storefront-contracts/localized-names';
 import { Predicate } from 'effect';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
@@ -36,6 +36,12 @@ export const eshopDraftOf = (product: ProductRecord): EshopDraft => ({
 });
 
 const localizedFields = { en: ['nameEn', 'slugEn'], sk: ['nameSk', 'slugSk'] } as const;
+
+const languageNames = { en: 'angličtině', sk: 'slovenštině' } as const;
+
+/** The one line under a name the ERP owns (`product.sourceLocales`): staff cannot edit it here. */
+export const sourceOwnedNameText = (locale: TranslatedLocale) =>
+  `Název a adresu v ${languageNames[locale]} spravuje ERP (Symmy), změňte je tam.`;
 
 /**
  * The other-language names the draft holds: a language with a name, its address as typed (none: the server derives it

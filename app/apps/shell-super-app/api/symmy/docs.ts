@@ -275,7 +275,9 @@ other hosts are refused. Shell does not fetch these URLs. Upload bytes with \`PO
 The response's native product \`entityId\` is not a Catalog \`productRef\` or \`variantRef\`.
 \`name\` and \`slug\` are Czech. Send \`localized.en\` and \`localized.sk\` with the English and Slovak \`name\` where the
 ERP holds them; the shop derives each language's \`slug\` unless you send one. A language you leave out shows the Czech
-name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries.`,
+name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries:
+the ERP owns the name of each language it sends, and a later batch without a language leaves that language's stored
+name (and its address) unchanged; staff fill only the languages the ERP does not send.`,
     requestExamples: {
       product: {
         summary: 'Create a storefront product at the revision you just read',

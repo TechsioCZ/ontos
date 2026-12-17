@@ -1,7 +1,11 @@
 // URL slugs of products and categories in every shop language. A storefront read finds a record by any of its slugs
 // (Czech or another language), so a slug is unique across the company's records of one kind in every language.
-import { slugsOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
-import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
+import { formerSlugsOf, slugsOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import type {
+  FormerSlugs,
+  LocalizedNames,
+  TranslatedLocale,
+} from '@app/merchandise-storefront-contracts/localized-names';
 import { normalizeSearchText } from './storefront-catalog.ts';
 
 /** URL text of a name: folded like search (no diacritics, lower case), every other run of characters one hyphen. */
@@ -25,16 +29,22 @@ export const firstFreeSlug = (base: string, taken: ReadonlySet<string>) => {
 };
 
 interface Slugged {
+  readonly formerSlugs?: FormerSlugs | undefined;
   readonly id: string;
   readonly localized?: LocalizedNames | undefined;
   readonly slug?: string | undefined;
 }
 
-/** Every slug, in any language, of the records other than `exceptId` (lower case). */
+/**
+ * Every slug, in any language, the records other than `exceptId` hold (lower case): the ones they show and the former
+ * ones that still lead to them.
+ */
 export const slugsTakenBy = (records: readonly Slugged[], exceptId: string): Set<string> =>
   new Set(
     records.flatMap((record) =>
-      record.id === exceptId ? [] : slugsOf(record).map((slug) => slug.trim().toLowerCase()),
+      record.id === exceptId
+        ? []
+        : [...slugsOf(record), ...formerSlugsOf(record.formerSlugs)].map((slug) => slug.trim().toLowerCase()),
     ),
   );
 
@@ -47,17 +57,17 @@ export const slugHeldByOther = (records: readonly Slugged[], exceptId: string, s
 /**
  * The other-language names of a record, each with its slug. A slug the write names is kept as given (the caller
  * refuses one another record holds). A language whose slug is already stored keeps it, even when its name changes, so a
- * published URL stays (as the Czech slug does). A new name gets the first free slug derived from it; a name with no
- * letters or digits derives it from the record's Czech slug (`fallbackBase`).
+ * published URL stays (as the Czech slug does). A new name gets the first free slug derived from it, free of the slugs
+ * other records hold (`taken`); the record's own slugs never count, so English and Slovak names that are equal share
+ * one slug. A name with no letters or digits derives it from the record's Czech slug (`fallbackBase`).
  */
 export const withLocalizedSlugs = (
   next: LocalizedNames,
   previous: LocalizedNames | undefined,
   taken: ReadonlySet<string>,
   fallbackBase: string,
-): LocalizedNames => {
-  const held = new Set(taken);
-  return Object.fromEntries(
+): LocalizedNames =>
+  Object.fromEntries(
     TRANSLATED_LOCALES.flatMap((locale) => {
       const entry = next[locale];
       if (entry === undefined) {
@@ -66,18 +76,18 @@ export const withLocalizedSlugs = (
       const slug =
         entry.slug ??
         previous?.[locale]?.slug ??
-        firstFreeSlug(slugBase(entry.name) === '' ? fallbackBase : slugBase(entry.name), held);
-      held.add(slug);
+        firstFreeSlug(slugBase(entry.name) === '' ? fallbackBase : slugBase(entry.name), taken);
       return [[locale, { name: entry.name, slug }] as const];
     }),
   );
-};
 
 /** The slug prefixes a write may collide on: each new other-language name's derived base. */
-export const localizedSlugPrefixes = (localized: LocalizedNames | undefined): string[] =>
+export const localizedSlugPrefixes = (
+  localized: Partial<Record<TranslatedLocale, { readonly name: string; readonly slug?: string } | null>> | undefined,
+): string[] =>
   TRANSLATED_LOCALES.flatMap((locale) => {
     const entry = localized?.[locale];
-    if (entry === undefined) {
+    if (entry === undefined || entry === null) {
       return [];
     }
     return [entry.slug ?? slugBase(entry.name)].filter((prefix) => prefix !== '');

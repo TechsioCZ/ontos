@@ -148,6 +148,7 @@ const EshopPanelContent = (props: EshopPanelProps) => {
         slug={form.slug}
         slugEn={form.slugEn}
         slugSk={form.slugSk}
+        sourceLocales={product.sourceLocales ?? []}
         takenSlug={takenSlug}
       />
       {/* The tab's one Save button, last: settings and pictures are saved together. */}

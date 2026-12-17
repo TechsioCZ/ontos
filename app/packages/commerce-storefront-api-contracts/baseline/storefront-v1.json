@@ -10306,6 +10306,31 @@
           "required": false,
           "type": "null|number"
         },
+        "200.products[].formerSlugs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].formerSlugs.en": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.en[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].formerSlugs.sk": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.sk[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.products[].gallery": {
           "enum": [],
           "required": false,
@@ -10873,6 +10898,19 @@
         "200.products[].sourceId": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.products[].sourceLocales": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].sourceLocales[]": {
+          "enum": [
+            "en",
+            "sk"
+          ],
+          "required": true,
           "type": "string"
         },
         "200.products[].sourceProductId": {
@@ -13203,6 +13241,31 @@
           "required": false,
           "type": "null|number"
         },
+        "200.products[].formerSlugs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].formerSlugs.en": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.en[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].formerSlugs.sk": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.sk[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.products[].gallery": {
           "enum": [],
           "required": false,
@@ -13770,6 +13833,19 @@
         "200.products[].sourceId": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.products[].sourceLocales": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].sourceLocales[]": {
+          "enum": [
+            "en",
+            "sk"
+          ],
+          "required": true,
           "type": "string"
         },
         "200.products[].sourceProductId": {

@@ -33,10 +33,46 @@ export const LocalizedNamesSchema = Schema.Struct({
 });
 export type LocalizedNames = typeof LocalizedNamesSchema.Type;
 
+/**
+ * The slugs a product or category answered to before in each language besides Czech (its name there changed its slug,
+ * or the language was dropped). A read still finds the record by them, so an old URL moves (308) to the current one, and
+ * no other record is given one of them while it is here.
+ */
+export const FormerSlugsSchema = Schema.Struct({
+  en: Schema.optionalKey(Schema.Array(LocalizedSlugSchema)),
+  sk: Schema.optionalKey(Schema.Array(LocalizedSlugSchema)),
+});
+export type FormerSlugs = typeof FormerSlugsSchema.Type;
+
+/** Every former slug of a record, in any language. */
+export const formerSlugsOf = (former: FormerSlugs | undefined): string[] =>
+  TRANSLATED_LOCALES.flatMap((locale) => former?.[locale] ?? []);
+
+/**
+ * A record's former slugs once its other-language names change from `previous` to `next`: a slug a language stops
+ * showing joins that language's history; a slug the record shows again (in any language) leaves it.
+ */
+export const formerSlugsAfter = (
+  previous: LocalizedNames | undefined,
+  next: LocalizedNames | undefined,
+  former: FormerSlugs | undefined,
+): FormerSlugs | undefined => {
+  const shown = new Set(TRANSLATED_LOCALES.flatMap((locale) => next?.[locale]?.slug ?? []));
+  const entries = TRANSLATED_LOCALES.flatMap((locale) => {
+    const left = previous?.[locale]?.slug;
+    const history = [...(former?.[locale] ?? []), ...(left === undefined ? [] : [left])].filter(
+      (slug, index, all) => !shown.has(slug) && all.indexOf(slug) === index,
+    );
+    return history.length === 0 ? [] : [[locale, history] as const];
+  });
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+};
+
 /** A variant's label in another language. A variant has no page of its own, so no slug. */
+export const LocalizedVariantNameSchema = Schema.Struct({ name: nameText(100) });
 export const LocalizedVariantNamesSchema = Schema.Struct({
-  en: Schema.optionalKey(Schema.Struct({ name: nameText(100) })),
-  sk: Schema.optionalKey(Schema.Struct({ name: nameText(100) })),
+  en: Schema.optionalKey(LocalizedVariantNameSchema),
+  sk: Schema.optionalKey(LocalizedVariantNameSchema),
 });
 export type LocalizedVariantNames = typeof LocalizedVariantNamesSchema.Type;
 

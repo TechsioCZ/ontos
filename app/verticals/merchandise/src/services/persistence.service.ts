@@ -41,6 +41,7 @@ import {
 import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
+  SourceLocalizedNames,
   SourceUpsertResult,
 } from '../../shared/actions/apply-command.ts';
 import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
@@ -197,8 +198,16 @@ import {
   slugText,
   withLocalizedSlugs,
 } from './localized-slugs.ts';
-import { displayNameOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
-import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
+import {
+  displayNameOf,
+  formerSlugsAfter,
+  TRANSLATED_LOCALES,
+} from '@app/merchandise-storefront-contracts/localized-names';
+import type {
+  LocalizedName,
+  LocalizedNames,
+  TranslatedLocale,
+} from '@app/merchandise-storefront-contracts/localized-names';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
 import {
   isMediaImageReference,
@@ -661,10 +670,63 @@ const localizedProductNames = Effect.fn('Merchandise.localizedProductNames')(fun
   return withLocalizedSlugs(next, product.localized, slugsTakenBy(products, product.id), product.slug ?? '');
 });
 
-/** `product` with these other-language names, or with none when the write names none. */
+/**
+ * `product` with these other-language names, or with none when the write names none. A slug a language stops showing
+ * joins its former slugs, so its old URL still leads here.
+ */
 const withLocalizedNames = (product: Product, localized: LocalizedNames): Product => {
-  const { localized: _previous, ...rest } = product;
-  return TRANSLATED_LOCALES.some((locale) => localized[locale] !== undefined) ? { ...rest, localized } : rest;
+  const { formerSlugs: _former, localized: _previous, ...rest } = product;
+  const shown = TRANSLATED_LOCALES.some((locale) => localized[locale] !== undefined) ? localized : undefined;
+  const named = shown === undefined ? rest : { ...rest, localized: shown };
+  const formerSlugs = formerSlugsAfter(product.localized, shown, product.formerSlugs);
+  return formerSlugs === undefined ? named : { ...named, formerSlugs };
+};
+
+/**
+ * Names per language after a source write (`UpsertSourceProduct`): a language it names takes that name, one it sends as
+ * `null` is cleared, and one it leaves out keeps its stored name (absent is not empty).
+ */
+const sourceNamesAfter = <Entry>(
+  stored: Partial<Record<TranslatedLocale, Entry>> | undefined,
+  sent: Partial<Record<TranslatedLocale, Entry | null>> | undefined,
+): Partial<Record<TranslatedLocale, Entry>> =>
+  Object.fromEntries(
+    TRANSLATED_LOCALES.flatMap((locale) => {
+      const entry = sent !== undefined && locale in sent ? sent[locale] : stored?.[locale];
+      return entry === undefined || entry === null ? [] : [[locale, entry] as const];
+    }),
+  );
+
+/** The languages whose product name the ERP owns after a source write: the ones it names, minus the ones it clears. */
+const sourceLocalesAfter = (
+  stored: readonly TranslatedLocale[] | undefined,
+  sent: SourceLocalizedNames | undefined,
+): TranslatedLocale[] =>
+  TRANSLATED_LOCALES.filter((locale) =>
+    sent !== undefined && locale in sent ? sent[locale] !== null : (stored ?? []).includes(locale),
+  );
+
+/** `product` with the ERP owning the name in `locales` (none: the field is dropped). */
+const withSourceLocales = (product: Product, locales: readonly TranslatedLocale[]): Product => {
+  const { sourceLocales: _previous, ...rest } = product;
+  return locales.length === 0 ? rest : { ...rest, sourceLocales: locales };
+};
+
+const SOURCE_OWNED_NAME_REASON = 'Název v tomto jazyce spravuje ERP (Symmy); změňte ho tam.';
+
+/**
+ * Refuses a staff edit of a name (or its slug) the ERP owns on a Symmy product (`sourceLocales`): those change only in
+ * the ERP. The other languages stay the staff's to fill.
+ */
+const refuseSourceOwnedNames = (product: Product, localized: LocalizedNames | undefined) => {
+  const changed =
+    localized !== undefined &&
+    (product.sourceLocales ?? []).some((locale) => {
+      const stored = product.localized?.[locale];
+      const next = localized[locale];
+      return stored?.name !== next?.name || (next?.slug !== undefined && next.slug !== stored?.slug);
+    });
+  return changed ? Effect.fail(conflict(SOURCE_OWNED_NAME_REASON)) : Effect.void;
 };
 
 /** `product` with the other-language names an edit sets (its Czech slug as `patch` leaves it), else unchanged. */
@@ -948,6 +1010,7 @@ const sourceOwnedKey = (product: Product) =>
     product.published,
     product.name,
     product.localized,
+    product.sourceLocales,
     product.category,
     product.description,
     product.unit,
@@ -980,7 +1043,15 @@ const sourceOwnedKey = (product: Product) =>
 const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product => {
   const dropped = (catalogVariantId: string | undefined) =>
     catalogVariantId !== undefined && (drop === undefined || drop.has(catalogVariantId));
-  const { catalogProductId, catalogVariantId, erpCode, importedVia, variants: storedVariants, ...rest } = product;
+  const {
+    catalogProductId,
+    catalogVariantId,
+    erpCode,
+    importedVia,
+    sourceLocales,
+    variants: storedVariants,
+    ...rest
+  } = product;
   const variants = storedVariants?.map((variant): ProductVariant => {
     if (!dropped(variant.catalogVariantId)) {
       return variant;
@@ -991,7 +1062,9 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
   const keptVariant = dropped(catalogVariantId) ? undefined : catalogVariantId;
   const stillLinked =
     keptVariant !== undefined || (variants ?? []).some((variant) => variant.catalogVariantId !== undefined);
-  const marked = stillLinked && importedVia !== undefined ? { ...rest, importedVia } : rest;
+  // Unlinked, every name is the staff's to edit.
+  const owned = stillLinked && sourceLocales !== undefined ? { ...rest, sourceLocales } : rest;
+  const marked = stillLinked && importedVia !== undefined ? { ...owned, importedVia } : owned;
   const coded = stillLinked && erpCode !== undefined ? { ...marked, erpCode } : marked;
   const sourced = stillLinked && catalogProductId !== undefined ? { ...coded, catalogProductId } : coded;
   const withVariant = keptVariant === undefined ? sourced : { ...sourced, catalogVariantId: keptVariant };
@@ -1150,9 +1223,10 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
         sku: variant.sku,
       };
       const fields = variant.unit === undefined ? sourceFields : { ...sourceFields, unit: variant.unit };
-      // The source owns the variant's names: a language it no longer names is dropped.
-      const { localized: _storedNames, ...kept } = before ?? { attributes: '' };
-      const named = variant.localized === undefined ? fields : { ...fields, localized: variant.localized };
+      // The source owns the variant's labels in the languages it sends (null clears one); the others stay as stored.
+      const { localized: storedNames, ...kept } = before ?? { attributes: '' };
+      const names = sourceNamesAfter(storedNames, variant.localized);
+      const named = Object.keys(names).length === 0 ? fields : { ...fields, localized: names };
       const base: ProductVariant = { ...kept, ...named };
       const sourced: ProductVariant = priceMinor === undefined ? base : { ...base, priceMinor };
       return sourced;
@@ -1519,10 +1593,17 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
       : [{ source: single }];
   const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
   const presented = sourceProductPresentation(stocked, value, input, single, variants, priced);
-  // The source owns the product's names in every language: a language it no longer names is dropped.
-  const withSource = withLocalizedNames(
-    presented,
-    yield* localizedProductNames(state.products, presented, value.localized ?? {}),
+  // The ERP owns the name of every language it sends (null clears it); a language it leaves out keeps its stored name.
+  const withSource = withSourceLocales(
+    withLocalizedNames(
+      presented,
+      yield* localizedProductNames(
+        state.products,
+        presented,
+        sourceNamesAfter<LocalizedName>(existing?.localized, value.localized),
+      ),
+    ),
+    sourceLocalesAfter(existing?.sourceLocales, value.localized),
   );
   if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
     return {
@@ -1601,6 +1682,7 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const variants =
     patchVariants === undefined ? product.variants : yield* reconciledVariants(state, product, patchVariants, input);
   const { localized: patchLocalized, ...plainPatch } = patch;
+  yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
   const patched = { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product;
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };

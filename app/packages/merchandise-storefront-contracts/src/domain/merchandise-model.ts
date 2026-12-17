@@ -4,7 +4,12 @@
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { Option, Schema } from 'effect';
-import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from './localized-names.ts';
+import {
+  FormerSlugsSchema,
+  LocalizedNamesSchema,
+  LocalizedVariantNamesSchema,
+  TranslatedLocaleSchema,
+} from './localized-names.ts';
 import { currencyOf, MarketCurrencySchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
@@ -209,6 +214,8 @@ export const CatalogCategorySchema = Schema.Struct({
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  /** Server-kept: the other-language slugs it answered to before (an old URL moves to the current one). */
+  formerSlugs: Schema.optionalKey(FormerSlugsSchema),
   /** Name and slug in the other shop languages, where the source has them; `name` and `slug` are Czech. */
   localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.String,
@@ -347,6 +354,13 @@ export const ProductSchema = Schema.Struct({
   erpCode: Schema.optionalKey(Schema.String),
   /** The main Catalog product this row mirrors. */
   catalogProductId: Schema.optionalKey(CatalogProductIdReferenceSchema),
+  /**
+   * Server-owned: the shop languages whose product name the ERP owns (UpsertSourceProduct named them). Staff edit the
+   * name only in the other languages; an ERP payload without a language leaves its stored name as it is.
+   */
+  sourceLocales: Schema.optionalKey(Schema.Array(TranslatedLocaleSchema)),
+  /** Server-kept: the other-language slugs the product answered to before (an old URL moves to the current one). */
+  formerSlugs: Schema.optionalKey(FormerSlugsSchema),
   /** The main Catalog variant of a product imported with exactly one variant (no merchandise variants). */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
