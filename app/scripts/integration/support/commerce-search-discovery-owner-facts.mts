@@ -38,6 +38,8 @@ import {
   ReplaceApplicabilityBindingActionApi,
   ReplaceApplicabilityBindingActionForbiddenProblemSchema,
 } from '../../../verticals/assortment/shared/apis/replace-applicability-binding-action.ts';
+import { BootstrapCounterpartyAccessAdministratorActionApi } from '../../../verticals/commerce-customer-context/shared/apis/bootstrap-counterparty-access-administrator-action.ts';
+import { CreateCounterpartyPurchasingProfileActionApi } from '../../../verticals/commerce-customer-context/shared/apis/create-counterparty-purchasing-profile-action.ts';
 import { InitializePopulationAuthorityActionApi } from '../../../verticals/commerce-cart/shared/apis/initialize-population-authority-action.ts';
 import { SuspendMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/suspend-market-action.ts';
 import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
@@ -87,6 +89,7 @@ const actionApis = {
   'add-product-category-assignment': actionContract(AddProductCategoryAssignmentActionApi),
   'assign-sku': actionContract(AssignSkuActionApi),
   'associate-storefront': actionContract(AssociateStorefrontActionApi),
+  'bootstrap-counterparty-access-administrator': actionContract(BootstrapCounterpartyAccessAdministratorActionApi),
   'catalog-create-variant': actionContract(CreateCatalogVariantActionApi),
   'change-selection': actionContract(ChangeSelectionActionApi),
   'confirm-gtin': actionContract(ConfirmGtinActionApi),
@@ -96,6 +99,7 @@ const actionApis = {
   'create-configuration-unit': actionContract(CreateConfigurationUnitActionApi),
   'create-content': actionContract(CreateContentActionApi),
   'create-controlled-attribute-value': actionContract(CreateControlledAttributeValueActionApi),
+  'create-counterparty-purchasing-profile': actionContract(CreateCounterpartyPurchasingProfileActionApi),
   'create-market': actionContract(CreateMarketActionApi),
   'create-package-definition': actionContract(CreatePackageDefinitionActionApi),
   'create-product': actionContract(CreateProductActionApi),

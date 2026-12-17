@@ -244,6 +244,7 @@
         "./verticals/party-registry#4/4",
         "whole:customer-readback",
         "root:scripts/integration/outbox-dedicated-worker-restart.test.mts",
+        "root:scripts/integration/commerce-search-b2b-discovery.test.mts",
         "root:scripts/integration/auth-communications-password-reset.test.mts",
         "root:scripts/integration/symmy-c14-saved-address-owner-conformance.test.mts",
         "root:scripts/integration/symmy-privacy-composition-drain-native.test.mts",

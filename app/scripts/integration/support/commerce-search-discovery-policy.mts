@@ -77,9 +77,12 @@ interface DiscoverySecondPolicyInput extends DiscoveryScopeInput {
 const reason = 'D24 Guest Czech Mug discovery';
 const { languageTag } = discoveryExpectedFacts['guest-czech-mug'][1].intent;
 
+const ChannelSchema = Schema.Literals(['B2C', 'B2B']);
+type Channel = typeof ChannelSchema.Type;
 const preparePolicy = Effect.fnUntraced(function* preparePolicy(
   input: DiscoveryScopeInput,
   productIds: readonly string[],
+  channels: readonly [Channel, ...Channel[]] = ['B2C'],
 ) {
   const { storefrontRegistrationId, tenantId } = input;
   // Each Action consumes a new assertion. Only Rule and Revision creation runs without a selected Legal Entity.
@@ -108,7 +111,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     CreateMarketResultSchema,
     executeCreateMarketWithAuthorization(
       {
-        channels: ['B2C'],
+        channels,
         effectivePeriod: { startsAt },
         jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
         lifecycle: 'ACTIVE',
@@ -126,39 +129,54 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     return yield* Effect.fail(new Error('Discovery fixture create-market: unexpected Market receipt'));
   }
 
-  const associationId = randomUUID();
   const provenanceRef = `fixture:guest-czech-mug:1:${market.marketRef.resourceId}`;
-  const association = yield* runDiscoveryOwnerAction(
-    'associate-storefront',
-    AssociateStorefrontResultSchema,
-    executeAssociateStorefrontWithAuthorization(
-      {
-        associationId,
-        channel: 'B2C',
-        effectivePeriod: { startsAt },
-        expectedMarketDefinitionRevisionRef: market.definitionRevisionRef,
-        marketRef: market.marketRef,
-        provenance: { kind: 'CONFIGURATION_ACTION', reference: provenanceRef },
-        reason,
-        sellingLegalEntityRef,
-        storefrontRef: { appId: input.storefrontAppId, tenantId },
-      },
-      ...(yield* invocation(marketCatalog, true)),
-    ),
-  );
-  if (
-    !association.changed ||
-    association.revision !== 1 ||
-    association.associationRef.resourceId !== associationId ||
-    association.marketRef.tenantId !== tenantId ||
-    association.marketRef.resourceId !== marketId
-  ) {
-    return yield* Effect.fail(new Error('Discovery fixture associate-storefront: unexpected association receipt'));
+  const associate = Effect.fnUntraced(function* associate(channel: Channel) {
+    const associationId = randomUUID();
+    const association = yield* runDiscoveryOwnerAction(
+      'associate-storefront',
+      AssociateStorefrontResultSchema,
+      executeAssociateStorefrontWithAuthorization(
+        {
+          associationId,
+          channel,
+          effectivePeriod: { startsAt },
+          expectedMarketDefinitionRevisionRef: market.definitionRevisionRef,
+          marketRef: market.marketRef,
+          provenance: { kind: 'CONFIGURATION_ACTION', reference: provenanceRef },
+          reason,
+          sellingLegalEntityRef,
+          storefrontRef: { appId: input.storefrontAppId, tenantId },
+        },
+        ...(yield* invocation(marketCatalog, true)),
+      ),
+    );
+    if (
+      !association.changed ||
+      association.revision !== 1 ||
+      association.associationRef.resourceId !== associationId ||
+      association.marketRef.tenantId !== tenantId ||
+      association.marketRef.resourceId !== marketId
+    ) {
+      return yield* Effect.fail(new Error('Discovery fixture associate-storefront: unexpected association receipt'));
+    }
+    return { association, associationId };
+  });
+  const [firstChannel, ...otherChannels] = channels;
+  const { association, associationId } = yield* associate(firstChannel);
+  const otherAssociations: string[] = [];
+  for (const channel of otherChannels) {
+    otherAssociations.push((yield* associate(channel)).associationId);
   }
 
   // Market associates the app slug; Assortment verifies the Registry UUID behind that slug.
+  const scopeOf = (channel: Channel) => ({
+    channelRef: { ...ASSORTMENT_CANONICAL_REFERENCES.channel, resourceId: channel, tenantId },
+    commerceMarketRef: association.marketRef,
+    sellingLegalEntityRef,
+    storefrontRef: { ...ASSORTMENT_CANONICAL_REFERENCES.storefront, resourceId: storefrontRegistrationId, tenantId },
+  });
   const commercialScope = {
-    channelRef: { ...ASSORTMENT_CANONICAL_REFERENCES.channel, resourceId: 'B2C', tenantId },
+    channelRef: { ...ASSORTMENT_CANONICAL_REFERENCES.channel, resourceId: firstChannel, tenantId },
     commerceMarketRef: association.marketRef,
     sellingLegalEntityRef,
     storefrontRef: { ...ASSORTMENT_CANONICAL_REFERENCES.storefront, resourceId: storefrontRegistrationId, tenantId },
@@ -175,6 +193,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     input.legalEntityId,
     marketId,
     associationId,
+    ...otherAssociations,
     market.definitionRevisionRef.resourceId,
   ]);
   const claimIdentity = (id: string) => {
@@ -189,6 +208,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     effect: 'ALLOW' | 'DENY',
     stableCode?: string,
     retailProfileId?: string,
+    company?: { readonly channel: Channel; readonly counterpartyId?: string },
   ) {
     const rulePayload = yield* Schema.decodeEffect(CreateRulePayloadSchema)({
       effect,
@@ -217,9 +237,25 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     ) {
       return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
     }
+    const counterpartyAudience =
+      company?.counterpartyId === undefined
+        ? undefined
+        : ({
+            kind: 'SUBJECT',
+            subject: {
+              counterpartyRef: {
+                moduleId: 'party.registry',
+                resourceId: company.counterpartyId,
+                resourceType: 'party.registry.counterparty',
+                tenantId,
+              },
+              kind: 'COUNTERPARTY',
+            },
+          } as const);
     const bindingPayload = yield* Schema.decodeEffect(CreateApplicabilityBindingPayloadSchema)({
       audience:
-        retailProfileId === undefined
+        counterpartyAudience ??
+        (retailProfileId === undefined
           ? { kind: 'SHARED' }
           : {
               kind: 'SUBJECT',
@@ -232,8 +268,8 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
                   tenantId,
                 },
               },
-            },
-      commercialScope,
+            }),
+      commercialScope: company === undefined ? commercialScope : scopeOf(company.channel),
       effectiveFrom: DateTime.formatIso(startsAt),
       provenanceRef,
       reason,
@@ -267,6 +303,25 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     provenanceRef,
     startsAt,
   };
+});
+
+/**
+ * One Market selling on B2C and B2B for the storefront, both Channels associated. The returned `allow` writes one
+ * visibility Rule and its Binding: SHARED on a Channel, or for exactly one company (a Counterparty SUBJECT) on B2B.
+ */
+export const seedDiscoveryCompanyPolicy = Effect.fn('Discovery.seedCompanyPolicy')(function* seedCompanyPolicy(
+  input: DiscoveryScopeInput,
+) {
+  const { bindVisibility, marketId } = yield* preparePolicy(input, [], ['B2C', 'B2B']);
+  const allow = (productId: string, channel: Channel, counterpartyId?: string) =>
+    bindVisibility(
+      productId,
+      'ALLOW',
+      `d26-b2b-${randomUUID()}`,
+      undefined,
+      counterpartyId === undefined ? { channel } : { channel, counterpartyId },
+    ).pipe(Effect.asVoid);
+  return { allow, marketId };
 });
 
 export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')(function* seedSecondPolicy(

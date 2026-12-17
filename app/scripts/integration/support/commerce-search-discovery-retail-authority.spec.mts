@@ -107,3 +107,16 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
     },
   };
 });
+
+/** One signed-out Commerce Portal person of the seller: an account, its Principal and its Auth Binding, no access. */
+export const seedDiscoveryPortalPerson = Effect.fn('Discovery.seedPortalPerson')(function* seedPortalPerson(
+  admin: PgClient.PgClient,
+  company: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  const person = yield* seedPortalIdentity({ admin }, company);
+  return {
+    ...person,
+    password: Redacted.make(PORTAL_PASSWORD),
+    trustedOrigin: PORTAL_TRUSTED_ORIGIN,
+  };
+});

@@ -29,7 +29,11 @@ import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/sr
 import { changeStorefrontClientEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
-import { prepareDiscoveryRetail, seedDiscoveryClient } from './commerce-search-discovery-retail-authority.spec.mts';
+import {
+  prepareDiscoveryRetail,
+  seedDiscoveryClient,
+  seedDiscoveryPortalPerson,
+} from './commerce-search-discovery-retail-authority.spec.mts';
 import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
@@ -76,6 +80,8 @@ const capabilityKeys = [
   'commerce.search.tenant-search-configuration.activate',
   'commerce.search.search-configuration-revisions.read',
   'commerce.search.search-configuration-current.read',
+  'commerce.customer-context.counterparty-purchasing-profile.create',
+  'commerce.customer-context.counterparty-access-administrator.bootstrap',
   'commerce.catalog.attribute-definition.create',
   'commerce.catalog.configuration-unit.create',
   'commerce.catalog.product-type.create',
@@ -102,6 +108,15 @@ const capabilityKeys = [
 ];
 
 const searchAudience = 'commerce-search';
+/** What a company's access administrator and its buyers use on the storefront: access changes and the search proof. */
+const companyPortalCapabilities = [
+  'counterparty-commerce-access.grant',
+  'counterparty-commerce-access.list',
+  'counterparty-commerce-access.revoke',
+  'customer-profile.read',
+  'issue-storefront-discovery-proof.read',
+  'portal-counterparty-subjects.read',
+].map((capability) => `commerce.customer-context.${capability}`);
 const customerContext = 'commerce-customer-context';
 // The Shell rechecks the original integration's binding at every nested owner call, separately from the worker.
 const requesterBindings = [
@@ -399,6 +414,33 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   }
   const { credentials } = initial;
   const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
+  // Business buyers: one access administrator of the companies and one buyer each for A, B and C, all signed out.
+  const companyPeople = yield* Effect.cached(
+    Effect.gen(function* companyPeople() {
+      const company = { legalEntityId: first.legalEntityId, tenantId: first.tenantId };
+      const people = {
+        administrator: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerA: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerB: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerC: yield* seedDiscoveryPortalPerson(admin, company),
+      };
+      yield* grantTestTenantRoleAccess({
+        adminConnectionString,
+        assignmentScope: 'companies',
+        holders: [
+          { capabilityKeys: companyPortalCapabilities, principalId: people.administrator.principalId },
+          ...[people.buyerA, people.buyerB, people.buyerC].map(({ principalId }) => ({
+            capabilityKeys: companyPortalCapabilities,
+            principalId,
+          })),
+        ],
+        legalEntityIds: [first.legalEntityId],
+        spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
+        tenantId: first.tenantId,
+      });
+      return people;
+    }),
+  );
   // A second, Guest-only storefront of the first seller needs its own enrolled client and key.
   const extraStorefront = yield* Effect.cached(
     Effect.gen(function* extraStorefront() {
@@ -427,6 +469,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   );
   return {
     admin,
+    companyPeople,
     compositionRevision,
     credentials,
     environment: {

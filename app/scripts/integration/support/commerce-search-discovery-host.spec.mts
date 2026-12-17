@@ -157,7 +157,27 @@ const discoveryPreviewKeys = Effect.acquireRelease(
     }),
 );
 
-const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost() {
+const RouteLimitsSchema = Schema.fromJsonString(
+  Schema.Record(
+    Schema.String,
+    Schema.Struct({ deadlineMillis: Schema.Number, maxBodyBytes: Schema.Number, maxOwnerAttempts: Schema.Number }),
+  ),
+);
+/** A business buyer's Full Search and suggestions need the Registry, Customer Context's proof and Search: 3 owner attempts. */
+const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: string) {
+  const limits = yield* Schema.decodeUnknownEffect(RouteLimitsSchema)(text);
+  const raised = Object.fromEntries(
+    Object.entries(limits).map(([route, limit]) => [
+      route,
+      route.startsWith('search.') ? { ...limit, maxOwnerAttempts: Math.max(limit.maxOwnerAttempts, 3) } : limit,
+    ]),
+  );
+  return yield* Schema.encodeEffect(RouteLimitsSchema)(raised);
+});
+
+export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
+  options: { readonly companyRoutes?: boolean } = {},
+) {
   // Native children inherit the parent environment, including workers and unrelated owners.
   if (Option.isSome(yield* Config.option(Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS')))) {
     return yield* Effect.fail(new Error('Discovery fixture: inherited preview keys are not allowed'));
@@ -174,12 +194,21 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
       ONTOS_PURCHASING_CONTEXT_KEY: Schema.String,
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Customer Context settings')));
-  const edgeSettings = yield* Schema.decodeUnknownEffect(
+  const localEdge = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
       ONTOS_STOREFRONT_CURSOR_KEY: Schema.String,
       ONTOS_STOREFRONT_ROUTE_LIMITS: Schema.String,
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
+  const edgeSettings =
+    options.companyRoutes === true
+      ? {
+          ...localEdge,
+          ONTOS_STOREFRONT_ROUTE_LIMITS: yield* companyRouteLimits(localEdge.ONTOS_STOREFRONT_ROUTE_LIMITS).pipe(
+            Effect.mapError(() => new Error('Discovery fixture: invalid Storefront route limits')),
+          ),
+        }
+      : localEdge;
   const start = Effect.fnUntraced(function* start(owner: Owner) {
     const contract = contracts.find(({ deployment }) => deployment.appId === owner);
     const port = ports.get(owner);
@@ -228,11 +257,12 @@ const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
   const { transcript: edgeTranscript } = yield* start(edge);
   return { ...authority, composition: snapshot.composition, edgeTranscript, ownerBaseUrl, worker };
 });
-type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
+export type Host = Effect.Success<ReturnType<typeof startDiscoveryHost>>;
 
-const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* registerStorefront(
+export const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* registerStorefront(
   host: Host,
   appId: string,
+  allowedChannels: readonly ('B2C' | 'B2B')[] = ['B2C'],
 ) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, storefront, tenantId } = host;
   const authorization = Effect.gen(function* authorize() {
@@ -245,7 +275,7 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
   });
   const reason = 'D24 Czech Guest and Retail discovery';
   const application = yield* Schema.decodeEffect(RegisterStorefrontApplicationPayloadSchema)({
-    allowedChannels: ['B2C'],
+    allowedChannels,
     allowedOrigins: [],
     effectiveInterval: { effectiveFrom: DateTime.formatIso(yield* DateTime.now) },
     lifecycle: 'ACTIVE',
@@ -285,7 +315,7 @@ const registerStorefront = Effect.fn('Discovery.registerStorefront')(function* r
 });
 
 /** Catalog's published read, through the runtime role and a Tenant-scoped transaction, before Search sees the request. */
-const observeCatalog = (
+export const observeCatalog = (
   { runtime, scope }: Host,
   suffix?: { readonly productId: string; readonly sourceEpoch: string },
 ) =>
@@ -304,12 +334,12 @@ const observeCatalog = (
     }),
   );
 
-interface Slice {
+export interface Slice {
   readonly languageTag: Parameters<typeof discoveryCatalogBasis>[2];
   readonly marketId: string;
   readonly storefrontAppId: string;
 }
-const runSlice = Effect.fnUntraced(function* runSlice(
+export const runSlice = Effect.fnUntraced(function* runSlice(
   host: Host,
   slice: Slice,
   expectedCatalogBasis: Effect.Success<ReturnType<typeof discoveryCatalogBasis>>,
@@ -328,7 +358,7 @@ const runSlice = Effect.fnUntraced(function* runSlice(
   return { expectedCatalogBasis, projectionRevision };
 });
 
-const requestSlice = Effect.fn('Discovery.requestSlice')(function* requestSlice(
+export const requestSlice = Effect.fn('Discovery.requestSlice')(function* requestSlice(
   host: Host,
   kind: 'ENROLL' | 'RECONCILE' | 'RECOVER' | 'REBUILD',
   slice: Slice,
@@ -348,7 +378,7 @@ const requestSlice = Effect.fn('Discovery.requestSlice')(function* requestSlice(
   );
   return { expectedCatalogBasis, requestId };
 });
-const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
+export const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   host: Host,
   kind: 'ENROLL' | 'RECONCILE',
   slice: Slice,
@@ -357,7 +387,9 @@ const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
 });
 
-const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(host: Host) {
+export const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(
+  host: Host,
+) {
   const { compositionRevision, ownerBaseUrl, signBuyer, tenantId } = host;
   // Catalog must check Cart's complete open-selection population even for non-selectable packaging.
   const population = yield* runDiscoveryOwnerAction(

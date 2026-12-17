@@ -1419,3 +1419,29 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   }
   return { browseCategory, browseChild, hiddenCategory, limitCategoryIds, permittedCategory };
 });
+
+/**
+ * Published Products for business-buyer discovery, each with its Czech and English title. `hierarchy` first
+ * initializes the Tenant's Category hierarchy, as a fresh Catalog needs before its first discovery build.
+ */
+export const seedDiscoveryCompanyProducts = Effect.fn('Discovery.seedCompanyProducts')(function* seedCompanyProducts(
+  access: DiscoveryCatalogAccess,
+  titles: readonly { readonly czech: string; readonly english: string }[],
+  hierarchy: boolean,
+) {
+  const act = catalogActions(access);
+  if (hierarchy) {
+    yield* initializeHierarchy(act, access.tenantId);
+  }
+  const { identities, products } = yield* createDistinctProducts(
+    access,
+    titles.map(({ czech }) => czech),
+  );
+  if (products.length !== titles.length || ![...identities].every(isResourceId)) {
+    return yield* unexpected(createProductAction);
+  }
+  for (const [index, product] of products.entries()) {
+    yield* activateMug(act, product, titles[index]?.english ?? product.name);
+  }
+  return products.map(({ productRef }) => productRef.resourceId);
+});
