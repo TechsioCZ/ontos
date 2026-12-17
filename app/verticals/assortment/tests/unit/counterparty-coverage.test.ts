@@ -323,11 +323,37 @@ const boundaryRows = (counterpartyId: string, admittedProductIds: readonly strin
   }));
 };
 
+/** What the Counterparty policy window reads find; nothing unless a test states it. */
+interface PolicyWindow {
+  /** The first later end fact of any Binding of the seller. */
+  readonly bindingEndAt?: DateTime.Utc;
+  /** A Current Counterparty SUBJECT Binding or Closed Boundary of the seller that exact SQL cannot compare. */
+  readonly incomparable?: 'BINDING' | 'BOUNDARY';
+  /** The first later retirement of any Rule of the tenant. */
+  readonly ruleRetiredAt?: DateTime.Utc;
+}
+
 interface Policy {
   bindings: readonly BindingRow[];
   boundaries: Readonly<Record<string, readonly ReturnType<typeof boundaryRows>[number][]>>;
   epoch: string;
+  window?: PolicyWindow;
 }
+
+/** The window read of one statement: the comparability guards (`!~`) and the first-later-instant reads (`limit`). */
+const windowRows = (statement: string, window: PolicyWindow | undefined): readonly object[] => {
+  if (statement.includes('!~')) {
+    const guarded = statement.includes('"assortment_closed_boundaries"') ? 'BOUNDARY' : 'BINDING';
+    return window?.incomparable === guarded ? [{ id: id(990) }] : [];
+  }
+  let instant: DateTime.Utc | undefined;
+  if (statement.includes('"assortment_applicability_binding_end_facts"')) {
+    instant = window?.bindingEndAt;
+  } else if (statement.includes('"assortment_rule_retirement_facts"')) {
+    instant = window?.ruleRetiredAt;
+  }
+  return instant === undefined ? [] : [{ at: DateTime.toDateUtc(instant) }];
+};
 
 const instant = (value: Date | null) => (value === null ? null : value.toISOString());
 
@@ -355,13 +381,13 @@ const routineBinding = (row: BindingRow) => ({
 /**
  * Only the SQL transport is scripted, and it answers what the WHERE clause asks for: the ordinary reader asks for SHARED
  * Bindings and the SUBJECT Bindings of exactly the bound Counterparty (and Customer Group Bindings only if it names
- * them), the boundary reader for the Boundaries of exactly that Counterparty. The guard and window reads find nothing.
+ * them), the boundary reader for the Boundaries of exactly that Counterparty. The window reads find what `window` states.
  */
 const policyTransaction = Effect.fnUntraced(function* makePolicyTransaction(policy: Policy) {
   const connection = testSqlConnection((statement, params) =>
     Effect.sync(() => {
       if (statement.includes('!~') || statement.includes('limit')) {
-        return [];
+        return windowRows(statement, policy.window);
       }
       const bound = new Set(params);
       if (statement.includes('assortment_closed_boundaries')) {
@@ -646,7 +672,10 @@ it.effect('reports STALE once any Assortment policy change follows the seal', ()
 // Verification for a buyer: the admission, Catalog and the owner snapshot routine are scripted, the decision is real.
 
 const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(24)}`;
-const admission = (counterpartyId: string, overrides: Partial<Record<'marketId' | 'tenantId', string>> = {}) =>
+const admission = (
+  counterpartyId: string,
+  overrides: Partial<Record<'marketId' | 'nextApplicabilityBoundary' | 'tenantId', string>> = {},
+) =>
   Schema.decodeUnknownSync(CounterpartyStorefrontDiscoveryContextSchema)({
     channel: 'B2B',
     evaluatedAt: at,
@@ -899,5 +928,75 @@ it.effect('never verifies a company set for another company, a revoked buyer, an
     expect(
       yield* verifyCounterpartyCoverage(verifyRequest(a.seal, companyA, [p1]), actor, verifier(store, retail)),
     ).toEqual(unverifiable);
+  }),
+);
+
+// The policy window: a scheduled start or end, or a Rule retirement, changes the decision without moving the fence.
+
+it.effect("ends a company set at the seller's first later Binding end, and fails closed from that instant", () =>
+  Effect.gen(function* bindingEnd() {
+    const end = '2026-09-22T11:00:00.000Z';
+    const endAt = DateTime.makeUnsafe(end);
+    const { run, sealCompany, store } = yield* harness({ ...sharedAndOwn, window: { bindingEndAt: endAt } });
+    const { seal } = yield* sealCompany(id(201), companyA, [[p1, p2]]);
+    expect(DateTime.formatIso(seal.validUntil)).toBe(end);
+    expect(store.members.filter(({ buildId }) => buildId === id(201)).map(({ validUntil }) => iso(validUntil))).toEqual(
+      [end, end],
+    );
+    // The buyer's admission outlives the Binding end, so only the policy window ends the answer.
+    const admitted = {
+      admitted: {
+        context: admission(companyA, { nextApplicabilityBoundary: '2026-09-22T12:00:00.000Z' }),
+        outcome: 'ADMITTED',
+      },
+    } as const;
+    const status = Schema.decodeUnknownSync(statusSchema)({
+      seal: { digest: seal.digest, setId: seal.setId },
+      slice: sliceOf(companyA),
+      step: 'STATUS',
+    });
+    yield* TestClock.setTime(DateTime.toEpochMillis(endAt) - 1);
+    const before = yield* verifyCounterpartyCoverage(
+      verifyRequest(seal, companyA, [p1, p2]),
+      actor,
+      verifier(store, admitted),
+    );
+    expect(before.status).toBe('CURRENT');
+    expect(before.status === 'CURRENT' ? DateTime.formatIso(before.validUntil) : undefined).toBe(end);
+    expect(yield* run(status)).toMatchObject({ outcome: 'CURRENT' });
+    // The end arrives with the policy generation unchanged: the set is no longer current for anyone.
+    yield* TestClock.setTime(DateTime.toEpochMillis(endAt));
+    expect(
+      yield* verifyCounterpartyCoverage(verifyRequest(seal, companyA, [p1, p2]), actor, verifier(store, admitted)),
+    ).toEqual({ status: 'STALE' });
+    expect(yield* run(status)).toEqual({ outcome: 'STALE', step: 'STATUS' });
+  }),
+);
+
+it.effect('ends a company set at the first later Rule retirement when it comes before any Binding end', () =>
+  Effect.gen(function* ruleRetirement() {
+    const retired = '2026-09-22T10:30:00.000Z';
+    const { sealCompany } = yield* harness({
+      ...sharedAndOwn,
+      window: {
+        bindingEndAt: DateTime.makeUnsafe('2026-09-22T11:00:00.000Z'),
+        ruleRetiredAt: DateTime.makeUnsafe(retired),
+      },
+    });
+    const { seal } = yield* sealCompany(id(201), companyA, [[p1, p2]]);
+    expect(DateTime.formatIso(seal.validUntil)).toBe(retired);
+  }),
+);
+
+it.effect('refuses a company page when a Counterparty Binding or Boundary of the seller cannot be compared', () =>
+  Effect.gen(function* incomparable() {
+    for (const [ordinal, kind] of (['BINDING', 'BOUNDARY'] as const).entries()) {
+      const { run } = yield* harness({ ...sharedAndOwn, window: { incomparable: kind } });
+      const buildId = id(210 + ordinal);
+      expect(yield* run(beginFor(buildId, companyA))).toMatchObject({ outcome: 'STARTED' });
+      expect(yield* run(pageFor(buildId, 0, { kind: 'root', terminal: true, throughProductId: p2 }, [p1, p2]))).toEqual(
+        { outcome: 'REJECTED', reason: 'POLICY_UNAVAILABLE', step: 'PAGE' },
+      );
+    }
   }),
 );
