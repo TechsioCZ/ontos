@@ -1,4 +1,8 @@
-import type { StorefrontAddressResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
+import { resourceOperation } from '../d24/host-admission.ts';
+import type {
+  StorefrontAddressResponse,
+  StorefrontPageResponse,
+} from '@app/commerce-storefront-api-contracts/host-bindings';
 import { ConsumerTargetSchema, encodeTargetReference, routeTargetOf } from '@app/storefront-url-contracts/consumer';
 
 import { ContentFacts } from './content-facts.ts';
@@ -29,7 +33,7 @@ import type {
 } from '@app/storefront-url-contracts';
 import { Layer, Ref, Redacted, Predicate, Duration, Effect, Exit, Match, Option, Schema } from 'effect';
 
-import { encodeVariantParameter } from '../address/deep-link.ts';
+import { decodeVariantParameter, encodeVariantParameter } from '../address/deep-link.ts';
 import { normalizeAddressRequest } from '../address/normalize.ts';
 import type { ParsedQuery } from '../address/normalize.ts';
 import type { AddressProfile } from '../address/profile.ts';
@@ -40,13 +44,14 @@ import { resolveLanguage } from '../host/language.ts';
 import type { StorefrontDeploymentProfile } from '../host/profile.ts';
 import { withOptional } from '../optional-key.ts';
 import { stopOnFailure } from '../routing/owner-outcomes.ts';
-import type { SafeTargetResolution } from '../routing/target-resolution.ts';
 
 import { evaluateTarget, readMarket } from './evaluate-target.ts';
 import type { TargetOwners } from './evaluate-target.ts';
 import { refusalOfTarget, resolutionOfRefusal } from './url-refusal.ts';
 import type { UrlRefusal } from './url-refusal.ts';
 import type { PublicUrlRequest, StorefrontResolution } from './url-resolution.ts';
+
+type ProductNavigation = Pick<Extract<StorefrontPublicOutcome, { outcome: 'OK' }>, 'selection' | 'navigationHint'>;
 
 /** The status of a move to the current address: permanent in meaning, and still checked again on every request. */
 const PERMANENT = 308;
@@ -77,19 +82,18 @@ const pageOf = (
   { market, profile }: Asked,
   destination: CanonicalAddress,
   revision: Extract<StorefrontPublicOutcome, { outcome: 'OK' }>['revision'],
-  safe?: SafeTargetResolution,
+  product?: ProductNavigation,
 ) =>
   Option.match(canonicalUrlOn(profile, destination), {
     onNone: () => refuse({ disclosed: true, reason: 'CONFIGURATION_CONFLICT' }),
     onSome: (canonical) => {
-      const product = safe?.family === 'PRODUCT' ? safe : undefined;
       const page: StorefrontPublicOutcome = {
         application: profile.application,
         canonical,
         language: destination.language,
         outcome: 'OK',
         revision,
-        target: safe?.target ?? destination.target,
+        target: destination.target,
       };
       const withSelection = withOptional(page, 'selection', product?.selection);
       return Effect.succeed<StorefrontResolution>(
@@ -106,10 +110,10 @@ const pageOf = (
 const locationOf = (
   { addressProfile, profile }: Asked,
   destination: CanonicalAddress,
-  safe: SafeTargetResolution,
+  product?: ProductNavigation,
 ): Option.Option<PublicUrl> =>
   Option.flatMap(canonicalUrlOn(profile, destination), (canonical) => {
-    const selection = safe.family === 'PRODUCT' ? safe.selection : undefined;
+    const selection = product?.selection;
     if (selection === undefined) {
       return decodePublicUrl(canonical);
     }
@@ -265,6 +269,10 @@ export const registryPageLayer = Layer.unwrap(
       return true;
     });
 
+    const checkCanonical = (destination: CanonicalAddress, url: string | undefined) =>
+      url === undefined || url === Option.getOrUndefined(canonicalUrlOn(profile, destination));
+    const optIn = profile.languages.length > 1 && (response?.indexable ?? profile.indexable) !== false;
+    const xDefaultLanguage = response === undefined ? profile.xDefaultLanguage : response.xDefaultLanguage;
     const resolvedPage = yield* Ref.make<Option.Option<StorefrontAddressResponse>>(Option.none());
     const lookup = Effect.fn('RegistryPage.lookup')(function* lookupAddress(
       input:
@@ -279,11 +287,20 @@ export const registryPageLayer = Layer.unwrap(
           market === undefined
             ? address
             : { ...address, marketId: market.marketId, sellingLegalEntityId: market.sellingLegalEntityId };
+        const operation = resourceOperation(profile, input.path);
         const result = yield* reader
-          .read({
-            call: (client) => client.pages.read({ query }),
+          .read<StorefrontPageResponse>({
+            call: (client) => {
+              if (operation === 'products.localized') {
+                return client.products.localized({ query });
+              }
+              if (operation === 'contents.localized') {
+                return client.contents.localized({ query });
+              }
+              return client.contents.homepage({ query });
+            },
             context: withOptional({ application: profile.application, channel: profile.d24.channel }, 'market', market),
-            operation: 'pages.read',
+            operation,
           })
           .pipe(stopOnFailure);
         if (result.outcome !== 'ANSWER') {
@@ -335,6 +352,9 @@ export const registryPageLayer = Layer.unwrap(
         state: 'CANONICAL',
         target: target.value,
       }).pipe(Effect.mapError(lookupFailure));
+      if (!checkCanonical(destination, answer.canonicalUrl)) {
+        return yield* lookupFailure('Unapproved canonical URL');
+      }
       if (!(yield* verifyHomepage(destination, market))) {
         return { _tag: 'UNKNOWN' } as const;
       }
@@ -372,7 +392,6 @@ export const registryPageLayer = Layer.unwrap(
         }
         const { language } = current;
         const request = { language, target: reference.value };
-        const optIn = profile.languages.length > 1 && profile.indexable !== false;
         const found = yield* lookup(request).pipe(Effect.mapError(lookupFailure));
         if (
           !Predicate.isTagged(found, 'FOUND') ||
@@ -415,6 +434,7 @@ export const registryPageLayer = Layer.unwrap(
             const url = canonicalUrlOn(profile, address);
             if (
               Option.isNone(url) ||
+              (entry.url !== undefined && entry.url !== url.value) ||
               !profile.languages.some((route) => route.language === entry.language) ||
               !possibleAddress(addressProfile, address.path)
             ) {
@@ -430,13 +450,60 @@ export const registryPageLayer = Layer.unwrap(
         return withOptional(
           { candidates },
           'xDefaultCandidate',
-          candidates.find((c) => c.language === profile.xDefaultLanguage)?.candidateUrl,
+          candidates.find((c) => c.language === xDefaultLanguage)?.candidateUrl,
         );
       }),
       canonicalUrl,
       checksAnonymousDisclosure: true,
     });
 
+    const requestLanguage = Effect.fn('RegistryPage.requestLanguage')(function* requestLanguage(
+      host: CanonicalAddress['host'],
+      path: string,
+    ) {
+      if (response !== undefined) {
+        const { page } = response;
+        const language = Predicate.isTagged(page, 'FOUND')
+          ? profile.languages.find((route) => route.language === page.language)?.language
+          : profile.languages[0]?.language;
+        if (language === undefined) {
+          return yield* refuse({ reason: 'LANGUAGE_UNSUPPORTED' });
+        }
+        return { language, outcome: 'LANGUAGE_RESOLVED' } as const;
+      }
+      const language = resolveLanguage(profile, { host, path });
+      if (language.outcome !== 'LANGUAGE_RESOLVED' && language.outcome !== 'LANGUAGE_PREFIX_REDUNDANT') {
+        return yield* refuse({ reason: 'LANGUAGE_UNSUPPORTED' });
+      }
+      if (!possibleAddress(addressProfile, path)) {
+        return yield* refuse({ reason: 'ADDRESS_UNKNOWN' });
+      }
+      return language;
+    });
+
+    const navigationOf = Effect.fn('RegistryPage.navigation')(function* navigation(
+      asked: Asked,
+      destination: CanonicalAddress,
+      direct: boolean,
+    ): Effect.fn.Return<ProductNavigation | undefined, UrlRefusal, TargetOwners> {
+      if (response !== undefined && Predicate.isTagged(response.page, 'FOUND')) {
+        // The authenticated resource already evaluated disclosure and the exact selection.
+        const { navigationHint, variantId } = response.page;
+        if (variantId === undefined) {
+          return navigationHint === undefined ? undefined : { navigationHint };
+        }
+        const selectedVariant = decodeVariantParameter(profile.application, { kind: 'PRESENT', value: variantId });
+        if (Option.isNone(selectedVariant) || destination.target.kind !== 'PRODUCT') {
+          return yield* refuse({ reason: 'INVALID_SELECTION' });
+        }
+        return { selection: { kind: 'EXACT_VARIANT', variantRef: selectedVariant.value } };
+      }
+      if (direct && plainProduct(asked, destination)) {
+        return undefined;
+      }
+      const safe = yield* evaluateTarget({ ...asked, destination });
+      return safe.family === 'PRODUCT' ? safe : undefined;
+    });
     const resolve = Effect.fn('RegistryPage.resolve')(function* resolveRequest(
       request: PublicUrlRequest,
     ): Effect.fn.Return<StorefrontResolution, UrlRefusal, TargetOwners> {
@@ -448,13 +515,7 @@ export const registryPageLayer = Layer.unwrap(
       if (!addressProfile.hosts.includes(host)) {
         return yield* refuse({ reason: 'HOST_UNKNOWN' });
       }
-      const language = resolveLanguage(profile, { host, path });
-      if (language.outcome !== 'LANGUAGE_RESOLVED' && language.outcome !== 'LANGUAGE_PREFIX_REDUNDANT') {
-        return yield* refuse({ reason: 'LANGUAGE_UNSUPPORTED' });
-      }
-      if (!possibleAddress(addressProfile, path)) {
-        return yield* refuse({ reason: 'ADDRESS_UNKNOWN' });
-      }
+      const language = yield* requestLanguage(host, path);
       const market = yield* readMarket(
         profile,
         { application: profile.application, channel: profile.d24.channel, host, language: language.language },
@@ -480,16 +541,11 @@ export const registryPageLayer = Layer.unwrap(
       const { destination, disposition } = found;
       const sameAddress = spelledCanonically && destination.path === path && destination.host === host;
       const direct = disposition === 'CANONICAL' && sameAddress;
-      // D24 already checked anonymous visibility and the localized product. The BFF reads
-      // the full product before release. Redirects and exact selections need those facts here.
-      if (direct && plainProduct(asked, destination)) {
-        return yield* pageOf(asked, destination, destination.createdRevision);
-      }
-      const safe = yield* evaluateTarget({ destination, market, profile, query, request });
+      const navigation = yield* navigationOf(asked, destination, direct);
       if (direct) {
-        return yield* pageOf(asked, destination, destination.createdRevision, safe);
+        return yield* pageOf(asked, destination, destination.createdRevision, navigation);
       }
-      const location = locationOf(asked, destination, safe);
+      const location = locationOf(asked, destination, navigation);
       if (Option.isNone(location) || sameAddress) {
         return yield* refuse({ disclosed: true, reason: 'CONFIGURATION_CONFLICT' });
       }

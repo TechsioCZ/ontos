@@ -1,6 +1,11 @@
 import { Schema } from 'effect';
 import { StorefrontContentUseKeySchema, StorefrontContentSchema } from './product-content.ts';
-import { StorefrontProductsDetailResponseSchema } from './products.ts';
+import { StorefrontExactQuantitySchema } from './price.ts';
+import {
+  StorefrontProductsDetailResponseSchema,
+  StorefrontProductVariantAvailabilityResponseSchema,
+  StorefrontProductVariantPriceResponseSchema,
+} from './product-model.ts';
 import { StorefrontContextResponseSchema } from './context.ts';
 
 const storefrontAppId = Schema.toEncoded(
@@ -50,7 +55,7 @@ const publicRouting = Schema.Struct({
   xDefaultLanguage: Schema.optionalKey(tag),
 });
 
-/** The public answer: declare allowlisted fields here, never an owner schema. */
+/** Internal routing snapshot. Never include the binding in a public resource response. */
 export const StorefrontHostBindingsResponseSchema = Schema.Struct({
   /** The Current bound hosts of the application, ordered by `host`. Empty: the application holds none now. */
   hosts: Schema.Array(StorefrontHostBindingSchema),
@@ -69,22 +74,25 @@ const identifier = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const addressPath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048));
 const addressLanguage = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64));
 const contentScope = Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']);
+const home = Schema.Struct({ kind: Schema.Literal('HOMEPAGE') });
+const product = Schema.Struct({
+  kind: Schema.Literal('PRODUCT'),
+  productId: Schema.toEncoded(identifier.pipe(Schema.brand('ProductId'))),
+});
+const article = Schema.Struct({
+  contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
+  contentScope,
+  kind: Schema.Literal('CONTENT'),
+  productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
+  useKey: StorefrontContentUseKeySchema,
+});
 const publicTarget = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('HOMEPAGE') }),
-  Schema.Struct({
-    kind: Schema.Literal('PRODUCT'),
-    productId: Schema.toEncoded(identifier.pipe(Schema.brand('ProductId'))),
-  }),
+  home,
+  product,
+  article,
   Schema.Struct({
     categoryId: Schema.toEncoded(identifier.pipe(Schema.brand('CategoryId'))),
     kind: Schema.Literal('PRODUCT_CATEGORY'),
-  }),
-  Schema.Struct({
-    contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
-    contentScope,
-    kind: Schema.Literal('CONTENT'),
-    productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
-    useKey: StorefrontContentUseKeySchema,
   }),
 ]);
 
@@ -100,30 +108,58 @@ export const StorefrontPageQuerySchema = Schema.Struct({
   marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
   path: Schema.optionalKey(addressPath),
   productUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1055))),
+  quantity: Schema.optionalKey(StorefrontExactQuantitySchema),
   resource: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
   sellingLegalEntityId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('SellingLegalEntityId')))),
   variantId: Schema.optionalKey(variantId),
 });
 export type StorefrontPageQuery = typeof StorefrontPageQuerySchema.Type;
+const query = StorefrontPageQuerySchema.fields;
+const commonQuery = {
+  homepageUses: query.homepageUses,
+  host: query.host,
+  language: query.language,
+  marketId: query.marketId,
+  path: query.path,
+  sellingLegalEntityId: query.sellingLegalEntityId,
+};
+export const HomepageQuerySchema = Schema.Struct({
+  ...commonQuery,
+  resource: Schema.optionalKey(Schema.Literal('homepage')),
+});
+export const LocalizedArticleQuerySchema = Schema.Struct({
+  ...commonQuery,
+  includeHomepage: query.includeHomepage,
+  resource: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^content:.+/u), Schema.isMaxLength(1024))),
+});
+export const LocalizedProductQuerySchema = Schema.Struct({
+  ...query,
+  resource: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^product:.+/u), Schema.isMaxLength(1024))),
+});
+
+const purchase = Schema.Struct({
+  availability: StorefrontProductVariantAvailabilityResponseSchema,
+  price: StorefrontProductVariantPriceResponseSchema,
+});
+const alternates = Schema.Struct({
+  entries: Schema.Array(
+    Schema.Struct({
+      host: StorefrontHostBindingSchema.fields.host,
+      language: addressLanguage,
+      path: addressPath,
+      url: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
+    }),
+  ).check(Schema.isMaxLength(MAXIMUM_ADDRESS_ALTERNATES)),
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+  status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
+});
+const canonicalUrl = Schema.String.check(Schema.isMaxLength(2400));
 export const StorefrontAddressResponseSchema = Schema.Union([
   Schema.TaggedStruct('UNKNOWN', {}),
   Schema.TaggedStruct('GONE', {}),
   Schema.TaggedStruct('FOUND', {
-    alternates: Schema.optionalKey(
-      Schema.Struct({
-        entries: Schema.Array(
-          Schema.Struct({
-            host: StorefrontHostBindingSchema.fields.host,
-            language: addressLanguage,
-            path: addressPath,
-            url: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
-          }),
-        ).check(Schema.isMaxLength(MAXIMUM_ADDRESS_ALTERNATES)),
-        revision: Schema.Int.check(Schema.isGreaterThan(0)),
-        status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
-      }),
-    ),
-    canonicalUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
+    alternates: Schema.optionalKey(alternates),
+    canonicalUrl: Schema.optionalKey(canonicalUrl),
     content: Schema.optionalKey(StorefrontContentSchema),
     disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
     homepage: Schema.optionalKey(
@@ -137,6 +173,7 @@ export const StorefrontAddressResponseSchema = Schema.Union([
     navigationHint: Schema.optionalKey(Schema.Literals(['APPLIED', 'NOT_APPLIED'])),
     path: addressPath,
     product: Schema.optionalKey(StorefrontProductsDetailResponseSchema),
+    purchase: Schema.optionalKey(purchase),
     revision: Schema.Int.check(Schema.isGreaterThan(0)),
     target: publicTarget,
     texts: Schema.optionalKey(
@@ -152,9 +189,16 @@ export const StorefrontAddressResponseSchema = Schema.Union([
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
 
-const pageResponse = Schema.Struct({
-  binding: StorefrontHostBindingsResponseSchema,
+const shared = {
+  catalogLocale: Schema.optionalKey(tag),
   context: StorefrontContextResponseSchema,
+  hostRevision: StorefrontHostBindingSchema.fields.revision,
+  indexable: Schema.Boolean,
+  variantParameter: publicRouting.fields.variantParameter,
+  xDefaultLanguage: publicRouting.fields.xDefaultLanguage,
+};
+const pageResponse = Schema.Struct({
+  ...shared,
   page: StorefrontAddressResponseSchema,
 });
 export type StorefrontPageResponse = typeof pageResponse.Type;
@@ -162,3 +206,64 @@ export interface StorefrontPageCodec extends Schema.Codec<StorefrontPageResponse
   readonly fields: typeof pageResponse.fields;
 }
 export const StorefrontPageResponseSchema: StorefrontPageCodec = pageResponse;
+
+const [unknown, gone, found] = StorefrontAddressResponseSchema.members;
+const routeFields = {
+  alternates,
+  canonicalUrl,
+  disposition: found.fields.disposition,
+  host: found.fields.host,
+  language: found.fields.language,
+  path: found.fields.path,
+  revision: found.fields.revision,
+};
+const localizedProduct = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      homepage: found.fields.homepage,
+      navigationHint: found.fields.navigationHint,
+      product: StorefrontProductsDetailResponseSchema,
+      purchase: found.fields.purchase,
+      target: product,
+      texts: found.fields.texts,
+      variantId: found.fields.variantId,
+    }),
+  ]),
+});
+const localizedArticle = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      content: StorefrontContentSchema,
+      homepage: found.fields.homepage,
+      target: article,
+    }),
+  ]),
+});
+const homepage = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      target: home,
+      texts: found.fields.texts,
+    }),
+  ]),
+});
+export type LocalizedProductResponse = typeof localizedProduct.Type;
+export type LocalizedArticleResponse = typeof localizedArticle.Type;
+export type HomepageResponse = typeof homepage.Type;
+export const LocalizedProductResponseSchema: Schema.Codec<LocalizedProductResponse, typeof localizedProduct.Encoded> =
+  localizedProduct;
+export const LocalizedArticleResponseSchema: Schema.Codec<LocalizedArticleResponse, typeof localizedArticle.Encoded> =
+  localizedArticle;
+export const HomepageResponseSchema: Schema.Codec<HomepageResponse, typeof homepage.Encoded> = homepage;

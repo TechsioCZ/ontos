@@ -14,7 +14,7 @@ import {
   substitutedSeeds,
   substitutionsOfFixtures,
 } from '../support/storefront-acceptance/fixtures.ts';
-import { ownIdsOf } from '../support/storefront-acceptance/callers.ts';
+import { madeBy } from '../support/storefront-acceptance/callers.ts';
 import {
   PLAYWRIGHT_RESULT_FILE,
   browserTestName,
@@ -28,6 +28,7 @@ import { recordRaw } from '../support/storefront-acceptance/raw-http.ts';
 import { openRecorder } from '../support/storefront-acceptance/recorder.ts';
 import { REPORT_DIRECTORY_MARKER, prepareReportDirectory } from '../support/storefront-acceptance/report-directory.ts';
 import { appDirectory } from '../support/storefront-acceptance/repository.ts';
+import { resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 
 const net = process.getBuiltinModule('net');
@@ -358,17 +359,12 @@ const calledWith = (authorization?: string): RelayedCall => ({
   },
 });
 
-// H-04: an owner may state to a deployment its own Tenant and application, and no scan exempts anything else
-it.effect('an owner call states to its caller the ids of the client its token names, and of no other', () =>
+it.effect('attributes a resource request only to the client its token names', () =>
   Effect.sync(() => {
-    const clients = [
-      { applicationUuid: 'application-1', principalId: 'principal-1', tenantId: 'tenant-1' },
-      { applicationUuid: 'application-2', principalId: 'principal-2', tenantId: 'tenant-2' },
-    ];
-    expect(ownIdsOf(clients, calledWith(bearerOf('principal-2')))).toEqual(['tenant-2', 'application-2']);
-    expect(ownIdsOf(clients, calledWith(bearerOf('someone-else')))).toBeUndefined();
-    expect(ownIdsOf(clients, calledWith('Bearer not-a-token'))).toBeUndefined();
-    expect(ownIdsOf(clients, calledWith())).toBeUndefined();
+    expect(madeBy('principal-2', calledWith(bearerOf('principal-2')))).toBe(true);
+    expect(madeBy('principal-2', calledWith(bearerOf('someone-else')))).toBe(false);
+    expect(madeBy('principal-2', calledWith('Bearer not-a-token'))).toBe(false);
+    expect(madeBy('principal-2', calledWith())).toBe(false);
   }),
 );
 
@@ -385,4 +381,39 @@ it.effect('no retained file names the temporary directory of the machine, in eit
       ConfigProvider.fromEnv({ env: { HOME: '/Users/someone', TMPDIR: '/var/folders/ab/T/' } }),
     ),
   ),
+);
+
+it.effect('a homepage cannot stand in for another resource or expose a routing snapshot', () =>
+  Effect.sync(() => {
+    const homepage = {
+      context: {
+        channel: 'B2C',
+        choices: [],
+        market: {
+          marketId: identity.marketId,
+          selectionSource: 'EXPLICIT',
+          sellingLegalEntityId: identity.sellingLegalEntityId,
+        },
+        status: 'RESOLVED',
+      },
+      hostRevision: 1,
+      indexable: false,
+      page: {
+        _tag: 'FOUND',
+        alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+        canonicalUrl: 'https://shop.example.test/cs',
+        disposition: 'CANONICAL',
+        host: 'shop.example.test',
+        language: 'cs',
+        path: '/cs',
+        revision: 1,
+        target: { kind: 'HOMEPAGE' },
+      },
+    };
+    const body = JSON.stringify(homepage);
+    expect(resourceAnswer('homepage', body)).toEqual(homepage);
+    expect(resourceAnswer('articles', body)).toBeNull();
+    expect(resourceAnswer('product-details', body)).toBeNull();
+    expect(resourceAnswer('homepage', JSON.stringify({ ...homepage, binding: { hosts: [] } }))).toBeNull();
+  }),
 );

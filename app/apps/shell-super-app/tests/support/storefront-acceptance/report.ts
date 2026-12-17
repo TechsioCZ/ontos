@@ -244,14 +244,18 @@ const servesPage = ({ request, response }: Exchange): boolean =>
   !request.path.startsWith('/static/') &&
   request.path !== HEALTH_PATH;
 
-/** A page is judged with the owner calls made for it: one that no owner answered for proves nothing of an owner. */
+/** A rendered page must be attributable to one authenticated resource read, without any discovery or follow-up. */
 const unownedProblems = (rowId: string, opened: readonly OpenedArtifact[]) =>
   opened.flatMap(({ artifact, exchange }) =>
     Option.exists(
       exchange,
-      (answer) => answer.origin === 'DEPLOYMENT' && servesPage(answer) && !(answer.ownerCalls ?? []).some(answeredRead),
+      (answer) =>
+        answer.origin === 'DEPLOYMENT' &&
+        servesPage(answer) &&
+        (answer.ownerCalls?.length !== 1 ||
+          !answer.ownerCalls.every((call) => call.method === 'GET' && answeredRead(call))),
     )
-      ? [`${rowId}: artifact ${artifact.file} is a page no owner answered for`]
+      ? [`${rowId}: artifact ${artifact.file} requires exactly one successful storefront resource read`]
       : [],
   );
 

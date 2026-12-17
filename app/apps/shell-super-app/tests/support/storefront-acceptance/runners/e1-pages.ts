@@ -1,4 +1,4 @@
-import { pageAnswer } from './page-answer.ts';
+import { pageAnswer, selectedPurchase } from './page-answer.ts';
 import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
 import { Effect, Option, Schema } from 'effect';
 
@@ -420,15 +420,6 @@ const COMMERCIAL_CLAIMS = [
   /"(?:price|amount)"\s*:\s*"?0(?:\.0+)?"?\s*[,}]/u,
 ] as const;
 const claimOf = (body: string) => COMMERCIAL_CLAIMS.map((claim) => claim.exec(body)?.[0]).find(Boolean);
-const PRICE_CALL = /\/variants\/[^/?]+\/price(?:\?|$)/u;
-const AVAILABILITY_CALL = /\/variants\/[^/?]+\/availability(?:\?|$)/u;
-/** An amount or a positive stock answer of the Storefront API: neither may be among the answers of these pages. */
-const AMOUNT_STATED = /"amount"\s*:/u;
-const AVAILABLE_STATED = /"(?:outcome|status|availability)"\s*:\s*"(?:AVAILABLE|IN_STOCK)"/u;
-
-const answeredAs = (calls: readonly RelayedCall[]) =>
-  show(calls.map(({ response }) => `${response.status} ${response.body.slice(0, 120)}`));
-
 interface ChosenVariant {
   /** A fault of Pricing, installed while the page is asked. */
   readonly fault?: { readonly interceptor: ShellInterceptor; readonly name: string };
@@ -459,9 +450,8 @@ const chosenVariant = Effect.fn('E1.E1-16.chosen')(function* chosen(
   const { artifact, response } = yield* visited;
   const artifacts: Artifact[] = [artifact];
   const calls = context.ownerCalls().slice(mark);
-  const prices = calls.filter(({ request }) => PRICE_CALL.test(request.path));
-  const stocks = calls.filter(({ request }) => AVAILABILITY_CALL.test(request.path));
-  for (const call of [...prices, ...stocks]) {
+  const purchase = selectedPurchase(calls, page.productId, variantId);
+  for (const call of calls) {
     artifacts.push(yield* recordOwnerCall(context, 'E1-16', call, `${label}: what the page was answered`));
   }
   const [product] = productsOf(readPage(response.body));
@@ -471,15 +461,15 @@ const chosenVariant = Effect.fn('E1.E1-16.chosen')(function* chosen(
     check(`${label}: the Product is shown`, product !== undefined, 'a Product', product?.name ?? 'none'),
     check(
       `${label}: the page asked the price and was given no amount`,
-      prices.length > 0 && !prices.some(({ response: answer }) => AMOUNT_STATED.test(answer.body)),
+      purchase !== null && !('amount' in purchase.price.price),
       'asked, answered without an amount',
-      answeredAs(prices),
+      purchase?.price.price.outcome ?? `no matching purchase in ${calls.length} calls`,
     ),
     check(
       `${label}: the page asked the availability and was told of no stock`,
-      stocks.length > 0 && !stocks.some(({ response: answer }) => AVAILABLE_STATED.test(answer.body)),
+      purchase?.availability.availability.outcome === 'INDETERMINATE',
       'asked, answered without stock',
-      answeredAs(stocks),
+      purchase?.availability.availability.outcome ?? `no matching purchase in ${calls.length} calls`,
     ),
     check(
       `${label}: there is no Offer`,

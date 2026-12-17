@@ -10,7 +10,7 @@ import {
 import { mismatchedMembers } from './mismatched-members.ts';
 import { StorefrontProfileInvalidError } from './profile-invalid-error.ts';
 import type { StorefrontDeploymentProfile } from './profile.ts';
-import { StorefrontConnectionSchema, StorefrontDeploymentProfileSchema } from './profile.ts';
+import { StorefrontDeploymentProfileSchema } from './profile.ts';
 
 import { StorefrontConnection } from './storefront-connection.ts';
 
@@ -24,6 +24,7 @@ export interface StorefrontDeploymentValue {
   };
   readonly profile: StorefrontDeploymentProfile;
   /** The authenticated response belongs exclusively to this inbound request. */
+  readonly requestHost?: string;
   readonly response?: StorefrontPageResponse;
 }
 
@@ -77,17 +78,4 @@ export class StorefrontDeployment extends Context.Service<StorefrontDeployment, 
   static readonly layer = Layer.effect(StorefrontDeployment, loadStorefrontDeployment);
 }
 
-export const connectionLayer = Layer.effect(
-  StorefrontConnection,
-  Effect.gen(function* connection() {
-    const source = yield* Config.Redacted(STOREFRONT_DEPLOYMENT_PROFILE_ENV);
-    const profile = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontConnectionSchema), {
-      onExcessProperty: 'error',
-    })(Redacted.value(source)).pipe(Effect.mapError(invalid('Invalid storefront connection')));
-    const { clientId, clientSecret } = yield* Effect.all(
-      { clientId: credential(STOREFRONT_CLIENT_ID_ENV), clientSecret: credential(STOREFRONT_CLIENT_SECRET_ENV) },
-      { concurrency: 1 },
-    );
-    return { credentials: { clientId, clientSecret }, profile };
-  }),
-);
+export const connectionLayer = Layer.effect(StorefrontConnection, loadStorefrontDeployment);

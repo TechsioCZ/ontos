@@ -11,6 +11,7 @@ import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
 import { recordEdge, tokenOf } from './harness.ts';
 import { ask, holdsNone, neverStored, show, statusIs } from './observe.ts';
+import { pageAnswer, selectedPurchase } from './page-answer.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -111,6 +112,7 @@ const signedInPage: AcceptanceRunner = {
     const attached = yield* visit('The same page with the customer session attached', signedIn);
     const attachedChosen = yield* visit('The chosen Variant with the customer session attached', signedIn, chosen);
     const calls = context.ownerCalls().slice(mark);
+    const price = selectedPurchase(calls.slice(1), priced.productId, priced.variantId)?.price.price;
     const customerWords = [world.customer.profileId, world.customer.principalId, world.customer.email];
     const words = [...customerWords, 'CZK', 'priceCurrency', '"offers"'];
     const checks: Check[] = [
@@ -132,7 +134,16 @@ const signedInPage: AcceptanceRunner = {
       ),
       holdsNone(CHOSEN, attachedChosen.response, [...customerWords, session]),
       neverStored(CHOSEN, attachedChosen.response),
-      check('the page read its owners', calls.length > 0, 'at least one call', `${calls.length} calls`),
+      check(
+        'each visit requests the product once and the chosen variant includes its public price',
+        calls.length === 2 &&
+          pageAnswer(calls[0])?.page.product?.productId === priced.productId &&
+          price?.outcome === 'PRICED' &&
+          price.amount === '100' &&
+          price.currencyCode === 'CZK',
+        'two calls, selected price 100 CZK',
+        `${calls.length} calls, ${price?.outcome ?? 'no selected purchase'}`,
+      ),
       check(
         'no call of the page uses the session or reads a customer route',
         usedByPage(calls, session).length === 0,

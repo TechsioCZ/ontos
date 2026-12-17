@@ -355,22 +355,7 @@ export const startDeployment = Effect.fn('AcceptanceDeployments.start')(function
   previousOutput?: ChildOutput,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { application, contentUses, d24, ingress, queryClasses, reservedPaths } = deploymentProfileOf(
-    fixture,
-    identity,
-    endpoints,
-  );
-  const profile = JSON.stringify({
-    application,
-    contentUses,
-    d24,
-    ingress,
-    queryClasses: {
-      measurementParameters: queryClasses.measurementParameters,
-      measurementPrefixes: queryClasses.measurementPrefixes,
-    },
-    reservedPaths,
-  });
+  const profile = JSON.stringify(deploymentProfileOf(fixture, identity, endpoints));
   const output = childOutputBuffer();
   if (previousOutput === undefined) {
     outputs.push({ id: fixture.id, output });

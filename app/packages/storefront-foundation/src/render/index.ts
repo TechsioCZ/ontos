@@ -19,7 +19,7 @@ export { MediaDelivery, mediaDeliveryBlocked } from './media-delivery.ts';
 export type { MediaDeliveryService } from './media-delivery.ts';
 export { routeRequestOf } from './route-request.ts';
 export type { RouteRequestBase } from './route-request.ts';
-export { audienceOf, purchaseScopeOf, readPurchaseFacts } from './purchase-facts.ts';
+export { audienceOf, isQuantity, purchaseScopeOf, readPurchaseFacts } from './purchase-facts.ts';
 export type { PurchaseAsk as PurchaseRead, PurchaseAudience } from './purchase-facts.ts';
 export { guardRenderFailure, MAXIMUM_PAGE_BYTES } from './render-failure-guard.ts';
 export type { RenderContext, RenderGuardOptions } from './render-failure-guard.ts';

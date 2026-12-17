@@ -70,19 +70,6 @@ const profileFields = Schema.Struct({
   xDefaultLanguage: Schema.optionalKey(StorefrontLanguageSchema),
 });
 
-// The transport and rendering configuration is local. Host ownership and languages come from D24.
-export const StorefrontConnectionSchema = Schema.Struct({
-  application: profileFields.fields.application,
-  contentUses: profileFields.fields.contentUses,
-  d24: profileFields.fields.d24,
-  ingress: profileFields.fields.ingress,
-  queryClasses: Schema.Struct({
-    measurementParameters: queryClasses.fields.measurementParameters,
-    measurementPrefixes: queryClasses.fields.measurementPrefixes,
-  }),
-  reservedPaths: profileFields.fields.reservedPaths,
-});
-
 type ProfileFields = typeof profileFields.Type;
 
 const isUnique = (values: readonly unknown[]): boolean => new Set(values).size === values.length;

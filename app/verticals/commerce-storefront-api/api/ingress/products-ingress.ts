@@ -1,3 +1,4 @@
+import { readProductDetail, ResourceServices } from '../application/read-page.ts';
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
@@ -236,8 +237,13 @@ const answerAvailability = Effect.fn('ProductsIngress.availability')(function* r
 
 export const productsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'products', (handlers) =>
   handlers
+    .handle('localized', publicRead({ channels: ['B2C'], routeKey: 'products.localized' }, readProductDetail))
     .handle('list', publicRead({ channels: ['B2C'], routeKey: 'products.list' }, answerList))
     .handle('detail', publicRead({ channels: ['B2C'], routeKey: 'products.detail' }, answerDetail))
     .handle('price', publicRead({ channels: ['B2C'], routeKey: 'products.price' }, answerPrice))
     .handle('availability', publicRead({ channels: ['B2C'], routeKey: 'products.availability' }, answerAvailability)),
-).pipe(Layer.provide(storefrontChannelBoundaryLive(productsChannelEntrypoint)), Layer.provide(Aead.layerWebCrypto));
+).pipe(
+  Layer.provide(ResourceServices.live),
+  Layer.provide(storefrontChannelBoundaryLive(productsChannelEntrypoint)),
+  Layer.provide(Aead.layerWebCrypto),
+);

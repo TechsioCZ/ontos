@@ -47,7 +47,7 @@ it.effect('answers a hidden Product page with the bytes of an unknown address, a
       stored.world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')]),
     ).toEqual([
       ['context', null],
-      ['pages', null],
+      ['product-details', null],
     ]);
     expect(stored.world.reads().map(({ url }) => url.pathname)).toEqual(
       absent.world.reads().map(({ url }) => url.pathname),
@@ -105,7 +105,7 @@ it.effect('holds missing, hidden and alias-to-hidden answers to the same floor a
       const { decision, world } = yield* Fiber.join(fiber);
       expect(world.reads().map(({ url }) => [url.pathname.split('/').at(-1), url.searchParams.get('view')])).toEqual([
         ['context', null],
-        ['pages', null],
+        ['product-details', null],
       ]);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(404);
       if (decision.kind === 'ANSWER') {
@@ -177,7 +177,7 @@ it.effect('uses only an explicit verified x-default, independently of the unpref
   Effect.gen(function* designated() {
     const implicit = yield* request({}, '/cs/cs-p/aku-vrtacka');
     const explicit = yield* request({ xDefaultLanguage: 'en' }, '/cs/cs-p/aku-vrtacka');
-    const queries = explicit.world.reads().filter(({ url }) => url.pathname.endsWith('/pages'));
+    const queries = explicit.world.reads().filter(({ url }) => url.pathname.endsWith('/product-details'));
     expect(queries).toHaveLength(1);
     expect(queries.every(({ url }) => !url.searchParams.has('bindingSnapshot'))).toBe(true);
     expect(implicit.decision.kind === 'RENDER' && implicit.decision.view.page.head.xDefault).toBeUndefined();

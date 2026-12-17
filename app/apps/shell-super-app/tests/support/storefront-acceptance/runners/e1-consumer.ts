@@ -162,13 +162,18 @@ const oneLinkPerReference: AcceptanceRunner = {
     checks.push(
       check('the Category is given an address', addressed.code === 0, 'exit 0', addressed.output.slice(-200)),
     );
+    const categoryPath = '/cs/cs-category/kategorie';
     const refusals = [
       { label: 'a hidden Product', reasons: ['UNKNOWN'], route: `/products/${context.acceptance.hidden.productId}` },
       { label: 'an unknown Product', reasons: ['UNKNOWN'], route: `/products/${UNKNOWN_PRODUCT}` },
-      { label: 'a Product Category', reasons: ['UNKNOWN'], route: `/categories/${category}` },
+      { label: 'a Product Category', reasons: ['UNKNOWN'], route: categoryPath },
     ];
     for (const { label, reasons, route } of refusals) {
-      const { answer, artifact } = yield* consumer.lookup(route, { language: 'cs' }, label);
+      const { answer, artifact } = yield* consumer.lookup(
+        route,
+        route === categoryPath ? { language: 'cs', path: categoryPath } : { language: 'cs' },
+        label,
+      );
       artifacts.push(artifact);
       checks.push(refusedAs(label, reasons, answer));
     }

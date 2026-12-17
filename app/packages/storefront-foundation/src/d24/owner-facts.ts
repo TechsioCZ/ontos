@@ -132,7 +132,8 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
   const { languages } = profile;
 
   const localeOf = (context: StorefrontRequestContext) => {
-    const locale = languages.find(({ language }) => language === context.language)?.catalogLocale;
+    const locale =
+      response?.catalogLocale ?? languages.find(({ language }) => language === context.language)?.catalogLocale;
     return locale === undefined
       ? Effect.fail(new OwnerConfigurationError({ reason: 'The language has no Catalog locale in the deployment' }))
       : Effect.succeed(locale);
@@ -175,9 +176,20 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     }),
   });
 
+  const selectedPurchase = (context: StorefrontRequestContext, productId: string, variantId: string) =>
+    page?.target.kind === 'PRODUCT' &&
+    page.target.productId === productId &&
+    page.variantId === variantId &&
+    page.language === context.language &&
+    response?.context.market?.marketId === context.market?.marketId &&
+    response?.context.market?.sellingLegalEntityId === context.market?.sellingLegalEntityId
+      ? page.purchase
+      : undefined;
+
   const price = PriceFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.price')(function* readPrice({
       context,
+      customerSession,
       productRef,
       quantity,
       unitId,
@@ -185,21 +197,29 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     }) {
       yield* reader.admit(context);
       if (
+        customerSession !== undefined ||
         productRef.tenantId !== context.application.tenantId ||
         variantRef.tenantId !== context.application.tenantId
       ) {
         return hidden;
       }
       const locale = yield* localeOf(context);
-      const result = yield* reader.read({
-        call: (client) =>
-          client.products.price({
-            params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
-            query: { locale, quantity, unitId, ...marketQuery(context) },
-          }),
-        context,
-        operation: 'products.price',
-      });
+      const selected = selectedPurchase(context, productRef.resourceId, variantRef.resourceId);
+      if (response !== undefined && selected === undefined) {
+        return hidden;
+      }
+      const result =
+        selected === undefined
+          ? yield* reader.read({
+              call: (client) =>
+                client.products.price({
+                  params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
+                  query: { locale, quantity, unitId, ...marketQuery(context) },
+                }),
+              context,
+              operation: 'products.price',
+            })
+          : ({ outcome: 'ANSWER', value: selected.price } as const);
       return yield* answerOf(result, (api) =>
         verified(
           api.productId === productRef.resourceId &&
@@ -216,6 +236,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
   const availability = AvailabilityFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.availability')(function* readAvailability({
       context,
+      customerSession,
       productRef,
       quantity,
       unitId,
@@ -229,15 +250,22 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         return hidden;
       }
       const locale = yield* localeOf(context);
-      const result = yield* reader.read({
-        call: (client) =>
-          client.products.availability({
-            params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
-            query: { locale, quantity, unitId, ...marketQuery(context) },
-          }),
-        context,
-        operation: 'products.availability',
-      });
+      const selected = selectedPurchase(context, productRef.resourceId, variantRef.resourceId);
+      if (response !== undefined && selected === undefined && customerSession === undefined) {
+        return hidden;
+      }
+      const result =
+        selected === undefined
+          ? yield* reader.read({
+              call: (client) =>
+                client.products.availability({
+                  params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
+                  query: { locale, quantity, unitId, ...marketQuery(context) },
+                }),
+              context,
+              operation: 'products.availability',
+            })
+          : ({ outcome: 'ANSWER', value: selected.availability } as const);
       return yield* answerOf(result, (api) =>
         verified(
           api.productId === productRef.resourceId &&

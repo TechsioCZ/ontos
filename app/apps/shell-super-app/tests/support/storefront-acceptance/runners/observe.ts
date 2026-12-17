@@ -1,6 +1,5 @@
 import { Effect } from 'effect';
 
-import { ownIdsOf } from '../callers.ts';
 import type { StartedDeployment } from '../deployments.ts';
 import type { RelayedCall } from '../owner-relay.ts';
 import { headerValue, headerValues } from '../raw-http.ts';
@@ -94,5 +93,4 @@ export const recordOwnerCall = (context: RunContext, row: string, call: RelayedC
   context.recorder.recordRaw(row, call.request, call.response, {
     caller: 'a storefront deployment, server to server',
     note,
-    statedToCaller: ownIdsOf(context.acceptance.clients, call),
   });

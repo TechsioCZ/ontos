@@ -62,7 +62,7 @@ const replayed = (
 ): RawRequest => {
   const url = new URL(call.request.path, 'https://edge.invalid');
   // Ask the standalone content intent with the same credential, language and market.
-  url.pathname = url.pathname.replace(/\/storefront\/v1\/pages$/u, SCOPED_READ);
+  url.pathname = url.pathname.replace(/\/storefront\/v1\/homepage$/u, SCOPED_READ);
   const market = url.searchParams.get('marketId');
   url.search = new URLSearchParams({ contentScope: 'STOREFRONT', language: 'cs' }).toString();
   if (market !== null) {
@@ -85,7 +85,24 @@ const scopedContent: AcceptanceRunner = {
     const homepage = Effect.fnUntraced(function* page(deployment: string, language: 'cs' | 'sk', note: string) {
       const started = yield* deploymentOfRun(context, deployment);
       const { host, path } = yield* homepageOf(context, deployment, language);
+      const mark = context.ownerCalls().length;
       const asked = yield* ask(context, ROW, started, host, { path }, note, { language });
+      const calls = context.ownerCalls().slice(mark);
+      if (asked.response.status === 200) {
+        const answer = pageAnswer(calls[0]);
+        checks.push(
+          check(
+            `${note} reads the localized homepage directly`,
+            calls.length === 1 &&
+              answer?.page.target.kind === 'HOMEPAGE' &&
+              answer.query.get('host') === host &&
+              answer.query.get('path') === path &&
+              answer.page.language === language,
+            'one matching homepage read',
+            String(calls.length),
+          ),
+        );
+      }
       artifacts.push(asked.artifact);
       return asked.response;
     });

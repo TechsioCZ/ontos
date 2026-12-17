@@ -16,7 +16,7 @@
  * - No fallback: another language, variant or context never answers instead.
  */
 import { Schema } from 'effect';
-import { ProductDestinationSchema } from './products.ts';
+import { ProductDestinationSchema } from './product-model.ts';
 
 import { ChangePositionSchema, ContentKindSchema } from './published-content/domain/content.ts';
 import { ContentLanguageSchema } from './published-content/domain/language.ts';

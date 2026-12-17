@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { OpenApi } from 'effect/http-api';
 
@@ -22,11 +22,83 @@ import {
   StorefrontContentPageSchema,
   StorefrontContentSchema,
 } from '../../src/product-content.ts';
+import {
+  HomepageQuerySchema,
+  HomepageResponseSchema,
+  LocalizedArticleQuerySchema,
+  LocalizedArticleResponseSchema,
+  LocalizedProductQuerySchema,
+  LocalizedProductResponseSchema,
+} from '../../src/host-bindings.ts';
 import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const id = '3f2c1b4a-0d5e-4f6a-8b7c-9d0e1f2a3b4c';
 const published = readStorefrontEndpoints(StorefrontApi).endpoints;
 const routeOf = (operationId: string) => published.find((endpoint) => endpoint.operationId === operationId);
+
+describe('Addressable storefront resources', () => {
+  it('distinguishes business operations before resolving a route', () => {
+    expect(routeOf('products.localized')?.path).toBe('/storefront/v1/product-details');
+    expect(routeOf('contents.localized')?.path).toBe('/storefront/v1/articles');
+    expect(routeOf('contents.homepage')?.path).toBe('/storefront/v1/homepage');
+    expect(
+      published.some(({ path }) =>
+        [
+          '/storefront/v1/pages',
+          '/storefront/v1/addresses',
+          '/storefront/v1/host-bindings',
+          '/storefront/v1/guest-sessions',
+        ].includes(path),
+      ),
+    ).toBe(false);
+    const input = { host: 'shop.example.org', language: 'cs', resource: `product:${id}` };
+    expect(Schema.is(LocalizedProductQuerySchema)(input)).toBe(true);
+    expect(Schema.is(LocalizedArticleQuerySchema)(input)).toBe(false);
+    expect(Schema.is(HomepageQuerySchema)(input)).toBe(false);
+    expect(Schema.is(LocalizedProductQuerySchema)({ ...input, resource: 'homepage' })).toBe(false);
+    expect(Schema.is(LocalizedArticleQuerySchema)({ ...input, resource: `content:${id}/about-us/TENANT` })).toBe(true);
+  });
+
+  it('requires the representation for each detail and excludes binding discovery from all three responses', () => {
+    const envelope = {
+      context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+      hostRevision: 1,
+      indexable: true,
+    };
+    const route = {
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: 'https://shop.example.org/cs',
+      disposition: 'CANONICAL',
+      host: 'shop.example.org',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    const home = { ...envelope, page: { ...route, target: { kind: 'HOMEPAGE' } } };
+    expect(Schema.is(HomepageResponseSchema)(home)).toBe(true);
+    expect(Schema.is(LocalizedArticleResponseSchema)(home)).toBe(false);
+    expect(Schema.is(LocalizedProductResponseSchema)(home)).toBe(false);
+    expect(
+      Schema.is(LocalizedProductResponseSchema)({
+        ...envelope,
+        page: { ...route, target: { kind: 'PRODUCT', productId: id } },
+      }),
+    ).toBe(false);
+    expect(
+      Schema.is(LocalizedArticleResponseSchema)({
+        ...envelope,
+        page: { ...route, target: { contentId: id, contentScope: 'TENANT', kind: 'CONTENT', useKey: 'about-us' } },
+      }),
+    ).toBe(false);
+    for (const response of [HomepageResponseSchema, LocalizedArticleResponseSchema, LocalizedProductResponseSchema]) {
+      const unknown = { ...envelope, page: { _tag: 'UNKNOWN' } };
+      const decode = Schema.decodeUnknownOption(response, { onExcessProperty: 'error' });
+      expect(Option.isSome(decode(unknown))).toBe(true);
+      expect(Option.isSome(decode({ ...unknown, binding: { hosts: [] } }))).toBe(false);
+    }
+  });
+});
 
 describe('Content, invitation and payment term preference routes', () => {
   it('publishes the Content reads to anonymous visitors and the changes to their customers', () => {
@@ -43,7 +115,9 @@ describe('Content, invitation and payment term preference routes', () => {
         .map(({ annotations, method, path }) => `${method} ${path} ${annotations.audience.actors.join(',')}`),
     ).toStrictEqual([
       'GET /storefront/v1/content-changes guest',
+      'GET /storefront/v1/homepage guest',
       'GET /storefront/v1/contents guest',
+      'GET /storefront/v1/articles guest',
       'GET /storefront/v1/products/:productId/contents/:useKey guest',
       'GET /storefront/v1/contents/:useKey guest',
       'GET /storefront/v1/products/:productId/variants/:variantId/contents/:useKey guest',

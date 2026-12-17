@@ -1,3 +1,4 @@
+import { isLocalizedResourceKey } from '@app/commerce-storefront-api-contracts/deployment';
 import { ModuleStateGateLive, TenantModuleStateService } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
@@ -105,7 +106,9 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
         {
           deadlineMillis,
           maxBodyBytes: 65_536,
-          maxOwnerAttempts: routeKey === 'pages.read' ? (addressAttempts ?? 49) : channelRouteOwnerAttempts(routeKey),
+          maxOwnerAttempts: isLocalizedResourceKey(routeKey)
+            ? (addressAttempts ?? 49)
+            : channelRouteOwnerAttempts(routeKey),
         },
       ]),
     ),

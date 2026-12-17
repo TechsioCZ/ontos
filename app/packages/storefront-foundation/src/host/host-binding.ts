@@ -1,4 +1,3 @@
-import type { StorefrontHostBindingsResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import type { StorefrontApplicationHostsResponse } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import type {
   CanonicalPublicUrl,
@@ -103,56 +102,6 @@ export const isApprovedHost = (
   profile: Pick<StorefrontDeploymentProfile, 'approvedHosts'>,
   host: NormalizedHost,
 ): boolean => profile.approvedHosts.some((approved) => isSameHost(approved.host, host));
-
-export interface HostBindingsResolutionInput {
-  /** What the Storefront API's host binding read answered the deployment's own client. */
-  readonly answer: StorefrontHostBindingsResponse;
-  readonly host: NormalizedHost;
-  /** The configuration: the application the deployment declares and the hosts it approves. */
-  readonly profile: Pick<StorefrontDeploymentProfile, 'application' | 'approvedHosts'>;
-}
-
-/**
- * The serving gate. A host is `BOUND` only when three things agree: the host the request names is one the profile
- * approves, the application the API verified the client for is the profile's own (Tenant, declared id and Registry id,
- * each compared and none assumed), and the API lists the host as Current for that application now. A host any of them
- * does not hold, among them one the application released, is `UNKNOWN_HOST` and admits nothing.
- *
- * An answer about another Tenant or application than the profile's is the deployment's failure to know, never a value
- * of the answer: the configuration and the verified client disagree, and no request is served until they agree.
- * Nothing the gate answers is kept as permission; the caller asks again for the next request.
- */
-export const hostResolutionFromBindings = ({
-  answer,
-  host,
-  profile,
-}: HostBindingsResolutionInput): Result.Result<HostResolution, HostAdmissionUnavailableError> => {
-  if (!isSameApplication(profile.application, answer)) {
-    return unavailable(
-      'The Storefront API verified the client for another Tenant or application than the profile declares',
-    );
-  }
-  if (!isApprovedHost(profile, host)) {
-    return Result.succeed({ outcome: 'UNKNOWN_HOST' });
-  }
-  const listed = answer.hosts.filter((entry) => isSameHost(entry.host, host));
-  const [entry] = listed;
-  if (entry === undefined) {
-    return Result.succeed({ outcome: 'UNKNOWN_HOST' });
-  }
-  if (listed.length > 1) {
-    return Result.succeed({ outcome: 'CONFLICT' });
-  }
-  return Schema.decodeUnknownResult(HostBindingRevisionSchema)(entry.revision).pipe(
-    Result.mapError(
-      () => new HostAdmissionUnavailableError({ reason: 'The Storefront API answered an invalid host revision' }),
-    ),
-    Result.map((bindingRevision): HostResolution => ({
-      binding: { application: profile.application, bindingRevision, host, state: 'CURRENT' },
-      outcome: 'BOUND',
-    })),
-  );
-};
 
 export class PublicUrlRefused extends Schema.TaggedError<PublicUrlRefused>()('PublicUrlRefused', {
   reason: Schema.Literals(['HOST_NOT_APPROVED', 'HOST_NOT_BOUND', 'URL_INVALID', 'WRONG_APPLICATION']),

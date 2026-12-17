@@ -5,7 +5,7 @@ import { deploymentFixtures } from '../support/storefront-acceptance/fixtures.ts
 import { scanForLeaks } from '../support/storefront-acceptance/scanners.ts';
 
 // Request a configured language path so a missing language cannot mask a host admission failure.
-// Discovery is online, while the Market is deliberately offline.
+// The homepage request requires a Market choice.
 const [served, ...others] = deploymentFixtures;
 const approved = served?.languages ?? [];
 const foreign = others.flatMap(({ hosts }) => hosts);
@@ -17,7 +17,7 @@ const answerOf = async (page: Page, host: string, segment: string) => {
 };
 
 for (const { preferredHost: host, urlSegment = '' } of approved) {
-  test(`${host}, approved by discovery, is answered by its deployment with the guard's headers and no credential`, async ({
+  test(`${host}, approved by the deployment, is answered by its deployment with the guard's headers and no credential`, async ({
     page,
   }) => {
     const { headers, html, status } = await answerOf(page, host, urlSegment);

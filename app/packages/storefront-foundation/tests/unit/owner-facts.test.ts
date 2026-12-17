@@ -1,3 +1,4 @@
+import { LocalizedProductResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -304,6 +305,59 @@ const purchase = {
   unitId,
   variantRef: variantRef(),
 };
+
+it.effect('uses the exact guest purchase in the product response without calling price or availability again', () =>
+  Effect.gen(function* selected() {
+    const network = fakeNetwork([]);
+    const market = {
+      marketId: marketOne,
+      selectionSource: 'BOOTSTRAP_DEFAULT',
+      sellingLegalEntityId: sellerOne,
+    } as const;
+    const ask = { ...purchase, context: context({ market }) };
+    const response = Schema.decodeUnknownSync(LocalizedProductResponseSchema)({
+      catalogLocale: 'cs-CZ',
+      context: { channel: 'B2C', choices: [], market, status: 'RESOLVED' },
+      hostRevision: 3,
+      indexable: true,
+      page: {
+        _tag: 'FOUND',
+        alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+        canonicalUrl: 'https://shop.example.test/cs/cs-product/drill',
+        disposition: 'CANONICAL',
+        host: 'shop.example.test',
+        language: 'cs-CZ',
+        path: '/cs/cs-product/drill',
+        product: exampleBody('products.detail', 200),
+        purchase: {
+          availability: exampleBody('products.availability', 200, { quantity: '2' }),
+          price: exampleBody('products.price', 200, { quantity: '2' }),
+        },
+        revision: 1,
+        target: { kind: 'PRODUCT', productId },
+        variantId,
+      },
+    });
+    const check = Effect.gen(function* checkSelection() {
+      const prices = yield* PriceFacts;
+      const available = yield* AvailabilityFacts;
+      expect(yield* prices.read(ask)).toMatchObject({
+        facts: { amount: '24.90', outcome: 'PRICED' },
+        outcome: 'DISCLOSED',
+      });
+      expect(yield* available.read(ask)).toMatchObject({ facts: { outcome: 'INDETERMINATE' }, outcome: 'DISCLOSED' });
+      expect(yield* prices.read({ ...ask, customerSession: Redacted.make('signed-in') })).toEqual({
+        outcome: 'NOT_DISCLOSED',
+      });
+      expect(yield* prices.read({ ...ask, quantity: '3' }).pipe(Effect.flip)).toBeInstanceOf(
+        OwnerResponseMismatchError,
+      );
+      expect(yield* available.read({ ...ask, context: context() })).toEqual({ outcome: 'NOT_DISCLOSED' });
+    });
+    yield* check.pipe(Effect.provide(pageLayer(network, 8, undefined, response)));
+    expect(network.seen).toHaveLength(0);
+  }),
+);
 
 it.effect('asks the price and the availability of the exact purchase and checks each answer is for it', () =>
   Effect.gen(function* exact() {

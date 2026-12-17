@@ -66,7 +66,6 @@ const answers = {
   CONTENT_NOT_PUBLISHED: unpublished,
   FORBIDDEN: ({ signedIn }) =>
     signedIn === true ? { outcome: 'FORBIDDEN' } : { outcome: 'NOT_FOUND', reason: 'MASKED' },
-  HOST_ADMISSION_REFUSED: configuration,
   HOST_ADMISSION_UNAVAILABLE: indeterminate,
   HOST_CONFLICT: configuration,
   HOST_NOT_CURRENT: unknown,

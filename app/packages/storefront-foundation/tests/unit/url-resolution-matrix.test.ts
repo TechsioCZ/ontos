@@ -161,28 +161,15 @@ it.effect('keeps the owner evidence out of everything a visitor is told and out 
   }),
 );
 
-// B3-D3, IC-a: a Category has no public read yet: the capability is told as an outage, after the gate disclosed it
-it.effect('blocks a disclosed Category on the missing public read and masks a hidden one', () =>
+it.effect('keeps unsupported categories unknown without reading a category or disclosing its target', () =>
   Effect.gen(function* category() {
-    const target = categoryTarget(11);
-    const row = canonicalRow({ path: '/cs/kategorie/naradi', target });
-    const blocked = world({
-      addresses: [row],
-      category: Effect.fail(
-        new OwnerCapabilityMissingError({ capability: 'PRODUCT_CATEGORY_PUBLIC_READ', reason: 'no read' }),
-      ),
-      gate: open,
-    });
-    const answered = yield* blocked.resolve({ rawPath: '/cs/kategorie/naradi' });
-    expect(answered.publicOutcome).toEqual({ outcome: 'UNAVAILABLE', reason: 'CAPABILITY_MISSING' });
-    expect(answered.diagnostic?.reason).toBe('OWNER_CAPABILITY_MISSING');
-    const masked = yield* world({
-      addresses: [row],
-      gate: hidden,
-    }).resolve({
-      rawPath: '/cs/kategorie/naradi',
-    });
-    expect(masked.publicOutcome).toEqual({ outcome: 'NOT_FOUND', reason: 'MASKED' });
+    const path = '/cs/kategorie/naradi';
+    const row = canonicalRow({ path, target: categoryTarget(11) });
+    const blocked = world({ addresses: [row], gate: open });
+    const answered = yield* blocked.resolve({ rawPath: path });
+    expect(answered.publicOutcome).toEqual({ outcome: 'NOT_FOUND', reason: 'UNKNOWN' });
+    expect(blocked.calls.gate).toHaveLength(0);
+    expect(blocked.calls.category).toHaveLength(0);
   }),
 );
 
@@ -238,8 +225,6 @@ const down = (code: string) => Effect.fail(new OwnerUnavailableError({ ownerCode
 // B3-F07, B3-F08: a mandatory component that fails fails the whole request, as an outage and never as absence
 it.effect('answers the failure of every mandatory component the resolver reads as an outage and never as a page', () =>
   Effect.gen(function* mandatory() {
-    const category = categoryTarget(11);
-    const categoryRow = canonicalRow({ path: '/cs/kategorie/naradi', target: category });
     const contentRow = canonicalRow({ path: '/cs/clanky/o-nas', target: contentTarget(30) });
     const asked = [
       ['MARKET', world({ ...shown, addresses: [productRow], market: down('MARKET') }), productPath],
@@ -253,15 +238,6 @@ it.effect('answers the failure of every mandatory component the resolver reads a
           gate: open,
         }),
         '/cs/clanky/o-nas',
-      ],
-      [
-        'CATEGORY_FACTS',
-        world({
-          addresses: [categoryRow],
-          category: down('K'),
-          gate: open,
-        }),
-        '/cs/kategorie/naradi',
       ],
       ['ADDRESS', world({ unavailable: true }), productPath],
     ] as const;

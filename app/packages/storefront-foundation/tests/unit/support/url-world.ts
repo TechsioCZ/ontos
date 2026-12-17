@@ -19,7 +19,7 @@ import type { StorefrontRouteTarget } from '@app/storefront-url-contracts';
 import { Effect, Layer, Match, Schema } from 'effect';
 import { deploymentLayer } from '../../support/deployment.ts';
 import { multilingualProfile } from './host-fixtures.ts';
-import { open, recordedOwners } from './routing-fixtures.ts';
+import { content, detail, open, recordedOwners } from './routing-fixtures.ts';
 
 export const profile = multilingualProfile({ contentUses: { homepage: [], product: [] } });
 export const czechHost = 'obchod.example.test';
@@ -77,25 +77,23 @@ interface WorldOptions extends Replies {
   readonly unavailable?: boolean;
 }
 
+const pageReply = (page: Schema.Json) =>
+  json(200, {
+    context: { channel: 'B2C', choices: [], ...resolvedMarket },
+    hostRevision: 1,
+    indexable: true,
+    page,
+  });
 /** Script only the authenticated D24 wire. The deployed resolver makes and decodes each request. */
 export const world = (options: WorldOptions = {}) => {
   const deployment = options.deployment ?? profile;
   const owners = recordedOwners({ gate: open, ...options });
   const marketQueries: MarketFactsQuery[] = [];
   const addresses: SeenRequest[] = [];
-  const pageReply = (page: Schema.Json) =>
-    json(200, {
-      binding: {
-        ...deployment.application,
-        hosts: deployment.approvedHosts.map(({ host }) => ({ host, revision: 1 })),
-      },
-      context: { channel: 'B2C', choices: [], ...resolvedMarket },
-      page,
-    });
   const network = fakeNetwork([
     [(seen) => seen.url.pathname.endsWith('/token'), referenceTokenIssued('test-token')],
     [
-      (seen) => seen.url.pathname.endsWith('/pages'),
+      (seen) => ['/product-details', '/articles', '/homepage'].some((path) => seen.url.pathname.endsWith(path)),
       (seen: SeenRequest) => {
         addresses.push(seen);
         if (options.unavailable === true) {
@@ -115,11 +113,21 @@ export const world = (options: WorldOptions = {}) => {
                 (entry) => entry.revision !== null && routeTargetEquivalence(entry.target, matched.target),
               )
             : matched;
-        if (current === undefined || current.revision === null) {
+        if (current === undefined || current.revision === null || current.target.kind === 'PRODUCT_CATEGORY') {
           return pageReply({ _tag: 'UNKNOWN' });
         }
+        const payload = Match.value(current.target).pipe(
+          Match.discriminatorsExhaustive('kind')({
+            CONTENT: ({ contentRef }) => ({ content: content(10, { contentId: contentRef.resourceId }) }),
+            HOMEPAGE: () => ({}),
+            PRODUCT: ({ productRef }) => ({ product: detail(10, [], { productId: productRef.resourceId }) }),
+          }),
+        );
         return pageReply({
+          ...payload,
           _tag: 'FOUND',
+          alternates: { entries: [], revision: current.revision, status: 'COMPLETE' },
+          canonicalUrl: `https://${czechHost}${current.path}`,
           disposition: matched === current ? 'CANONICAL' : 'PERMANENT',
           host: czechHost,
           language: 'cs',

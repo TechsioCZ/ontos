@@ -16,6 +16,7 @@ import type {
   StorefrontRequestContext,
 } from '@app/storefront-url-contracts';
 import { Effect } from 'effect';
+import type { Redacted } from 'effect';
 
 import { hasOwnWords, labelsOf } from '../storefront/labels.ts';
 import { homepageReads } from './homepage-reads.ts';
@@ -95,7 +96,11 @@ const failuresOfPage = {
  * outcome and the facts of the target, after the revision of its address was proven again: nothing of the page is read
  * by the route, so what is rendered is what the gate released.
  */
-export const pageReads = (profile: StorefrontDeploymentProfile, quantity?: string) =>
+export const pageReads = (
+  profile: StorefrontDeploymentProfile,
+  quantity?: string,
+  customerSession?: Redacted.Redacted,
+) =>
   Effect.fn('StorefrontBff.pageReads')(function* reads(page: PageAsk) {
     const { outcome } = page;
     const presentation = presentationOf(page.context);
@@ -124,8 +129,14 @@ export const pageReads = (profile: StorefrontDeploymentProfile, quantity?: strin
     }
     const context = { ...page.context, market: decision.market };
     const safe = yield* safeTargetOf(context, outcome);
-    const view = yield* buildPageView({ context, outcome, presentation, profile, quantity, safe }).pipe(
-      Effect.catchTags(failuresOfPage),
-    );
+    const view = yield* buildPageView({
+      context,
+      customerSession,
+      outcome,
+      presentation,
+      profile,
+      quantity,
+      safe,
+    }).pipe(Effect.catchTags(failuresOfPage));
     return { market: decision.market, page: view };
   });

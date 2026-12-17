@@ -172,9 +172,18 @@ export const detectors = {
     rules: [exists(`${application}/src/storefront/price-view.tsx`)],
   },
   'd1.public-lookup': {
-    describe: 'D24 serves public address lookup',
+    describe: 'D24 mounts distinct localized product, article and homepage reads',
     lane: 'd1',
-    rules: [matches('verticals/commerce-storefront-api/api/application/read-page.ts', /readPage/u)],
+    rules: [
+      matches(
+        'verticals/commerce-storefront-api/api/ingress/products-ingress.ts',
+        /routeKey:\s*'products\.localized'/u,
+      ),
+      matches(
+        'verticals/commerce-storefront-api/api/ingress/contents-ingress.ts',
+        both(/routeKey:\s*'contents\.localized'/u, /routeKey:\s*'contents\.homepage'/u),
+      ),
+    ],
   },
   'd1.registry-reader': {
     describe: 'Registry mounts the protected address Read for scoped workloads',

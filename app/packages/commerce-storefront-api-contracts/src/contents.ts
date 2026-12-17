@@ -1,6 +1,12 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import {
+  LocalizedArticleQuerySchema,
+  LocalizedArticleResponseSchema,
+  HomepageQuerySchema,
+  HomepageResponseSchema,
+} from './host-bindings.ts';
 import { storefrontEndpoints } from './annotations.ts';
 import type { StorefrontEndpointFacts } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
@@ -8,6 +14,7 @@ import {
   STOREFRONT_APPLICATION_HOSTS,
   CATALOG_PRODUCT_PAGE,
   anonymousVisitor,
+  edgeTest,
   CATALOG_PRODUCT_DETAIL,
   composed,
   PRODUCT_LISTING,
@@ -127,7 +134,33 @@ const contentRead = (entry: {
 
 export const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED_CONTENT] as const;
 
+export const localizedRead = (purpose: string, additionalOperations: readonly string[] = []) =>
+  publicRead({
+    audience: anonymousVisitor,
+    errorCodes: subjectTextCodes,
+    ownerOperations: [
+      'commerce.customer-context.api.market-bootstrap-resolution',
+      STOREFRONT_APPLICATION_HOSTS,
+      ...subjectOperations,
+      PRODUCT_LISTING,
+      CATALOG_PRODUCT_PAGE,
+      ...additionalOperations,
+    ],
+    positive: [edgeTest('localized-resources', 'RD-07'), composed('localized-resources', 'ID-02', 'ID-03')],
+    purpose,
+  });
+
 const contentsEndpoints = [
+  HttpApiEndpoint.get('localized', '/storefront/v1/articles', {
+    error: storefrontProblemSchemas,
+    query: LocalizedArticleQuerySchema,
+    success: LocalizedArticleResponseSchema,
+  }),
+  HttpApiEndpoint.get('homepage', '/storefront/v1/homepage', {
+    error: storefrontProblemSchemas,
+    query: HomepageQuerySchema,
+    success: HomepageResponseSchema,
+  }),
   HttpApiEndpoint.get('read', '/storefront/v1/contents/:useKey', {
     error: storefrontProblemSchemas,
     params: useParams,
@@ -175,12 +208,18 @@ export const contentsGroupDefinition = HttpApiGroup.make('contents')
         purpose:
           'The Content changes after a change position, to refresh held Content. A position ahead of every change answers CONTENT_CHANGES_RESTART_REQUIRED: discard what is held and start again from the first page. Without `contentScope` the feed is the Tenant’s and a position is the Tenant’s own number. With `CHANNEL` or `STOREFRONT` the feed is that scope’s and a position is bound to it: keep one position for each scope, and a position of another scope or Storefront is REQUEST_INVALID.',
       }),
+      homepage: localizedRead(
+        'Read the homepage at its public host and path, or request homepage in a language. Supply up to 14 required scoped texts in homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing required texts hide the homepage. Supply marketId and sellingLegalEntityId together when needed. Returns canonical and verified alternate URLs or a routing outcome.',
+      ),
       list: contentRead({
         errorCodes: contentCodes,
         ownerOperations: [PUBLISHED_CONTENT_SET],
         purpose:
           'One page of the uses determined for the asked `contentScope` (the Tenant when it is absent), for a storefront that holds nothing yet or knows no Content id. Uses about a Product the storefront does not show are left out. A `CHANNEL` or `STOREFRONT` cursor and change position belong to that scope: a cursor of another scope is REQUEST_INVALID, and a Storefront the owner no longer confirms for the Channel is STOREFRONT_NOT_CURRENT.',
       }),
+      localized: localizedRead(
+        'Read a localized article by host and path or by host, language and content:UUID/useKey/scope. Returns the published text with its authorized destinations. Supply marketId and sellingLegalEntityId together when needed. Returns canonical and verified alternate URLs or a routing outcome. Set includeHomepage=true for an optional homepage breadcrumb verified against homepageUses at the same routing revision.',
+      ),
       'product-read': contentRead({
         errorCodes: subjectTextCodes,
         ownerOperations: [...subjectOperations, STOREFRONT_APPLICATION_HOSTS, CATALOG_PRODUCT_PAGE],
