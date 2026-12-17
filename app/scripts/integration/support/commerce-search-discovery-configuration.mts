@@ -104,6 +104,41 @@ export const discoveryPreviewRevision = (
 
 const unexpected = (action: string) => Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));
 
+const discoveryLexiconRules = [
+  {
+    kind: 'ADD',
+    rule: {
+      from: 'TV',
+      kind: 'ONE_WAY',
+      languageTag: 'cs-CZ',
+      revision: '1',
+      ruleId: 'discovery-cs-screen',
+      to: ['televizor'],
+    },
+  },
+  {
+    kind: 'ADD',
+    rule: {
+      from: 'golden',
+      kind: 'ONE_WAY',
+      languageTag: 'en-US',
+      revision: '1',
+      ruleId: 'discovery-en-gold',
+      to: ['yellow'],
+    },
+  },
+  {
+    kind: 'ADD',
+    rule: {
+      from: 'stolu',
+      kind: 'ONE_WAY',
+      languageTag: 'cs-CZ',
+      revision: '1',
+      ruleId: 'discovery-cs-board',
+      to: ['desky'],
+    },
+  },
+] as const;
 const validate = 'validate-search-configuration';
 const productsOnly = {
   autocompleteLimits: { categories: 0, content: 0, products: 1 },
@@ -127,11 +162,13 @@ const lexicalDefaults = {
   variantPolicy: 'STRICT_COMPATIBILITY',
   wordPrefixEnabled: true,
 } as const;
+// Content title is the only text the Content owner matches. With it off, the Content group must be off too.
+const unmatchableContent = {
+  fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
+  priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+} as const;
 const policies = {
-  contentField: {
-    fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-    priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-  },
+  contentField: { ...unmatchableContent, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
   defaults: lexicalDefaults,
   maximum: {
     ...lexicalDefaults,
@@ -142,6 +179,7 @@ const policies = {
   productsOnly,
   relevanceOrder: { ...productsOnly, defaultSort: 'RELEVANCE' },
   titleOrder: { ...productsOnly, defaultSort: 'TITLE_ASC' },
+  unmatchableContent,
 } as const;
 const generations = {
   contentField: 0,
@@ -151,6 +189,7 @@ const generations = {
   productsOnly: 2,
   relevanceOrder: 4,
   titleOrder: 3,
+  unmatchableContent: 0,
 } as const;
 interface Prior {
   readonly activationId: string;
@@ -163,30 +202,43 @@ type ReadyDraft =
   | { readonly policy: 'productsOnly'; readonly prior: Prior }
   | { readonly policy: 'defaults' | 'titleOrder' | 'relevanceOrder'; readonly prior: Prior };
 const publish = 'activate-storefront-search-configuration';
-const prepareDraft = Effect.fnUntraced(function* prepareDraft(
-  input: ActivationAccess,
-  draft:
-    | ReadyDraft
-    | { readonly definitionRef: AttributeDefinitionRef; readonly policy: 'private'; readonly prior: Prior },
-) {
-  const generation = generations[draft.policy];
-  const tenantId = yield* Schema.decodeUnknownEffect(StorefrontRegistryTenantIdSchema)(input.tenantId);
-  const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
-  const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-  const baseUrl = input.ownerBaseUrl('commerce-search');
-  const { compositionRevision } = input;
-  const credentials = Effect.fnUntraced(function* credentials(action: string) {
+/** A fresh buyer authorization and idempotency key for every owner Action. */
+const ownerCredentials = (input: ActivationAccess) =>
+  Effect.fnUntraced(function* credentials(action: string) {
     const authorization = yield* input
       .signBuyer('commerce-search', false)
       .pipe(Effect.mapError(() => new Error(`Discovery fixture ${action}: buyer authorization unavailable`)));
     return [
       Redacted.value(authorization),
       randomUUID(),
-      { baseUrl, compositionRevision, idempotencyKey: randomUUID() },
+      {
+        baseUrl: input.ownerBaseUrl('commerce-search'),
+        compositionRevision: input.compositionRevision,
+        idempotencyKey: randomUUID(),
+      },
     ] as const;
   });
-  // The lexicon edit and the refused private draft advance the draft without advancing the generation.
-  const expectedDraftVersion = { ...generations, private: 4, relevanceOrder: 6, titleOrder: 5 }[draft.policy];
+const prepareDraft = Effect.fnUntraced(function* prepareDraft(
+  input: ActivationAccess,
+  draft:
+    | ReadyDraft
+    | { readonly policy: 'unmatchableContent'; readonly prior?: never }
+    | { readonly definitionRef: AttributeDefinitionRef; readonly policy: 'private'; readonly prior: Prior },
+) {
+  const generation = generations[draft.policy];
+  const tenantId = yield* Schema.decodeUnknownEffect(StorefrontRegistryTenantIdSchema)(input.tenantId);
+  const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
+  const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+  const { compositionRevision } = input;
+  const credentials = ownerCredentials(input);
+  // The lexicon edit and the refused drafts advance the draft without advancing the generation.
+  const expectedDraftVersion = {
+    ...generations,
+    contentField: 1,
+    private: 4,
+    relevanceOrder: 6,
+    titleOrder: 5,
+  }[draft.policy];
   const save = 'save-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
@@ -228,41 +280,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   let { revisionId } = saved;
   if (draft.policy === 'productsOnly') {
     const lexicon = 'save-search-lexicon-draft';
-    const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)([
-      {
-        kind: 'ADD',
-        rule: {
-          from: 'TV',
-          kind: 'ONE_WAY',
-          languageTag: 'cs-CZ',
-          revision: '1',
-          ruleId: 'discovery-cs-screen',
-          to: ['televizor'],
-        },
-      },
-      {
-        kind: 'ADD',
-        rule: {
-          from: 'golden',
-          kind: 'ONE_WAY',
-          languageTag: 'en-US',
-          revision: '1',
-          ruleId: 'discovery-en-gold',
-          to: ['yellow'],
-        },
-      },
-      {
-        kind: 'ADD',
-        rule: {
-          from: 'stolu',
-          kind: 'ONE_WAY',
-          languageTag: 'cs-CZ',
-          revision: '1',
-          ruleId: 'discovery-cs-board',
-          to: ['desky'],
-        },
-      },
-    ]);
+    const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(discoveryLexiconRules);
     const edited = yield* runDiscoveryOwnerAction(
       lexicon,
       SaveSearchLexiconDraftResultSchema,
@@ -383,6 +401,17 @@ const activateReady = (input: ActivationAccess, draft: Exclude<ReadyDraft, { rea
 export const activateDiscoveryContentField = Effect.fn('Discovery.activateContentField')(function* activateContent(
   input: ActivationAccess,
 ) {
+  // Content title off with the Content group still on could only ever answer empty: validation must refuse it.
+  const refused = yield* prepareDraft(input, { policy: 'unmatchableContent' });
+  if (
+    refused.validation.outcome !== 'BLOCKED' ||
+    refused.validation.problems.length !== 1 ||
+    refused.validation.problems[0] !== 'UNMATCHABLE_GROUP' ||
+    refused.validation.warnings.length !== 0
+  ) {
+    return yield* unexpected(validate);
+  }
+  yield* expectDiscoveryBlockedActivation(refused.invoke());
   const { compositionRevision, revision, storefrontAppId, tenantId } = yield* activateReady(input, {
     policy: 'contentField',
   });
@@ -546,4 +575,88 @@ export const observeDiscoveryTitleOrder = Effect.fn('Discovery.observeTitleOrder
     activationRevision: () => createHash('sha256').update(title.revision).update(restored.revision).digest('hex'),
     restoredConfigurationProof,
   };
+});
+
+/** A Czech synonym that only the retirement scenario uses: its alias matches nothing directly. */
+export const discoveryRetiredSynonym = Object.freeze({
+  alias: 'vulkan',
+  ruleId: 'discovery-cs-retired',
+  target: 'kameninova',
+});
+const retiredRule = {
+  kind: 'ADD',
+  rule: {
+    from: discoveryRetiredSynonym.alias,
+    kind: 'ONE_WAY',
+    languageTag: 'cs-CZ',
+    revision: '1',
+    ruleId: discoveryRetiredSynonym.ruleId,
+    to: [discoveryRetiredSynonym.target],
+  },
+} as const;
+// Both steps follow the restored relevance order (draft 7, generation 5). Saving the lexicon replaces the
+// storefront layer, so it repeats every rule. Only the defining layer may retire a rule, and it keeps the ADD.
+const lexiconSteps = {
+  add: { changes: [...discoveryLexiconRules, retiredRule], expectedDraftVersion: 7, generation: 5 },
+  retire: {
+    changes: [...discoveryLexiconRules, retiredRule, { kind: 'RETIRE', ruleId: discoveryRetiredSynonym.ruleId }],
+    expectedDraftVersion: 8,
+    generation: 6,
+  },
+} as const;
+
+/** Save, validate READY and activate one lexicon step for the storefront, with no options change. */
+export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(function* activateLexicon(
+  input: ActivationAccess,
+  step: keyof typeof lexiconSteps,
+) {
+  const { changes: raw, expectedDraftVersion, generation } = lexiconSteps[step];
+  const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
+  const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+  const credentials = ownerCredentials(input);
+  const lexicon = 'save-search-lexicon-draft';
+  const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(raw);
+  const edited = yield* runDiscoveryOwnerAction(
+    lexicon,
+    SaveSearchLexiconDraftResultSchema,
+    executeSaveSearchLexiconDraftWithAuthorization(
+      { changes, expectedDraftVersion, target },
+      ...(yield* credentials(lexicon)),
+    ),
+  );
+  if (edited.draftVersion !== expectedDraftVersion + 1) {
+    return yield* unexpected(lexicon);
+  }
+  const { revisionId } = edited;
+  const validation = yield* runDiscoveryOwnerAction(
+    validate,
+    ValidateSearchConfigurationResultSchema,
+    executeValidateSearchConfigurationWithAuthorization(
+      { expectedGeneration: generation, revisionId, target },
+      ...(yield* credentials(validate)),
+    ),
+  );
+  if (
+    validation.outcome !== 'READY' ||
+    validation.observedGeneration !== generation ||
+    validation.revisionId !== revisionId
+  ) {
+    return yield* unexpected(validate);
+  }
+  const activation = yield* runDiscoveryOwnerAction(
+    publish,
+    ActivateStorefrontSearchConfigurationResultSchema,
+    executeActivateStorefrontSearchConfigurationWithAuthorization(
+      {
+        expectedGeneration: generation,
+        operation: { kind: 'ACTIVATE', revisionId, validationId: validation.validationId },
+        storefrontAppId,
+      },
+      ...(yield* credentials(publish)),
+    ),
+  );
+  if (activation.generation !== generation + 1 || activation.revisionId !== revisionId) {
+    return yield* unexpected(publish);
+  }
+  return yield* Effect.void;
 });

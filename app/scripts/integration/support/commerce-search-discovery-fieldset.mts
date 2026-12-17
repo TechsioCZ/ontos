@@ -178,11 +178,12 @@ export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(fun
       const items = visible
         ? [{ contentId: own.contentId, language, link: discoveryUnavailableLink, name: title, useKey }]
         : [];
+      // Without its title field the Content group is switched off, never an empty group that looks searched.
       const full = yield* exchange(token, 'searches', visible);
       if (
         !isDeepStrictEqual(full, {
           categories: { items: [], state: 'ready' },
-          content: { items, state: 'ready' },
+          content: visible ? { items, state: 'ready' } : { state: 'disabled' },
           products: { items: [], total: 0 },
           state: 'results',
         })
@@ -190,13 +191,13 @@ export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(fun
         return yield* Effect.fail(failure());
       }
       const suggest = yield* exchange(token, 'search-suggestions', visible);
+      const groups = [
+        { group: 'PRODUCTS', items: [] },
+        { group: 'CATEGORIES', items: [] },
+      ];
       if (
         !isDeepStrictEqual(suggest, {
-          groups: [
-            { group: 'PRODUCTS', items: [] },
-            { group: 'CATEGORIES', items: [] },
-            { group: 'CONTENT', items },
-          ],
+          groups: visible ? [...groups, { group: 'CONTENT', items }] : groups,
           state: 'suggestions',
         })
       ) {

@@ -40,23 +40,51 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
   };
   const { storefrontAppId, tenantId } = input.tenants.second;
   const target = { kind: 'STOREFRONT', storefrontAppId };
+  const refusedRevisionId = randomUUID();
+  const refusedValidationId = randomUUID();
   const revisionId = randomUUID();
   const validationId = randomUUID();
+  const titleOff = {
+    fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
+    priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+  };
+  // Content title off with the Content group on is refused first. Only the draft that also disables the group activates.
   const receipts = [
-    { draftVersion: 1, revisionId },
+    { draftVersion: 1, revisionId: refusedRevisionId },
+    {
+      observedGeneration: 0,
+      outcome: 'BLOCKED',
+      problems: ['UNMATCHABLE_GROUP'],
+      revisionId: refusedRevisionId,
+      validationId: refusedValidationId,
+      warnings: [],
+    },
+    {
+      _tag: 'ActivateStorefrontSearchConfigurationActionConflictProblem',
+      code: 'stale_validation',
+      detail: 'The Action conflicts with current state.',
+      status: 409,
+      title: 'Action conflict',
+      type: 'https://ontos.dev/problems/action-conflict',
+    },
+    { draftVersion: 2, revisionId },
     { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
     { activationId: randomUUID(), generation: 1, revisionId },
   ];
   const bodies = [
+    { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
+    { expectedGeneration: 0, revisionId: refusedRevisionId, target },
     {
-      expectedDraftVersion: 0,
+      expectedGeneration: 0,
+      operation: { kind: 'ACTIVATE', revisionId: refusedRevisionId, validationId: refusedValidationId },
+      storefrontAppId,
+    },
+    {
+      expectedDraftVersion: 1,
       options: [
         {
           ...target,
-          options: {
-            fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-            priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-          },
+          options: { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
         },
       ],
       target,
@@ -80,21 +108,21 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
       expect(seen.size).toBe(5);
       expect(request.method).toBe('POST');
       expect(request.url).toBe(
-        `https://fixture.invalid/commerce-search-api/commerce-search/actions/${actions[writes]}`,
+        `https://fixture.invalid/commerce-search-api/commerce-search/actions/${actions[writes % actions.length]}`,
       );
       expect(request.headers.get('authorization')).toBe(`Bearer ${tenantId}-commerce-search-false`);
       expect(request.headers.get('x-ontos-composition-revision')).toBe(input.composition.revision);
       expect(decode(await request.text())).toStrictEqual(bodies[writes]);
       const receipt = receipts[writes];
       writes += 1;
-      return Response.json(receipt);
+      return Response.json(receipt, { status: writes === 3 ? 409 : 200 });
     }),
   );
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
       const index = seen.size;
       expect(index).toBeLessThan(10);
-      expect(writes).toBe(index < 5 ? 0 : 3);
+      expect(writes).toBe(index < 5 ? 0 : receipts.length);
       const step = index % 5;
       const second = step >= 2;
       const detail = step === 4;
@@ -119,7 +147,8 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
         );
         expect(decode(raw)).toStrictEqual({ locale: language, query: 'průvodce' });
       }
-      const items = second && index >= 5 ? [] : [{ contentId, language, link, name, useKey }];
+      const disabled = second && index >= 5;
+      const items = [{ contentId, language, link, name, useKey }];
       const publication = {
         ...secondPage,
         blocks: [{ blockId: 'body', spans: [{ text: name, type: 'text' }], subjects: [], type: 'paragraph' }],
@@ -134,13 +163,13 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
             groups: [
               { group: 'PRODUCTS', items: [] },
               { group: 'CATEGORIES', items: [] },
-              { group: 'CONTENT', items },
+              ...(disabled ? [] : [{ group: 'CONTENT', items }]),
             ],
             state: 'suggestions',
           }
         : {
             categories: { items: [], state: 'ready' },
-            content: { items, state: 'ready' },
+            content: disabled ? { state: 'disabled' } : { items, state: 'ready' },
             products: { items: [], total: 0 },
             state: 'results',
           };
@@ -163,6 +192,6 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
     secondPage,
   }).pipe(Effect.provideService(HttpClient.HttpClient, client));
   expect(seen.size).toBe(10);
-  expect(writes).toBe(3);
+  expect(writes).toBe(receipts.length);
   return proof;
 });

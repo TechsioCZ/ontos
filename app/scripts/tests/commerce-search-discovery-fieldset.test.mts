@@ -77,7 +77,7 @@ describe('Tenant B Content title field activation', () => {
       }
     }),
   );
-  it.effect('requires a ready empty group, not disabled search or a changed publication', () =>
+  it.effect('requires a disabled Content group, not an empty one, and keeps Categories and the publication', () =>
     Effect.gen(function* controls() {
       const input = yield* fixture;
       for (const [at, patch] of [
@@ -85,7 +85,7 @@ describe('Tenant B Content title field activation', () => {
         [9, { revisionId: randomUUID() }],
         [9, { title: 'Jiný průvodce' }],
         [5, { content: { items: [], state: 'ready' } }],
-        [7, { content: { state: 'disabled' } }],
+        [7, { content: { items: [], state: 'ready' } }],
         [7, { categories: { state: 'disabled' } }],
         [
           8,
@@ -93,6 +93,7 @@ describe('Tenant B Content title field activation', () => {
             groups: [
               { group: 'PRODUCTS', items: [] },
               { group: 'CATEGORIES', items: [] },
+              { group: 'CONTENT', items: [] },
             ],
           },
         ],

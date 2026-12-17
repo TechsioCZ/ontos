@@ -335,9 +335,29 @@ describe('Private discovery policy refusal', () => {
 });
 
 const contentScope = { compositionRevision, storefrontAppId, tenantId: randomUUID() };
-const exerciseContent = (override?: { at: number; patch: object }) => {
+const refusedRevisionId = randomUUID();
+const refusedValidationId = randomUUID();
+const staleValidation = {
+  _tag: 'ActivateStorefrontSearchConfigurationActionConflictProblem',
+  code: 'stale_validation',
+  detail: 'The Action conflicts with current state.',
+  status: 409,
+  title: 'Action conflict',
+  type: 'https://ontos.dev/problems/action-conflict',
+};
+const exerciseContent = (override?: { at: number; patch: object; status?: number }) => {
   const replies = [
-    { draftVersion: 1, revisionId },
+    { draftVersion: 1, revisionId: refusedRevisionId },
+    {
+      observedGeneration: 0,
+      outcome: 'BLOCKED',
+      problems: ['UNMATCHABLE_GROUP'],
+      revisionId: refusedRevisionId,
+      validationId: refusedValidationId,
+      warnings: [],
+    },
+    staleValidation,
+    { draftVersion: 2, revisionId },
     { observedGeneration: 0, outcome: 'READY', problems: [], revisionId, validationId, warnings: [] },
     { activationId: randomUUID(), generation: 1, revisionId },
   ];
@@ -352,8 +372,15 @@ const exerciseContent = (override?: { at: number; patch: object }) => {
     Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
       const index = calls.length;
       calls.push(new Request(input, init));
+      // The refused activation answers 409. An override with its own status replaces the reply entirely.
+      const status = index === 2 ? 409 : 200;
+      if (override?.at !== index) {
+        return Promise.resolve(Response.json(replies[index], { status }));
+      }
       return Promise.resolve(
-        Response.json(override?.at === index ? { ...replies[index], ...override.patch } : replies[index]),
+        override.status === undefined
+          ? Response.json({ ...replies[index], ...override.patch }, { status })
+          : Response.json(override.patch, { status: override.status }),
       );
     }),
   );
@@ -362,7 +389,7 @@ const exerciseContent = (override?: { at: number; patch: object }) => {
 
 describe('Content title discovery configuration', () => {
   it.effect(
-    'disables Content title without requiring listing price and binds the activation to one deployment and storefront',
+    'refuses Content title off with the Content group on, then disables both and binds the activation to one deployment and storefront',
     () =>
       Effect.gen(function* verifyContent() {
         const { calls, run } = exerciseContent();
@@ -373,22 +400,33 @@ describe('Content title discovery configuration', () => {
         for (const key of Object.keys(contentScope)) {
           expect(discoveryContentFieldRevision(proof, { ...contentScope, [key]: 'other' })).toBeNull();
         }
-        expect(calls.map(({ url }) => new URL(url).pathname.split('/').at(-1))).toStrictEqual(draftActions);
+        expect(calls.map(({ url }) => new URL(url).pathname.split('/').at(-1))).toStrictEqual([
+          ...draftActions,
+          ...draftActions,
+        ]);
         for (const [index, request] of calls.entries()) {
           expect(request.headers.get('authorization')).toBe(`Bearer commerce-search-false-${index}`);
           expect(request.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
         }
         const bodies = yield* Effect.promise(() => Promise.all(calls.map((request) => request.json())));
+        const titleOff = {
+          fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
+          priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+        };
         expect(bodies).toStrictEqual([
+          { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
+          { expectedGeneration: 0, revisionId: refusedRevisionId, target },
           {
-            expectedDraftVersion: 0,
+            expectedGeneration: 0,
+            operation: { kind: 'ACTIVATE', revisionId: refusedRevisionId, validationId: refusedValidationId },
+            storefrontAppId,
+          },
+          {
+            expectedDraftVersion: 1,
             options: [
               {
                 ...target,
-                options: {
-                  fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }],
-                  priceAvailabilityPolicy: 'PRODUCT_LEVEL',
-                },
+                options: { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
               },
             ],
             target,
@@ -398,19 +436,25 @@ describe('Content title discovery configuration', () => {
         ]);
       }),
   );
-  it.effect('stops at the first stale, blocked or mismatched content receipt', () =>
+  it.effect('stops at the first stale, blocked, accepted-unmatchable or mismatched content receipt', () =>
     Effect.gen(function* rejectContent() {
-      for (const [at, patch] of [
+      for (const [at, patch, status] of [
         [0, { draftVersion: 2 }],
         [0, { extra: true }],
-        [1, { observedGeneration: 1 }],
-        [1, { outcome: 'BLOCKED', problems: ['NO_ACTIVE_SLICE'] }],
+        [1, { outcome: 'READY', problems: [] }],
+        [1, { problems: ['UNMATCHABLE_GROUP', 'NO_ACTIVE_SLICE'] }],
         [1, { revisionId: randomUUID() }],
-        [2, { generation: 2 }],
-        [2, { revisionId: randomUUID() }],
-        [2, { activationId: null }],
+        [2, { activationId: randomUUID(), generation: 1, revisionId: refusedRevisionId }, 200],
+        [2, { code: 'stale_generation' }],
+        [3, { draftVersion: 3 }],
+        [4, { observedGeneration: 1 }],
+        [4, { outcome: 'BLOCKED', problems: ['NO_ACTIVE_SLICE'] }],
+        [4, { revisionId: randomUUID() }],
+        [5, { generation: 2 }],
+        [5, { revisionId: randomUUID() }],
+        [5, { activationId: null }],
       ] as const) {
-        const { calls, run } = exerciseContent({ at, patch });
+        const { calls, run } = exerciseContent(status === undefined ? { at, patch } : { at, patch, status });
         yield* Effect.flip(run);
         expect(calls).toHaveLength(at + 1);
       }
