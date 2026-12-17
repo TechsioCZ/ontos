@@ -1105,14 +1105,20 @@ charge, adding the entire Purchase Tax Total to GROSS Shipping, Purchase Value i
 owning Tax, TAX owning the commercial total, Payment recalculating Price/Tax, Storefront locally
 adding Price + Shipping + Tax.
 
-**Purchase Value** — Non-negative Monetary Amount for purchasing-limit assessment. Pricing
-contributes its authoritative `pricing_net_commercial_total`, which already includes Pricing-owned
-Commercial Fees, Pricing-owned Discounts, Promotion allocations, any governed ZERO_FLOOR
-adjustments, and Pricing line rounding. Purchase Value then adds only separately owner-issued
-Delivery/Shipping and other commercial components not already included, and excludes VAT and other
-taxes. A Pricing Fee total is breakdown evidence and must never be added again. Purchase Value carries
-the source evidence required by its owners and does not transfer Pricing or FX ownership.
-An amount-based **Permission** check on the same value does not determine the
+**Purchase Value** — Non-negative Monetary Amount used for the **Purchase Limit Evaluation**,
+the amount submitted for **Purchasing Approval** and any value range in the **Approval Hierarchy**.
+Pricing contributes its authoritative `pricing_net_commercial_total`, which already includes
+Pricing-owned Commercial Fees and Discounts, Promotion allocations, governed ZERO_FLOOR adjustments
+and Pricing line rounding. A Pricing Fee breakdown must never be added again. Include other eligible
+owner-issued commercial components only once.
+
+Purchase Value excludes Shipping charges, VAT and other taxes regardless of the buyer's VAT status
+or the NET or GROSS basis of the charge. No Shipping conversion or rounding is needed for the limit.
+In both two-line examples above, Purchase Value is 200.00 CZK. Checkout includes the Shipping charge
+once in the **Purchase Payable Amount**.
+
+Purchase Value carries the source evidence required by its owners and does not transfer Pricing or
+FX ownership. An amount-based **Permission** check on the same value does not determine the
 **Purchase Limit Evaluation** or the **Purchase Payable Amount**.
 
 **Purchase Limit Policy** — Explicit Current amount-driven purchasing policy for a Counterparty or a
@@ -1197,7 +1203,9 @@ Counterparty Approver Permission, Purchase Limits, Cart, Pricing, or Order. An a
 authorizes only the exact proposal revision to attempt final Order acceptance.
 
 **Approval Revalidation** — Check that an approved Purchase Proposal Revision still matches the Cart
-and Current acceptance inputs. A material change to Purchasing Subject, Buyer, Catalog Selection,
+and Current acceptance inputs. A change to the Shipping price alone does not change Purchase Value
+or trigger a new amount-based request. Check the actual Delivery terms and any required Buyer
+reconfirmation separately. A material change to Purchasing Subject, Buyer, Catalog Selection,
 Quantity, proposed price/discount/fee/tax, currency, Payment Term, Invoice Recipient, Delivery
 Destination, Purchase Value or applicable approval policy supersedes approval and requires a new
 revision and route. Owner-attested non-material source changes may retain approval, not fabricate
