@@ -185,5 +185,21 @@ The internal changes were verified at `9f29ee59a7b27a12234caaa12d16b452791694ea`
 Independent standards review identified predictable over-limit reads incorrectly using the internal-defect status. The corrected boundary uses the operation's existing declared unavailable-data failure. The specification review identified the three legacy item-read forms above and the limitations of a projected baseline alone. The fixed full-OpenAPI hash guard covers that freeze gap.
 
 The subsequent approved item-metadata changes close the three identified response gaps.
-Their additional HTTP acceptance tests, full validation and review evidence are recorded below
-after completion. The PR remains unmerged.
+Their additional HTTP acceptance tests, validation and review evidence follow. The PR remains unmerged.
+
+### Approved item-metadata verification
+
+The product and article metadata implementation was verified at `c0db1d95cd3d9f95c303b6b96c8dff3836b6f0ec`.
+
+- All 735 Storefront API tests passed in the final serial run; all 227 contracts tests passed.
+- The focused final HTTP, scope, contract, OpenAPI and routing-budget run passed 133 tests.
+- Signed HTTP tests cover all three flat forms, preserved fields, verified two-language links, primary-read deduplication, nonaddressable outcomes, nonarticle scoped texts, unavailable translations, Registry outages, wrong identities and subjects, ambiguous locales and changed routing snapshots.
+- The complete workspace build passed, including six tests against the served reference storefront. Module-contract validation passed after that build.
+- The complete `pnpm check` run passed every source, type, architecture, authorization, dependency, quality and lint-rule check. Its sole failure was formatting of a template literal in the new test after lint's automatic correction. The formatting was corrected and the formatting gate was rerun separately.
+- Full lint checked 12,530 files across 100 configured projects with no semantic findings; upstream Effect diagnostic checks reported no errors or warnings.
+- The existing idempotency test timed out once during a parallel run alongside the workspace build. It passed in isolation and in the final serial 735-test run, without changing its assertions or timeout.
+- Independent specification and standards reviews found no remaining concrete findings.
+
+The development template now gives `contents.product-read` 51 owner attempts, matching the existing bounded alternate-verification policy. All other template limits are retained. The published minimum for that operation is 11 attempts; deployment configuration must admit that minimum. The existing environment-template tests validate the limits against the current operation inventory.
+
+The generated OpenAPI and the six approved optional additions were reviewed semantically with references expanded. No endpoint, input, existing response field, status, header or security requirement changed. The new OpenAPI SHA-256 is recorded above. Final PR checks run on the pushed head; no merge is authorized.
