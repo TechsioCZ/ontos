@@ -490,6 +490,65 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
   }),
 );
 
+it.effect('a replay returns the placed order although the shown shipping price no longer holds', () =>
+  Effect.gen(function* replayAfterRateEdit() {
+    const state = yield* seeded;
+    const shown = guestOrder({ expectedPaymentPriceMinor: 0, expectedShippingPriceMinor: 320 });
+    const placed = yield* apply(state, shown, 'inv-market-shown', offeredContext);
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    // The market rate is edited: shipping is now 79 Kč × 0.05 = 3.95 € → 4.00 €, not the 3.20 € the shopper saw.
+    const edited = { ...offeredContext, market: Option.some({ ...orderMarket, exchangeRate: '0.05' }) };
+    const replay = yield* apply(placed.state, shown, 'inv-market-retry', edited);
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    expect(replay.storefrontOrder?.orderNumber).toBe(placed.storefrontOrder?.orderNumber);
+    expect(replay.state.orders).toHaveLength(1);
+    const fresh = yield* apply(
+      placed.state,
+      guestOrder({ clientRequestId: 'client-request-market-2', expectedShippingPriceMinor: 320 }),
+      'inv-market-new',
+      edited,
+    );
+    expect(fresh.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(fresh.storefrontOrder?.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'SHIPPING_PRICE_CHANGED',
+        currentUnitPriceMinor: 400,
+        expectedUnitPriceMinor: 320,
+      }),
+    );
+    expect(fresh.state.orders).toHaveLength(1);
+  }),
+);
+
+it.effect('a new order expecting another payment fee is refused with PAYMENT_PRICE_CHANGED', () =>
+  Effect.gen(function* stalePaymentFee() {
+    const state = yield* seeded;
+    const rejected = yield* apply(
+      state,
+      guestOrder({ expectedPaymentPriceMinor: 4900, paymentMethod: 'CASH_ON_DELIVERY' }),
+      'inv-market-fee',
+      offeredContext,
+    );
+    expect(rejected.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(rejected.storefrontOrder?.issues).toEqual([
+      expect.objectContaining({
+        code: 'PAYMENT_PRICE_CHANGED',
+        currentUnitPriceMinor: 0,
+        expectedUnitPriceMinor: 4900,
+      }),
+    ]);
+    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('Cena platby se změnila');
+    expect(rejected.state.orders).toHaveLength(0);
+    const accepted = yield* apply(
+      state,
+      guestOrder({ expectedPaymentPriceMinor: 0, paymentMethod: 'CASH_ON_DELIVERY' }),
+      'inv-market-fee-ok',
+      offeredContext,
+    );
+    expect(accepted.storefrontOrder?.outcome).toBe('PLACED');
+  }),
+);
+
 it.effect('PlaceStorefrontOrder reports CZK expectations as a changed market price', () =>
   Effect.gen(function* staleCurrency() {
     const state = yield* seeded;

@@ -12,6 +12,7 @@ import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import type { OwnerCall } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 import { verifyMockPaymentToken } from "@/ontos/mock-payment";
+import { CheckoutTermsError, readOrderResponse } from "@/ontos/checkout-response";
 
 const account = {
   email: "verified@example.test",
@@ -38,6 +39,8 @@ interface CustomerOrdersFixture {
 }
 let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
+/** Issues the owner refuses the order with; null places it. */
+let ownerRefusal: Schema.JsonObject[] | null = null;
 interface MockStorefrontOrder {
   orderId: string;
   orderNumber: string;
@@ -113,6 +116,7 @@ beforeEach(async () => {
   unmarketed = false;
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
+  ownerRefusal = null;
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
   const owners = storefrontApiDouble(
@@ -197,6 +201,9 @@ beforeEach(async () => {
             { headers },
           );
         }
+      }
+      if (path === actionPath && ownerRefusal !== null) {
+        return Response.json({ storefrontOrder: { issues: ownerRefusal, outcome: "REJECTED" } });
       }
       if (path === actionPath) {
         const storefrontOrder: MockStorefrontOrder = {
@@ -558,42 +565,33 @@ describe("real order boundary", () => {
     expect(response.status).toBe(400);
     expect(await actions()).toHaveLength(0);
   });
-  it.each([
-    [
-      "shipping",
-      { paymentMinor: 0, shippingMinor: 9900 },
-      {
-        code: "SHIPPING_PRICE_CHANGED",
-        currentUnitPriceMinor: 12_900,
-        expectedUnitPriceMinor: 9900,
-      },
-    ],
-    [
-      "payment",
-      { paymentMinor: 3900, shippingMinor: 12_900 },
-      { code: "PAYMENT_PRICE_CHANGED", currentUnitPriceMinor: 0, expectedUnitPriceMinor: 3900 },
-    ],
-  ])(
-    "refuses an order whose shown %s price differs from the current one, without asking the owner",
-    async (_kind, terms, issue) => {
-      shownTerms = terms;
-      const response = await submit();
-      expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({
-        issues: [issue],
-        message:
-          "Cena dopravy nebo platby se změnila. Zkontrolujte nové podmínky v souhrnu objednávky a potvrďte je.",
-      });
-      expect(await actions()).toHaveLength(0);
-    },
-  );
-  it("places at the shown shipping price, so the owner checks the price the shopper saw", async () => {
+  it("never refuses on its own read: it forwards the shown prices for the owner to check after its replay lookup", async () => {
+    // A retry of a placed order whose answer was lost carries the old prices; only the owner may answer it.
+    shownTerms = { paymentMinor: 3900, shippingMinor: 9900 };
     const response = await submit();
     expect(response.status).toBe(200);
+    expect(await actions()).toHaveLength(1);
     expect(await actionPayload()).toMatchObject({
-      command: { expectedShippingPriceMinor: 12_900, paymentMethod: "CASH_ON_DELIVERY" },
+      command: {
+        expectedPaymentPriceMinor: 3900,
+        expectedShippingPriceMinor: 9900,
+        paymentMethod: "CASH_ON_DELIVERY",
+      },
     });
   });
+  it.each(["SHIPPING_PRICE_CHANGED", "PAYMENT_PRICE_CHANGED"])(
+    "surfaces the owner's %s refusal as a typed 409 the checkout reads as changed terms",
+    async (code) => {
+      ownerRefusal = [{ code, currentUnitPriceMinor: 14_900, expectedUnitPriceMinor: 12_900 }];
+      const response = await submit();
+      expect(response.status).toBe(409);
+      const body = await response.json();
+      expect(body.issues).toMatchObject([{ code, currentUnitPriceMinor: 14_900 }]);
+      await expect(readOrderResponse(Response.json(body, { status: 409 }))).rejects.toBeInstanceOf(
+        CheckoutTermsError,
+      );
+    },
+  );
   it("refuses an order without the shown terms", async () => {
     shownTerms = null;
     const response = await submit();

@@ -67,6 +67,8 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   deliveryAddress: Schema.optionalKey(OrderAddressSchema),
   deliveryRecipient: Schema.optionalKey(OrderDeliveryRecipientSchema),
   dryRun: Schema.optionalKey(Schema.Boolean),
+  /** The payment fee the shopper was shown; the order is refused (PAYMENT_PRICE_CHANGED) at another fee. */
+  expectedPaymentPriceMinor: Schema.optionalKey(MinorAmountSchema),
   expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
   /**
@@ -92,6 +94,8 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'PRICE_CHANGED',
   'PRICE_UNAVAILABLE',
   'SHIPPING_PRICE_CHANGED',
+  /** The chosen payment method's fee differs from `expectedPaymentPriceMinor`. */
+  'PAYMENT_PRICE_CHANGED',
   /** The order names a market that has no offer/price list configured (no product is offered there). */
   'MARKET_UNAVAILABLE',
   /** The product (or variant) is not offered in the order's market. */

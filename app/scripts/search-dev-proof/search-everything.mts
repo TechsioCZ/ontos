@@ -1464,6 +1464,7 @@ interface StorefrontCheckout {
 }
 
 const CheckoutOptionsSchema = Schema.Struct({
+  paymentMethods: Schema.Array(Schema.Struct({ id: Schema.String, priceMinor: Schema.Int })),
   shippingMethods: Schema.Array(Schema.Struct({ id: Schema.String, priceMinor: Schema.Int })),
 });
 const StorefrontHitsSchema = Schema.Struct({
@@ -1550,6 +1551,7 @@ const akrosCheckout: StorefrontCheckout['place'] = (origin, customer) =>
       yield* exchange(client, HttpClientRequest.get(`${api}/checkout`)),
     );
     const [shipping] = Option.match(options, { onNone: () => [], onSome: ({ shippingMethods }) => shippingMethods });
+    const [payment] = Option.match(options, { onNone: () => [], onSome: ({ paymentMethods }) => paymentMethods });
     const address = {
       city: 'Praha',
       country: 'CZ',
@@ -1570,8 +1572,11 @@ const akrosCheckout: StorefrontCheckout['place'] = (origin, customer) =>
         deliveryId: shipping?.id ?? '',
         differentDeliveryAddress: false,
         email: customer.email,
+        paymentMethodId: payment?.id ?? '',
         vatId: '',
       },
+      // The prices a shopper is shown and accepts: the owner places the order only at these.
+      terms: { paymentMinor: payment?.priceMinor ?? 0, shippingMinor: shipping?.priceMinor ?? 0 },
     });
     const order = decodeAnswer(PlacedSchema, placed);
     yield* record(

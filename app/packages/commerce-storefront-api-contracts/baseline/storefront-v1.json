@@ -9796,6 +9796,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].lines[].unit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].lines[].unitPriceMinor": {
           "enum": [],
           "required": true,
@@ -12488,6 +12493,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].lines[].unit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].lines[].unitPriceMinor": {
           "enum": [],
           "required": true,
@@ -14381,6 +14391,11 @@
           "required": false,
           "type": "boolean"
         },
+        "body.command.expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "body.command.expectedShippingPriceMinor": {
           "enum": [],
           "required": false,
@@ -14633,6 +14648,7 @@
             "NOT_OFFERED_IN_MARKET",
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
+            "PAYMENT_PRICE_CHANGED",
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
             "SHIPPING_PRICE_CHANGED",
