@@ -350,7 +350,7 @@ const outboxPermissions = (material: ReturnType<ReturnType<typeof createActionCo
 
 /** The bootstrap Action over an owner port answering each permission of the group with its own scripted outcome. */
 const runBootstrap = (outcomes: BootstrapOutcomes) => {
-  const asked: string[] = [];
+  const asked: GrantCounterpartyAccessInput[] = [];
   const collector = createActionCollector(
     bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
     'commerce.customer-context',
@@ -361,7 +361,7 @@ const runBootstrap = (outcomes: BootstrapOutcomes) => {
     { counterpartyRef, reason: 'Initial administrator', recipient },
     actionContext(collector, {
       bootstrap: (input: GrantCounterpartyAccessInput) => {
-        asked.push(input.permission);
+        asked.push(input);
         const outcome = outcomes[input.permission];
         if (outcome === undefined) {
           return Effect.die(`bootstrap asked for ${input.permission}`);
@@ -380,7 +380,21 @@ it.effect('bootstraps the whole access-administrator group and publishes an even
       'counterparty.access.manage': 'APPLIED',
       'counterparty.access.read': 'APPLIED',
     });
-    expect(fresh.asked).toEqual(['counterparty.access.read', 'counterparty.access.manage']);
+    // Both grants state the same recipient, Counterparty, Counterparty-wide scope, invocation and actor; only the
+    // permission differs, so the second grant cannot drift from the first.
+    const statement = {
+      actionInvocationId,
+      actor: { principalId: actor.principalId, tenantId },
+      counterpartyRef,
+      legalEntityId,
+      reason: 'Initial administrator',
+      recipient,
+      scope: { kind: 'counterparty' },
+    };
+    expect(fresh.asked).toStrictEqual([
+      { ...statement, permission: 'counterparty.access.read' },
+      { ...statement, permission: 'counterparty.access.manage' },
+    ]);
     expect(fresh.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'APPLIED' });
     expect(outboxPermissions(fresh.material)).toEqual(['counterparty.access.read', 'counterparty.access.manage']);
     expect(fresh.material.domainEvents.map(({ eventType }) => eventType)).toEqual([
