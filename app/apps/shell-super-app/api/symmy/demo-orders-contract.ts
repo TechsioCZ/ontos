@@ -5,6 +5,7 @@ import {
   netOfGrossMinor,
   orderAmountsOf,
   orderLineNetMinor,
+  shippingNetMinor,
 } from '@app/shared-contracts/order-line-amounts';
 import type { AmountRule } from '@app/shared-contracts/order-line-amounts';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
@@ -12,6 +13,7 @@ import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/mark
 import {
   ErpDocumentNumberSchema,
   ErpImportRejectionReasonSchema,
+  OrderShippingSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordOrderErpImportActionErrors } from '@app/merchandise/apis/record-order-erp-import-action';
 import { Schema, Struct } from 'effect';
@@ -41,8 +43,8 @@ const amount = orderFields.totalMinor;
 const line = orderFields.lines.value;
 
 /**
- * The rule that produced the order's amounts. `NET_FIRST`: net unit prices, goods VAT once per rate, shipping and fee
- * as fixed gross amounts (`vatSummary`). `GROSS_FIRST_STORED`: gross unit prices, stored before 2026-12-17.
+ * The rule that produced the order's amounts. `NET_FIRST`: net unit prices; the shipping enters as the net in its
+ * tariff, a fee as a net at 0 %; VAT once per rate over all the nets (`vatSummary`). `GROSS_FIRST_STORED`: gross unit prices, stored before 2026-12-17.
  * `NET_PER_LINE_STORED`: a staff order stored before then with net unit prices and VAT rounded per line.
  */
 export const SymmyAmountRuleSchema = AmountRuleSchema;
@@ -64,7 +66,6 @@ export const SymmyDemoOrderSchema = Schema.Struct({
     'number',
     'partyId',
     'payment',
-    'shipping',
     'status',
     'totalMinor',
     'totalVatMinor',
@@ -76,6 +77,22 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   lines: Schema.Array(
     Schema.Struct({
       ...line.fields,
+      quantity: line.fields.quantity.annotate({
+        description:
+          'Quantity in `unit`, the sales unit at order time (ks, m; a decimal for m). Packs are converted before the ' +
+          'order exists: 2 packs of 1 000 + 3 ks are one line of 2 003 ks. No pack count is exported.',
+      }),
+      sku: line.fields.sku.annotate({
+        description: 'The shop variant code: the ERP item number (for AKROS the Abra store card code).',
+      }),
+      unit: Schema.optionalKey(
+        line.fields.unit.schema.annotate({
+          description: 'The sales unit `quantity` is in, at order time. Absent on lines older than unit snapshots.',
+        }),
+      ),
+      variantId: Schema.optionalKey(
+        line.fields.variantId.schema.annotate({ description: 'The OntOS variant id, kept only for the link back.' }),
+      ),
       /** The line's gross (net + its own VAT; information only, the order's VAT is `vatSummary`). */
       totalMinor: amount,
       /** The line's net: quantity × net unit price, rounded once. */
@@ -85,18 +102,24 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   ),
   /** `false`: `unitPriceMinor` is the net unit price. `true`: an order stored with gross unit prices. */
   pricesIncludeVat: Schema.Boolean,
+  shipping: Schema.optionalKey(
+    Schema.Struct({
+      ...OrderShippingSchema.fields,
+      /** The net in the gross tariff: `priceMinor / (1 + vatRate / 100)`, rounded half-up. The ERP shipping row's net. */
+      netMinor: amount,
+    }),
+  ),
   totalNetMinor: amount,
   updatedAt: orderFields.updatedAt,
   /**
-   * `NET_FIRST` orders only: the VAT summary that adds up to the order. `GOODS` rows, one per rate, carry the goods
-   * lines' summed net and the VAT computed once on it; one `SHIPPING` row carries the gross tariff split into its
-   * contained net (gross / (1 + rate), rounded) and VAT (gross − net); one `PAYMENT_FEE` row carries a fee (no VAT).
-   * Σ net = `totalNetMinor`, Σ VAT = `totalVatMinor`, Σ (net + VAT) = `totalMinor`.
+   * `NET_FIRST` orders only: one row per VAT rate, ascending, over every net of the order (goods lines, the shipping's
+   * `netMinor`, a payment fee at 0 %). `vatMinor` = `netMinor × vatRate / 100` rounded half-up once per rate, as ABRA
+   * Gen computes a document with net prices. Σ net = `totalNetMinor`, Σ VAT = `totalVatMinor`,
+   * Σ (net + VAT) = `totalMinor`.
    */
   vatSummary: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
-        kind: Schema.Literals(['GOODS', 'SHIPPING', 'PAYMENT_FEE']),
         netMinor: amount,
         vatMinor: amount,
         vatRate: line.fields.vatRate,
@@ -175,13 +198,14 @@ const exportLineAmounts = (item: ExportLine, rule: AmountRule) => {
 
 /**
  * IDs and monetary snapshots come from the persisted order, never from the current product price or Tax. An
- * integrator rebuilds a `NET_FIRST` document from the lines' net `unitPriceMinor`, `vatRate` and `quantity` plus the
- * shipping as a fixed gross row; `vatSummary` is the VAT recap it must match. Shipping belongs only to the order.
+ * integrator rebuilds a `NET_FIRST` document with net prices from the lines' net `unitPriceMinor`, `vatRate` and
+ * `quantity` plus a shipping row at `shipping.netMinor` and `shipping.vatRate`; `vatSummary` is the per-rate VAT recap
+ * the document's own VAT then equals. Shipping belongs only to the order.
  */
 export const mapSymmyDemoOrder = (
   order: DemoOrderExportResponse['orders'][number],
 ): typeof SymmyDemoOrderSchema.Type => {
-  const { createdAt, lines, pricesIncludeVat, updatedAt, ...stored } = order;
+  const { createdAt, lines, pricesIncludeVat, shipping, updatedAt, ...stored } = order;
   const amountRule = amountRuleOf(order);
   const exported = {
     ...stored,
@@ -194,5 +218,9 @@ export const mapSymmyDemoOrder = (
     totalNetMinor: order.totalMinor - order.totalVatMinor,
     updatedAt,
   };
-  return exported.amountRule === 'NET_FIRST' ? { ...exported, vatSummary: orderAmountsOf(order).vatSummary } : exported;
+  const shipped =
+    shipping === undefined
+      ? exported
+      : { ...exported, shipping: { ...shipping, netMinor: shippingNetMinor(shipping) } };
+  return amountRule === 'NET_FIRST' ? { ...shipped, vatSummary: orderAmountsOf(order).vatSummary } : shipped;
 };

@@ -107,7 +107,8 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.billingCompany, billingCompany);
   assert.deepEqual(detail.order.deliveryRecipient, stored.deliveryRecipient);
   assert.deepEqual(detail.order.deliveryAddress, stored.deliveryAddress);
-  assert.deepEqual(detail.order.shipping, stored.shipping);
+  // 12,10 Kč at 21 % contains 10,00 Kč net.
+  assert.deepEqual(detail.order.shipping, { ...stored.shipping, netMinor: 1000 });
   assert.equal(detail.order.note, note);
   assert.deepEqual(detail.order.payment, payment);
 });
@@ -165,11 +166,10 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
       { totalMinor: 25_410, totalNetMinor: 21_000, totalVatMinor: 4410, unitPriceMinor: 200, vatRate: 21 },
     ],
   );
-  // Goods 2 213,00 net with VAT 464,73 once; PPL 129 Kč is a fixed gross row: 106,61 net + 22,39 VAT.
-  assert.deepEqual(order.vatSummary, [
-    { kind: 'GOODS', netMinor: 221_300, vatMinor: 46_473, vatRate: 21 },
-    { kind: 'SHIPPING', netMinor: 10_661, vatMinor: 2239, vatRate: 21 },
-  ]);
+  // PPL 129 Kč contains 129 / 1,21 = 106,61 net, the ERP shipping row's net. One 21 % base: goods 2 213,00 + 106,61 =
+  // 2 319,61 net, VAT 21 % × 2 319,61 = 487,1181 → 487,12; 2 319,61 + 487,12 = 2 806,73 = the stored total.
+  assert.equal(order.shipping?.netMinor, 10_661);
+  assert.deepEqual(order.vatSummary, [{ netMinor: 231_961, vatMinor: 48_712, vatRate: 21 }]);
   assert.equal(order.totalNetMinor, 231_961);
   assert.equal(Schema.is(SymmyDemoOrderSchema)(order), true);
   // An order stored by an earlier rule carries its stored totals only.
