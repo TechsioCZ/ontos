@@ -2,15 +2,15 @@ import type { OperationalScope, ReadCoreError, TrustedPrincipalContext } from '@
 import {
   readStaffAccessFence,
   settleStaffSearchEvidence,
+  StaffAccessFenceRefused,
 } from '@app/core-runtime/search/foundation/staff-access-fence';
 import type {
   StaffAccessFence,
-  StaffAccessFenceRefused,
   StaffAccessMemoBasis,
   StaffSearchEvidenceRow,
 } from '@app/core-runtime/search/foundation/staff-access-fence';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Context, DateTime, Deferred, Duration, Effect, Exit, Option, Schema, Struct } from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Exit, Option, Predicate, Schema, Struct } from 'effect';
 
 import { OntosSearchSuggestionsReadInputSchema } from '../../shared/browser-api.ts';
 import type {
@@ -23,6 +23,8 @@ import { admitOntosSearchRequest, ontosSearchSuggestions } from './discovery.ts'
 import type { OntosSearchCallerAdmission } from './discovery.ts';
 import type { OntosSearchAdmissionSink } from './module.ts';
 import type { OntosSearchPages } from './service.ts';
+import { noteStaffSearch, withStaffSearchTiming } from './staff-timing.ts';
+import type { StaffSearchMemoKept, StaffSearchMissReason } from './staff-timing.ts';
 
 /*
  * The staff search fast path (issue #1599, design "Staff search fast path"). The first search of a caller runs the
@@ -33,7 +35,8 @@ import type { OntosSearchPages } from './service.ts';
  * re-reads the fence and commits the read's evidence only while the fence is the one the admission was decided at,
  * every scope fence is Ready and the trusted time is before the memo's end. Otherwise nothing is written, the memo is
  * dropped and the search runs the cold path: a revocation is seen by the very next search. No engine call, mint or
- * owner call is made on the warm path.
+ * owner call is made on the warm path. A memo whose end this process's clock has already passed is dropped before its
+ * page: the settlement would refuse it anyway. Each search writes one timing line (`staff-timing.ts`).
  */
 
 /** How long a caller admission serves at most, whatever its fence. */
@@ -98,6 +101,39 @@ const endOf = (fence: StaffAccessFence): DateTime.Utc => {
 };
 
 const isTypeahead = Schema.is(OntosSearchSuggestionsReadInputSchema);
+
+const isRefused = Schema.is(StaffAccessFenceRefused);
+
+/**
+ * Whether a decided admission is kept: only under a Ready fence, by the cold search still in flight for its caller,
+ * and for the very caller the session named (a cold read may select a different company than the session saved, and
+ * that decision is never reused for it).
+ */
+const keepVerdict = (
+  pending: PendingAdmission,
+  decidedKey: string,
+  running: Deferred.Deferred<boolean> | undefined,
+): StaffSearchMemoKept => {
+  if (!pending.fence.ready) {
+    return 'fenceNotReady';
+  }
+  if (running !== pending.latch) {
+    return 'superseded';
+  }
+  return decidedKey === pending.key ? 'kept' : 'otherCompany';
+};
+
+/** Why a warm answer was not released, as the timing line names it. */
+const missReasonOf = (exit: Exit.Exit<unknown, unknown>): StaffSearchMissReason =>
+  Option.match(Exit.findErrorOption(exit), {
+    onNone: () => 'failed',
+    onSome: (failure) => {
+      if (isRefused(failure)) {
+        return failure.reason;
+      }
+      return Predicate.isTagged(failure, 'ReadEvidencePersistenceError') ? 'evidence' : 'failed';
+    },
+  });
 
 /** The read's own evidence row, as the governed read writes it for a released answer. */
 const evidenceRow = (scope: OperationalScope, resultCount: number): StaffSearchEvidenceRow => ({
@@ -170,8 +206,9 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
         return;
       }
       const { fence, key, latch } = pending.value;
-      // A cold read may select a different company than the session saved. Never reuse that decision here.
-      if (fence.ready && inFlight.get(key) === latch && key === memoKey(scope, caller.compositionRevision)) {
+      const kept = keepVerdict(pending.value, memoKey(scope, caller.compositionRevision), inFlight.get(key));
+      yield* noteStaffSearch({ memoKept: kept });
+      if (kept === 'kept') {
         remember(key, { basis: { digest: fence.digest, endsAt: endOf(fence) }, caller, scope });
         // Waiters still settle their own evidence. They need the decision, not this request's page.
         yield* finishAdmission(key, latch);
@@ -190,7 +227,10 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
   ) {
     const latch = yield* Deferred.make<boolean>();
     inFlight.set(key, latch);
+    yield* noteStaffSearch({ memoKept: 'notDecided' });
     return yield* accessFence.read({ ...request.principal, correlationId: request.correlationId }).pipe(
+      Effect.withSpan('OntosSearchFastPath.fenceRead'),
+      Effect.tapError(() => noteStaffSearch({ memoKept: 'fenceUnavailable' })),
       Effect.map((fence) => ({ fence, key, latch })),
       Effect.option,
       Effect.flatMap((observed) => governedRead(request).pipe(Effect.updateService(CurrentAdmission, () => observed))),
@@ -218,41 +258,65 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
             : yield* pages.suggest(admission),
         )
       : ontosSearchReadResult(admission.kind === 'answered' ? admission.response : yield* pages.page(admission));
-    yield* accessFence.settle({
-      admittedRevision: entry.caller.compositionRevision,
-      basis: entry.basis,
-      row: evidenceRow(scope, answer.evidence.resultCount),
-    });
+    yield* accessFence
+      .settle({
+        admittedRevision: entry.caller.compositionRevision,
+        basis: entry.basis,
+        row: evidenceRow(scope, answer.evidence.resultCount),
+      })
+      .pipe(Effect.withSpan('OntosSearchFastPath.warmSettle'));
     return answer.result;
   });
 
+  const drop = (key: string, entry: MemoEntry) =>
+    Effect.sync(() => {
+      if (entries.get(key) === entry) {
+        entries.delete(key);
+      }
+    });
+
   /**
    * One search: warm from the caller's kept admission, else (after a running cold search of the same caller, whose
-   * admission it then uses) cold. A warm answer that cannot be released as decided (a moved fence, a refusal or an
-   * outage) released and wrote nothing: the memo is dropped and the search runs cold, once.
+   * admission it then uses) cold. A memo already ended by this process's clock is dropped before any page. A warm
+   * answer that cannot be released as decided (a moved fence, a refusal or an outage) released and wrote nothing: the
+   * memo is dropped and the search runs cold, once.
    */
-  const search = Effect.fn('OntosSearchFastPath.search')(function* searchEffect<E>(
+  const searchOnce = Effect.fn('OntosSearchFastPath.search')(function* searchEffect<E>(
     request: OntosSearchFastRequest,
     governedRead: ColdRead<E>,
   ) {
     const key = memoKey(request.principal, request.compositionRevision);
     const running = inFlight.get(key);
     if (!entries.has(key) && running !== undefined) {
-      yield* Deferred.await(running);
+      yield* Deferred.await(running).pipe(Effect.withSpan('OntosSearchFastPath.memoWait'));
     }
     const entry = entries.get(key);
     if (entry === undefined) {
+      yield* noteStaffSearch({ memo: 'miss', missReason: 'absent' });
+      return yield* cold(request, key, governedRead);
+    }
+    if (!DateTime.isLessThan(yield* DateTime.now, entry.basis.endsAt)) {
+      yield* drop(key, entry);
+      yield* noteStaffSearch({ memo: 'miss', missReason: 'ended' });
       return yield* cold(request, key, governedRead);
     }
     const exit = yield* Effect.exit(warm(request, entry));
     if (Exit.isSuccess(exit)) {
+      yield* noteStaffSearch({ memo: 'hit' });
       return exit.value;
     }
-    if (entries.get(key) === entry) {
-      entries.delete(key);
-    }
+    yield* drop(key, entry);
+    yield* noteStaffSearch({ memo: 'miss', missReason: missReasonOf(exit) });
     return yield* cold(request, key, governedRead);
   });
+
+  const search = <E>(request: OntosSearchFastRequest, governedRead: ColdRead<E>) =>
+    searchOnce(request, governedRead).pipe(
+      withStaffSearchTiming(
+        request,
+        isTypeahead(Struct.omit(request, ['correlationId', 'principal'])) ? 'suggestions' : 'full',
+      ),
+    );
 
   return { search, sink };
 };

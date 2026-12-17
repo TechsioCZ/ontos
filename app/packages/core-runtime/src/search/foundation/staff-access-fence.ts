@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
+import { SqlClient } from 'effect/sql';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { recoverSqlTransactionError } from '../../actions/repository.ts';
@@ -106,15 +107,25 @@ const utcOf = (value: Date | string): Option.Option<DateTime.Utc> =>
   DateTime.make(value).pipe(Option.map(DateTime.toUtc));
 
 /**
- * The memo cannot serve: the fence could not be observed (`unavailable`), or it moved, is not Ready or the memo ended
- * (`stale`). Nothing was written; the caller asks the access engine again, as without a memo.
+ * The memo cannot serve: the fence could not be observed (`unavailable`), the governed opening refused the admitted
+ * composition (`opening`), the fence digest moved (`moved`), a scope fence is not Ready (`notReady`) or the memo
+ * ended (`ended`). Nothing was written; the caller asks the access engine again, as without a memo.
  */
 export class StaffAccessFenceRefused extends Schema.TaggedError<StaffAccessFenceRefused>()('StaffAccessFenceRefused', {
   cause: Schema.optionalKey(Schema.Defect()),
-  reason: Schema.Literals(['stale', 'unavailable']),
+  reason: Schema.Literals(['ended', 'moved', 'notReady', 'opening', 'unavailable']),
 }) {}
 
 const fenceUnavailable = (cause: unknown) => new StaffAccessFenceRefused({ cause, reason: 'unavailable' });
+
+/**
+ * Starts the one top-level transaction of `effect` with its isolation and access mode in BEGIN itself, instead of a
+ * BEGIN followed by a SET TRANSACTION round trip. Only constant statements are passed.
+ */
+const beginWith =
+  (statement: 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' | 'BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE') =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.updateService(effect, SqlClient.BeginTransaction, () => statement);
 
 /** The fence observation in `transaction`, whose scope is the caller's tenant. */
 export const observeStaffAccessFence = Effect.fn('StaffAccessFence.observe')(function* observeStaffAccessFence(
@@ -166,15 +177,14 @@ const observeStaffAccessSettlementFence = Effect.fn('StaffAccessFence.observeSet
  */
 export const readStaffAccessFence = (database: Pick<CoreDatabaseExecutor, 'transaction'>, scope: OperationalScope) =>
   database
-    .transaction(
-      (transaction) =>
-        installOperationalScope(transaction, scope).pipe(
-          Effect.mapError(fenceUnavailable),
-          Effect.andThen(observeStaffAccessFence(transaction, scope)),
-        ),
-      { accessMode: 'read only', isolationLevel: 'read committed' },
+    .transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(
+        Effect.mapError(fenceUnavailable),
+        Effect.andThen(observeStaffAccessFence(transaction, scope)),
+      ),
     )
     .pipe(
+      beginWith('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY'),
       recoverSqlTransactionError,
       Effect.catchIf(isSqlError, (cause) => Effect.fail(fenceUnavailable(cause))),
     );
@@ -190,7 +200,7 @@ export interface StaffAccessMemoBasis {
  * governed opener (composition fence, post-lock authority, scope install and the read-back with its trusted time),
  * the fence statement, then the read's one evidence row. The row commits only when the fence digest is the memo's,
  * every scope fence is Ready and the trusted time is before the memo's end; otherwise the transaction writes nothing
- * and fails `StaffAccessFenceRefused` (`stale`), and the answer is not released.
+ * and fails `StaffAccessFenceRefused` with the reason, and the answer is not released.
  */
 type SettleArguments = readonly [
   database: Pick<CoreDatabaseExecutor, 'transaction'>,
@@ -201,23 +211,34 @@ type SettleArguments = readonly [
   },
 ];
 
-const stale = (cause?: unknown) =>
-  new StaffAccessFenceRefused(cause === undefined ? { reason: 'stale' } : { cause, reason: 'stale' });
-
 /** The governed opening and the fence observation of the evidence transaction, in that order. */
 const openAndObserve = (transaction: CoreTransaction, input: SettleArguments[1]) =>
   openGovernedTransaction(transaction, input.row.scope, {
     expectedRevision: input.admittedRevision,
     kind: 'read',
   }).pipe(
-    Effect.mapError(stale),
+    Effect.mapError((cause) => new StaffAccessFenceRefused({ cause, reason: 'opening' })),
     Effect.flatMap((opening) =>
       observeStaffAccessSettlementFence(transaction, input.row.scope).pipe(
-        Effect.mapError(stale),
         Effect.map((fence) => ({ fence, operationAt: opening.operationAt })),
       ),
     ),
   );
+
+/** Why the observed fence does not serve the memo, or `undefined` when it does. */
+const refusalOf = (
+  fence: { readonly digest: string; readonly ready: boolean },
+  operationAt: DateTime.Utc,
+  basis: StaffAccessMemoBasis,
+): StaffAccessFenceRefused['reason'] | undefined => {
+  if (fence.digest !== basis.digest) {
+    return 'moved';
+  }
+  if (!fence.ready) {
+    return 'notReady';
+  }
+  return DateTime.isLessThan(operationAt, basis.endsAt) ? undefined : 'ended';
+};
 
 const evidenceFailure = (cause: unknown) =>
   Object.defineProperty(
@@ -236,18 +257,18 @@ const asSettleFailure = (
 export const settleStaffSearchEvidence = Effect.fn('StaffAccessFence.settleStaffSearchEvidence')(
   function* settleStaffSearchEvidence(...[database, input]: SettleArguments) {
     return yield* database
-      .transaction(
-        (transaction) =>
-          openAndObserve(transaction, input).pipe(
-            Effect.flatMap(({ fence, operationAt }) =>
-              fence.digest === input.basis.digest && fence.ready && DateTime.isLessThan(operationAt, input.basis.endsAt)
-                ? persistReadEvidence(transaction, input.row).pipe(Effect.mapError(asSettleFailure))
-                : Effect.fail(asSettleFailure(stale())),
-            ),
-          ),
-        { accessMode: 'read write', isolationLevel: 'read committed' },
+      .transaction((transaction) =>
+        openAndObserve(transaction, input).pipe(
+          Effect.flatMap(({ fence, operationAt }) => {
+            const reason = refusalOf(fence, operationAt, input.basis);
+            return reason === undefined
+              ? persistReadEvidence(transaction, input.row).pipe(Effect.mapError(asSettleFailure))
+              : Effect.fail(asSettleFailure(new StaffAccessFenceRefused({ reason })));
+          }),
+        ),
       )
       .pipe(
+        beginWith('BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE'),
         recoverSqlTransactionError,
         Effect.catchIf(isSqlError, (cause) => Effect.fail(evidenceFailure(cause))),
       );

@@ -33,7 +33,7 @@ import { compareCoreSearchText } from '@app/core-runtime/search/structured/contr
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { InMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { TransactionAborted, TransactionFacts } from '@app/core-runtime/sdk';
-import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from 'effect';
+import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Logger, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -59,6 +59,16 @@ import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-c
 import { ontosSearchFastPathOver } from '../../api/ontos-search/fast-path.ts';
 import type { OntosSearchAccessFence, OntosSearchFastRequest } from '../../api/ontos-search/fast-path.ts';
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
+import {
+  STAFF_SEARCH_TIMING_MESSAGE,
+  StaffSearchMemoKeptSchema,
+  StaffSearchMemoSchema,
+  StaffSearchMissReasonSchema,
+  StaffSearchOperationSchema,
+  StaffSearchOutcomeSchema,
+  StaffSearchPhaseSchema,
+  withStaffSearchTiming,
+} from '../../api/ontos-search/staff-timing.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import type { OntosSearchGovernedResult, OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
@@ -1655,6 +1665,10 @@ interface FastWorldState {
   decisions: number;
   readonly evidence: StaffSearchEvidenceRow[];
   generation: number;
+  /** Core pages and suggestions read, warm or cold. */
+  pages: number;
+  /** Warm evidence settlements attempted, refused ones included. */
+  settles: number;
 }
 
 type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecision>[0]>['answers']>;
@@ -1668,7 +1682,7 @@ const fastWorld = (
   catalog: OntosSearchAdmissionDependencies['catalog'] = installedCatalog,
 ) => {
   const evidence: StaffSearchEvidenceRow[] = [];
-  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1 };
+  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1, pages: 0, settles: 0 };
   let release: ReleaseDouble = currentFieldPaths;
   let publication = 0;
   const digest = () => `${state.generation}:${publication}`;
@@ -1689,7 +1703,13 @@ const fastWorld = (
       governed: (parent, groups) => release.governed(parent, groups),
     },
   });
-  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const pages = makeOntosSearchPages({
+    forTenant: () =>
+      Effect.sync(() => {
+        state.pages += 1;
+        return store;
+      }),
+  });
   const fence: OntosSearchAccessFence = {
     read: () =>
       Effect.sync(() => ({
@@ -1699,11 +1719,14 @@ const fastWorld = (
         ready: true,
       })),
     settle: ({ basis, row }) =>
-      basis.digest === digest()
-        ? Effect.sync(() => {
-            state.evidence.push(row);
-          })
-        : Effect.fail(new StaffAccessFenceRefused({ reason: 'stale' })),
+      Effect.suspend(() => {
+        state.settles += 1;
+        return basis.digest === digest()
+          ? Effect.sync(() => {
+              state.evidence.push(row);
+            })
+          : Effect.fail(new StaffAccessFenceRefused({ reason: 'moved' }));
+      }),
   };
   const fast = ontosSearchFastPathOver(fence, pages);
   const governed = (
@@ -1905,6 +1928,230 @@ it.effect('an admission decided in another company than the session saved is nev
     yield* world.searchSaving({ query: QUERY }, saved);
     expect(world.state.decisions).toBe(2);
     expect(world.state.evidence).toEqual([]);
+  }),
+);
+
+/* The staff search timing line ------------------------------------------------------------------ */
+
+/** Captures the staff timing lines a test's searches write: their annotations only. */
+const timingLines = () => {
+  const lines: ReturnType<typeof Logger.formatStructured.log>['annotations'][] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, message } = Logger.formatStructured.log(options);
+    if (message === STAFF_SEARCH_TIMING_MESSAGE) {
+      lines.push(annotations);
+    }
+  });
+  return { capture: Effect.provideService(Logger.CurrentLoggers, new Set([logger])), lines };
+};
+type TimingLine = ReturnType<typeof timingLines>['lines'][number];
+
+const FIXED_TIMING_KEYS = new Set([
+  'correlationId',
+  'memo',
+  'memoKept',
+  'missReason',
+  'operation',
+  'outcome',
+  'pid',
+  'spanOverflow',
+  'sqlSlowestPhase',
+]);
+const MEASUREMENT_KEY = /^[a-z][A-Za-z]*(?:Millis|SqlTrips|SpicedbCalls|Transactions|Connects|Trips|Calls)$/u;
+const TimingValue = Schema.Union([
+  Schema.Number,
+  Schema.Boolean,
+  StaffSearchMemoSchema,
+  StaffSearchMemoKeptSchema,
+  StaffSearchMissReasonSchema,
+  StaffSearchOperationSchema,
+  StaffSearchOutcomeSchema,
+  StaffSearchPhaseSchema,
+  Schema.String.check(Schema.isUUID(), Schema.isLowercased()),
+]);
+
+/** A line holds only its fixed words, numbers and a canonical correlation id: nothing a caller typed or reads. */
+const expectPrivateLine = (line: TimingLine, privateValues: readonly string[]) => {
+  for (const [key, value] of Object.entries(line)) {
+    expect(FIXED_TIMING_KEYS.has(key) || MEASUREMENT_KEY.test(key)).toBe(true);
+    expect(Schema.is(TimingValue)(value)).toBe(true);
+  }
+  const json = JSON.stringify(line);
+  for (const value of privateValues) {
+    expect(json).not.toContain(value);
+  }
+};
+
+const PRIVATE_VALUES = [QUERY, 'kanc', 'Kancelář', 'Novák', me, colleague, tenantId, firstEntity];
+
+it.effect('every staff search and suggestion writes one timing line with its memo outcome and nothing private', () =>
+  Effect.gen(function* timingLine() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const { capture, lines } = timingLines();
+    const first = yield* world.search({ query: QUERY }).pipe(capture);
+    const second = yield* world.search({ query: QUERY }).pipe(capture);
+    const hints = yield* world.search({ purpose: 'suggestions', query: 'kanc' }).pipe(capture);
+    world.state.generation += 1;
+    const afterMove = yield* world.search({ query: QUERY }).pipe(capture);
+
+    expect(lines).toHaveLength(4);
+    const [cold, warm, suggestion, moved] = lines;
+    expect(cold).toMatchObject({
+      memo: 'miss',
+      memoKept: 'kept',
+      missReason: 'absent',
+      operation: 'full',
+      outcome: 'answered',
+      pid: process.pid,
+    });
+    expect(warm).toMatchObject({ memo: 'hit', operation: 'full', outcome: 'answered' });
+    expect(suggestion).toMatchObject({ memo: 'hit', operation: 'suggestions', outcome: 'answered' });
+    expect(moved).toMatchObject({ memo: 'miss', memoKept: 'kept', missReason: 'moved', operation: 'full' });
+    for (const hit of [warm, suggestion]) {
+      expect(hit).not.toHaveProperty('missReason');
+      expect(hit).not.toHaveProperty('memoKept');
+      expect(hit).not.toHaveProperty('coldMillis');
+    }
+    // The cold line names every phase of the governed admission; the warm one its page and its settlement.
+    expect(Object.keys(cold ?? {})).toEqual(
+      expect.arrayContaining([
+        'accessDecisionMillis',
+        'admissionMillis',
+        'admissionTransactionMillis',
+        'coldMillis',
+        'fenceReadMillis',
+        'moduleStatesMillis',
+        'pageMillis',
+        'releasedPathsMillis',
+        'totalMillis',
+      ]),
+    );
+    expect(cold).not.toHaveProperty('warmMillis');
+    expect(Object.keys(warm ?? {})).toEqual(expect.arrayContaining(['pageMillis', 'warmMillis', 'warmSettleMillis']));
+    expect(Object.keys(suggestion ?? {})).toEqual(expect.arrayContaining(['suggestionsMillis', 'warmMillis']));
+    // A moved fence: the warm attempt, then the cold read, both measured on the one line.
+    expect(Object.keys(moved ?? {})).toEqual(expect.arrayContaining(['coldMillis', 'warmMillis', 'warmSettleMillis']));
+    for (const line of lines) {
+      // The world's correlation ids are not canonical UUIDs: the line keeps none of them.
+      expect(line).not.toHaveProperty('correlationId');
+      expectPrivateLine(line, PRIVATE_VALUES);
+    }
+    // No timing reaches an answer.
+    for (const result of [first, second, hints, afterMove]) {
+      const json = JSON.stringify(result);
+      for (const field of ['Millis', 'memo', 'pid', 'SqlTrips', 'outcome']) {
+        expect(json).not.toContain(field);
+      }
+    }
+    expect(second).toEqual(yield* world.cold({ query: QUERY }));
+  }),
+);
+
+it.effect('a memo this process already sees ended runs cold without a warm page or settlement', () =>
+  Effect.gen(function* endedMemo() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const { capture, lines } = timingLines();
+    yield* world.search({ query: QUERY });
+    yield* world.search({ query: QUERY });
+    expect(world.state).toMatchObject({ decisions: 1, pages: 2, settles: 1 });
+
+    // The memo's lifetime (15 minutes from the fence observed before its admission) has passed.
+    yield* TestClock.setTime(now.getTime() + Duration.toMillis(Duration.minutes(15)));
+    const ended = yield* world.search({ query: QUERY }).pipe(capture);
+    // Before: a warm page and a refused settlement, then the cold read (4 pages, 2 settles). Now only the cold read.
+    expect(world.state).toMatchObject({ decisions: 2, pages: 3, settles: 1 });
+    expect(ended).toEqual(yield* world.cold({ query: QUERY }));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ memo: 'miss', memoKept: 'kept', missReason: 'ended' });
+    expect(lines[0]).not.toHaveProperty('warmMillis');
+  }),
+);
+
+const sqlStatement = (text: string, millis: number) =>
+  TestClock.adjust(millis).pipe(
+    Effect.withSpan('postgresql', {
+      attributes: { 'db.query.text': text, 'db.system.name': 'postgresql' },
+      kind: 'client',
+    }),
+  );
+const sqlControl = (operation: string, millis: number) =>
+  TestClock.adjust(millis).pipe(
+    Effect.withSpan(operation, {
+      attributes: { 'db.operation.name': operation, 'db.system.name': 'postgresql' },
+      kind: 'client',
+    }),
+  );
+
+it.effect('the timing line counts SQL round trips, commits and SpiceDB calls in the phase that made them', () =>
+  Effect.gen(function* phaseWork() {
+    const { capture, lines } = timingLines();
+    const page = Effect.all([
+      sqlControl('BEGIN', 1),
+      sqlStatement(`select hits where text = '${QUERY}'`, 40),
+      sqlControl('COMMIT', 2),
+    ]).pipe(Effect.withSpan('sql.transaction'), Effect.withSpan('OntosSearch.page'));
+    const decision = TestClock.adjust(7).pipe(
+      Effect.withSpan('SpiceDB.checkBulkPermissions', { kind: 'client' }),
+      Effect.withSpan('OntosSearch.decideUnits'),
+    );
+    const correlationId = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    const answer = yield* Effect.all([decision, page, sqlStatement('select 1', 3)]).pipe(
+      Effect.as({ title: 'Kancelář Novák' }),
+      withStaffSearchTiming({ correlationId }, 'full'),
+      capture,
+    );
+    expect(answer).toEqual({ title: 'Kancelář Novák' });
+    yield* Effect.void.pipe(withStaffSearchTiming({ correlationId: 'missing' }, 'suggestions'), capture);
+    expect(lines).toEqual([
+      {
+        accessDecisionMillis: 7,
+        accessDecisionSpicedbCalls: 1,
+        correlationId,
+        operation: 'full',
+        otherSqlTrips: 1,
+        outcome: 'answered',
+        pageCommitMillis: 2,
+        pageMillis: 43,
+        pageSqlTrips: 3,
+        pid: process.pid,
+        spicedbCalls: 1,
+        spicedbMillis: 7,
+        sqlMillis: 46,
+        sqlSlowestMillis: 40,
+        sqlSlowestPhase: 'page',
+        sqlTransactions: 1,
+        sqlTrips: 4,
+        totalMillis: 53,
+      },
+      { operation: 'suggestions', outcome: 'answered', pid: process.pid, totalMillis: 0 },
+    ]);
+    for (const line of lines) {
+      expectPrivateLine(line, [QUERY, 'Kancelář', 'Novák', 'select']);
+    }
+  }),
+);
+
+it.effect('a failed search still writes its line, and a failing logger changes no answer', () =>
+  Effect.gen(function* failedSearch() {
+    const { capture, lines } = timingLines();
+    const failure = unavailableRead();
+    const observe = withStaffSearchTiming({ correlationId: 'missing' }, 'full');
+    expect(yield* Effect.fail(failure).pipe(observe, capture, Effect.flip)).toBe(failure);
+    expect(lines).toEqual([{ operation: 'full', outcome: 'failed', pid: process.pid, totalMillis: 0 }]);
+    const broken = Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([
+        Logger.make(() => {
+          throw new Error('unavailable logger');
+        }),
+      ]),
+    );
+    expect(yield* Effect.succeed(42).pipe(observe, broken)).toBe(42);
+    expect(yield* Effect.fail(failure).pipe(observe, broken, Effect.flip)).toBe(failure);
   }),
 );
 

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
+import { SqlClient } from 'effect/sql';
 
 import { CoreDatabase } from '../../db/client.ts';
 import { searchProjectionRebuilds, searchStructuredScopes } from '../../db/schema.ts';
@@ -501,7 +502,6 @@ const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(
   reader: StaffPageReader<Page>,
 ) {
   const { binding, request, scope } = read;
-  yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
       Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
@@ -571,9 +571,11 @@ export const makePostgresCoreSearchStaffCorpus = (
         request,
         scope,
       };
+      // The snapshot's REPEATABLE READ, READ ONLY mode is part of its BEGIN: no SET TRANSACTION round trip.
       return yield* runOwnedTransaction((transaction) =>
         staffPageTransaction(transaction, deployment, read, reader),
       ).pipe(
+        Effect.updateService(SqlClient.BeginTransaction, () => 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'),
         Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
           Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
         ),

@@ -775,6 +775,7 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
         // Both read through the admission's one transaction.
         { concurrency: 1 },
       ).pipe(
+        Effect.withSpan('OntosSearch.releasedPaths'),
         Effect.map(([groups, others]): GovernedUnit => {
           if (!aliasContinuityProven(listRead, groups)) {
             return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
