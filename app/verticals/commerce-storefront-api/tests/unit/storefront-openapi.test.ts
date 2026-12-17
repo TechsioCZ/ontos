@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
 import {
   storefrontDocumentationPaths,
@@ -187,5 +188,11 @@ describe('Storefront API documentation routes', () => {
       expect(Object.keys(document.paths)).toContain('/commerce-storefront-api/readiness');
       expect(Object.keys(document.paths)).toContain('/storefront/v1/context');
     }),
+  );
+});
+
+it('preserves the full frozen OpenAPI including headers, errors and schema constraints', () => {
+  expect(createHash('sha256').update(readFileSync(documentFile)).digest('hex')).toBe(
+    'b83abe0459beee0366ae6737e95a5256aa1a1f1c279d701713f93b2af58ea14f',
   );
 });

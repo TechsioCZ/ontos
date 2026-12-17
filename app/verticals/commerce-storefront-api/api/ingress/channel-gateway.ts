@@ -1,3 +1,8 @@
+import {
+  ownerResponseTransport,
+  ownerResponseLimits,
+  STOREFRONT_RESPONSE_BYTES,
+} from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
 import { makeStorefrontProblem, StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChannel,
@@ -34,7 +39,6 @@ import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-regis
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
 import { executeCurrentStorefrontApplicationWithAuthorization } from '@app/storefront-registry-contracts/current-storefront-application/client';
 import {
-  Cause,
   Clock,
   Config,
   Context,
@@ -291,63 +295,7 @@ export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit
   redirect: 'manual',
 });
 
-/** Hard ceilings shared by every operation. They bound results without changing public schemas. */
-export const STOREFRONT_RESPONSE_BYTES = 8 * 1024 * 1024;
-export const STOREFRONT_OWNER_TOTAL_BYTES = 32 * 1024 * 1024;
-
-/**
- * One request owns this budget, including all of its concurrent owner reads. Count actual
- * streamed bytes, including error bodies, without trusting Content-Length. A rejected stream
- * is a transport failure handled by the operation's existing typed owner failure mapping.
- */
-const ownerResponseLimits = { perResponse: STOREFRONT_RESPONSE_BYTES, total: STOREFRONT_OWNER_TOTAL_BYTES };
-const ownerResponseTransport = <Answer>(
-  run: (effect: Effect.Effect<Response, Cause.UnknownError | Cause.TimeoutError>) => Answer,
-  fetch: typeof globalThis.fetch,
-  limits: { readonly perResponse: number; readonly total: number },
-  deadlineMillis: number,
-) => {
-  let total = 0;
-  return (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Answer =>
-    run(
-      Effect.tryPromise({
-        catch: (cause) => new Cause.UnknownError(cause),
-        try: (signal): PromiseLike<Response> =>
-          fetch(input, {
-            ...init,
-            signal:
-              init?.signal === undefined || init.signal === null ? signal : AbortSignal.any([init.signal, signal]),
-          }),
-      }).pipe(
-        Effect.timeout(Duration.millis(deadlineMillis)),
-        Effect.map((response) => {
-          if (response.body === null) {
-            return response;
-          }
-          let bytes = 0;
-          const body = response.body.pipeThrough(
-            new TransformStream<Uint8Array, Uint8Array>({
-              transform(chunk, controller) {
-                bytes += chunk.byteLength;
-                total += chunk.byteLength;
-                if (bytes > limits.perResponse || total > limits.total) {
-                  controller.error(new Cause.UnknownError('Storefront owner response byte budget exceeded'));
-                  return;
-                }
-                controller.enqueue(chunk);
-              },
-            }),
-          );
-          return new Response(body, {
-            headers: response.headers,
-            status: response.status,
-            statusText: response.statusText,
-          });
-        }),
-      ),
-    );
-};
-
+/** Capture the request's host context at the HTTP-to-transport adapter seam. */
 export const boundedOwnerFetch = Effect.fn('Storefront.boundOwnerResponses')(function* boundedOwnerFetch(
   fetch: typeof globalThis.fetch,
   limits: { readonly perResponse: number; readonly total: number } = ownerResponseLimits,
@@ -783,6 +731,24 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
+/** A known response-budget exhaustion is an operational failure, never an internal defect. */
+export const oversizedResponseCause = (routeKey: ChannelRouteKey): StorefrontProblemCause => {
+  const { form } = channelRoutes[routeKey];
+  if (isChangeForm(form)) {
+    return { code: 'ACTION_COMMIT_UNCONFIRMED' };
+  }
+  if (routeKey.startsWith('products.')) {
+    return { code: 'PRODUCT_DATA_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('contents.')) {
+    return { code: 'CONTENT_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('search.')) {
+    return { code: 'SEARCH_UNAVAILABLE' };
+  }
+  return { code: form === 'customerRead' ? 'CUSTOMER_DATA_UNAVAILABLE' : 'AUTHORIZATION_UNAVAILABLE' };
+};
+
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
@@ -939,7 +905,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       Effect.provideContext(Context.make(FetchHttpClient.Fetch, transport)),
       Effect.flatMap((response) =>
         Predicate.isTagged(response.body, 'Uint8Array') && response.body.body.byteLength > STOREFRONT_RESPONSE_BYTES
-          ? fail({ code: isChangeForm(route.form) ? 'ACTION_COMMIT_UNCONFIRMED' : 'INTERNAL_ERROR' })
+          ? fail(oversizedResponseCause(routeKey))
           : Effect.succeed(response),
       ),
       Effect.catchTag('ChannelAdmissionRejected', ({ code }) => fail({ code })),
