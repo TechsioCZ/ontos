@@ -679,7 +679,8 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
 ): Effect.fn.Return<A, E | FastError, R | FastServicesRequired> {
   const memo = yield* Effect.serviceOption(StorefrontFastPathMemo);
   const relayed = unadmittedLaneKey(context.scope, languageTag, requestedMarketId);
-  if (Option.isNone(memo) || Option.isNone(relayed)) {
+  // A business buyer is never served from a memoized admission or lane.
+  if (Option.isNone(memo) || Option.isNone(relayed) || context.company !== undefined) {
     return yield* full;
   }
   const slot: MemoSlot = { key: memoKey(relayed.value, context.scope.trustedStorefrontResourceId), memos: memo.value };

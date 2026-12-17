@@ -70,6 +70,7 @@ import type {
 } from './release.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
 import { QueryUnavailable } from './outcome.ts';
+import { companyCustomer } from '../services/company-admission.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { BoundLaneState } from './slice-directory.ts';
 
@@ -902,6 +903,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         evidence,
         {
           call: snapshotCall,
+          company: context.company,
           deferredAdmission: context.deferredAdmission,
           fast: context.fast === undefined ? undefined : { core: { basis, unit }, handle: context.fast },
           groupReads: reads,
@@ -921,7 +923,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     });
     return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, guard, proof };
   });
-  return { discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
+  return { company: context.company, discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
 });
 
 interface GroupAttempt<A, E> {
@@ -1080,6 +1082,7 @@ const resolvePageFacets = (
 
 const bindContinuation = Effect.fnUntraced(function* bindContinuation(
   {
+    company,
     discovery: { guest, lane },
     identity: { analyzerIdentity: analyzer },
     retail,
@@ -1108,7 +1111,7 @@ const bindContinuation = Effect.fnUntraced(function* bindContinuation(
     purpose: intent.purpose === 'browse' ? 'browse' : 'query',
     scope: {
       channel: guest.channel,
-      customer: retail?.customer ?? { kind: 'guest' },
+      customer: retail?.customer ?? (company === undefined ? { kind: 'guest' } : companyCustomer(company)),
       marketId: guest.marketId,
       sellingLegalEntityId: guest.sellingLegalEntityId,
       storefrontAppId: guest.storefrontAppId,

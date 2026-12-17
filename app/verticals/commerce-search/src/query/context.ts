@@ -8,6 +8,7 @@ import { Effect, Exit, Option, Ref, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import { admitStorefrontGuest, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import type { GuestAdmissionContext } from '../services/guest-admission.ts';
+import type { CompanyAdmission } from '../services/company-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 import type { ReleasedPopulationReader } from './released-population.ts';
 import { QueryUnavailable } from './outcome.ts';
@@ -16,6 +17,7 @@ import { queryUnavailable, readServingLane } from './slice-directory.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
 import type {
+  CompanyLaneKey,
   DiscoveryGuest,
   DiscoveryLaneKey,
   GuestLaneKey,
@@ -57,6 +59,8 @@ export interface DeferredAdmission {
 
 export type DiscoveryRunContext<Services extends DiscoveryContextServices = DiscoveryContextServices> =
   GuestAdmissionContext & {
+    /** A fresh Customer Context admission of a buyer acting for one company, never an input supplied by the storefront. */
+    readonly company?: CompanyAdmission;
     /** Present only inside `withDeferredAdmission`. */
     readonly deferredAdmission?: DeferredAdmission;
     /** Present only inside the storefront fast path: the memoized admission and lane this attempt serves. */
@@ -169,7 +173,9 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
   requestedMarketId: RequestedMarketId | undefined,
   run: (context: Context) => Effect.Effect<A, E, R>,
 ) {
-  const key = unadmittedLaneKey(context.scope, languageTag, requestedMarketId);
+  // A business buyer is admitted before anything is read: a company lane is never read on the relay alone.
+  const key =
+    context.company === undefined ? unadmittedLaneKey(context.scope, languageTag, requestedMarketId) : Option.none();
   if (Option.isNone(key)) {
     return yield* run(context);
   }
@@ -202,12 +208,93 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
 });
 
 export const readDiscoveryContext = Effect.fn('CommerceSearch.readDiscoveryContext')(function* readDiscoveryContext(
-  key: GuestLaneKey,
+  key: DiscoveryLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
 ) {
   return (yield* readServingLane(key, directory, scope, now)) satisfies DiscoveryContext;
+});
+
+/** The one company's lane key of a fresh admission that names exactly this relay's tenant, seller and storefront. */
+const companyLaneKey = (
+  { context: admitted, counterpartyId }: CompanyAdmission,
+  scope: OperationalScope,
+  languageTag: string,
+  requestedMarketId: RequestedMarketId | undefined,
+): Option.Option<CompanyLaneKey> =>
+  admitted.tenantId === scope.tenantId &&
+  admitted.sellingLegalEntityId === scope.legalEntityId &&
+  admitted.storefrontAppId === scope.trustedStorefrontId &&
+  (scope.trustedStorefrontResourceId === undefined ||
+    admitted.storefrontApplicationId === scope.trustedStorefrontResourceId) &&
+  admitted.channel === 'B2B' &&
+  admitted.languageTag === languageTag &&
+  admitted.marketId === requestedMarketId &&
+  admitted.subject.counterpartyId === counterpartyId
+    ? Option.some({
+        channel: 'B2B',
+        counterpartyId,
+        languageTag: admitted.languageTag,
+        marketId: admitted.marketId,
+        sellingLegalEntityId: admitted.sellingLegalEntityId,
+        storefrontAppId: admitted.storefrontAppId,
+        tenantId: admitted.tenantId,
+      })
+    : Option.none();
+
+/**
+ * A business buyer reads only the lane of the company Customer Context admitted, never the Guest lane, another
+ * company's lane, the fast path or a deferred admission. A company with no serving lane is unavailable.
+ */
+const withCompanyContext = Effect.fnUntraced(function* withCompanyContext<
+  Services extends DiscoveryContextServices,
+  A,
+  E,
+  R,
+  B,
+>(
+  company: CompanyAdmission,
+  languageTag: string,
+  context: DiscoveryRunContext<Services>,
+  select: (key: DiscoveryLaneKey) =>
+    | { readonly kind: 'empty'; readonly result: B }
+    | {
+        readonly kind: 'read';
+        readonly run: (discovery: DiscoveryContext, services: Services) => Effect.Effect<A, E, R>;
+      },
+  requestedMarketId: RequestedMarketId | undefined,
+) {
+  const key = companyLaneKey(company, context.scope, languageTag, requestedMarketId);
+  if (
+    Option.isNone(key) ||
+    context.retail !== undefined ||
+    context.deferredAdmission !== undefined ||
+    context.fast !== undefined
+  ) {
+    return yield* queryUnavailable(context.scope, 'DisclosureContextMismatch');
+  }
+  const work = select(key.value);
+  if (work.kind === 'empty') {
+    return work.result;
+  }
+  return yield* context
+    .transaction((services, { operationAt }) =>
+      readDiscoveryContext(key.value, services.directory, context.scope, operationAt).pipe(
+        Effect.flatMap((discovery) => work.run(discovery, services)),
+      ),
+    )
+    .pipe(
+      Effect.catchIf(
+        Schema.is(TransactionAborted),
+        Effect.fnUntraced(function* mapAbort(failure) {
+          if (failure.reason === 'owner_denied') {
+            return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Discovery denied' });
+          }
+          return yield* queryUnavailable(context.scope, 'TransactionUnavailable', failure);
+        }),
+      ),
+    );
 });
 
 /**
@@ -231,6 +318,10 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
       },
   requestedMarketId?: RequestedMarketId,
 ) {
+  const { company } = context;
+  if (company !== undefined) {
+    return yield* withCompanyContext(company, languageTag, context, select, requestedMarketId);
+  }
   const retail = context.retail?.context;
   if (
     retail !== undefined &&

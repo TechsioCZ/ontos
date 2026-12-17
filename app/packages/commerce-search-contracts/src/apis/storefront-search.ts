@@ -3,9 +3,15 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { Schema } from 'effect';
+import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
 import { StorefrontFullSearchRequestSchema, StorefrontFullSearchResponseSchema } from '../domain/storefront-search.ts';
 
-export const StorefrontSearchRequestSchema = StorefrontFullSearchRequestSchema;
+/** Full Search; only the internal storefront hop adds a business buyer's company selection. */
+export const StorefrontSearchRequestSchema = Schema.Struct({
+  ...StorefrontFullSearchRequestSchema.fields,
+  b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
+});
 export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
 export const StorefrontSearchResponseSchema = StorefrontFullSearchResponseSchema;
 

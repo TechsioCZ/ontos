@@ -15,6 +15,7 @@ import { DateTime, Schema, SchemaParser } from 'effect';
 import { constTrue, constUndefined } from 'effect/Function';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
 import { RetailPriceCohortSchema } from '../domain/retail-price-order.ts';
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
@@ -30,6 +31,7 @@ const { discoveryProof, marketId } = SignedInStorefrontDiscoveryContextRequestSc
 const listing = StorefrontListingRequestSchema.mapFields(
   (fields) => ({
     ...fields,
+    b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
     retail: Schema.optionalKey(
       Schema.Struct({ discoveryProof, marketId, pricing: Schema.optionalKey(Schema.Literal('one_unit')) }),
     ),
@@ -40,6 +42,8 @@ const listing = StorefrontListingRequestSchema.mapFields(
     ({ cursor, retail }) =>
       retail?.pricing === undefined || cursor === undefined || 'Retail pricing requires a first page',
   ),
+  // One audience per request: a Retail shopper or a buyer acting for one company, never both.
+  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined || 'A listing names one audience'),
   // Only the customer's own released prices can witness the price metric; a Guest or unpriced listing has none.
   Schema.makeFilter(
     (request) =>

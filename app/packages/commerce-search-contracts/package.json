@@ -5,6 +5,7 @@
   "description": "Commerce Search-owned public storefront discovery contracts (listing, Full Search, suggestions) and generated clients.",
   "type": "module",
   "exports": {
+    "./domain/company-selection": "./src/domain/company-selection.ts",
     "./domain/discovery-result": "./src/domain/discovery-result.ts",
     "./domain/facets": "./src/domain/facets.ts",
     "./domain/identity": "./src/domain/identity.ts",

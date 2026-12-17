@@ -36,29 +36,38 @@ interface DirectoryEntry {
   readonly sliceState: string;
 }
 
-/** The Guest dimensions a request is served under: exactly the natural key of its discovery slice. */
-export type DiscoveryGuest = Pick<
+type ServedTuple = Pick<
   GuestStorefrontDiscoveryContext,
-  'channel' | 'languageTag' | 'marketId' | 'sellingLegalEntityId' | 'storefrontAppId' | 'tenantId'
+  'languageTag' | 'marketId' | 'sellingLegalEntityId' | 'storefrontAppId' | 'tenantId'
 >;
+
+/**
+ * The audience and dimensions a request is served under: exactly the natural key of its discovery slice. The public
+ * Guest on B2C names no company; a business buyer is served only its own company's slice on B2B.
+ */
+export type DiscoveryGuest = ServedTuple &
+  (
+    | { readonly channel: GuestStorefrontDiscoveryContext['channel']; readonly counterpartyId?: undefined }
+    | { readonly channel: 'B2B'; readonly counterpartyId: string }
+  );
 
 /**
  * The key of the public Guest lane, whose market may be open: before admission names the storefront's default market,
  * only the one live slice of the storefront, channel and language identifies a lane. It names no company, so it never
  * resolves a company's lane.
  */
-export type GuestLaneKey = Omit<DiscoveryGuest, 'marketId'> & {
+export type GuestLaneKey = Omit<ServedTuple, 'marketId'> & {
+  readonly channel: GuestStorefrontDiscoveryContext['channel'];
   readonly counterpartyId?: undefined;
-  readonly marketId?: DiscoveryGuest['marketId'];
+  readonly marketId?: ServedTuple['marketId'];
 };
 
 /**
- * The key of exactly one company's lane: the B2B tuple and the one Counterparty its index is sealed for. It resolves
- * only that company's slice, never the Guest slice and never another company's. No admission builds one yet: serving a
- * company lane needs its own admission and live seal verification, so every serving reader below takes only a
- * Guest lane key.
+ * The key of exactly one company's lane: the B2B tuple, its Market and the one Counterparty its index is sealed for. It
+ * resolves only that company's slice, never the Guest slice and never another company's. Only a fresh Customer
+ * Context admission of a buyer acting for that company builds one.
  */
-export type CompanyLaneKey = Omit<GuestLaneKey, 'channel' | 'counterpartyId'> & {
+export type CompanyLaneKey = ServedTuple & {
   readonly channel: 'B2B';
   readonly counterpartyId: string;
 };
@@ -427,13 +436,27 @@ const isSelectedLane = (lane: LaneRow, key: DiscoveryLaneKey, selection: LaneSel
   lane.state === (selection?.expectedState ?? serving) &&
   (selection === undefined || lane.laneId === selection.laneId);
 
+/** The audience of the slice the key resolved: the public Guest, or exactly the key's one company. */
+const servedAudience = (key: DiscoveryLaneKey, marketId: ServedTuple['marketId']): DiscoveryGuest => {
+  const tuple = {
+    languageTag: key.languageTag,
+    marketId,
+    sellingLegalEntityId: key.sellingLegalEntityId,
+    storefrontAppId: key.storefrontAppId,
+    tenantId: key.tenantId,
+  };
+  return key.counterpartyId === undefined
+    ? { ...tuple, channel: key.channel }
+    : { ...tuple, channel: key.channel, counterpartyId: key.counterpartyId };
+};
+
 const NotServingStageSchema = Schema.Literals(['SliceMissing', 'LaneNotServing', 'LaneExpired']);
 type NotServingStage = typeof NotServingStageSchema.Type;
 
 /** The slice entry's lane as published at `published` (the lane row or its staged successor), checked at `now`. */
 export const decodeServingEntry = (
   entry: Option.Option<DirectoryEntry>,
-  key: GuestLaneKey,
+  key: DiscoveryLaneKey,
   now: DateTime.Utc,
   published: (lane: LaneRow) => LaneRow,
   selection?: LaneSelection,
@@ -483,14 +506,7 @@ export const decodeServingEntry = (
   }
   return Result.succeed({
     configurationGeneration,
-    guest: {
-      channel: key.channel,
-      languageTag: key.languageTag,
-      marketId,
-      sellingLegalEntityId: key.sellingLegalEntityId,
-      storefrontAppId: key.storefrontAppId,
-      tenantId: key.tenantId,
-    } satisfies DiscoveryGuest,
+    guest: servedAudience(key, marketId),
     lane: {
       ...lane,
       coreActiveRevision: coreActiveRevision.toString(),
@@ -503,7 +519,7 @@ export const decodeServingEntry = (
 };
 
 const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
-  key: GuestLaneKey,
+  key: DiscoveryLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
@@ -519,7 +535,7 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
 });
 
 export const readServingLane = (
-  key: GuestLaneKey,
+  key: DiscoveryLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,

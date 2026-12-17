@@ -202,7 +202,7 @@ describe('discovery release', () => {
     }),
   );
 
-  it('declares distinct requirements for all Guest calls and the three listing-only Retail calls', () => {
+  it('declares distinct requirements for all Guest calls, the company calls and the listing-only Retail calls', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({
       coreCapabilities: [],
@@ -218,7 +218,9 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(12);
+    // Nine Guest, three Retail, and per storefront read the company coverage plus (outside the listing, whose Retail
+    // admission it shares) the company admission.
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(17);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -253,6 +255,16 @@ describe('discovery release', () => {
           'commerce.customer-context.api.guest-storefront-discovery-context',
           [{ kind: 'person', legalEntityScope: 'subject' }],
         ],
+        [
+          'companyCoverage',
+          'commerce.assortment.api.verify-counterparty-discovery-coverage',
+          [{ kind: 'person', legalEntityScope: 'subject' }],
+        ],
+        [
+          'signedIn',
+          'commerce.customer-context.api.signed-in-storefront-discovery-context',
+          [{ kind: 'person', legalEntityScope: 'subject' }],
+        ],
         ...(consumerEntrypointKey === entrypoints[0]
           ? [
               [
@@ -263,11 +275,6 @@ describe('discovery release', () => {
               [
                 'disclosure',
                 'commerce.assortment.api.discovery-disclosure',
-                [{ kind: 'person', legalEntityScope: 'subject' }],
-              ],
-              [
-                'signedIn',
-                'commerce.customer-context.api.signed-in-storefront-discovery-context',
                 [{ kind: 'person', legalEntityScope: 'subject' }],
               ],
             ]
