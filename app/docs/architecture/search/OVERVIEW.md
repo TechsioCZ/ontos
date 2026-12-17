@@ -481,8 +481,16 @@ only through its fact sources, as every reason does.
   and staged at most 1,000 documents per Core page with a checkpoint after each, a bad row skipped alone; in the
   catch-up slot after the Product lanes, with one change read per owner, one keyed read per language and one Core
   covered change per unit, the covered position and instant stored per unit and the next Catalog edge as the runner's
-  wake. The runner reads the owners through their tenant-first scoped routines. No slice points at a unit yet; the
-  query path switches to them in step 8 (design `category-content-index`).
+  wake. The runner reads the owners through their tenant-first scoped routines. A slice's pointers
+  (`category_unit_id`, `content_unit_id`) name only serving units and move only with their checks: a lane promotion
+  (first or successor) waits until every unit the active configuration asks of its storefront and language serves and
+  sets the pointers in the same statement; a configuration activation points every assessed slice at exactly the
+  serving units its readiness named, in its own transaction, also when only a group profile changed; the runner's own
+  pass only fills an empty pointer or clears one no longer asked for. A configuration that answers a group is not READY
+  for a storefront until that group's unit of its profile serves there (`GROUP_GENERATION_REQUIRED`); validation
+  requests the missing units and holds every unit it needs for a day (`held_until`), so the runner builds them and
+  does not retire them before activation. Storefront answers still come from the owner reads above; the query path
+  switches to the units in step 8 (design `category-content-index`).
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
