@@ -46,6 +46,7 @@ import type {
   GuestStorefrontDiscoveryContextServices,
 } from '../../src/api/guest-storefront-discovery-context.read.ts';
 import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
+import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -285,7 +286,8 @@ const fixture = ({
     operationAt: firstAt,
     services: (): GuestStorefrontDiscoveryContextServices => ({
       loadPolicyCandidates: (_sellerIds, at) =>
-        Effect.sync(() => {
+        // The policy the owner store answers; `pipe` below would otherwise drop its contextual type.
+        Effect.sync((): MarketBootstrapPolicyBatchCurrentResponse => {
           policyReads += 1;
           return {
             sellers: [
@@ -298,7 +300,7 @@ const fixture = ({
                       sellingLegalEntityId: sellerId,
                     },
                     policyRevisionId: `70000000-0000-4000-8000-00000000000${current.associationRevision}`,
-                    scope: { kind: 'SELLER' as const, sellingLegalEntityId: sellerId },
+                    scope: { kind: 'SELLER', sellingLegalEntityId: sellerId },
                   },
                 ],
                 completeness: {
