@@ -1,6 +1,6 @@
+import { relayedContentIds } from './page-answer.ts';
 import { Effect } from 'effect';
 
-import { ownIdsOf } from '../callers.ts';
 import type { StartedDeployment } from '../deployments.ts';
 import type { RelayedCall } from '../owner-relay.ts';
 import { headerValue, headerValues } from '../raw-http.ts';
@@ -93,6 +93,6 @@ export const threeWays = Effect.fn('Acceptance.threeWays')(function* threeWays(
 export const recordOwnerCall = (context: RunContext, row: string, call: RelayedCall, note: string) =>
   context.recorder.recordRaw(row, call.request, call.response, {
     caller: 'a storefront deployment, server to server',
+    declaredBodyIds: relayedContentIds(context, call),
     note,
-    statedToCaller: ownIdsOf(context.acceptance.clients, call),
   });

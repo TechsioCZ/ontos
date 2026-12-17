@@ -13,7 +13,7 @@ import {
   openContentPosition,
   sealContentPosition,
 } from '../../api/ingress/content-position.ts';
-import { client, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
+import { client, decodeJson, json, makeWire, unroutedStorefront } from './storefront-wire-edge.ts';
 import type { OwnerRequest, Owners } from './storefront-wire-edge.ts';
 
 /*
@@ -96,6 +96,9 @@ const noProducts = () =>
 
 /** Content as the owner answers each context; the lists carry a cursor so a page can be continued. */
 const contentOwners: Owners = (request) => {
+  if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+    return unroutedStorefront();
+  }
   if (request.pathname.endsWith('/reads/published-content')) {
     return json(200, publishedFor(contextOf(request)));
   }
@@ -144,6 +147,7 @@ describe('Scoped Content reads (#2231)', () => {
       ] as const) {
         const answer = yield* wire.send(readOf(query));
         expect([name, answer.status]).toStrictEqual([name, 200]);
+        expect(decodeJson(answer.text)).not.toHaveProperty('page');
         titles.set(name, titleOf(answer.text));
       }
       expect(contextsAsked(wire.calls, '/reads/published-content')).toStrictEqual([
@@ -290,7 +294,10 @@ describe('Scoped Content lists and change feeds (#2231)', () => {
   it.live('binds a list cursor to its scope and Channel; a Tenant cursor stays plain', () =>
     Effect.gen(function* cursors() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, contentOwners);
-      const tenant = pageOf((yield* wire.send(listOf('limit=10'))).text);
+      const legacy = yield* wire.send(listOf('limit=10'));
+      expect(legacy.status).toBe(200);
+      expect(decodeJson(legacy.text)).not.toHaveProperty('page');
+      const tenant = pageOf(legacy.text);
       const channel = pageOf((yield* wire.send(listOf('limit=10&contentScope=CHANNEL'))).text);
       const storefront = pageOf((yield* wire.send(listOf('limit=10&contentScope=STOREFRONT'))).text);
       const answeredWith = (query: string) => wire.send(listOf(query)).pipe(Effect.map(({ status }) => status));
@@ -453,6 +460,9 @@ const foreign = {
 const perTenant: Owners = (request) => {
   const authorization = request.headers?.['authorization'] ?? '';
   const tenant = authorization === 'Bearer delegated' ? 'A' : `B (${authorization})`;
+  if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
+    return unroutedStorefront(authorization === 'Bearer delegated' ? client : foreign);
+  }
   if (request.pathname.endsWith('/reads/published-content')) {
     return json(200, {
       ...publishedFor(contextOf(request)),

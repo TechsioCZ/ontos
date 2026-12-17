@@ -140,17 +140,26 @@ export const storefrontEndpoints = <const Endpoints extends readonly HttpApiEndp
 };
 
 /** The OpenAPI annotations of one Storefront API endpoint: its purpose as the description, its facts as extensions. */
-export const storefrontOpenApiAnnotations = ({ purpose, ...facts }: StorefrontEndpointAnnotations) =>
-  Context.make(OpenApi.Description, purpose).pipe(
+export const storefrontOpenApiAnnotations = (
+  { purpose, ...facts }: StorefrontEndpointAnnotations,
+  budget: number | undefined,
+) => {
+  const limits: Record<string, number> = {};
+  if (budget !== undefined) {
+    limits['x-ontos-owner-attempt-budget'] = budget;
+  }
+  return Context.make(OpenApi.Description, purpose).pipe(
     Context.add(OpenApi.Override, {
       'x-ontos-acceptance': facts.acceptance,
       'x-ontos-audience': facts.audience,
       'x-ontos-availability': facts.availability,
       'x-ontos-error-codes': facts.errorCodes,
+      ...limits,
       'x-ontos-owner-operations': facts.ownerOperations,
       'x-ontos-permission': facts.permission,
     }),
   );
+};
 
 /** One endpoint of the Storefront API as its definition states it. */
 export interface StorefrontEndpoint {

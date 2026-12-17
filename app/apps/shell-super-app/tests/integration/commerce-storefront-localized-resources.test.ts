@@ -3,7 +3,7 @@ import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { registryRead, serviceKey } from '../support/storefront-acceptance/consumers.ts';
-import { StorefrontHostBindingsResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
+import { HomepageResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -28,13 +28,13 @@ import { staffRequest } from '../support/storefront-acceptance/world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
- * The host binding read (#1568, F15) on the real chain: the real Shell issues the credential, the real edge relays the
+ * Homepage admission (#1568, F15) on the real chain: the real Shell issues the credential, the real edge relays the
  * client's own identity to the real Storefront Registry, which answers from its own tables. Hosts are fixtures; the
  * reservation rows are what the Registry's claim Action writes.
  */
 
 const SECOND_APP = 'shop-eu';
-const HostBindingsSchema = Schema.fromJsonString(StorefrontHostBindingsResponseSchema);
+const LocalizedResponse = Schema.fromJsonString(HomepageResponseSchema);
 
 const reserve = Effect.fn(function* reserve(
   world: World,
@@ -53,11 +53,24 @@ const reserve = Effect.fn(function* reserve(
   );
 });
 
-const hostsOf = Effect.fn(function* hostsOf(world: World, answer: Answer) {
+const homepageOf = Effect.fn(function* homepageOf(world: World, answer: Answer) {
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(HostBindingsSchema)(answer.text);
+  const reply = Schema.decodeUnknownSync(LocalizedResponse)(answer.text, { onExcessProperty: 'error' });
+  for (const field of [
+    'page',
+    'target',
+    'texts',
+    'binding',
+    'hosts',
+    'routing',
+    'tenantId',
+    'storefrontApplicationId',
+  ]) {
+    expect(answer.text).not.toContain(`"${field}"`);
+  }
+  return reply;
 });
 
 const scopedReads = Effect.fn('RegistryFixture.scopedReads')(function* scoped(
@@ -314,62 +327,31 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
 
       const firstToken = yield* world.accessToken(world.storefront);
       const secondToken = yield* world.accessToken(second);
-      const ask = (bearer: string) => world.storefrontCall({ bearer, path: 'host-bindings' });
-
-      // Each credential reads its own application, its Tenant and its Current hosts, ordered, and nothing of the other.
-      const own = yield* hostsOf(world, yield* ask(firstToken));
-      expect(own).toStrictEqual({
-        hosts: [
-          { host: 'a.obchod.example.cz', revision: 1 },
-          { host: 'obchod.example.cz', revision: 2 },
-        ],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: 'shop-cz',
-        storefrontApplicationId: world.applicationId,
-        tenantId: world.tenantA,
-      });
-      const other = yield* hostsOf(world, yield* ask(secondToken));
-      expect(other).toStrictEqual({
-        hosts: [{ host: 'shop-eu.example.cz', revision: 1 }],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: SECOND_APP,
-        storefrontApplicationId: secondApplicationId,
-        tenantId: world.tenantA,
-      });
-
-      // Nothing of the request can name another application, host or Tenant: a query member is refused, with none of
-      // the other application's hosts in the answer.
-      const named = yield* world.storefrontCall({
-        bearer: firstToken,
-        path: `host-bindings?host=shop-eu.example.cz&storefrontAppId=${SECOND_APP}`,
-      });
-      yield* expectProblem(world, named, 400, 'REQUEST_INVALID');
-      expect(named.text).not.toContain('shop-eu.example.cz');
-      expect(yield* hostsOf(world, yield* ask(firstToken))).toStrictEqual(own);
-
+      const ask = (bearer: string, host = 'obchod.example.cz') =>
+        world.storefrontCall({ bearer, path: `contents?host=${host}&path=%2F&uses=TENANT%3Aabout-us` });
+      // These hosts have no enabled language yet. Foreign bindings must fail before routing.
+      yield* expectProblem(world, yield* ask(firstToken, 'shop-eu.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(secondToken), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(firstToken, 'stary.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
+      yield* expectProblem(world, yield* ask(firstToken), 503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      yield* expectProblem(
+        world,
+        yield* ask(yield* world.accessToken(world.foreignShop)),
+        403,
+        'STOREFRONT_NOT_CURRENT',
+      );
       yield* scopedReads(world, secondApplicationId);
       const refreshed = yield* ask(firstToken);
       expect(refreshed.text).not.toContain('readers');
-      expect(refreshed.text).toContain('cs-CZ');
+      expect((yield* homepageOf(world, refreshed)).hostRevision).toBe(2);
+      expect((yield* homepageOf(world, yield* ask(firstToken, 'a.obchod.example.cz'))).hostRevision).toBe(1);
 
       // A release is the next read's answer: the host stops being listed with no wait.
       yield* world.sql(
         `update storefront_registry.storefront_host_reservations set state = 'RELEASED', current_revision = 2
          where host = 'a.obchod.example.cz'`,
       );
-      expect((yield* hostsOf(world, yield* ask(firstToken))).hosts).toStrictEqual([
-        { host: 'obchod.example.cz', revision: 2 },
-      ]);
-
-      // Another Tenant's credential reads that Tenant's own application, never this Tenant's hosts.
-      const foreign = yield* hostsOf(world, yield* ask(yield* world.accessToken(world.foreignShop)));
-      expect(foreign).toStrictEqual({
-        hosts: [{ host: 'cizi.example.cz', revision: 1 }],
-        routing: { indexable: false, languages: [] },
-        storefrontAppId: 'shop-sk',
-        storefrontApplicationId: foreignApplication.storefront_application_id,
-        tenantId: world.foreignShop.tenantId,
-      });
+      yield* expectProblem(world, yield* ask(firstToken, 'a.obchod.example.cz'), 403, 'STOREFRONT_NOT_CURRENT');
 
       // A suspended application and a revoked credential read nothing, and the other application is untouched.
       yield* world.sql(
@@ -383,10 +365,10 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
         `update storefront_registry.storefront_applications set current_revision = 2
          where storefront_application_id = '${secondApplicationId}'`,
       );
-      const suspended = yield* ask(secondToken);
+      const suspended = yield* ask(secondToken, 'shop-eu.example.cz');
       yield* expectProblem(world, suspended, 403, 'STOREFRONT_NOT_CURRENT');
       expect(suspended.text).not.toContain('shop-eu.example.cz');
-      expect((yield* hostsOf(world, yield* ask(firstToken))).storefrontAppId).toBe('shop-cz');
+      expect((yield* homepageOf(world, yield* ask(firstToken))).hostRevision).toBe(2);
       // A Draft application, which never served, reads nothing either: not Current, like a suspended one.
       for (const draftClient of [world.unregistered, world.foreignStorefront]) {
         const draft = yield* ask(yield* world.accessToken(draftClient));
@@ -407,10 +389,10 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
 );
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'host bindings on the Commerce Storefront API',
+  'localized resources on the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'answers each credential its own application, Tenant and Current hosts and nothing of another',
+      'admits only a current host of the authenticated application without exposing the binding inventory',
       () => readsOwnBindingOnly,
       1_200_000,
     );

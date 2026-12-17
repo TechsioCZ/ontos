@@ -334,7 +334,7 @@ export type StorefrontSearchLink = typeof StorefrontSearchLinkSchema.Type;
 
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
-  link: Schema.optionalKey(StorefrontSearchLinkSchema),
+  link: StorefrontSearchLinkSchema,
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
@@ -345,7 +345,7 @@ export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 
 export const StorefrontSearchCategorySchema = Schema.Struct({
   categoryId,
-  link: Schema.optionalKey(StorefrontSearchLinkSchema),
+  link: StorefrontSearchLinkSchema,
   name,
 });
 export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Type;
@@ -354,7 +354,7 @@ export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Typ
 export const StorefrontSearchContentSchema = Schema.Struct({
   contentId: Schema.toEncoded(name.pipe(Schema.brand('ContentId'))),
   language: name,
-  link: Schema.optionalKey(StorefrontSearchLinkSchema),
+  link: StorefrontSearchLinkSchema,
   name,
   useKey: Schema.toEncoded(name.pipe(Schema.brand('ContentUseKey'))),
 });
@@ -392,6 +392,9 @@ const pricedSelectionMatches = ({ exactTarget, prices }: typeof listingProduct.T
 };
 
 /** One page of Products. `total` is present only when the count is exact; `nextCursor` only when more follow. */
+/** A page or group of public Products: at most one page. */
+const products = Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM));
+
 const productPageFields = {
   nextCursor: Schema.optionalKey(pageCursor),
   total: Schema.optionalKey(count),
@@ -469,7 +472,10 @@ export type StorefrontProductSearchResponse = typeof StorefrontProductSearchResp
 
 const readyGroup = <Item extends Schema.Top>(item: Item) =>
   Schema.Union([
-    Schema.Struct({ items: Schema.Array(item), state: Schema.Literal('ready') }),
+    Schema.Struct({
+      items: Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      state: Schema.Literal('ready'),
+    }),
     StorefrontSearchDisabledSchema,
   ]);
 export const StorefrontSearchCategoryGroupSchema = readyGroup(StorefrontSearchCategorySchema);
@@ -499,9 +505,15 @@ export type StorefrontSearchResponse = typeof StorefrontSearchResponseSchema.Typ
 export const StorefrontSearchSuggestionsSchema = Schema.Struct({
   groups: Schema.Array(
     Schema.Union([
-      Schema.Struct({ group: Schema.Literal('PRODUCTS'), items: Schema.Array(StorefrontSearchProductSchema) }),
-      Schema.Struct({ group: Schema.Literal('CATEGORIES'), items: Schema.Array(StorefrontSearchCategorySchema) }),
-      Schema.Struct({ group: Schema.Literal('CONTENT'), items: Schema.Array(StorefrontSearchContentSchema) }),
+      Schema.Struct({ group: Schema.Literal('PRODUCTS'), items: products }),
+      Schema.Struct({
+        group: Schema.Literal('CATEGORIES'),
+        items: Schema.Array(StorefrontSearchCategorySchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      }),
+      Schema.Struct({
+        group: Schema.Literal('CONTENT'),
+        items: Schema.Array(StorefrontSearchContentSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      }),
     ]),
   ).check(Schema.makeFilter((groups) => new Set(groups.map(({ group }) => group)).size === groups.length)),
   state: Schema.Literal('suggestions'),

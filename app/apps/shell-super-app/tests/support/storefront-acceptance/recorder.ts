@@ -27,6 +27,7 @@ export interface Surface {
 export interface ExchangeMeta {
   /** The deployment fixture and Tenant that asked, as the report names them. */
   readonly caller: string;
+  readonly declaredBodyIds?: readonly string[] | undefined;
   readonly injection?: Injection | undefined;
   /** The language of the public page asked, when the request is for one. */
   readonly language?: string | undefined;
@@ -162,7 +163,7 @@ export const openRecorder = Effect.fn('StorefrontAcceptance.openRecorder')(funct
     input: RecordedRequest,
     response: RawResponse,
     origin: ExchangeOrigin,
-    { statedToCaller }: ExchangeMeta,
+    { declaredBodyIds, statedToCaller }: ExchangeMeta,
   ) => {
     // The request line is what a URL leak would show; the request headers are scanned only where a browser sent them,
     // because a call to the Storefront API edge carries its token on purpose.
@@ -172,7 +173,11 @@ export const openRecorder = Effect.fn('StorefrontAcceptance.openRecorder')(funct
         statedToCaller,
         text: `${input.method ?? 'GET'} ${input.path}`,
       },
-      { name: `${scenarioId} ${input.path} body`, statedToCaller, text: response.body },
+      {
+        name: `${scenarioId} ${input.path} body`,
+        statedToCaller: declaredBodyIds ?? statedToCaller,
+        text: response.body,
+      },
       ...headerSurfaces(`${scenarioId} ${input.path} response header`, response.headers),
     );
     if (origin === 'DEPLOYMENT' && statedToCaller === undefined) {

@@ -1070,7 +1070,9 @@ const productHit = {
   matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'prefix' }],
   title: 'Drill',
 };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
 const publicProduct = {
+  link: unavailableLink,
   matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }],
   name: 'Drill',
   productId,
@@ -1123,8 +1125,14 @@ const unroutedGuide = {
   identity: { ...contentHit.identity, pageUse: 'user-guide' },
   link: { reason: 'NO_ROUTE', state: 'unavailable' },
 };
-const publicCategory = { categoryId, name: 'Drills' };
-const publicContent = { contentId, language: locale, name: 'Choosing a drill', useKey: 'buying-guide' };
+const publicCategory = { categoryId, link: unavailableLink, name: 'Drills' };
+const publicContent = {
+  contentId,
+  language: locale,
+  link: unavailableLink,
+  name: 'Choosing a drill',
+  useKey: 'buying-guide',
+};
 const publicGuide = { ...publicContent, link: guideLink, useKey: 'tool-guide' };
 const publicUnroutedGuide = {
   ...publicContent,
@@ -1798,7 +1806,7 @@ describe('Commerce Search routes: the answer', () => {
         edge.owners.answers.search = productAnswer(route, { ...productHit, ...choice });
         const answer = yield* edge.send(route, { body: questionOf(route, 'DRILL-12') });
         expect(answer.status).toBe(200);
-        const items = [{ matches: [match], name: 'Drill', productId, ...navigation }];
+        const items = [{ link: unavailableLink, matches: [match], name: 'Drill', productId, ...navigation }];
         const expected = {
           'search.full': {
             categories: { state: 'disabled' },
@@ -1893,10 +1901,20 @@ describe('Commerce Search routes: the answer', () => {
         expect(recordsOf(edge.logs)).toMatchObject([
           { failedOwner: searchAudience, outcomeCode: 'SEARCH_UNAVAILABLE', routeKey },
         ]);
-        edge.owners.answers.search = pageOf(24);
-        const full = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
-        expect(full.status).toBe(200);
-        expect(full.text.split(`"name":"Drill"`)).toHaveLength(25);
+        for (const size of [1, 24]) {
+          const sampleEdge = yield* makeEdge();
+          sampleEdge.owners.answers.search = pageOf(size);
+          const full = yield* sampleEdge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+          expect(full.status).toBe(200);
+          expect(full.text.split(`"name":"Drill"`)).toHaveLength(size + 1);
+          expect(full.text.split('TEMPORARILY_UNAVAILABLE')).toHaveLength(size + 1);
+          expect(kindsOf(sampleEdge.owners.calls)).toEqual([
+            'storefront-registry',
+            'registry',
+            searchAudience,
+            'search',
+          ]);
+        }
       }),
   );
 
@@ -1983,7 +2001,7 @@ describe('Commerce Search routes: the answer', () => {
     }),
   );
 
-  it.effect('answers suggestions of more Products than a public page holds, because suggestions have no page cap', () =>
+  it.effect('refuses suggestions of more Products than a public group holds, never truncating them (ADR-0041)', () =>
     Effect.gen(function* suggestionLength() {
       const edge = yield* makeEdge();
       const hits = Array.from({ length: 25 }, (_, index) => ({
@@ -1998,8 +2016,8 @@ describe('Commerce Search routes: the answer', () => {
         state: 'suggestions',
       });
       const answered = yield* edge.send('search.suggestions', { body: questionOf('search.suggestions', 'drill') });
-      expect(answered.status).toBe(200);
-      expect(JSON.parse(answered.text).groups[0].items).toHaveLength(25);
+      // Search itself offers at most 24 Product suggestions; more is an answer the edge cannot state.
+      expect([answered.status, problemCode(answered.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
     }),
   );
 
@@ -2092,6 +2110,7 @@ describe('Commerce Search routes: the answer', () => {
         items: [
           {
             exactTarget: { kind: 'package', packageId, variantId },
+            link: unavailableLink,
             matches: [
               { code: 'SKU', historical: false, kind: 'code' },
               { code: 'SKU', historical: true, kind: 'code' },
@@ -2101,6 +2120,7 @@ describe('Commerce Search routes: the answer', () => {
             productId,
           },
           {
+            link: unavailableLink,
             matches: [{ field: 'VARIANT_AXIS_VALUE', kind: 'text', mechanism: 'PREFIX' }],
             name: 'Drill bits',
             productId: secondProductId,
@@ -2164,6 +2184,30 @@ describe('Commerce Search routes: the answer', () => {
       });
       for (const owned of contentOwnerOnly) {
         expect(answered.text).not.toContain(owned);
+      }
+    }),
+  );
+
+  it.effect('reads a single bounded suggestion group without per-hit calls', () =>
+    Effect.gen(function* boundedSuggestions() {
+      for (const size of [1, 24, 25]) {
+        const edge = yield* makeEdge();
+        const hits = Array.from({ length: size }, (_, index) => ({
+          ...productHit,
+          identity: {
+            kind: 'product',
+            productRef: catalogRef('product', `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`),
+          },
+        }));
+        edge.owners.answers.search = searchAnswer({ groups: [{ group: 'PRODUCTS', hits }], state: 'suggestions' });
+        const answer = yield* edge.send('search.suggestions', { body: questionOf('search.suggestions', 'dri') });
+        expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry', searchAudience, 'search']);
+        if (size > 24) {
+          expect([answer.status, problemCode(answer.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        } else {
+          expect(answer.status).toBe(200);
+          expect(answer.text.split('TEMPORARILY_UNAVAILABLE')).toHaveLength(size + 1);
+        }
       }
     }),
   );

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -505,13 +505,6 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
   ),
 );
 
-const GuestSessionSchema = Schema.fromJsonString(
-  Schema.Struct({
-    expiresAt: Schema.DateTimeUtcFromString,
-    guestSessionRef: Schema.String,
-    issuedAt: Schema.DateTimeUtcFromString,
-  }),
-);
 /** The identity inside the reference, as the owner's record is keyed. */
 const guestSessionIdOf = (reference: string) => reference.slice(reference.lastIndexOf(':') + 1);
 
@@ -524,29 +517,19 @@ const pricesForAGuestSession = withAccessAdminCase((accessCase) =>
     Effect.gen(function* guestSessionPrices() {
       const setup = yield* priceWorld(accessCase, true);
       const { priced, requests, world } = setup;
-      const bearer = yield* world.accessToken(world.storefront);
-      const issue = Effect.fn(function* issueGuestSession(idempotencyKey: string) {
-        return yield* world.storefrontCall({ bearer, idempotencyKey, method: 'POST', path: 'guest-sessions' });
-      });
-      const issued = Effect.fn(function* issuedGuestSession() {
-        const answer = yield* issue(randomUUID());
-        const log = answer.status === 201 ? '' : yield* diagnostics(world);
-        expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 201 });
-        const session = Schema.decodeUnknownSync(GuestSessionSchema)(answer.text);
-        expect(session.guestSessionRef).toMatch(/^ccc:guest-session:/u);
-        expect(answer.headers.get('location')).toContain(session.guestSessionRef);
-        expect(DateTime.toEpochMillis(session.expiresAt)).toBeGreaterThan(DateTime.toEpochMillis(session.issuedAt));
-        return session.guestSessionRef;
+      const issued = Effect.fn(function* seedGuestSession() {
+        const id = randomUUID();
+        yield* world.sql(
+          `insert into commerce_customer_context.guest_sessions
+             (guest_session_id, tenant_id, legal_entity_id, storefront_app_id, issued_at, expires_at,
+              action_invocation_id, actor_principal_id)
+           values ('${id}', '${world.tenantA}', '${world.companyA}', '${world.storefrontAppId}', now(),
+                   now() + interval '1 hour', gen_random_uuid(), '${world.storefront.principalId}')`,
+        );
+        return `ccc:guest-session:${id}`;
       });
       const priceFor = (guestSession: string) =>
         requests.price(priced.productId, priced.variantId, query(priced), guestSession);
-
-      const key = randomUUID();
-      const first = yield* issue(key);
-      expect(first.status).toBe(201);
-      // The same key again answers the recorded session and issues no second one.
-      const repeated = yield* issue(key);
-      expect({ status: repeated.status, text: repeated.text }).toStrictEqual({ status: 201, text: first.text });
 
       const guestSession = yield* issued();
       const verifications = yield* observeVerifications(world);

@@ -5,7 +5,6 @@ import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contr
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
 import { CounterpartyPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-payment-terms';
 import { CounterpartyProfileChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-profile';
-import { GuestSessionsChannelApi } from '@app/commerce-storefront-api-contracts/guest-sessions';
 import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
 import { ProductsChannelApi } from '@app/commerce-storefront-api-contracts/products';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
@@ -20,7 +19,6 @@ import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-cont
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
-import { HostBindingsChannelApi } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
@@ -76,11 +74,9 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailConsentChangeChannelApi)
   .addHttpApi(SearchChannelApi)
-  .addHttpApi(HostBindingsChannelApi)
   .addHttpApi(MarketsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
-  .addHttpApi(GuestSessionsChannelApi)
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)

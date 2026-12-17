@@ -22,7 +22,7 @@ import type {
   RenderPurchaseFacts,
 } from './view/page-view.ts';
 
-const isQuantity = Schema.is(StorefrontExactQuantitySchema);
+export const isQuantity = Schema.is(StorefrontExactQuantitySchema);
 
 /**
  * The exact purchase a price and an availability are asked for. The quantity is a decimal string and stays one. A

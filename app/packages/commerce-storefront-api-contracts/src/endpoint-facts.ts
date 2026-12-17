@@ -369,3 +369,5 @@ export const waitingProductComponents = {
   availability: { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
   price: { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
 } as const satisfies Record<StorefrontWaitingComponent['component'], StorefrontWaitingComponent>;
+
+export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';

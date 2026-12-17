@@ -1,3 +1,4 @@
+import { pageAnswer } from './page-answer.ts';
 import { Effect } from 'effect';
 
 import { articleTexts, externalGuide, hostileTexts } from '../content-documents.ts';
@@ -30,7 +31,7 @@ const ownBff: AcceptanceRunner = {
     const [shown] = context.acceptance.shown;
     const detail = context
       .browserCalls()
-      .filter(({ request }) => request.path.includes(`/storefront/v1/products/${shown.productId}`));
+      .filter((call) => pageAnswer(call)?.page.product?.productId === shown.productId);
     const [first] = detail;
     if (first !== undefined) {
       artifacts.push(

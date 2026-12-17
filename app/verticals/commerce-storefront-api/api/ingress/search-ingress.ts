@@ -288,14 +288,14 @@ const projectExactTarget: (target: ExactTarget) => StorefrontSearchExactTarget =
   }),
 );
 
-const projectLink = (link: StorefrontSearchLinkOfSearch): StorefrontSearchLink =>
-  link.state === 'available'
+const projectLink = (link: StorefrontSearchLinkOfSearch | undefined): StorefrontSearchLink =>
+  link?.state === 'available'
     ? {
         state: 'available',
         url: link.url,
         ...stated('navigationHint', link.navigationHint),
       }
-    : { reason: link.reason, state: 'unavailable' };
+    : { reason: link?.reason ?? 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
 
 const projectProduct = ({
   exactTarget,
@@ -305,7 +305,7 @@ const projectProduct = ({
   title,
 }: DiscoveryProductHit): StorefrontSearchProduct => ({
   ...stated('exactTarget', exactTarget === undefined ? undefined : projectExactTarget(exactTarget)),
-  ...stated('link', link === undefined ? undefined : projectLink(link)),
+  link: projectLink(link),
   matches: projectMatches(matchReasons),
   name: title,
   productId: identity.productRef.resourceId,
@@ -313,14 +313,14 @@ const projectProduct = ({
 
 const projectCategory = ({ identity, link, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
   categoryId: identity.categoryRef.resourceId,
-  ...stated('link', link === undefined ? undefined : projectLink(link)),
+  link: projectLink(link),
   name: title,
 });
 
 const projectContent = ({ identity, link, title }: CommerceSearchContentHit): StorefrontSearchContent => ({
   contentId: identity.contentRef.resourceId,
   language: identity.language,
-  ...stated('link', link === undefined ? undefined : projectLink(link)),
+  link: projectLink(link),
   name: title,
   useKey: identity.pageUse,
 });

@@ -1,3 +1,4 @@
+import { pageAnswer, selectedPurchase } from './page-answer.ts';
 import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
 import { Effect, Option, Schema } from 'effect';
 
@@ -83,6 +84,22 @@ export const visit = (
 const anonymous = (response: RawResponse) =>
   headerValues(response, 'set-cookie').length === 0 && headerValues(response, 'location').length === 0;
 
+const singleProductPage = (calls: readonly RelayedCall[], published: PublishedPage) => {
+  const answer = pageAnswer(calls[0]);
+  return check(
+    'one page read returns the localized product and its verified destinations',
+    calls.length === 1 &&
+      answer?.query.get('host') === published.host &&
+      answer.address === published.path &&
+      answer.page.product?.productId === published.productId &&
+      answer.page.language === published.language &&
+      answer.page.canonicalUrl === urlOf(published) &&
+      answer.page.alternates?.status === 'COMPLETE',
+    urlOf(published),
+    `${String(calls.length)} calls, ${answer?.page.canonicalUrl ?? 'no canonical'}`,
+  );
+};
+
 const firstGuest: AcceptanceRunner = {
   id: 'E1-01',
   run: Effect.fn('E1.E1-01')(function* firstGuestPage(context) {
@@ -91,6 +108,7 @@ const firstGuest: AcceptanceRunner = {
     const checks: Check[] = [];
     for (const { language, preferredHost } of deployment.fixture.languages) {
       const published = publishedPage(context, MULTI, { language });
+      const mark = context.ownerCalls().length;
       const { artifact, response } = yield* visit(
         context,
         'E1-01',
@@ -99,6 +117,7 @@ const firstGuest: AcceptanceRunner = {
         `the published Product address of ${preferredHost} (${language})`,
       );
       artifacts.push(artifact);
+      checks.push(singleProductPage(context.ownerCalls().slice(mark), published));
       const facts = readPage(response.body);
       const name = yield* ownerName(context, deployment, published);
       const [product] = productsOf(facts);
@@ -401,15 +420,6 @@ const COMMERCIAL_CLAIMS = [
   /"(?:price|amount)"\s*:\s*"?0(?:\.0+)?"?\s*[,}]/u,
 ] as const;
 const claimOf = (body: string) => COMMERCIAL_CLAIMS.map((claim) => claim.exec(body)?.[0]).find(Boolean);
-const PRICE_CALL = /\/variants\/[^/?]+\/price(?:\?|$)/u;
-const AVAILABILITY_CALL = /\/variants\/[^/?]+\/availability(?:\?|$)/u;
-/** An amount or a positive stock answer of the Storefront API: neither may be among the answers of these pages. */
-const AMOUNT_STATED = /"amount"\s*:/u;
-const AVAILABLE_STATED = /"(?:outcome|status|availability)"\s*:\s*"(?:AVAILABLE|IN_STOCK)"/u;
-
-const answeredAs = (calls: readonly RelayedCall[]) =>
-  show(calls.map(({ response }) => `${response.status} ${response.body.slice(0, 120)}`));
-
 interface ChosenVariant {
   /** A fault of Pricing, installed while the page is asked. */
   readonly fault?: { readonly interceptor: ShellInterceptor; readonly name: string };
@@ -440,9 +450,8 @@ const chosenVariant = Effect.fn('E1.E1-16.chosen')(function* chosen(
   const { artifact, response } = yield* visited;
   const artifacts: Artifact[] = [artifact];
   const calls = context.ownerCalls().slice(mark);
-  const prices = calls.filter(({ request }) => PRICE_CALL.test(request.path));
-  const stocks = calls.filter(({ request }) => AVAILABILITY_CALL.test(request.path));
-  for (const call of [...prices, ...stocks]) {
+  const purchase = selectedPurchase(calls, page.productId, variantId);
+  for (const call of calls) {
     artifacts.push(yield* recordOwnerCall(context, 'E1-16', call, `${label}: what the page was answered`));
   }
   const [product] = productsOf(readPage(response.body));
@@ -452,15 +461,15 @@ const chosenVariant = Effect.fn('E1.E1-16.chosen')(function* chosen(
     check(`${label}: the Product is shown`, product !== undefined, 'a Product', product?.name ?? 'none'),
     check(
       `${label}: the page asked the price and was given no amount`,
-      prices.length > 0 && !prices.some(({ response: answer }) => AMOUNT_STATED.test(answer.body)),
+      purchase !== null && !('amount' in purchase.price.price),
       'asked, answered without an amount',
-      answeredAs(prices),
+      purchase?.price.price.outcome ?? `no matching purchase in ${calls.length} calls`,
     ),
     check(
       `${label}: the page asked the availability and was told of no stock`,
-      stocks.length > 0 && !stocks.some(({ response: answer }) => AVAILABLE_STATED.test(answer.body)),
+      purchase?.availability.availability.outcome === 'INDETERMINATE',
       'asked, answered without stock',
-      answeredAs(stocks),
+      purchase?.availability.availability.outcome ?? `no matching purchase in ${calls.length} calls`,
     ),
     check(
       `${label}: there is no Offer`,
@@ -505,7 +514,7 @@ const withoutCommerce: AcceptanceRunner = {
       artifacts.push(...failed.artifacts);
       checks.push(...failed.checks);
       const mark = context.ownerCalls().length;
-      const { artifact } = yield* visit(
+      const { artifact, response } = yield* visit(
         context,
         'E1-16',
         deployment,
@@ -513,17 +522,18 @@ const withoutCommerce: AcceptanceRunner = {
         `${language}: no Variant is chosen`,
       );
       artifacts.push(artifact);
-      const optional = context
-        .ownerCalls()
-        .slice(mark)
-        .filter(({ request }) => request.path.includes(`/contents/${PRODUCT_NOTE_USE_KEY}?`))
-        .map(({ response: answer }) => `${answer.status}`);
+      const calls = context.ownerCalls().slice(mark);
+      const answer = pageAnswer(calls[0]);
       checks.push(
         check(
-          `${language}: the page asked its optional block, was answered that nothing is selected and stayed a page`,
-          optional.length > 0 && optional.every((status) => status === '404'),
-          '404 for the block',
-          show(optional),
+          'the single product page read requested the optional note and omitted the absent selection',
+          calls.length === 1 &&
+            answer?.page.product?.productId === publishedPage(context, MULTI, { language }).productId &&
+            answer?.query.get('productUses')?.split(',').includes(`TENANT:${PRODUCT_NOTE_USE_KEY}`) === true &&
+            answer.page.texts?.some(({ content }) => content.useKey === PRODUCT_NOTE_USE_KEY) === false &&
+            response.status === 200,
+          'one complete page without the note',
+          `${String(calls.length)} calls, HTTP ${String(response.status)}`,
         ),
       );
     }

@@ -3,6 +3,7 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from './annotations.ts';
 import type { StorefrontEndpoint } from './annotations.ts';
+import { MAXIMUM_ADDRESS_ALTERNATES } from './host-bindings.ts';
 import { StorefrontApi } from './storefront-api.ts';
 
 type StorefrontGroups = typeof StorefrontApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
@@ -19,6 +20,10 @@ type Operation = OperationsOf<StorefrontGroups>;
 
 /** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
 export type ChannelRouteKey = Operation['id'];
+
+export const isLocalizedResourceKey = Schema.is(
+  Schema.Literals(['products.detail', 'contents.read', 'contents.product-read', 'contents.list']),
+);
 
 /** The operations that change something: every one that is not a `GET`, handled as `customerAction` or `publicAction`. */
 export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
@@ -47,6 +52,11 @@ const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMM
 /** The most listings one Content request asks; a named Product beyond them is not shown. */
 export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
 
+// Registration and inventory cost two reads. Each language can require Assortment,
+// Catalog, Content and up to two Product visibility batches.
+export const routingOwnerAttempts = (alternates: boolean) =>
+  6 + (alternates ? 1 + MAXIMUM_ADDRESS_ALTERNATES : 1) * (3 + CONTENT_VISIBILITY_BATCH_BUDGET);
+
 /**
  * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
  * read itself and the rest are the declared owner calls but one.
@@ -62,15 +72,16 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
  */
 const ownerAttemptsOf = {
   'contents.changes': contentOwnerAttempts,
-  'contents.list': contentOwnerAttempts,
-  'contents.product-read': contentOwnerAttempts,
-  'contents.read': contentOwnerAttempts,
+  'contents.list': () => routingOwnerAttempts(false),
+  'contents.product-read': () => routingOwnerAttempts(false),
+  'contents.read': () => routingOwnerAttempts(false),
   'contents.variant-read': contentOwnerAttempts,
   /** The Market list asks for one display currency per Market, the last declared owner call. */
   'markets.list': (ownerCalls: number) => ownerCalls - 1 + STOREFRONT_MARKETS_BUDGET,
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': () => 2,
-  'products.list': () => 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
+  'products.detail': (ownerCalls: number) => Math.max(ownerCalls, routingOwnerAttempts(false)),
+  'products.list': () => 2 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
   /** Priced Retail listings repeat the proof and Search calls. */
   'search.list': (ownerCalls: number) => ownerCalls + 2,
 } as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
@@ -112,9 +123,6 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'counterparty-profile.read': declared('counterparty-profile.read'),
       'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
       'customer-enrollments.start': declared('customer-enrollments.start'),
-      'guest-sessions.issue': declared('guest-sessions.issue'),
-      'host-bindings.read': declared('host-bindings.read'),
-      'host-bindings.resolve': declared('host-bindings.resolve'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),

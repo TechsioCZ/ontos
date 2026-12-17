@@ -1,3 +1,5 @@
+import { pageAnswer } from './page-answer.ts';
+import { madeBy } from '../callers.ts';
 import { Effect } from 'effect';
 
 import { WithdrawPublicationResultSchema } from '../../../../../../verticals/content/shared/action-contracts.ts';
@@ -39,12 +41,14 @@ const homepageOf = (context: RunContext, deployment: string, language: 'cs' | 's
 const scopedReadOf = (context: RunContext, deployment: string) => {
   const principal = context.acceptance.clients.find((client) => client.deployment === deployment)?.principalId ?? '';
   return Effect.fromNullishOr(
-    context.ownerCalls().findLast(({ request }) => {
-      const [, claims = ''] = (request.headers?.['authorization'] ?? '').split('.');
+    context.ownerCalls().findLast((call) => {
+      const answer = pageAnswer(call);
       return (
-        request.path.includes(SCOPED_READ) &&
-        request.path.includes('contentScope=STOREFRONT') &&
-        Buffer.from(claims, 'base64url').toString('utf-8').includes(principal)
+        madeBy(principal, call) &&
+        answer?.page.language === 'cs' &&
+        answer.page.texts?.some(
+          ({ content, contentScope }) => contentScope === 'STOREFRONT' && content.useKey === 'shop-notice',
+        ) === true
       );
     }),
   ).pipe(Effect.mapError(() => `${deployment} made no Storefront-scoped read of its homepage use`));
@@ -57,6 +61,13 @@ const replayed = (
   credential: 'kept' | 'left out' = 'kept',
 ): RawRequest => {
   const url = new URL(call.request.path, 'https://edge.invalid');
+  // Ask the standalone content intent with the same credential, language and market.
+  url.pathname = url.pathname.replace(/\/storefront\/v1\/contents$/u, SCOPED_READ);
+  const market = url.searchParams.get('marketId');
+  url.search = new URLSearchParams({ contentScope: 'STOREFRONT', language: 'cs' }).toString();
+  if (market !== null) {
+    url.searchParams.set('marketId', market);
+  }
   for (const [name, value] of Object.entries(query)) {
     url.searchParams.set(name, value);
   }
@@ -74,7 +85,25 @@ const scopedContent: AcceptanceRunner = {
     const homepage = Effect.fnUntraced(function* page(deployment: string, language: 'cs' | 'sk', note: string) {
       const started = yield* deploymentOfRun(context, deployment);
       const { host, path } = yield* homepageOf(context, deployment, language);
+      const mark = context.ownerCalls().length;
       const asked = yield* ask(context, ROW, started, host, { path }, note, { language });
+      const calls = context.ownerCalls().slice(mark);
+      if (asked.response.status === 200) {
+        const answer = pageAnswer(calls[0]);
+        checks.push(
+          check(
+            `${note} reads the localized homepage directly`,
+            calls.length === 1 &&
+              answer?.page.target.kind === 'HOMEPAGE' &&
+              answer.query.get('host') === host &&
+              answer.address === path &&
+              answer.query.get('uses')?.split(',').includes('STOREFRONT:shop-notice') === true &&
+              answer.page.language === language,
+            'one matching homepage read',
+            String(calls.length),
+          ),
+        );
+      }
       artifacts.push(asked.artifact);
       return asked.response;
     });

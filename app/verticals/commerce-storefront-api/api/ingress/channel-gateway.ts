@@ -1,3 +1,8 @@
+import {
+  ownerResponseTransport,
+  ownerResponseLimits,
+  STOREFRONT_RESPONSE_BYTES,
+} from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
 import { makeStorefrontProblem, StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChannel,
@@ -338,6 +343,16 @@ export const publicAction = <const Key extends ChangeRouteKey, Request, Success,
 export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit, {
   cache: 'no-store',
   redirect: 'manual',
+});
+
+/** Capture the request's host context at the HTTP-to-transport adapter seam. */
+export const boundedOwnerFetch = Effect.fn('Storefront.boundOwnerResponses')(function* boundedOwnerFetch(
+  fetch: typeof globalThis.fetch,
+  limits: { readonly perResponse: number; readonly total: number } = ownerResponseLimits,
+  deadlineMillis?: number,
+) {
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  return ownerResponseTransport(run, fetch, limits, deadlineMillis ?? 60_000);
 });
 
 /** Required deployment configuration, read per request so that a missing value fails only that request. */
@@ -919,6 +934,24 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
+/** A known response-budget exhaustion is an operational failure, never an internal defect. */
+export const oversizedResponseCause = (routeKey: ChannelRouteKey): StorefrontProblemCause => {
+  const { form } = channelRoutes[routeKey];
+  if (isChangeForm(form)) {
+    return { code: 'ACTION_COMMIT_UNCONFIRMED' };
+  }
+  if (routeKey.startsWith('products.')) {
+    return { code: 'PRODUCT_DATA_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('contents.')) {
+    return { code: 'CONTENT_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('search.')) {
+    return { code: 'SEARCH_UNAVAILABLE' };
+  }
+  return { code: form === 'customerRead' ? 'CUSTOMER_DATA_UNAVAILABLE' : 'AUTHORIZATION_UNAVAILABLE' };
+};
+
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
@@ -985,6 +1018,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       ),
     );
     const route = channelRoutes[routeKey];
+    const transport = yield* boundedOwnerFetch(
+      Context.get(propagation, FetchHttpClient.Fetch),
+      ownerResponseLimits,
+      limits.deadlineMillis,
+    );
     const sent = yield* Ref.make(false);
     const bodyLimit = channelBodyLimit(limits.maxBodyBytes);
 
@@ -1003,10 +1041,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const claimAttempt = yield* makeAttemptBudget(
-        requestOwnerAttempts(routeKey, limits.maxOwnerAttempts, request.url),
-        fail,
-      );
+      const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
       const delegation = { claimAttempt, discovery, owners, refuse: fail, renewal, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
@@ -1109,6 +1144,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     });
 
     return yield* run.pipe(
+      Effect.provideContext(Context.make(FetchHttpClient.Fetch, transport)),
+      Effect.flatMap((response) =>
+        Predicate.isTagged(response.body, 'Uint8Array') && response.body.body.byteLength > STOREFRONT_RESPONSE_BYTES
+          ? fail(oversizedResponseCause(routeKey))
+          : Effect.succeed(response),
+      ),
       Effect.catchTag('ChannelAdmissionRejected', ({ code }) => fail({ code })),
       Effect.timeoutOrElse({
         duration: Duration.millis(limits.deadlineMillis),

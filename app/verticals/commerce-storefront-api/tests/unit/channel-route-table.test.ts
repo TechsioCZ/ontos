@@ -35,20 +35,18 @@ const routeOf = (operationId: string) => {
 const keysOfForm = (form: string) =>
   channelRouteKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
 
-const addressCap = (query: string, configured = 100) =>
-  requestOwnerAttempts('host-bindings.resolve', configured, `/addresses?language=cs${query}`);
-
 describe('the route table the edge reads from the definition', () => {
-  it('caps address work at two Registry reads and one full Content disclosure per requested language', () => {
-    expect(addressCap('')).toBe(7);
-    expect(addressCap('&alternates=true')).toBe(47);
-    expect(addressCap('&alternates=true', 6)).toBe(6);
-    expect(addressCap('&target=alternates=true')).toBe(7);
-    expect(requestOwnerAttempts('contents.read', 6, '/contents?alternates=true')).toBe(6);
+  it('bounds page disclosure separately from Market context', () => {
+    expect(requestOwnerAttempts('context.read', 49)).toBe(2);
+    for (const route of ['contents.list', 'contents.read', 'products.detail'] as const) {
+      expect(requestOwnerAttempts(route, 100)).toBe(51);
+      expect(requestOwnerAttempts(route, 48)).toBe(48);
+    }
+    expect(requestOwnerAttempts('contents.read', 6)).toBe(6);
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(57);
+    expect(endpoints).toHaveLength(54);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -70,8 +68,6 @@ describe('the route table the edge reads from the definition', () => {
       'contents.variant-read',
       'context.read',
       'customer-enrollment-detail.read',
-      'host-bindings.read',
-      'host-bindings.resolve',
       'markets.list',
       'products.availability',
       'products.detail',
@@ -88,8 +84,8 @@ describe('the route table the edge reads from the definition', () => {
       );
       expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
-    // The changes without a customer: a visitor's enrollment and a new Guest session of the storefront.
-    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start', 'guest-sessions.issue']);
+    // The changes without a customer: a visitor’s enrollment.
+    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);
   });
@@ -103,13 +99,14 @@ describe('the route table the edge reads from the definition', () => {
     expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.list', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.product-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.read', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.variant-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['contents.list', 11],
+      ['contents.product-read', 11],
+      ['contents.read', 11],
+      ['contents.variant-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],
       ['me.read', 2],
-      ['products.list', 1 + PRODUCT_SCAN_PAGE_BUDGET * 12],
+      ['products.detail', 12],
+      ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
       ['search.list', listingCalls.length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
@@ -117,7 +114,7 @@ describe('the route table the edge reads from the definition', () => {
         budgeted.get(routeKey) ?? channelRoutes[routeKey].ownerCalls.length,
       );
     }
-    expect(channelRouteOwnerAttempts('products.list')).toBe(49);
+    expect(channelRouteOwnerAttempts('products.list')).toBe(50);
     expect(channelRouteOwnerAttempts('search.list')).toBe(8);
   });
 });

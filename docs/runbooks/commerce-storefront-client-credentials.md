@@ -371,9 +371,10 @@ The route limit keys of these routes begin with `counterparty-profile.`, `counte
 existing `ONTOS_STOREFRONT_ROUTE_LIMITS` value, a local `.env` included, needs the new keys **before or
 with** the release.
 
-The host binding read adds the route key `host-bindings.read` (at least 2 owner attempts), and a deployment that
-serves a storefront through it must add the entry before or with the release; without it that one route answers 503
-`STOREFRONT_CONFIGURATION_UNAVAILABLE`. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
+Set `products.detail`, `contents.read` and `contents.list` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
+to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list` and 8 each
+for `contents.product-read` and `contents.variant-read`.
+Remove the former host lookup, address lookup and guest issuance limits. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
 `ONTOS_STOREFRONT_CURSOR_KEY`: rotating it makes every scoped position a storefront holds refused, and the storefront
 restarts its Content feed from `0`. Publishing Content for a Channel or Storefront also needs the staff capability
 `commerce.storefront-registry.storefront-application.read-current` for the publisher, because Content confirms the

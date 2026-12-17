@@ -8,6 +8,7 @@ import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
 import { ownerName, productsOf, visit } from './e1-pages.ts';
 import { ask, holdsNone, locationIs, show, statusIs } from './observe.ts';
+import { selectedPurchase } from './page-answer.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -156,6 +157,16 @@ const oneCanonical: AcceptanceRunner = {
           status: chosen.response.status,
         });
       }
+      const calls = context.ownerCalls().slice(mark);
+      const variantId = new URLSearchParams(link).get('variant') ?? '';
+      checks.push(
+        check(
+          'one product detail supplies price and availability for the linked variant',
+          selectedPurchase(calls, page.productId, variantId) !== null,
+          variantId,
+          `${calls.length} calls`,
+        ),
+      );
       artifacts.push(chosen.artifact);
       checks.push(statusIs(path, 200, chosen.response), canonicalOf(path, chosen.response.body));
     }

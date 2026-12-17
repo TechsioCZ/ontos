@@ -122,7 +122,13 @@ describe('Storefront Product listing selection', () => {
 const listing = <Item>(item: Item) => ({ items: [item], sort: 'RELEVANCE', state: 'results', total: 1 });
 
 describe('Product listing display prices', () => {
-  const product = { matches: [], name: 'Drill', productId: '80000000-0000-4000-8000-000000000002' };
+  // ADR-0041: every hit states its verified link or why there is none.
+  const product = {
+    link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+    matches: [],
+    name: 'Drill',
+    productId: '80000000-0000-4000-8000-000000000002',
+  };
   const price = {
     amount: '200',
     authority: 'DISPLAY_ONLY',

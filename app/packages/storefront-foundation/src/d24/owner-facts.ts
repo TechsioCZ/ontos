@@ -1,9 +1,10 @@
+import type { ContentFactsQuery } from '../resolution/content-facts.ts';
 import './server-only.ts';
 import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { StorefrontRequestContext } from '@app/storefront-url-contracts';
 import { StorefrontMarketChoicesSchema, StorefrontMarketContextSchema } from '@app/storefront-url-contracts';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema, Predicate } from 'effect';
 
 import { StorefrontDeployment } from '../host/deployment.ts';
 import { withOptional } from '../optional-key.ts';
@@ -125,12 +126,14 @@ const marketQuery = (context: StorefrontRequestContext) => withOptional({}, 'mar
  * own context, a Tenant reference that is not this application's is never sent, and no read carries a customer session.
  */
 const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
-  const { profile } = yield* StorefrontDeployment;
+  const { profile, response } = yield* StorefrontDeployment;
+  const page = response !== undefined && Predicate.isTagged(response.page, 'FOUND') ? response.page : undefined;
   const reader = yield* D24Reader;
   const { languages } = profile;
 
   const localeOf = (context: StorefrontRequestContext) => {
-    const locale = languages.find(({ language }) => language === context.language)?.catalogLocale;
+    const locale =
+      response?.catalogLocale ?? languages.find(({ language }) => language === context.language)?.catalogLocale;
     return locale === undefined
       ? Effect.fail(new OwnerConfigurationError({ reason: 'The language has no Catalog locale in the deployment' }))
       : Effect.succeed(locale);
@@ -143,6 +146,17 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         return hidden;
       }
       const locale = yield* localeOf(context);
+      if (page?.target.kind === 'PRODUCT' && page.target.productId === productRef.resourceId) {
+        if (
+          page.product?.locale !== locale ||
+          page.product.productId !== productRef.resourceId ||
+          page.language !== context.language ||
+          response?.context.market?.marketId !== context.market?.marketId
+        ) {
+          return yield* mismatch('Mismatched localized product');
+        }
+        return { facts: page.product, outcome: 'DISCLOSED' } as const;
+      }
       const result = yield* reader.read({
         call: (client) =>
           client.products.detail({
@@ -153,18 +167,31 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: 'products.detail',
       });
       return yield* answerOf(result, (api) =>
-        verified(
-          api.productId === productRef.resourceId && api.locale === locale,
-          'The Product answer is not for the Product and locale asked',
-          api,
-        ),
+        'page' in api
+          ? mismatch('A localized resource cannot answer a Product identifier read')
+          : verified(
+              api.productId === productRef.resourceId && api.locale === locale,
+              'The Product answer is not for the Product and locale asked',
+              api,
+            ),
       );
     }),
   });
 
+  const selectedPurchase = (context: StorefrontRequestContext, productId: string, variantId: string) =>
+    page?.target.kind === 'PRODUCT' &&
+    page.target.productId === productId &&
+    page.variantId === variantId &&
+    page.language === context.language &&
+    response?.context.market?.marketId === context.market?.marketId &&
+    response?.context.market?.sellingLegalEntityId === context.market?.sellingLegalEntityId
+      ? page.purchase
+      : undefined;
+
   const price = PriceFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.price')(function* readPrice({
       context,
+      customerSession,
       productRef,
       quantity,
       unitId,
@@ -172,21 +199,29 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     }) {
       yield* reader.admit(context);
       if (
+        customerSession !== undefined ||
         productRef.tenantId !== context.application.tenantId ||
         variantRef.tenantId !== context.application.tenantId
       ) {
         return hidden;
       }
       const locale = yield* localeOf(context);
-      const result = yield* reader.read({
-        call: (client) =>
-          client.products.price({
-            params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
-            query: { locale, quantity, unitId, ...marketQuery(context) },
-          }),
-        context,
-        operation: 'products.price',
-      });
+      const selected = selectedPurchase(context, productRef.resourceId, variantRef.resourceId);
+      if (response !== undefined && selected === undefined) {
+        return hidden;
+      }
+      const result =
+        selected === undefined
+          ? yield* reader.read({
+              call: (client) =>
+                client.products.price({
+                  params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
+                  query: { locale, quantity, unitId, ...marketQuery(context) },
+                }),
+              context,
+              operation: 'products.price',
+            })
+          : ({ outcome: 'ANSWER', value: selected.price } as const);
       return yield* answerOf(result, (api) =>
         verified(
           api.productId === productRef.resourceId &&
@@ -203,6 +238,7 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
   const availability = AvailabilityFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.availability')(function* readAvailability({
       context,
+      customerSession,
       productRef,
       quantity,
       unitId,
@@ -216,15 +252,22 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         return hidden;
       }
       const locale = yield* localeOf(context);
-      const result = yield* reader.read({
-        call: (client) =>
-          client.products.availability({
-            params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
-            query: { locale, quantity, unitId, ...marketQuery(context) },
-          }),
-        context,
-        operation: 'products.availability',
-      });
+      const selected = selectedPurchase(context, productRef.resourceId, variantRef.resourceId);
+      if (response !== undefined && selected === undefined && customerSession === undefined) {
+        return hidden;
+      }
+      const result =
+        selected === undefined
+          ? yield* reader.read({
+              call: (client) =>
+                client.products.availability({
+                  params: { productId: productRef.resourceId, variantId: variantRef.resourceId },
+                  query: { locale, quantity, unitId, ...marketQuery(context) },
+                }),
+              context,
+              operation: 'products.availability',
+            })
+          : ({ outcome: 'ANSWER', value: selected.availability } as const);
       return yield* answerOf(result, (api) =>
         verified(
           api.productId === productRef.resourceId &&
@@ -238,11 +281,50 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
     }),
   });
 
+  const matchesContent = (text: StorefrontContent, { contentRef, context, pageUse, scope }: ContentFactsQuery) =>
+    page?.target.kind === 'CONTENT' &&
+    text.contentId === contentRef?.resourceId &&
+    text.language === context.language &&
+    text.useKey === pageUse.useKey &&
+    scope.kind === page.target.contentScope &&
+    sameContentSubject(text.subject, pageUse.subject) &&
+    response?.context.market?.marketId === context.market?.marketId;
+  const pageText = Effect.fn('StorefrontOwnerFacts.pageText')(function* homepage({
+    contentRef,
+    context,
+    pageUse,
+    scope,
+  }: ContentFactsQuery) {
+    if (
+      contentRef !== undefined ||
+      (pageUse.subject !== undefined && pageUse.subject.tenantId !== context.application.tenantId)
+    ) {
+      return hidden;
+    }
+    const text = page?.texts?.find(
+      (entry) => entry.contentScope === scope.kind && entry.content.useKey === pageUse.useKey,
+    )?.content;
+    if (
+      text === undefined ||
+      text.language !== context.language ||
+      !sameContentSubject(text.subject, pageUse.subject) ||
+      response?.context.market?.marketId !== context.market?.marketId
+    ) {
+      return text === undefined && page?.target.kind === 'PRODUCT'
+        ? hidden
+        : yield* mismatch('Mismatched page content');
+    }
+    return { facts: text, outcome: 'DISCLOSED', servedScope: scope } as const;
+  });
   const content = ContentFacts.of({
-    read: Effect.fn('StorefrontOwnerFacts.content')(function* readContent({ contentRef, context, pageUse, scope }) {
+    read: Effect.fn('StorefrontOwnerFacts.content')(function* readContent(input) {
+      const { contentRef, context, pageUse, scope } = input;
       yield* reader.admit(context);
       const ownScope = yield* scopeAsked(scope, context);
       const { subject } = pageUse;
+      if (page !== undefined && page.target.kind !== 'CONTENT') {
+        return yield* pageText(input);
+      }
       const missingRead = missingSubjectRead(subject);
       if (missingRead !== undefined) {
         return yield* capabilityMissing(
@@ -255,6 +337,17 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         (contentRef !== undefined && contentRef.tenantId !== context.application.tenantId)
       ) {
         return hidden;
+      }
+      if (
+        page?.target.kind === 'CONTENT' &&
+        contentRef !== undefined &&
+        page.target.contentId === contentRef.resourceId
+      ) {
+        const text = page.content;
+        if (text === undefined || !matchesContent(text, { contentRef, context, pageUse, scope })) {
+          return yield* mismatch('Mismatched page content');
+        }
+        return { facts: text, outcome: 'DISCLOSED', servedScope: scope } as const;
       }
       const query = {
         ...withOptional({ language: context.language }, 'contentId', contentRef?.resourceId),
@@ -273,14 +366,16 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
         operation: subject === undefined ? 'contents.read' : 'contents.product-read',
       });
       const answer = yield* answerOf(result, (api) =>
-        verified(
-          api.useKey === pageUse.useKey &&
-            api.language === context.language &&
-            sameContentSubject(api.subject, subject) &&
-            (contentRef === undefined || api.contentId === contentRef.resourceId),
-          'The Content answer is not for the use, subject, language and text asked',
-          api,
-        ),
+        'page' in api
+          ? mismatch('A localized resource cannot answer a Content identifier read')
+          : verified(
+              api.useKey === pageUse.useKey &&
+                api.language === context.language &&
+                sameContentSubject(api.subject, subject) &&
+                (contentRef === undefined || api.contentId === contentRef.resourceId),
+              'The Content answer is not for the use, subject, language and text asked',
+              api,
+            ),
       );
       // A scope is read as itself, never widened to another, so that is the scope every disclosed text was read from.
       return answer.outcome === 'DISCLOSED' ? { ...answer, servedScope: scope } : answer;
@@ -314,6 +409,16 @@ const makeStorefrontOwnerFacts = Effect.gen(function* makePorts() {
   const market = MarketFacts.of({
     read: Effect.fn('StorefrontOwnerFacts.market')(function* readMarket({ context, selection }) {
       yield* reader.admit(context);
+      if (response !== undefined) {
+        const current = response.context.market;
+        if (
+          selection !== undefined &&
+          (selection.marketId !== current?.marketId || selection.sellingLegalEntityId !== current.sellingLegalEntityId)
+        ) {
+          return { outcome: 'INVALID_SELECTION' } as const;
+        }
+        return { facts: yield* decodeMarketAnswer(response.context), outcome: 'DISCLOSED' } as const;
+      }
       if (selection !== undefined && !isConfigured(selection)) {
         const offered = yield* offeredChoices(context);
         if (offered.outcome !== 'DISCLOSED') {

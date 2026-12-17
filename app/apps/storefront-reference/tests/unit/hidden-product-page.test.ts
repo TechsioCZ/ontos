@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Fiber, Latch } from 'effect';
+import { Clock, Deferred, Duration, Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -7,6 +7,12 @@ import { alternateHost, hiddenProductId, hiddenSlug, host, productWorld } from '
 import type { ProductWorldOptions } from '../support/product-page-world.ts';
 
 const BUDGET = 40;
+const expectProductReads = (world: ReturnType<typeof productWorld>, path: string) => {
+  expect(world.reads().map(({ url }) => [url.pathname.split('/v1/').at(-1), url.searchParams.get('view')])).toEqual([
+    ['context', null],
+    [`products/${encodeURIComponent(path)}`, null],
+  ]);
+};
 
 const request = (options: ProductWorldOptions, rawPath: string, method = 'GET', requestedHost = host) => {
   const world = productWorld(options);
@@ -43,10 +49,8 @@ it.effect('answers a hidden Product page with the bytes of an unknown address, a
     expect(one).toEqual(other);
     expect(`${one?.body}`).not.toContain(hiddenSlug);
     expect(`${one?.body}`).not.toContain(hiddenProductId);
-    expect(stored.world.reads().map(({ url }) => url.pathname.split('/').at(-1))).toEqual(['context', 'addresses']);
-    expect(stored.world.reads().map(({ url }) => url.pathname)).toEqual(
-      absent.world.reads().map(({ url }) => url.pathname),
-    );
+    expectProductReads(stored.world, `/cs/cs-p/${hiddenSlug}`);
+    expectProductReads(absent.world, '/cs/cs-p/nikdy');
   }),
 );
 
@@ -86,46 +90,43 @@ const maskedPaths = ['/cs/cs-p/nikdy', `/cs/cs-p/${hiddenSlug}`, '/cs/cs-p/hidde
 it.effect('holds missing, hidden and alias-to-hidden answers to the same floor and makes the same API reads', () =>
   Effect.gen(function* masked() {
     const clock = yield* Clock.Clock;
-    const pending = [];
+    const fibers = [];
     for (const path of maskedPaths) {
-      const sleeping = yield* Latch.make();
-      const completed = yield* Latch.make();
-      const answer = request({ floorMillis: 300 }, path).pipe(
-        Effect.provideService(Clock.Clock, {
-          currentTimeMillis: clock.currentTimeMillis,
-          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
-          currentTimeNanos: clock.currentTimeNanos,
-          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
-          monotonicTimeNanos: clock.monotonicTimeNanos,
-          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
-          sleep: (duration) =>
-            Effect.gen(function* observeFloor() {
-              if (Duration.toMillis(duration) !== 300) {
-                return yield* clock.sleep(duration);
-              }
-              // Register the real TestClock sleep before allowing time to advance past HTTP decoding.
-              const timer = yield* Effect.forkChild(clock.sleep(duration), { startImmediately: true });
-              yield* sleeping.open;
-              yield* Fiber.join(timer);
-              return yield* completed.open;
-            }),
-        }),
-      );
-      pending.push({ completed, fiber: yield* Effect.forkChild(answer), sleeping });
+      const sleeping = yield* Deferred.make<boolean>();
+      const synchronizedClock: Clock.Clock = {
+        currentTimeMillis: clock.currentTimeMillis,
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        sleep: (duration) =>
+          Duration.toMillis(duration) === 300
+            ? Deferred.succeed(sleeping, true).pipe(Effect.andThen(clock.sleep(duration)))
+            : clock.sleep(duration),
+      };
+      fibers.push({
+        fiber: yield* request({ floorMillis: 300 }, path).pipe(
+          Effect.provideService(Clock.Clock, synchronizedClock),
+          Effect.forkChild,
+        ),
+        path,
+        sleeping,
+      });
     }
-    for (const { sleeping } of pending) {
-      yield* TestClock.withLive(sleeping.await.pipe(Effect.timeout('2 seconds')));
+    // HTTP decoding uses promises. Wait for every masking delay to start before moving time.
+    for (const { sleeping } of fibers) {
+      yield* Deferred.await(sleeping);
     }
     yield* TestClock.adjust('299 millis');
-    for (const { fiber } of pending) {
+    for (const { fiber } of fibers) {
       expect(fiber.pollUnsafe()).toBeUndefined();
     }
     yield* TestClock.adjust('1 millis');
     const responses: Effect.Success<ReturnType<typeof bytesOf>>[] = [];
-    for (const { completed, fiber } of pending) {
-      const { decision, world } = yield* TestClock.withLive(Fiber.join(fiber).pipe(Effect.timeout('2 seconds')));
-      expect(completed.isOpen()).toBe(true);
-      expect(world.reads().map(({ url }) => url.pathname.split('/').at(-1))).toEqual(['context', 'addresses']);
+    for (const { fiber, path } of fibers) {
+      const { decision, world } = yield* Fiber.join(fiber);
+      expectProductReads(world, path);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(404);
       if (decision.kind === 'ANSWER') {
         responses.push(yield* bytesOf(decision.response));
@@ -196,9 +197,11 @@ it.effect('uses only an explicit verified x-default, independently of the unpref
   Effect.gen(function* designated() {
     const implicit = yield* request({}, '/cs/cs-p/aku-vrtacka');
     const explicit = yield* request({ xDefaultLanguage: 'en' }, '/cs/cs-p/aku-vrtacka');
-    const queries = explicit.world.reads().filter(({ url }) => url.pathname.endsWith('/addresses'));
-    expect(queries.length).toBeGreaterThan(1);
-    expect(queries.every(({ url }) => url.searchParams.get('bindingSnapshot') === 'a'.repeat(64))).toBe(true);
+    const queries = explicit.world
+      .reads()
+      .filter(({ url }) => url.pathname.endsWith(`/products/${encodeURIComponent(explicit.world.productPath)}`));
+    expect(queries).toHaveLength(1);
+    expect(queries.every(({ url }) => !url.searchParams.has('bindingSnapshot'))).toBe(true);
     expect(implicit.decision.kind === 'RENDER' && implicit.decision.view.page.head.xDefault).toBeUndefined();
     expect(explicit.decision.kind === 'RENDER' && explicit.decision.view.page.head.xDefault).toBe(
       'https://shop.example.test/en/en-p/drill',

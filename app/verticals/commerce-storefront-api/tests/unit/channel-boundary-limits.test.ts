@@ -1,3 +1,6 @@
+import { STOREFRONT_RESPONSE_BYTES } from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
 import { StorefrontChannelRequest } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -15,6 +18,7 @@ import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from 
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import {
+  Cause,
   Clock,
   ConfigProvider,
   Context,
@@ -25,6 +29,7 @@ import {
   Logger,
   Metric,
   Queue,
+  Result,
   Schema,
   Struct,
   Tracer,
@@ -39,8 +44,10 @@ import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import { SearchReadSharesLive } from '../../api/ingress/search-read-shares.ts';
 import {
+  boundedOwnerFetch,
   callStorefrontOwner,
   markIdempotentReplay,
+  oversizedResponseCause,
   publicRead,
   storefrontChannelBoundaryLive,
 } from '../../api/ingress/channel-gateway.ts';
@@ -66,7 +73,7 @@ const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const frozenMillis = 1_700_000_000_000;
 const deadlineMillis = 5000;
 const maxBodyBytes = 8;
-const maxOwnerAttempts = 3;
+const maxOwnerAttempts = 2;
 const probeAnswer = Schema.Unknown;
 
 const probeGroup = <const Name extends 'context' | 'me'>(name: Name) =>
@@ -1613,3 +1620,144 @@ describe('Commerce Storefront Guest search shares', () => {
     }),
   );
 });
+
+const budgetLimits = { perResponse: 8, total: 12 };
+const fetchOf =
+  (body: string, headers: HeadersInit = {}): typeof globalThis.fetch =>
+  async () =>
+    new Response(body, { headers });
+const fetchResponse = (transport: typeof globalThis.fetch | Effect.Effect<typeof globalThis.fetch>) =>
+  Effect.gen(function* receiveResponse() {
+    const fetch = Effect.isEffect(transport) ? yield* transport : transport;
+    return yield* Effect.tryPromise({
+      catch: (cause) => new Cause.UnknownError(cause),
+      try: () => fetch('https://owner.example.test'),
+    }).pipe(Effect.timeout('1 second'));
+  });
+const readResponse = (response: Response) =>
+  Effect.tryPromise({ catch: (cause) => new Cause.UnknownError(cause), try: () => response.text() }).pipe(
+    Effect.timeout('1 second'),
+  );
+
+describe('ADR-0041 owner response byte budgets', () => {
+  it.effect('keeps bytes, status and headers within the exact limit', () =>
+    Effect.gen(function* exactLimit() {
+      const response = yield* fetchResponse(
+        boundedOwnerFetch(
+          async () => new Response('12345678', { headers: { 'x-owner': 'kept' }, status: 422 }),
+          budgetLimits,
+        ),
+      );
+      expect(response.status).toBe(422);
+      expect(response.headers.get('x-owner')).toBe('kept');
+      expect(yield* readResponse(response)).toBe('12345678');
+    }),
+  );
+
+  it.effect('counts UTF-8 bytes despite a smaller Content-Length', () =>
+    Effect.gen(function* utf8Limit() {
+      const response = yield* fetchResponse(
+        boundedOwnerFetch(fetchOf('č'.repeat(5), { 'content-length': '1' }), budgetLimits),
+      );
+      expect(Result.isFailure(yield* Effect.result(readResponse(response)))).toBe(true);
+    }),
+  );
+
+  it.effect('shares the total across concurrent owner responses', () =>
+    Effect.gen(function* totalLimit() {
+      const fetch = yield* boundedOwnerFetch(fetchOf('1234567'), budgetLimits);
+      const responses = yield* Effect.all([fetchResponse(fetch), fetchResponse(fetch)], { concurrency: 2 });
+      const results = yield* Effect.all(
+        responses.map((response) => Effect.result(readResponse(response))),
+        { concurrency: 2 },
+      );
+      expect(results.filter(Result.isFailure)).toHaveLength(1);
+      expect(results.filter(Result.isSuccess)).toHaveLength(1);
+    }),
+  );
+
+  it.effect('isolates budgets between storefront requests', () =>
+    Effect.gen(function* isolatedBudgets() {
+      const fetches = [
+        boundedOwnerFetch(fetchOf('12345678'), budgetLimits),
+        boundedOwnerFetch(fetchOf('12345678'), budgetLimits),
+      ];
+      const responses = yield* Effect.all(fetches.map(fetchResponse), { concurrency: 2 });
+      expect(yield* Effect.all(responses.map(readResponse), { concurrency: 2 })).toEqual(['12345678', '12345678']);
+    }),
+  );
+
+  it.effect('cancels the owner stream as soon as the byte limit is exceeded', () =>
+    Effect.gen(function* cancelOversized() {
+      const cancelled = Promise.withResolvers<boolean>();
+      let pulls = 0;
+      const source = new ReadableStream<Uint8Array>({
+        cancel: () => cancelled.resolve(true),
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(new Uint8Array(4));
+        },
+      });
+      const response = yield* fetchResponse(boundedOwnerFetch(async () => new Response(source), budgetLimits));
+      expect(Result.isFailure(yield* Effect.result(readResponse(response)))).toBe(true);
+      yield* Effect.promise(() => cancelled.promise).pipe(Effect.timeout('1 second'));
+      expect(pulls).toBeLessThanOrEqual(5);
+    }),
+  );
+
+  it.effect('propagates consumer cancellation to the owner', () =>
+    Effect.gen(function* cancelConsumer() {
+      const cancelled = Promise.withResolvers<boolean>();
+      const source = new ReadableStream<Uint8Array>({ cancel: () => cancelled.resolve(true) });
+      const response = yield* fetchResponse(boundedOwnerFetch(async () => new Response(source), budgetLimits));
+      yield* Effect.promise(() => response.body?.cancel() ?? Promise.resolve());
+      yield* Effect.promise(() => cancelled.promise).pipe(Effect.timeout('1 second'));
+    }),
+  );
+
+  it.effect('preserves an empty owner response', () =>
+    Effect.gen(function* emptyOwner() {
+      const response = yield* fetchResponse(
+        boundedOwnerFetch(async () => new Response(null, { status: 204 }), budgetLimits),
+      );
+      expect(response.status).toBe(204);
+      expect(response.body).toBeNull();
+    }),
+  );
+});
+
+it.effect('refuses an oversized composed representation before publishing any success bytes', () =>
+  Effect.gen(function* boundedResult() {
+    const edge = yield* makeEdge({
+      published: () => Effect.succeed({ value: 'x'.repeat(STOREFRONT_RESPONSE_BYTES) }),
+    });
+    const result = yield* edge.get(shopA);
+    expect(result.status).toBe(503);
+    expect(result.text).toContain('AUTHORIZATION_UNAVAILABLE');
+    expect(result.text.length).toBeLessThan(1024);
+    expect(result.text).not.toContain('xxxx');
+  }),
+);
+
+it.effect('maps an oversized owner response to an existing typed refusal at the HTTP boundary', () =>
+  Effect.gen(function* oversizedOwner() {
+    const edge = yield* makeEdge();
+    edge.owners.answerRegistry(Response.json({ padding: 'x'.repeat(STOREFRONT_RESPONSE_BYTES) }));
+    const result = yield* edge.get(shopA);
+    expect(result.status).toBe(503);
+    expect(result.text).toContain('AUTHORIZATION_UNAVAILABLE');
+    expect(result.text.length).toBeLessThan(1024);
+    expect(result.text).not.toContain('xxxx');
+  }),
+);
+
+it.each(readStorefrontEndpoints(StorefrontApi).endpoints)(
+  'declares the operational response-limit failure of $operationId',
+  ({ annotations, operationId }) => {
+    const route = Struct.keys(channelRoutes).find((key) => key === operationId);
+    expect(route).toBeDefined();
+    if (route !== undefined) {
+      expect(annotations.errorCodes).toContain(oversizedResponseCause(route).code);
+    }
+  },
+);

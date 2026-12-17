@@ -14,7 +14,7 @@ import {
   substitutedSeeds,
   substitutionsOfFixtures,
 } from '../support/storefront-acceptance/fixtures.ts';
-import { ownIdsOf } from '../support/storefront-acceptance/callers.ts';
+import { localizedRead, madeBy } from '../support/storefront-acceptance/callers.ts';
 import {
   PLAYWRIGHT_RESULT_FILE,
   browserTestName,
@@ -28,6 +28,7 @@ import { recordRaw } from '../support/storefront-acceptance/raw-http.ts';
 import { openRecorder } from '../support/storefront-acceptance/recorder.ts';
 import { REPORT_DIRECTORY_MARKER, prepareReportDirectory } from '../support/storefront-acceptance/report-directory.ts';
 import { appDirectory } from '../support/storefront-acceptance/repository.ts';
+import { declaredContentIds, resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 
 const net = process.getBuiltinModule('net');
@@ -358,17 +359,12 @@ const calledWith = (authorization?: string): RelayedCall => ({
   },
 });
 
-// H-04: an owner may state to a deployment its own Tenant and application, and no scan exempts anything else
-it.effect('an owner call states to its caller the ids of the client its token names, and of no other', () =>
+it.effect('attributes a resource request only to the client its token names', () =>
   Effect.sync(() => {
-    const clients = [
-      { applicationUuid: 'application-1', principalId: 'principal-1', tenantId: 'tenant-1' },
-      { applicationUuid: 'application-2', principalId: 'principal-2', tenantId: 'tenant-2' },
-    ];
-    expect(ownIdsOf(clients, calledWith(bearerOf('principal-2')))).toEqual(['tenant-2', 'application-2']);
-    expect(ownIdsOf(clients, calledWith(bearerOf('someone-else')))).toBeUndefined();
-    expect(ownIdsOf(clients, calledWith('Bearer not-a-token'))).toBeUndefined();
-    expect(ownIdsOf(clients, calledWith())).toBeUndefined();
+    expect(madeBy('principal-2', calledWith(bearerOf('principal-2')))).toBe(true);
+    expect(madeBy('principal-2', calledWith(bearerOf('someone-else')))).toBe(false);
+    expect(madeBy('principal-2', calledWith('Bearer not-a-token'))).toBe(false);
+    expect(madeBy('principal-2', calledWith())).toBe(false);
   }),
 );
 
@@ -385,4 +381,139 @@ it.effect('no retained file names the temporary directory of the machine, in eit
       ConfigProvider.fromEnv({ env: { HOME: '/Users/someone', TMPDIR: '/var/folders/ab/T/' } }),
     ),
   ),
+);
+
+it.effect('a homepage cannot stand in for another resource or expose a routing snapshot', () =>
+  Effect.sync(() => {
+    const shared = {
+      context: {
+        channel: 'B2C',
+        choices: [],
+        market: {
+          marketId: identity.marketId,
+          selectionSource: 'EXPLICIT',
+          sellingLegalEntityId: identity.sellingLegalEntityId,
+        },
+        status: 'RESOLVED',
+      },
+      hostRevision: 1,
+      indexable: false,
+    };
+    const address = {
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: 'https://shop.example.test/cs',
+      disposition: 'CANONICAL',
+      host: 'shop.example.test',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    const homepage = { ...shared, ...address, entries: [] };
+    const body = JSON.stringify(homepage);
+    const reference = {
+      moduleId: 'commerce.catalog',
+      resourceId: identity.marketId,
+      resourceType: 'commerce.catalog.product',
+      tenantId: identity.tenantId,
+    };
+    const content = {
+      blocks: [
+        { blockId: 'intro', spans: [{ text: 'hello', type: 'text' }], subjects: [reference], type: 'paragraph' },
+      ],
+      changePosition: 1,
+      contentId: identity.marketId,
+      dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
+      kind: 'PAGE',
+      language: 'cs',
+      revisionId: identity.marketId,
+      title: 'Intro',
+      useKey: 'about-us',
+      variantId: identity.marketId,
+    };
+    const withText = (title: string) =>
+      JSON.stringify({
+        ...homepage,
+        entries: [{ content: { ...content, title }, contentScope: 'TENANT' }],
+      });
+    const qualified = withText('Intro');
+    expect(declaredContentIds(identity.tenantId, 'contents', qualified)).toEqual([identity.tenantId]);
+    expect(declaredContentIds(identity.tenantId, 'contents', withText(identity.tenantId))).toEqual([]);
+    expect(declaredContentIds(identity.applicationUuid, 'contents', qualified)).toEqual([]);
+    expect(declaredContentIds(identity.tenantId, 'contents/%2Fcs%2Farticle', qualified)).toEqual([]);
+    expect(
+      declaredContentIds(identity.tenantId, 'contents', JSON.stringify({ ...homepage, tenantId: identity.tenantId })),
+    ).toEqual([]);
+    const decoded = resourceAnswer('contents', body);
+    expect(decoded).toEqual({ ...shared, page: { ...address, target: { kind: 'HOMEPAGE' }, texts: [] } });
+    expect(resourceAnswer('contents', JSON.stringify(decoded))).toBeNull();
+    expect(resourceAnswer('contents', JSON.stringify({ ...homepage, target: { kind: 'HOMEPAGE' } }))).toBeNull();
+    const article = JSON.stringify({
+      ...shared,
+      ...address,
+      content,
+      contentScope: 'TENANT',
+      productId: identity.marketId,
+    });
+    expect(resourceAnswer('contents/%2Fcs%2Farticle', article)).toEqual({
+      ...shared,
+      page: {
+        ...address,
+        content,
+        target: {
+          contentId: content.contentId,
+          contentScope: 'TENANT',
+          kind: 'CONTENT',
+          productId: identity.marketId,
+          useKey: content.useKey,
+        },
+      },
+    });
+    expect(resourceAnswer('contents', article)).toBeNull();
+    expect(resourceAnswer('contents/%2Fcs%2Farticle', body)).toBeNull();
+    expect(resourceAnswer('products/%2Fcs%2Fproduct', body)).toBeNull();
+    expect(resourceAnswer('contents', JSON.stringify({ ...homepage, binding: { hosts: [] } }))).toBeNull();
+  }),
+);
+
+it.effect('unresolved and redirected reads use flat HTTP results for each resource', () =>
+  Effect.sync(() => {
+    const shared = {
+      context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+      hostRevision: 1,
+      indexable: false,
+    };
+    const redirect = {
+      _tag: 'REDIRECT',
+      canonicalUrl: 'https://shop.example.test/cs',
+      disposition: 'PERMANENT',
+      host: 'shop.example.test',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    for (const endpoint of ['contents', 'contents/%2Fcs%2Farticle', 'products/%2Fcs%2Fproduct']) {
+      for (const page of [{ _tag: 'UNKNOWN' }, { _tag: 'GONE' }, redirect]) {
+        expect(resourceAnswer(endpoint, JSON.stringify({ ...shared, ...page }))).toEqual({ ...shared, page });
+        expect(resourceAnswer(endpoint, JSON.stringify({ ...shared, page }))).toBeNull();
+      }
+    }
+  }),
+);
+
+it.effect('one public path is carried by the resource key or by the scoped content collection', () =>
+  Effect.sync(() => {
+    const base = '/commerce-storefront-api-api/storefront/v1';
+    const host = 'host=shop.example.test';
+    const publicPath = '/cs/produkt/čaj';
+    for (const resource of ['products', 'contents']) {
+      const read = `${base}/${resource}/${encodeURIComponent(publicPath)}?${host}`;
+      expect(localizedRead(read)?.address).toBe(publicPath);
+      expect(localizedRead(`${read}&path=/cs`)).toBeNull();
+      expect(localizedRead(`${base}/${resource}/%2Fcs%ZZ?${host}`)).toBeNull();
+    }
+    const collection = `${base}/contents?${host}&path=%2Fcs&uses=TENANT%3Aabout-us`;
+    expect(localizedRead(collection)?.address).toBe('/cs');
+    expect(localizedRead(`${collection}&resource=homepage`)).toBeNull();
+  }),
 );

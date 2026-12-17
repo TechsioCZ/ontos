@@ -169,11 +169,19 @@ it.effect('a library adapter is not a wired deployment: the composition root dec
   }),
 );
 
-it.effect('public lookup and Search count where the running services mount them', () =>
+it.effect('localized reads and Search count where the running services mount them', () =>
   Effect.gen(function* mounted() {
+    const ingress = 'verticals/commerce-storefront-api/api/ingress';
+    const resources = {
+      [`${ingress}/contents-ingress.ts`]: "publicRead({ routeKey: 'contents.read' }, readArticle)",
+      [`${ingress}/products-ingress.ts`]: "publicRead({ routeKey: 'products.detail' }, readProductDetail)",
+    };
+    expect(yield* present(resources)).toEqual([]);
     expect(
       yield* present({
-        'verticals/commerce-storefront-api/api/ingress/host-bindings-ingress.ts': 'export const resolveAddress = 1;',
+        ...resources,
+        [`${ingress}/contents-ingress.ts`]:
+          "publicRead({ routeKey: 'contents.read' }, readArticle); publicRead({ routeKey: 'contents.list' }, readHomepage)",
       }),
     ).toEqual(['d1.public-lookup']);
     expect(

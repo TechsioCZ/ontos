@@ -20,19 +20,36 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
 
-const addressResolutionOwners = [
+const pageOwners = [
   'commerce.storefront-registry.api.current-storefront-application',
+  'commerce.customer-context.api.market-bootstrap-resolution',
   'commerce.storefront-registry.api.storefront-application-hosts',
   'commerce.assortment.api.storefront-product-visibility',
   'commerce.catalog.api.customer-product-detail',
   'commerce.content.api.published-content',
   'commerce.assortment.api.storefront-product-listing',
+  'commerce.catalog.api.customer-product-page',
+];
+
+const contentListOwners = [...pageOwners, 'commerce.content.api.published-content-set'];
+const localizedProductOwners = [
+  ...pageOwners,
+  'commerce.customer-context.api.storefront-purchasing-context',
+  'commerce.catalog.api.quantity-preparation',
+  'commerce.pricing.api.current-pricing-decision',
+  'commerce.availability.api.current-availability',
 ];
 
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
-  if (routeKey === 'host-bindings.resolve') {
-    return addressResolutionOwners.length;
+  if (routeKey === 'products.detail') {
+    return localizedProductOwners.length;
+  }
+  if (routeKey === 'contents.list') {
+    return contentListOwners.length;
+  }
+  if (routeKey === 'contents.read') {
+    return pageOwners.length;
   }
   if (routeKey === 'search.list') {
     return 6;
@@ -47,7 +64,7 @@ const maximumOwnerCalls = (routeKey: string): number => {
   }
   // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
   if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
-    return 5;
+    return 7;
   }
   return 4;
 };
@@ -73,21 +90,22 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('restricts address resolution to the binding and the owners that establish public visibility', () => {
-    expect(channelRoutes['host-bindings.resolve'].ownerCalls).toStrictEqual(addressResolutionOwners);
-    expect(channelRoutes['host-bindings.resolve'].form).toBe('publicRead');
+  it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
+    expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
+    expect(channelRoutes['products.detail'].ownerCalls).toStrictEqual(localizedProductOwners);
+    expect(channelRoutes['contents.list'].ownerCalls).toStrictEqual(contentListOwners);
+    expect(channelRoutes['contents.read'].ownerCalls).toStrictEqual(pageOwners);
+    expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 
-  it('keeps address resolution, Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       if (
-        routeKey === 'host-bindings.resolve' ||
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
-        routeKey.startsWith('customer-enrollment') ||
-        routeKey.startsWith('guest-sessions.')
+        routeKey.startsWith('customer-enrollment')
       ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
@@ -178,9 +196,6 @@ describe('Commerce Storefront header admission', () => {
     Effect.gen(function* channelSelection() {
       expect(yield* admit('retail-profile.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
       expect(yield* rejection(admit('retail-profile.read', { 'ontos-channel': 'B2B' }))).toBe(
-        'STOREFRONT_CHANNEL_FORBIDDEN',
-      );
-      expect(yield* rejection(admit('host-bindings.resolve', { 'ontos-channel': 'B2B' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
       expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(

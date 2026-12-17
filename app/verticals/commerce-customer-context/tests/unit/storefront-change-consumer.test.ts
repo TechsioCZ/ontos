@@ -16,11 +16,6 @@ import {
   RevokeCounterpartyAccessInvitationViewRequestSchema,
 } from '@app/commerce-customer-context-contracts/counterparty-access-invitations';
 import {
-  GuestSessionActionViewApi,
-  IssueGuestSessionViewRequestSchema,
-  IssueGuestSessionViewSchema,
-} from '@app/commerce-customer-context-contracts/guest-session';
-import {
   ChangeRetailPaymentTermPreferenceViewSchema,
   ClearRetailPaymentTermPreferenceViewRequestSchema,
   RetailPaymentTermPreferenceActionViewApi,
@@ -42,10 +37,6 @@ import {
   ResendCounterpartyAccessInvitationResultSchema,
 } from '../../shared/actions/resend-counterparty-access-invitation.ts';
 import {
-  IssueGuestSessionPayloadSchema,
-  IssueGuestSessionResultSchema,
-} from '../../shared/actions/issue-guest-session.ts';
-import {
   CounterpartyAccessInvitationReadRequestSchema,
   CounterpartyAccessInvitationReadResponseSchema,
 } from '../../shared/apis/counterparty-access-invitation-read.ts';
@@ -59,8 +50,7 @@ import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 /*
  * The Storefront API edge forwards creating, resending and revoking a Counterparty invitation and setting or clearing a
- * Retail payment term preference,
- * and issuing a Guest session, through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
+ * Retail payment term preference through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
  * only what the owner accepts and declare every problem the owner can answer.
  */
 
@@ -114,13 +104,12 @@ const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
 const viewGroups = {
   ...CounterpartyAccessInvitationAcceptanceViewApi.groups,
   ...CounterpartyAccessInvitationActionViewApi.groups,
-  ...GuestSessionActionViewApi.groups,
   ...RetailPaymentTermPreferenceActionViewApi.groups,
 };
 
 it('publishes each change view on the owner path and declares every problem the owner endpoint declares', () => {
   const names = Struct.keys(viewGroups);
-  expect(names).toHaveLength(6);
+  expect(names).toHaveLength(5);
   for (const name of names) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
@@ -258,21 +247,6 @@ it.effect('reads the owner invitation answers as the view states them, without t
       expect(JSON.stringify(read)).not.toContain(ownerInvitation.deliveryReference);
       expect(JSON.stringify(read)).not.toContain(ownerInvitation.invitedBy.principalId);
     }
-  }),
-);
-
-it.effect('issues a Guest session with nothing of the caller and reads the owner answer as the view states it', () =>
-  Effect.gen(function* guestSessionAnswer() {
-    yield* acceptedByOwner(IssueGuestSessionViewRequestSchema, IssueGuestSessionPayloadSchema, {});
-    const answered = {
-      expiresAt: '2026-12-11T10:00:00.000Z',
-      guestSessionRef: 'ccc:guest-session:66666666-6666-4666-8666-666666666666',
-      issuedAt: '2026-12-10T10:00:00.000Z',
-      revision: 1,
-    };
-    const owned = yield* Schema.decodeUnknownEffect(IssueGuestSessionResultSchema)(answered);
-    const encoded = yield* Schema.encodeEffect(IssueGuestSessionResultSchema)(owned);
-    expect(yield* Schema.decodeUnknownEffect(IssueGuestSessionViewSchema)(encoded)).toStrictEqual(answered);
   }),
 );
 

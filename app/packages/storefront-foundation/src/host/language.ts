@@ -2,7 +2,7 @@ import type { NormalizedHost } from '@app/storefront-url-contracts';
 import { NormalizedPathSchema } from '@app/storefront-url-contracts';
 import { Schema } from 'effect';
 
-import { isLanguageTag } from './language-tag.ts';
+import { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
 import type { StorefrontDeploymentProfile } from './profile.ts';
 
 interface ServedLanguage {

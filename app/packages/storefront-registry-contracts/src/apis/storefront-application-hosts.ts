@@ -37,16 +37,27 @@ const publicTarget = Schema.Union([
   }),
 ]);
 
+const bindingChannel = Schema.Literals(['B2C', 'B2B']);
 const addressLookup = Schema.Struct({
   alternates: Schema.optionalKey(Schema.Boolean),
-  channel: Schema.Literals(['B2C', 'B2B']),
+  channel: bindingChannel,
   language: addressLanguage,
   selector: Schema.Union([
     Schema.TaggedStruct('ADDRESS', { host: Schema.String, path: addressPath }),
     Schema.TaggedStruct('TARGET', { reference: Schema.String.check(Schema.isMaxLength(1024)) }),
   ]),
 });
-export const StorefrontApplicationHostsRequestSchema = Schema.Struct({ lookup: Schema.optionalKey(addressLookup) });
+export const StorefrontApplicationHostsRequestSchema = Schema.Struct({
+  lookup: Schema.optionalKey(addressLookup),
+  products: Schema.optionalKey(
+    Schema.Struct({
+      channel: bindingChannel,
+      ids: Schema.NonEmptyArray(identifier).check(Schema.isMaxLength(50)),
+      language: Schema.optionalKey(addressLanguage),
+      locale: Schema.optionalKey(addressLanguage),
+    }),
+  ),
+});
 export const BindingAddressSchema = Schema.Union([
   Schema.TaggedStruct('UNKNOWN', {}),
   Schema.TaggedStruct('GONE', {}),
@@ -83,6 +94,7 @@ export type StorefrontApplicationHost = typeof StorefrontApplicationHostSchema.T
  */
 export const StorefrontApplicationHostsBoundSchema = Schema.Struct({
   address: Schema.optionalKey(BindingAddressSchema),
+  destinations: Schema.optionalKey(Schema.Array(BindingAddressSchema).check(Schema.isMaxLength(50))),
   hosts: Schema.Array(StorefrontApplicationHostSchema).check(Schema.isMaxLength(STOREFRONT_APPLICATION_HOSTS_LIMIT)),
   lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'NOT_EFFECTIVE', 'RETIRED', 'SUSPENDED']),
   outcome: Schema.Literal('BOUND'),

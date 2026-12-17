@@ -36,6 +36,7 @@ const cohort = (productRef: typeof drill, ...selections: (typeof drillBare)[]) =
 const cohorts = [cohort(lamp, lampOnly), cohort(drill, drillBare, drillLong), cohort(saw, sawOnly)];
 const results = (sort: StorefrontProductSearchResults['sort']): StorefrontProductSearchResults => ({
   items: [lamp, drill, saw].map(({ resourceId }) => ({
+    link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const,
     matches: [],
     name: resourceId,
     prices: [],

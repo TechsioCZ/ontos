@@ -975,12 +975,14 @@ it.effect('releases only customer fields and pairs reversed prices with the bare
     expect(Result.getOrThrow(result)).toStrictEqual({
       items: [
         {
+          link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
           matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
           name: 'Saw',
           prices: [],
           productId: emptyRef.resourceId,
         },
         {
+          link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
           matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
           name: 'Drill',
           prices: [

@@ -17,11 +17,10 @@ import { OwnerUnavailableRetryError } from './owner-unavailable-retry-error.ts';
 /** The Storefront API operations this application reads. Each is named as the OpenAPI document names it. */
 export const D24_OPERATIONS = [
   'context.read',
+  'contents.list',
   'contents.product-read',
   'contents.read',
   'contents.variant-read',
-  'host-bindings.read',
-  'host-bindings.resolve',
   'markets.list',
   'products.availability',
   'products.detail',
