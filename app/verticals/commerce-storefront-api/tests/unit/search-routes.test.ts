@@ -127,17 +127,21 @@ const deadlineFor = (routeKey: keyof typeof channelRoutes) => {
 const searchCapabilityOf = (routeKey: SearchRouteKey) =>
   channelRoutes[routeKey].ownerCalls.find((operation) => operation.startsWith('commerce.search.api.')) ?? '';
 
-const routeLimits = (listingAttempts: number) =>
+const routeLimits = (listingAttempts: number, questionAttempts?: number) =>
   JSON.stringify(
     Object.fromEntries(
-      Struct.keys(channelRoutes).map((routeKey) => [
-        routeKey,
-        {
-          deadlineMillis: deadlineFor(routeKey),
-          maxBodyBytes,
-          maxOwnerAttempts: routeKey === 'search.list' ? listingAttempts : channelRouteOwnerAttempts(routeKey),
-        },
-      ]),
+      Struct.keys(channelRoutes).map((routeKey) => {
+        let maxOwnerAttempts = channelRouteOwnerAttempts(routeKey);
+        if (routeKey === 'search.list') {
+          maxOwnerAttempts = listingAttempts;
+        } else if (
+          questionAttempts !== undefined &&
+          (routeKey === 'search.full' || routeKey === 'search.suggestions')
+        ) {
+          maxOwnerAttempts = questionAttempts;
+        }
+        return [routeKey, { deadlineMillis: deadlineFor(routeKey), maxBodyBytes, maxOwnerAttempts }];
+      }),
     ),
   );
 
@@ -166,8 +170,12 @@ interface OwnerAnswers {
   failedExchange?: string;
   listingReads?: Schema.JsonObject[];
   proof: Schema.JsonObject | 'network failure';
+  /** Customer Context's answer for the selection the proof request names, when it depends on it. */
+  proofFor?: (body: string) => Schema.JsonObject;
   registry: 'CURRENT' | 'NOT_CURRENT';
   search: SearchAnswer;
+  /** Search's answer for the question it was asked, when it depends on the audience the question names. */
+  searchFor?: (body: string) => SearchAnswer;
   session: 'authenticated' | 'anonymous' | 'network failure';
   wrongRelease?: string;
 }
@@ -199,6 +207,8 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     }
     return pathname.endsWith('/auth/identity/external/gateway-context') ? 'customer' : 'delegated';
   };
+  const proofAnswerOf = (body: string, scripted: Schema.JsonObject) => answers.proofFor?.(body) ?? scripted;
+  const searchAnswerOf = (body: string) => answers.searchFor?.(body) ?? answers.search;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const body = await request.text();
@@ -248,7 +258,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       if (answers.proof === 'network failure') {
         throw new TypeError(`${discoveryProof} ${body}`);
       }
-      return json(200, answers.proof);
+      return json(200, proofAnswerOf(body, answers.proof));
     }
     if (request.url.startsWith(`${issuer}/storefront-registry-api/`)) {
       calls.push({ ...sent, kind: 'registry' });
@@ -273,7 +283,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
           });
     }
     calls.push({ ...sent, kind: 'search' });
-    const { search } = answers;
+    const search = searchAnswerOf(body);
     if (search === 'network failure') {
       throw new TypeError(`connection reset: ${body}`);
     }
@@ -298,6 +308,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 const makeEdge = Effect.fnUntraced(function* makeEdge(
   beforeModuleState: Effect.Effect<void> = Effect.void,
   listingAttempts = channelRouteOwnerAttempts('search.list'),
+  questionAttempts?: number,
 ) {
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
@@ -378,11 +389,11 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
 
   const groupLive = HttpApiBuilder.group(searchApi, 'search', (handlers) =>
     handlers
-      .handle('list', publicRead({ channels: ['B2C'], routeKey: 'search.list' }, answerSearchList))
-      .handle('full', publicRead({ channels: ['B2C'], routeKey: 'search.full' }, answerSearchFull))
+      .handle('list', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, answerSearchList))
+      .handle('full', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.full' }, answerSearchFull))
       .handle(
         'suggestions',
-        publicRead({ channels: ['B2C'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
+        publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
       ),
   ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));
   const web = yield* Effect.acquireRelease(
@@ -411,7 +422,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
           ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
           ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
-          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts),
+          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts, questionAttempts),
         }),
       ),
       Context.add(
@@ -819,19 +830,26 @@ describe('Commerce Search routes: the question', () => {
     }),
   );
 
-  it.effect.each(searchRouteKeys)('refuses the B2B Channel before Search is delegated (%s)', (routeKey) =>
-    Effect.gen(function* businessChannel() {
-      const edge = yield* makeEdge();
-      const answered = yield* edge.send(routeKey, {
-        body: questionOf(routeKey, 'drill'),
-        headers: { 'ontos-channel': 'B2B' },
-      });
-      expect([answered.status, problemCode(answered.text)]).toEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
-      expect(recordsOf(edge.logs)).toMatchObject([{ searchPreRegistryMillis: 0 }]);
-      expect(recordsOf(edge.logs)[0]).not.toHaveProperty('searchRegistryMillis');
-      expect(kindsOf(edge.owners.calls)).not.toContain(searchAudience);
-      expect(kindsOf(edge.owners.calls)).not.toContain('search');
-    }),
+  it.effect.each(searchRouteKeys)(
+    'asks no anonymous question on the B2B Channel, and never delegates Search for one (%s)',
+    (routeKey) =>
+      Effect.gen(function* businessChannel() {
+        const edge = yield* makeEdge();
+        const anonymous = yield* edge.send(routeKey, {
+          body: questionOf(routeKey, 'drill'),
+          headers: { 'ontos-channel': 'B2B' },
+        });
+        expect([anonymous.status, problemCode(anonymous.text)]).toEqual([401, 'CUSTOMER_SESSION_REQUIRED']);
+        // A signed-in buyer still names the company: the B2B Channel has no Guest question.
+        const unselected = yield* edge.send(routeKey, {
+          body: questionOf(routeKey, 'drill'),
+          headers: { 'ontos-channel': 'B2B', 'ontos-customer-session': sessionCookie },
+        });
+        expect([unselected.status, problemCode(unselected.text)]).toEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
+        expect(recordsOf(edge.logs)[0]).not.toHaveProperty('searchPreRegistryMillis');
+        expect(kindsOf(edge.owners.calls)).not.toContain(searchAudience);
+        expect(kindsOf(edge.owners.calls)).not.toContain('search');
+      }),
   );
 
   it.effect.each(searchRouteKeys)(
@@ -2264,3 +2282,212 @@ describe('Commerce Search routes: price range and price order', () => {
     expect(question.filters?.price).toStrictEqual({ min: '150' });
   });
 });
+
+const companyA = '90000000-0000-4000-8000-00000000000a';
+const companyB = '90000000-0000-4000-8000-00000000000b';
+/** A company the signed-in representative does not act for, named by hand. */
+const companyC = '90000000-0000-4000-8000-00000000000c';
+const proofA = `ccc:discovery:v1:${'a'.repeat(16)}.${'a'.repeat(24)}`;
+const proofB = `ccc:discovery:v1:${'b'.repeat(16)}.${'b'.repeat(24)}`;
+const proofsHeld = new Map([
+  [companyA, proofA],
+  [companyB, proofB],
+]);
+const privateProductId = '10000000-0000-4000-8000-0000000000aa';
+/** A Product only company A's index holds. */
+const privateHit = {
+  ...productHit,
+  identity: { kind: 'product', productRef: catalogRef('product', privateProductId) },
+  title: 'Private drill',
+};
+const buyerHeaders = { 'ontos-channel': 'B2B', 'ontos-customer-session': sessionCookie };
+const companyMarket = 'market-cz';
+const buyerBody = (routeKey: SearchRouteKey, counterpartyId: string) => ({
+  ...questionOf(routeKey, 'drill'),
+  b2b: { counterpartyId, marketId: companyMarket },
+});
+const decodeProofQuestion = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ counterpartyId: Schema.optional(Schema.String.pipe(Schema.brand('CounterpartyId'))) }),
+  ),
+);
+const decodeSearchQuestion = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ b2b: Schema.optional(Schema.Struct({ discoveryProof: Schema.String })) })),
+);
+
+/**
+ * Customer Context issues a proof only for a company the session acts for; Search answers each company from its own
+ * index, so only company A's proof finds A's private Product.
+ */
+const scriptCompanies = (answers: OwnerAnswers, routeKey: SearchRouteKey) => {
+  answers.proofFor = (body) => {
+    const { counterpartyId } = decodeProofQuestion(body);
+    const held = counterpartyId === undefined ? undefined : proofsHeld.get(counterpartyId);
+    return held === undefined ? { outcome: 'DENIED' } : { ...issued, discoveryProof: held };
+  };
+  answers.searchFor = (body) =>
+    productAnswer(routeKey, decodeSearchQuestion(body).b2b?.discoveryProof === proofA ? privateHit : productHit);
+};
+
+const searchBodies = (calls: readonly Outbound[]) =>
+  calls.filter(({ kind }) => kind === 'search').map(({ body }) => decodeJsonObject(JSON.parse(body)));
+
+describe('Business buyer search on the B2B Channel', () => {
+  it.effect.each(searchRouteKeys)(
+    "serves company A's buyer A's private Product, and company B's buyer and a Guest never (%s)",
+    (routeKey) =>
+      Effect.gen(function* companies() {
+        const edge = yield* makeEdge();
+        const { answers, calls } = edge.owners;
+        scriptCompanies(answers, routeKey);
+        const forA = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+        expect(forA.status).toBe(200);
+        expect(forA.text).toContain(privateProductId);
+        expect(forA.text).not.toContain('prices');
+        const proof = Option.getOrThrow(Option.fromNullishOr(calls.find(({ kind }) => kind === 'proof')));
+        expect(headerOf(proof.headers, 'authorization')).toBe('Bearer customer');
+        expect(JSON.parse(proof.body)).toEqual({
+          channel: 'B2B',
+          counterpartyId: companyA,
+          languageTag: locale,
+          marketId: companyMarket,
+          storefrontAppId: 'shop-a',
+          tenantId,
+        });
+        expect(searchBodies(calls)).toEqual([
+          {
+            ...ownerQuestionOf(routeKey, 'drill'),
+            b2b: { counterpartyId: companyA, discoveryProof: proofA, marketId: companyMarket },
+          },
+        ]);
+        // Search is asked with a credential of this request alone, never the shared Guest search assertion.
+        for (const { headers } of calls.filter(({ audience }) => audience === searchAudience)) {
+          expect(headerOf(headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+        }
+        const forB = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyB), headers: buyerHeaders });
+        const guest = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+        for (const other of [forB, guest]) {
+          expect(other.status).toBe(200);
+          expect(other.text).toContain(productId);
+          expect(other.text).not.toContain(privateProductId);
+        }
+        const [, askedForB, askedForGuest] = searchBodies(calls);
+        expect(askedForB).toMatchObject({ b2b: { counterpartyId: companyB, discoveryProof: proofB } });
+        expect(askedForGuest).toEqual(ownerQuestionOf(routeKey, 'drill'));
+        expectPrivate(edge, forA, [proofA, proofB]);
+      }),
+  );
+
+  it.effect.each(searchRouteKeys)(
+    'refuses a company the session does not hold, a proof named by hand and a buyer revoked before Search (%s)',
+    (routeKey) =>
+      Effect.gen(function* refusals() {
+        const edge = yield* makeEdge();
+        const { answers, calls } = edge.owners;
+        scriptCompanies(answers, routeKey);
+        const handEdited = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyC), headers: buyerHeaders });
+        expect([handEdited.status, problemCode(handEdited.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
+        expect(kindsOf(calls)).not.toContain('search');
+        const namedProof = yield* edge.send(routeKey, {
+          body: {
+            ...questionOf(routeKey, 'drill'),
+            b2b: { counterpartyId: companyA, discoveryProof: proofA, marketId: companyMarket },
+          },
+          headers: buyerHeaders,
+        });
+        expect([namedProof.status, problemCode(namedProof.text)]).toEqual([400, 'REQUEST_INVALID']);
+        expect(kindsOf(calls).filter((kind) => kind === 'proof')).toHaveLength(1);
+        // Revoked after Customer Context issued the proof: Search's re-admission refuses the buyer, never the storefront.
+        answers.searchFor = () => ({ body: declaredProblem(routeKey, 403), status: 403 });
+        const revoked = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+        expect([revoked.status, problemCode(revoked.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
+        answers.searchFor = () => ({ body: declaredProblem(routeKey, 503), status: 503 });
+        const unavailable = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+        expect([unavailable.status, problemCode(unavailable.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+        expect(unavailable.text).not.toContain(productId);
+        expectPrivate(edge, revoked, [proofA, proofB]);
+      }),
+  );
+
+  it.effect.each(['search.list', 'search.full'] as const)(
+    'answers a business buyer restart when Search no longer serves its continuation (%s)',
+    (routeKey) =>
+      Effect.gen(function* restart() {
+        const edge = yield* makeEdge();
+        scriptCompanies(edge.owners.answers, routeKey);
+        edge.owners.answers.searchFor = () => searchAnswer({ state: 'restart_required' });
+        const answered = yield* edge.send(routeKey, {
+          body: { ...buyerBody(routeKey, companyA), cursor: 'continuation-of-another-company' },
+          headers: buyerHeaders,
+        });
+        expect(problemCode(answered.text)).toBe('SEARCH_RESTART_REQUIRED');
+      }),
+  );
+
+  it.effect('never selects a company on B2C, beside Retail or with a price question', () =>
+    Effect.gen(function* misplaced() {
+      const edge = yield* makeEdge();
+      scriptCompanies(edge.owners.answers, 'search.list');
+      const onB2c = yield* edge.send('search.list', {
+        body: buyerBody('search.list', companyA),
+        headers: { 'ontos-customer-session': sessionCookie },
+      });
+      expect([onB2c.status, problemCode(onB2c.text)]).toEqual([403, 'STOREFRONT_CHANNEL_FORBIDDEN']);
+      for (const body of [
+        { ...buyerBody('search.list', companyA), retail },
+        { ...buyerBody('search.list', companyA), sort: 'PRICE_ASC' },
+        {
+          ...buyerBody('search.list', companyA),
+          b2b: { counterpartyId: companyA.toUpperCase(), marketId: companyMarket },
+        },
+      ]) {
+        const refused = yield* edge.send('search.list', { body, headers: buyerHeaders });
+        expect([refused.status, problemCode(refused.text)]).toEqual([400, 'REQUEST_INVALID']);
+      }
+      expect(kindsOf(edge.owners.calls)).not.toContain('proof');
+      expect(kindsOf(edge.owners.calls)).not.toContain('search');
+    }),
+  );
+
+  it.effect.each(searchRouteKeys)(
+    "neither uses nor fills the Guest's shared Registry answer and search assertion for a buyer (%s)",
+    (routeKey) =>
+      Effect.gen(function* unshared() {
+        const edge = yield* makeEdge();
+        const { answers, calls } = edge.owners;
+        scriptCompanies(answers, routeKey);
+        const registryCalls = () => kindsOf(calls).filter((kind) => kind === 'registry').length;
+        const buyerFirst = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+        expect(buyerFirst.status).toBe(200);
+        expect(registryCalls()).toBe(1);
+        // The Guest after the buyer finds nothing shared: it asks Registry itself, then shares with the next Guest.
+        yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+        expect(registryCalls()).toBe(2);
+        yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+        expect(registryCalls()).toBe(2);
+        // The buyer after the Guests takes none of theirs.
+        yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+        expect(registryCalls()).toBe(3);
+        const searchExchanges = calls.filter(({ audience }) => audience === searchAudience);
+        expect(searchExchanges.map(({ headers }) => headerOf(headers, 'x-ontos-storefront-search-read'))).toEqual([
+          undefined,
+          'search',
+          undefined,
+        ]);
+      }),
+  );
+});
+
+it.effect.each(['search.full', 'search.suggestions'] as const)(
+  "keeps a Guest's two-attempt budget valid and refuses a buyer it cannot carry before any proof (%s)",
+  (routeKey) =>
+    Effect.gen(function* guestBudget() {
+      const edge = yield* makeEdge(Effect.void, channelRouteOwnerAttempts('search.list'), 2);
+      scriptCompanies(edge.owners.answers, routeKey);
+      const guest = yield* edge.send(routeKey, { body: questionOf(routeKey, 'drill') });
+      expect(guest.status).toBe(200);
+      const buyer = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
+      expect([buyer.status, problemCode(buyer.text)]).toEqual([503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE']);
+      expect(kindsOf(edge.owners.calls)).not.toContain('proof');
+    }),
+);

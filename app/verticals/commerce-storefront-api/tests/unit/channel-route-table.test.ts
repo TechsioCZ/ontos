@@ -141,7 +141,7 @@ describe('the handlers of a route', () => {
     expect(() => customerRead({ channels: ['B2C'], routeKey: 'products.list' }, load)).toThrow();
     // A `POST` may be a question, so the compiler admits it to a public read; only a question's own route is one.
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
-    expect(() => publicRead({ channels: ['B2C'], routeKey: 'search.list' }, load)).not.toThrow();
+    expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, load)).not.toThrow();
   });
 
   it('are not made for a change by a read wrapper, nor for a read by the change wrapper (compile time)', () => {

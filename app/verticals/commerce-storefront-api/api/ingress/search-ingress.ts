@@ -1,7 +1,8 @@
 /**
  * The three public discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
- * `search.suggestions`; ADR-0037, decision 8, proposed). Only a Product listing can select Retail. The boundary
- * verifies that customer's session, then Customer Context proves the selection under the customer credential.
+ * `search.suggestions`; ADR-0037, decision 8, proposed). Only a Product listing can select Retail; on the B2B Channel
+ * every question selects one company. The boundary verifies that customer's session, then Customer Context proves the
+ * selection under the customer credential.
  * Search always receives the storefront workload, never a customer credential. The question
  * travels only as the JSON body of that call: never in a URL, a header, the correlation id, a span or a log.
  *
@@ -9,6 +10,7 @@
  * to the edge's own schemas: nothing of the owner's contract is passed through.
  */
 import { issueStorefrontDiscoveryProofOperation } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { executeIssueStorefrontDiscoveryProofWithAuthorization } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client';
 import type {
   StorefrontChannelRequestContext,
@@ -26,6 +28,7 @@ import type {
   StorefrontProductSearchResponse,
   StorefrontProductSearchRetail,
   StorefrontSearchAttributeFilter,
+  StorefrontSearchCompany,
   StorefrontSearchAttributeValue,
   StorefrontSearchCategory,
   StorefrontSearchContent,
@@ -506,6 +509,7 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
   routeKey: SearchRouteKey,
   call: Effect.Effect<Value, Failure, Requirements>,
   window?: RetailReadWindow,
+  audience: 'storefront' | 'buyer' = 'storefront',
 ) {
   const retryAfter = MutableRef.make<string | null>(null);
   const read = call.pipe(
@@ -517,7 +521,7 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
             Effect.fail(
               window !== undefined && !window.accepts(nowMillis)
                 ? { code: 'CUSTOMER_DATA_UNAVAILABLE' as const }
-                : mapSearchReadFailure(failure, { nowMillis, retryAfter: MutableRef.get(retryAfter) }),
+                : mapSearchReadFailure(failure, { nowMillis, retryAfter: MutableRef.get(retryAfter) }, audience),
             ),
           ),
         ),
@@ -539,6 +543,15 @@ const answerable =
   <Answer>(schema: Schema.Schema<Answer>, channel: Pick<StorefrontChannelRequestContext, 'refuse'>) =>
   (answer: Answer) =>
     Schema.is(schema)(answer) ? Effect.succeed(answer) : refuseOwnerFailure(channel, searchUnavailable);
+
+const fullSearchRoute = 'search.full';
+const suggestionsRoute = 'search.suggestions';
+
+/** A business buyer's question asks Registry, then Customer Context for the proof, then Search: one attempt each. */
+const COMPANY_OWNER_ATTEMPTS = 3;
+
+/** The owner a customer's discovery proof is asked from. */
+const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
 
 const canonicalLocale = Option.liftThrowable((locale: string) => Intl.getCanonicalLocales(locale)[0]);
 
@@ -575,17 +588,18 @@ const retailListingQuestion = Effect.fnUntraced(function* retailListingQuestion(
 
 const issueDiscoveryProof = Effect.fnUntraced(function* issueDiscoveryProof(
   channel: StorefrontChannelRequestContext,
-  request: Effect.Success<ReturnType<typeof retailListingQuestion>>['request'],
+  request: IssueStorefrontDiscoveryProofRequest,
   delegation: StorefrontOwnerDelegation,
   window?: RetailReadWindow,
   previousProof?: string,
+  routeKey: SearchRouteKey = listingRoute,
 ) {
   const [credential, options] = ownerCall(delegation);
   const capability = issueStorefrontDiscoveryProofOperation.provider.entrypointKey;
   const proof = yield* callCustomerOwner(
     channel,
     executeIssueStorefrontDiscoveryProofWithAuthorization(request, credential, channel.correlationId, options).pipe(
-      Effect.provideContext(yield* discoveryTransport(listingRoute, undefined, window)),
+      Effect.provideContext(yield* discoveryTransport(routeKey, undefined, window)),
     ),
     capability,
   );
@@ -610,9 +624,81 @@ const publicRetailListing = Effect.fnUntraced(function* publicRetailListing(
   channel: StorefrontChannelRequestContext,
 ) {
   const { customer, languageTag, request } = yield* retailListingQuestion(intent, retail, channel);
-  const proof = yield* issueDiscoveryProof(channel, request, yield* customer.delegate('commerce-customer-context'));
+  const proof = yield* issueDiscoveryProof(channel, request, yield* customer.delegate(CUSTOMER_CONTEXT_AUDIENCE));
   return { ...intent, languageTag, retail: { discoveryProof: proof.discoveryProof, marketId: request.marketId } };
 });
+
+/**
+ * The company a business buyer searches for. The storefront names it, but only as a selection: Customer Context proves,
+ * under the buyer's own session, that this representative acts for exactly that company on this storefront, Channel
+ * and Market, and only its opaque proof reaches Search. A company the session does not hold is refused there.
+ */
+const companyQuestion = Effect.fnUntraced(function* companyQuestion(
+  routeKey: SearchRouteKey,
+  locale: string,
+  { counterpartyId, marketId }: StorefrontSearchCompany,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (channel.channel !== 'B2B') {
+    return yield* channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+  }
+  if (channel.customer === undefined) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  // Registry, the proof and Search: a route deployed with a Guest's budget refuses the buyer before any proof.
+  const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+  if (Option.isNone(admitted) || admitted.value.routeKey !== routeKey) {
+    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  if (admitted.value.maxOwnerAttempts < COMPANY_OWNER_ATTEMPTS) {
+    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+  }
+  const languageTag = Option.getOrUndefined(canonicalLocale(locale));
+  if (languageTag === undefined) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const request = yield* ownerQuestion(
+    issueStorefrontDiscoveryProofOperation.request,
+    {
+      channel: channel.channel,
+      counterpartyId,
+      languageTag,
+      marketId,
+      storefrontAppId: channel.storefrontAppId,
+      tenantId: channel.tenantId,
+    },
+    channel,
+  );
+  const proof = yield* issueDiscoveryProof(
+    channel,
+    request,
+    yield* channel.customer.delegate(CUSTOMER_CONTEXT_AUDIENCE),
+    undefined,
+    undefined,
+    routeKey,
+  );
+  return { b2b: { counterpartyId, discoveryProof: proof.discoveryProof, marketId }, languageTag };
+});
+
+/**
+ * The audience of one question: the Guest on the B2C Channel, or on the B2B Channel the company a signed-in buyer
+ * selects. The B2B Channel has no Guest question, and a company is never searched for on B2C.
+ */
+const companySelection = (
+  routeKey: SearchRouteKey,
+  locale: string,
+  b2b: StorefrontSearchCompany | undefined,
+  channel: StorefrontChannelRequestContext,
+) => {
+  if (b2b !== undefined) {
+    return companyQuestion(routeKey, locale, b2b, channel);
+  }
+  return channel.channel === 'B2B' ? channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' }) : Effect.undefined;
+};
+
+/** Search's refusal of a business buyer is that buyer's, never the storefront's. */
+const audienceOf = (company: Effect.Success<ReturnType<typeof companyQuestion>> | undefined) =>
+  company === undefined ? ('storefront' as const) : ('buyer' as const);
 
 type SearchListing = Effect.Success<ReturnType<typeof executeStorefrontProductSearchWithAuthorization>>;
 
@@ -688,7 +774,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       if (renewal !== undefined && !window.shorten(renewal.validUntil)) {
         return yield* unavailable();
       }
-      const delegation = yield* grant(() => customer.delegate('commerce-customer-context'));
+      const delegation = yield* grant(() => customer.delegate(CUSTOMER_CONTEXT_AUDIENCE));
       const proof = yield* hop(issueDiscoveryProof(channel, request, delegation, window, renewal?.proof));
       if (!window.shorten(proof.expiresAt)) {
         return yield* unavailable();
@@ -790,13 +876,24 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     return response;
   }
   const intent = productSearchQuestion(payload, channel.tenantId);
-  const listing = payload.retail === undefined ? intent : yield* publicRetailListing(intent, payload.retail, channel);
+  const company =
+    payload.retail === undefined
+      ? yield* companySelection(listingRoute, intent.languageTag, payload.b2b, channel)
+      : undefined;
+  let listing: StorefrontListingRequest | Effect.Success<ReturnType<typeof publicRetailListing>> = intent;
+  if (company !== undefined) {
+    listing = { ...intent, ...company };
+  } else if (payload.retail !== undefined) {
+    listing = yield* publicRetailListing(intent, payload.retail, channel);
+  }
   const question = yield* ownerQuestion(SearchListingRequestSchema, listing, channel);
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
     listingRoute,
     executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(company),
   );
   return yield* projectProductSearchAnswer(answer, channel).pipe(
     Effect.flatMap(answerable(StorefrontProductSearchResponseSchema, channel)),
@@ -808,12 +905,20 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   { payload }: { readonly payload: StorefrontSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const question = yield* ownerQuestion(SearchFullRequestSchema, searchQuestion(payload), channel);
+  const company = yield* companySelection(fullSearchRoute, payload.locale, payload.b2b, channel);
+  const mapped = searchQuestion(payload);
+  const question = yield* ownerQuestion(
+    SearchFullRequestSchema,
+    company === undefined ? mapped : { ...mapped, ...company },
+    channel,
+  );
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.full',
+    fullSearchRoute,
     executeStorefrontSearchWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(company),
   );
   return yield* projectSearchAnswer(answer, channel).pipe(
     Effect.flatMap(answerable(StorefrontSearchResponseSchema, channel)),
@@ -825,12 +930,20 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
   { payload }: { readonly payload: StorefrontSearchSuggestionsRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const question = yield* ownerQuestion(SearchSuggestionsRequestSchema, suggestionsQuestion(payload), channel);
+  const company = yield* companySelection(suggestionsRoute, payload.locale, payload.b2b, channel);
+  const mapped = suggestionsQuestion(payload);
+  const question = yield* ownerQuestion(
+    SearchSuggestionsRequestSchema,
+    company === undefined ? mapped : { ...mapped, ...company },
+    channel,
+  );
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.suggestions',
+    suggestionsRoute,
     executeStorefrontSearchSuggestionsWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(company),
   );
   return yield* projectSuggestionsAnswer(answer, channel).pipe(
     Effect.flatMap(answerable(StorefrontSearchSuggestionsResponseSchema, channel)),
@@ -839,7 +952,10 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
 
 export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'search', (handlers) =>
   handlers
-    .handle('list', publicRead({ channels: ['B2C'], routeKey: 'search.list' }, answerSearchList))
-    .handle('full', publicRead({ channels: ['B2C'], routeKey: 'search.full' }, answerSearchFull))
-    .handle('suggestions', publicRead({ channels: ['B2C'], routeKey: 'search.suggestions' }, answerSearchSuggestions)),
+    .handle('list', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, answerSearchList))
+    .handle('full', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.full' }, answerSearchFull))
+    .handle(
+      'suggestions',
+      publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
+    ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));

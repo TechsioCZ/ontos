@@ -80,16 +80,27 @@ describe('Storefront Product listing selection', () => {
     ).toBe(true);
   });
 
-  it('keeps Full Search and Suggestions anonymous and declares the two listing identities in call order', () => {
+  it('keeps Retail to the listing, lets every question select one company, and declares the listing identities', () => {
+    const b2b = { counterpartyId: '80000000-0000-4000-8000-0000000000b2', marketId: retail.marketId };
     for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
       expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
+      expect(Option.isSome(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b }))).toBe(true);
+      // The storefront names a company, never a proof: only Customer Context issues one, under the buyer's session.
+      for (const selection of [
+        { ...b2b, discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567' },
+        { ...b2b, counterpartyId: b2b.counterpartyId.toUpperCase() },
+        { marketId: b2b.marketId },
+      ]) {
+        expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b: selection }))).toBe(true);
+      }
     }
+    expect(Option.isNone(decodeListing({ ...question, b2b, retail }))).toBe(true);
     const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
     expect(
       endpoints.filter(({ annotations }) => annotations.audience.actors.includes('retail')).map(({ name }) => name),
     ).toEqual(['list']);
     expect(endpoints.find(({ name }) => name === 'list')?.annotations).toMatchObject({
-      audience: { actors: ['guest', 'retail'], channels: ['B2C'] },
+      audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
       errorCodes: expect.arrayContaining([
         'CUSTOMER_SESSION_REQUIRED',
         'CUSTOMER_SESSION_INVALID',

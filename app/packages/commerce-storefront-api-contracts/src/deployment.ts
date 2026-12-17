@@ -177,9 +177,20 @@ const ChannelRouteLimitSchema = Schema.Struct({
   maxOwnerAttempts: positive,
 });
 
+/**
+ * The fewest owner attempts a route may be deployed with. An unpriced listing needs Registry, proof and Search; a Guest
+ * Full Search or suggestions only Registry and Search. A business buyer's proof needs the route's whole budget, and a
+ * smaller one refuses that buyer as an unavailable configuration, never the Guest.
+ */
+const minimumOwnerAttempts = (routeKey: ChannelRouteKey) => {
+  if (routeKey === 'search.list') {
+    return 3;
+  }
+  return routeKey === 'search.full' || routeKey === 'search.suggestions' ? 2 : channelRouteOwnerAttempts(routeKey);
+};
+
 const attemptBudgetCovers = (routeKey: ChannelRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
-  // Unpriced listings need only Registry, proof and Search.
-  maxOwnerAttempts >= (routeKey === 'search.list' ? 3 : channelRouteOwnerAttempts(routeKey));
+  maxOwnerAttempts >= minimumOwnerAttempts(routeKey);
 const attemptBudgetMessage = 'An owner attempt budget must cover the owner calls of its route';
 
 export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(

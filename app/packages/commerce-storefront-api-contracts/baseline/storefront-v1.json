@@ -6834,6 +6834,21 @@
           "required": true,
           "type": "object"
         },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.cursor": {
           "enum": [],
           "required": false,
@@ -6860,6 +6875,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {
@@ -7198,6 +7218,21 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "body.cursor": {
           "enum": [],
@@ -7797,6 +7832,21 @@
           "required": true,
           "type": "object"
         },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.locale": {
           "enum": [],
           "required": true,
@@ -7813,6 +7863,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {

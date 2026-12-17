@@ -78,7 +78,7 @@ describe('Commerce Storefront route table', () => {
     expect(channelRoutes['host-bindings.resolve'].form).toBe('publicRead');
   });
 
-  it('keeps address resolution, Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('keeps address resolution, Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       if (
@@ -86,7 +86,6 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
-        routeKey.startsWith('search.') ||
         routeKey.startsWith('customer-enrollment') ||
         routeKey.startsWith('guest-sessions.')
       ) {
@@ -95,7 +94,8 @@ describe('Commerce Storefront route table', () => {
         // an invitation is accepted on a B2B storefront of the inviting company
         expect(channels).toEqual(['B2B']);
       } else {
-        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
+        // The market context, the signed-in customer's own subjects and Search (a Guest of B2C or the buyer of one
+        // company on B2B) answer both Channels, and change nothing.
         expect(channels).toEqual(['B2C', 'B2B']);
         expect(form).not.toBe('customerAction');
       }

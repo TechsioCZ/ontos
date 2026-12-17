@@ -198,7 +198,7 @@ describe('a question is a POST read that answers 200 (ADR-0037, decision 8, prop
       expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
       expect(route.endpoint.schemas.query, route.id).toBeUndefined();
       expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(
-        route.id === 'search.list' ? ['guest', 'retail'] : ['guest'],
+        route.id === 'search.list' ? ['guest', 'retail', 'b2b'] : ['guest', 'b2b'],
       );
       expect(statusesOf(route), route.id).toStrictEqual([200]);
       expect(declaresHeader(route, 'location'), route.id).toBe(false);
@@ -579,7 +579,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
     // Optional on enrollment, and on a Product listing where only a Retail selection requires it.
     expect(
       idsOf(declaring(storefrontHeaderNames.customerSession).filter((route) => publicRoutes.includes(route))),
-    ).toStrictEqual(['customer-enrollments.start', 'search.list']);
+    ).toStrictEqual(['customer-enrollments.start', 'search.full', 'search.list', 'search.suggestions']);
     expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
       'customer-enrollments.start',
       'guest-sessions.issue',
@@ -592,7 +592,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(255);
+    expect(headerSchemas).toHaveLength(257);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

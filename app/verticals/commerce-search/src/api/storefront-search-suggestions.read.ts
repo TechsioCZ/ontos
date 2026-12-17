@@ -103,7 +103,7 @@ export const storefrontSearchSuggestionsRead = defineRead(
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason:
-        'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, not customer authority.',
+        'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, or a business buyer whose company only Customer Context can admit.',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },

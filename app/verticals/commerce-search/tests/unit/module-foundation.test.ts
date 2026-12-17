@@ -163,6 +163,18 @@ const storefrontActor = {
   subject: 'rights',
   subjectWorkloads: ['commerce.storefront-client'],
 };
+/** Why each read admits the edge: the staff preview only an anonymous visitor, the storefront reads a buyer too. */
+const companyRelay =
+  'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, or a business buyer whose company only Customer Context can admit.';
+const storefrontActorReasons = new Map<string, string>([
+  ['guest-preview', storefrontActor.reason],
+  [
+    'storefront-product-search',
+    'The Commerce Storefront API edge relays a B2C or B2B listing; only Customer Context can admit a Retail subject or a business buyer of one company.',
+  ],
+  ['storefront-search', companyRelay],
+  ['storefront-search-suggestions', companyRelay],
+]);
 const retiredRequirementKeys = new Set([
   'commerce.search.requirement.full-search-guest-discovery-context',
   'commerce.search.requirement.guest-discovery-context',
@@ -371,14 +383,7 @@ describe('native Commerce Search consumer module', () => {
       }),
     ).toEqual(
       ['guest-preview', ...storefrontApiKeys].map((apiKey) => ({
-        accessActor:
-          apiKey === 'storefront-product-search'
-            ? {
-                ...storefrontActor,
-                reason:
-                  'The Commerce Storefront API edge relays a B2C listing; only Customer Context can admit a Retail subject.',
-              }
-            : storefrontActor,
+        accessActor: { ...storefrontActor, reason: storefrontActorReasons.get(apiKey) },
         apiKey,
         authorization: 'protected',
         // Storefront reads write no evidence row; the edge's request record stays theirs.

@@ -436,8 +436,11 @@ const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
 
 interface DelegationInput {
   readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
-  /** Only Guest discovery may share a binding read or a storefront search read assertion across requests. */
-  readonly discovery: 'guest' | 'retail' | undefined;
+  /**
+   * Only Guest discovery may share a binding read or a storefront search read assertion across requests. Retail and a
+   * business buyer (`b2b`) are customers: each request asks every owner itself, under the customer's own session.
+   */
+  readonly discovery: 'guest' | 'retail' | 'b2b' | undefined;
   readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
   /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
@@ -457,13 +460,19 @@ const discoveryOf = (
   request: HttpServerRequest.HttpServerRequest,
   refuse: Refuse,
 ): Effect.Effect<DelegationInput['discovery'], StorefrontProblem> => {
-  if (routeKey !== 'search.list') {
-    return Effect.succeed(routeKey === 'search.full' || routeKey === 'search.suggestions' ? 'guest' : undefined);
+  if (routeKey !== 'search.list' && routeKey !== 'search.full' && routeKey !== 'search.suggestions') {
+    return Effect.undefined;
   }
+  // The B2B Channel searches only for a company, and a company selection is never a Guest question: neither shares.
+  const b2bChannel = request.headers['ontos-channel'] === 'B2B';
   return request.json.pipe(
-    Effect.map((body) =>
-      Predicate.isObject(body) && Object.hasOwn(body, 'retail') ? ('retail' as const) : ('guest' as const),
-    ),
+    Effect.map((body): DelegationInput['discovery'] => {
+      const selects = (member: string) => Predicate.isObject(body) && Object.hasOwn(body, member);
+      if (b2bChannel || selects('b2b')) {
+        return 'b2b';
+      }
+      return routeKey === 'search.list' && selects('retail') ? 'retail' : 'guest';
+    }),
     Effect.catchTag('HttpServerError', (failure) =>
       refuse({ code: isBodyTooLarge(failure) ? 'REQUEST_TOO_LARGE' : 'REQUEST_INVALID' }),
     ),
@@ -475,8 +484,10 @@ const discoveryOf = (
  * client maps it. Keep the enclosing verification/delegation span and the request trace, not that raw client span.
  */
 const discoveryCredentialTransport = Context.add(channelOutboundTransport, HttpClient.TracerDisabledWhen, () => true);
+/** A customer's discovery: a Retail shopper or a business buyer, proven by Customer Context under its own session. */
+const isCustomerDiscovery = (discovery: DelegationInput['discovery']) => discovery === 'retail' || discovery === 'b2b';
 const credentialTransport = ({ discovery }: DelegationInput) =>
-  discovery === 'retail' ? discoveryCredentialTransport : channelOutboundTransport;
+  isCustomerDiscovery(discovery) ? discoveryCredentialTransport : channelOutboundTransport;
 
 /** The owner a storefront search read assertion is for. */
 const SEARCH_AUDIENCE = 'commerce-search';
@@ -512,7 +523,7 @@ const ownerDelegation = (
   input: DelegationInput,
 ): Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem> => {
   // The customer proof and its use by Search must both name the release admitted by the storefront token.
-  if (input.discovery === 'retail' && issued.compositionRevision !== input.token.compositionRevision) {
+  if (isCustomerDiscovery(input.discovery) && issued.compositionRevision !== input.token.compositionRevision) {
     return refuseUnreachableOwner(input, authorizationUnavailable);
   }
   return Effect.succeed({
@@ -1008,7 +1019,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
-      const guest = discovery !== 'retail' && (route.form === 'publicRead' || route.form === 'publicAction');
+      const guest = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
       // A visitor has no customer: a presented session is neither verified nor refused.
       const customer: CustomerContext = guest
         ? publicChangeOf(idempotencyKey, sent)

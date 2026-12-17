@@ -1360,7 +1360,8 @@ configuration and the client credential the API verified name the same applicati
 
 ## Search
 
-_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous by default. The routes are
+_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`): anonymous on `B2C` by default, and on `B2B`
+the signed-in representative of one company. The routes are
 mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is proposed; the owner of ADR-0037 decides it.
 
 | Route                     | Route key            | Commerce Search read            |
@@ -1378,6 +1379,16 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
   session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
   header alone does not select Retail. Failed admission never retries as Guest.
+- **Business buyer** (#1626, #1627). On `B2B` every question carries `b2b: { counterpartyId, marketId }` and
+  `Ontos-Customer-Session`; `B2B` has no Guest question and `b2b` is refused on `B2C` (`STOREFRONT_CHANNEL_FORBIDDEN`).
+  Like Retail, the request bypasses Guest sharing (no shared Registry answer or storefront search read assertion,
+  neither used nor filled), and the edge asks Customer Context for a fresh proof under the customer credential that
+  the session acts for that company on this storefront and Market; a company the session does not hold is `403`
+  `PROFILE_ACCESS_DENIED`. Search receives `b2b: { counterpartyId, discoveryProof, marketId }`, admits the buyer again
+  and serves only that company's index; its `403` for a buyer is `PROFILE_ACCESS_DENIED`, never
+  `STOREFRONT_NOT_PERMITTED`. No prices, so `b2b` excludes `retail`, a price range and a price order. A question takes
+  3 owner attempts (Registry, proof, Search); a Full Search or suggestions route deployed with a Guest's 2 refuses a
+  buyer as `STOREFRONT_CONFIGURATION_UNAVAILABLE` before the proof.
 - **One-unit prices.** Only signed-in `search.list` accepts `retail.pricing: "one_unit"`. It requires no cursor,
   a complete page of 1–24 Products and at most 30 owner selections. After discovery the edge reads storefront
   and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),

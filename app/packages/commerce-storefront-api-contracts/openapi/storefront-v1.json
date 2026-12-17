@@ -24693,7 +24693,7 @@
               "type": "string"
             },
             "required": false,
-            "description": "Required with `retail`: a missing or unverified session is a 401. Ignored without `retail`. Never logged."
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -25660,13 +25660,40 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `b2b` never combines with `retail`.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "cursor": {
                     "type": "string",
                     "minLength": 1,
@@ -26005,10 +26032,12 @@
         "x-ontos-audience": {
           "actors": [
             "guest",
-            "retail"
+            "retail",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -26047,7 +26076,7 @@
           "commerce.customer-context.api.customer-purchasing-context",
           "commerce.pricing.api.current-pricing-alternatives"
         ],
-        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read."
+        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
       }
     },
     "/storefront/v1/searches": {
@@ -26078,7 +26107,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -26089,7 +26118,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -26813,13 +26851,40 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.",
+        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "cursor": {
                     "type": "string",
                     "minLength": 1,
@@ -26872,10 +26937,12 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -26885,8 +26952,16 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -26900,9 +26975,10 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-search"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
       }
     },
     "/storefront/v1/search-suggestions": {
@@ -26933,7 +27009,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -26944,7 +27020,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -27646,13 +27731,40 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing.",
+        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "locale": {
                     "type": "string",
                     "minLength": 1,
@@ -27696,10 +27808,12 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -27709,8 +27823,16 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -27723,9 +27845,10 @@
         ],
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-search-suggestions"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
       }
     },
     "/storefront/v1/addresses": {

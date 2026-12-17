@@ -125,7 +125,7 @@ export const storefrontProductSearchRead = defineRead(
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason:
-        'The Commerce Storefront API edge relays a B2C listing; only Customer Context can admit a Retail subject.',
+        'The Commerce Storefront API edge relays a B2C or B2B listing; only Customer Context can admit a Retail subject or a business buyer of one company.',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
