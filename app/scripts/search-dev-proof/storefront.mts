@@ -1,4 +1,4 @@
-import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref, Schedule, Schema, ScopedRef } from 'effect';
+import { Clock, DateTime, Duration, Effect, Exit, Option, Redacted, Ref, Result, Schema, ScopedRef } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -186,6 +186,14 @@ export const edgeRequest = (config: DevProofConfig, route: StorefrontRoute, toke
 export const questionOf = (route: StorefrontRoute, query: string) =>
   route === 'suggestions' ? { locale: STOREFRONT_LOCALE, query } : { limit: 24, locale: STOREFRONT_LOCALE, query };
 
+export const filteredQuestionOf = (query: string, categoryId: string) => ({
+  facets: true,
+  filters: { categoryIds: [categoryId] },
+  limit: 24,
+  locale: STOREFRONT_LOCALE,
+  query,
+});
+
 // These probes all submit nonblank text. Empty-query and disabled replies cannot prove absence.
 const strict = { onExcessProperty: 'error' } as const;
 const decodeListing = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProductSearchResultsSchema), strict);
@@ -200,6 +208,7 @@ const consistentTotal = (page: {
 
 interface ProductAnswer {
   readonly completeListing: boolean;
+  readonly facets?: (typeof StorefrontProductSearchResultsSchema.Type)['facets'];
   readonly fields: ProofFields;
   readonly productIds: readonly string[];
   readonly products: readonly { readonly name: string; readonly productId: string }[];
@@ -222,6 +231,7 @@ export const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Opt
       Option.filter(consistentTotal),
       Option.map((page) => ({
         completeListing: page.nextCursor === undefined && page.total === page.items.length,
+        facets: page.facets,
         fields: { items: page.items.length, state: page.state, total: page.total ?? null },
         productIds: page.items.map(({ productId }) => productId),
         products: page.items,
@@ -261,6 +271,43 @@ export const productsOf = (route: StorefrontRoute, answer: Exchange): Option.Opt
     }),
   );
 };
+
+const matchesFilteredListing = (
+  page: ProductAnswer,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  categoryId: string,
+): boolean => {
+  if (
+    !page.completeListing ||
+    page.facets?.state !== 'ready' ||
+    page.products.length !== 1 ||
+    !matchesProduct(page, target)
+  ) {
+    return false;
+  }
+  const groups = page.facets.items.filter(({ key }) => key.kind === 'category');
+  const [group] = groups;
+  if (
+    groups.length !== 1 ||
+    group?.kind !== 'values' ||
+    page.facets.items.some(
+      (facet) =>
+        facet.kind === 'values' &&
+        facet.values.some(({ value }) => (value.kind === 'category') !== (facet.key.kind === 'category')),
+    )
+  ) {
+    return false;
+  }
+  // Prospective counts add the value to the filter. Adding the already selected Category leaves membership unchanged.
+  const selected = group.values.filter(({ value }) => value.kind === 'category' && value.categoryId === categoryId);
+  return selected.length === 1 && selected[0]?.count === page.products.length;
+};
+
+export const judgeFilteredAnswer = (
+  answer: Exchange,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  categoryId: string,
+): boolean => Option.exists(productsOf('listing', answer), (page) => matchesFilteredListing(page, target, categoryId));
 
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
@@ -738,7 +785,8 @@ export const scopedBearer = <R,>(issue: Effect.Effect<Redacted.Redacted, Exchang
   Effect.gen(function* openBearerScope() {
     const acquire = Effect.gen(function* acquireBearer() {
       const started = yield* Clock.currentTimeMillis;
-      const bearer = yield* Effect.acquireRelease(issue, wipeBearer, { interruptible: true });
+      // ScopedRef.set masks interruption. Let the deadline cancel issuance, but protect cleanup registration.
+      const bearer = yield* Effect.acquireRelease(Effect.interruptible(issue), wipeBearer);
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
       if (elapsedMs >= Duration.toMillis(TOKEN_REUSE)) {
         return yield* Effect.fail({ body: '', elapsedMs, status: null });
@@ -765,68 +813,78 @@ export const pollSearch = <R,>(
 ) =>
   Effect.scoped(
     Effect.gen(function* poll() {
-      const timeoutMs = timeout === 'once' ? undefined : Duration.toMillis(timeout);
-      const started = yield* Clock.currentTimeMillis;
-      const progress = yield* Ref.make<
-        Pick<PollOutcome, 'answer' | 'attempts' | 'non200'> & { readonly statuses: Set<string> }
-      >({
-        attempts: 0,
-        non200: 0,
-        statuses: new Set<string>(),
-      });
+      const started = yield* Clock.monotonicTimeNanos;
+      const elapsed = Clock.monotonicTimeNanos.pipe(Effect.map((now) => Number(now - started) / 1_000_000));
+      const limit = timeout === 'once' ? Infinity : Duration.toMillis(timeout);
+      const statuses = new Set<string>();
+      let attempts = 0;
+      let non200 = 0;
+      let previous: Exchange | undefined;
+      const result = (elapsedMs: number, fields: ProofFields, passes: boolean, answer?: Exchange): PollOutcome => {
+        const outcome = {
+          attempts,
+          elapsedMs,
+          fields: { ...fields, statuses: [...statuses].toSorted().join(',') },
+          non200,
+          passes,
+        };
+        return answer === undefined ? outcome : { ...outcome, answer };
+      };
+      const expired = (ms: number) => result(ms, { problem: 'freshness timeout' }, false);
       const next = yield* scopedBearer(issue);
-      const read = Effect.gen(function* readRoute() {
-        const previous = yield* Ref.get(progress);
-        const attempts = previous.attempts + 1;
-        const bearer = yield* next.pipe(Effect.mapError(({ status }) => ({ ...previous, credentialStatus: status })));
-        const answer = yield* search(bearer);
-        const statuses = new Set(previous.statuses).add(answer.status === null ? 'none' : String(answer.status));
-        const non200 = previous.non200 + (answer.status === 200 ? 0 : 1);
-        yield* Ref.set(progress, { answer, attempts, non200, statuses });
-        const products = productsOf(route, answer);
-        const elapsedMs = (yield* Clock.currentTimeMillis) - started;
-        const passes =
-          (timeoutMs === undefined || elapsedMs <= timeoutMs) &&
-          Option.exists(products, (page) => holds(page.productIds, page));
-        return { answer, attempts, elapsedMs, non200, passes, products, statuses };
+      const read = Effect.gen(function* readUntilReady() {
+        for (;;) {
+          const beforeToken = yield* elapsed;
+          if (beforeToken >= limit) {
+            return expired(beforeToken);
+          }
+          const bearer = yield* Effect.result(next);
+          const beforeSearch = yield* elapsed;
+          if (beforeSearch >= limit) {
+            return expired(beforeSearch);
+          }
+          if (Result.isFailure(bearer)) {
+            return result(
+              beforeSearch,
+              { credentialStatus: bearer.failure.status, problem: 'credential refused' },
+              false,
+              previous,
+            );
+          }
+          attempts += 1;
+          const answer = yield* search(bearer.success);
+          previous = answer;
+          const { status } = answer;
+          statuses.add(status === null ? 'none' : String(status));
+          if (status !== 200) {
+            non200 += 1;
+          }
+          const products = productsOf(route, answer);
+          const passes = Option.exists(products, (page) => holds(page.productIds, page));
+          const ms = yield* elapsed;
+          if (ms >= limit) {
+            return expired(ms);
+          }
+          const retryable = Option.isSome(products) || (status !== null && status >= 500 && status < 600);
+          if (passes || !retryable || timeout === 'once') {
+            const fields = Option.isSome(products) ? products.value.fields : { problem: problemOf(answer) };
+            return result(ms, fields, passes, answer);
+          }
+          yield* Effect.sleep(POLL_INTERVAL);
+        }
       });
-      return yield* Effect.repeat(read, {
-        schedule: Schedule.spaced(POLL_INTERVAL),
-        until: ({ answer: { status }, elapsedMs, passes, products }) =>
-          (status === 200 && Option.isNone(products)) ||
-          timeoutMs === undefined ||
-          passes ||
-          status === null ||
-          (status >= 300 && status < 500) ||
-          elapsedMs >= timeoutMs,
-      }).pipe(
-        Effect.matchEffect({
-          onFailure: ({ credentialStatus, statuses, ...outcome }) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.map((now): PollOutcome => ({
-                ...outcome,
-                elapsedMs: now - started,
-                fields: {
-                  credentialStatus,
-                  problem: 'credential refused',
-                  statuses: [...statuses].toSorted().join(','),
-                },
-                passes: false,
-              })),
-            ),
-          onSuccess: ({ products, statuses, ...outcome }) =>
-            Effect.succeed<PollOutcome>({
-              ...outcome,
-              fields: {
-                ...Option.match(products, {
-                  onNone: () => ({ problem: problemOf(outcome.answer) }),
-                  onSome: ({ fields }) => fields,
-                }),
-                statuses: [...statuses].toSorted().join(','),
-              },
-            }),
-        }),
-      );
+      // One budget covers credentials, retry sleeps and in-flight Search requests.
+      if (timeout === 'once') {
+        return yield* read;
+      }
+      const ms = yield* elapsed;
+      if (ms >= limit) {
+        return expired(ms);
+      }
+      return yield* Effect.timeoutOrElse(read, {
+        duration: Duration.millis(limit - ms),
+        orElse: () => elapsed.pipe(Effect.map(expired)),
+      });
     }),
   );
 
@@ -926,6 +984,24 @@ const codesWhileUnpublished = (
     return coded;
   });
 
+export const pollFilteredListing = (
+  config: PinnedConfig,
+  target: StorefrontProofResult,
+  categoryId: string,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* filteredListing() {
+    const http = yield* HttpClient.HttpClient;
+    const question = filteredQuestionOf(target.query, categoryId);
+    return yield* pollSearch(
+      'listing',
+      (_ids, page) => matchesFilteredListing(page, target, categoryId),
+      timeout,
+      issueBearer(config, target.client),
+      (bearer) => exchange(http, edgeRequest(config, 'listing', bearer, question)),
+    );
+  });
+
 export interface StorefrontProofInput {
   readonly actor: Option.Option<StaffSession>;
   readonly config: PinnedConfig;
@@ -942,6 +1018,7 @@ export interface StorefrontProofInput {
 }
 
 export interface StorefrontProofResult {
+  readonly assignedCategoryId?: string;
   readonly client: StorefrontClient;
   readonly productId: string;
   readonly productName: string;
@@ -983,12 +1060,17 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
     const product = input.product.value;
     const session = input.actor.value;
-    const targetFor = (query: string): StorefrontProofResult => ({
-      client,
-      productId: product.productId,
-      productName: productFacts(query, product.ordinal).name,
-      query,
-    });
+    const targetFor = (query: string): StorefrontProofResult => {
+      const seeded = {
+        client,
+        productId: product.productId,
+        productName: productFacts(query, product.ordinal).name,
+        query,
+      };
+      return product.assignedCategoryId === undefined
+        ? seeded
+        : { ...seeded, assignedCategoryId: product.assignedCategoryId };
+    };
     const initial = targetFor(product.marker);
     const found = (_ids: readonly string[], page: ProductAnswer) => matchesProduct(page, initial);
     const activated = yield* ownerStep(
@@ -1096,8 +1178,26 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }),
       () => ({ locale: STOREFRONT_LOCALE, productId: product.productId }),
     );
+    const finish = (served: StorefrontProofResult) =>
+      Effect.gen(function* readiness() {
+        if (served.assignedCategoryId !== undefined) {
+          const filtered = yield* pollFilteredListing(
+            config,
+            served,
+            served.assignedCategoryId,
+            input.freshnessTimeout,
+          );
+          yield* recordPoll(
+            'category-filtered listing is ready before timing',
+            `only ${served.productId} with its current name, explicit total one and ready selected Category count one`,
+            served.query,
+            filtered,
+          );
+        }
+        return Option.some(served);
+      });
     if (Option.isNone(renameDone)) {
-      return Option.some(initial);
+      return yield* finish(initial);
     }
     // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const current = targetFor(renamed);
@@ -1125,9 +1225,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       renameResult(oldGone),
     );
     if (Option.isSome(input.renameCategory)) {
-      // A shared change (a rename of the Category the Product hangs under): while the runner rebuilds the lane, the
-      // listing keeps answering 200 and drops the affected Product; the rebuilt, re-sealed lane serves it again with
-      // the new Category. Searched every second until it does.
+      // This checks listing continuity, not whether the lane has been re-sealed.
       const categoryRenamed = recordMarker(input.token, product.ordinal + 10, true);
       const sharedDone = yield* ownerStep(
         PHASE,
@@ -1138,12 +1236,12 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       if (Option.isSome(sharedDone)) {
         const afterShared = yield* pollRoute(config, client, 'listing', renamed, foundRenamed, input.freshnessTimeout);
         yield* recordPoll(
-          `after the category rename the re-sealed lane serves "${renamed}" again`,
+          `after the category rename the listing serves "${renamed}" again`,
           `${product.productId} among the items, every answer meanwhile HTTP 200`,
           renamed,
           renameResult(afterShared),
         );
       }
     }
-    return Option.some(current);
+    return yield* finish(current);
   });

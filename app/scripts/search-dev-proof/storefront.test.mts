@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import type { JsonBody } from './http.mts';
 import { oldNameGone, pollSearch, renameResult, scopedBearer } from './storefront.mts';
 
+const timeoutProblem = 'freshness timeout';
 const readLatency = '500 millis';
 const issue = Effect.sync(() => Redacted.make('offline'));
 const answer = (status: number | null) => ({ body: '{"state":"suggestions","groups":[]}', elapsedMs: 0, status });
@@ -33,18 +34,23 @@ it.effect('proves old-name removal only from a complete listing without a rename
   }),
 );
 
-it.effect('reads immediately and stops on transport, redirects, client errors, success or a zero timeout', () =>
+it.effect('reads immediately and stops on transport, redirects, client errors or a non-retryable 2xx', () =>
   Effect.gen(function* terminal() {
-    for (const status of [null, 302, 400, 499, 200, 201, 503]) {
-      const timeout = status === 503 || status === 201 ? Duration.zero : Duration.seconds(30);
-      const result = yield* pollSearch(
+    for (const status of [null, 302, 400, 499, 200, 201, 202]) {
+      let calls = 0;
+      const fiber = yield* pollSearch(
         'suggestions',
         () => true,
-        timeout,
+        Duration.seconds(3),
         issue,
-        () => Effect.succeed(answer(status)),
-      );
-      expect(result).toMatchObject({
+        () => {
+          calls += 1;
+          return Effect.succeed(answer(calls === 1 ? status : 200));
+        },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust('3 seconds');
+      expect(calls).toBe(1);
+      expect(yield* Fiber.join(fiber)).toMatchObject({
         attempts: 1,
         elapsedMs: 0,
         fields: { statuses: status === null ? 'none' : String(status) },
@@ -87,54 +93,131 @@ it.effect('one-shot reads retain latency without a freshness deadline or a retry
   }),
 );
 
-it.effect('spaces reads after each answer and keeps availability evidence through the deadline read', () =>
-  Effect.gen(function* cadence() {
-    let calls = 0;
-    const fiber = yield* pollSearch(
+it.effect('once returns a retryable failure as an answer rather than a freshness timeout', () =>
+  Effect.gen(function* onceUnavailable() {
+    const unavailable = answer(503);
+    const result = yield* pollSearch(
       'suggestions',
-      () => false,
-      Duration.seconds(3),
+      () => true,
+      'once',
       issue,
-      () =>
-        Effect.gen(function* delayedRead() {
-          calls += 1;
-          yield* Effect.sleep(readLatency);
-          return answer(calls === 2 ? 200 : 503);
-        }),
-    ).pipe(Effect.forkChild);
-    yield* TestClock.adjust('3500 millis');
-    expect(yield* Fiber.join(fiber)).toMatchObject({
-      attempts: 3,
-      elapsedMs: 3500,
-      fields: { statuses: '200,503' },
-      non200: 2,
+      () => Effect.succeed(unavailable),
+    );
+    expect(result).toMatchObject({
+      answer: unavailable,
+      attempts: 1,
+      fields: { statuses: '503' },
+      non200: 1,
       passes: false,
     });
-    expect(calls).toBe(3);
   }),
 );
 
-it.effect(
-  'a matching answer arriving after the freshness deadline still counts as a successful HTTP read, not a pass',
-  () =>
-    Effect.gen(function* lateAnswer() {
-      const latency = Duration.millis(500);
+it.effect('interrupts token issuance without counting or dispatching a Search', () =>
+  Effect.gen(function* issuance() {
+    let interrupted = false;
+    const slowIssue = Effect.sleep(readLatency).pipe(
+      Effect.andThen(issue),
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          interrupted = true;
+        }),
+      ),
+    );
+    const fiber = yield* pollSearch(
+      'suggestions',
+      () => true,
+      Duration.millis(100),
+      slowIssue,
+      () => Effect.die('unexpected Search'),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust('100 millis');
+    const result = yield* Fiber.join(fiber);
+    expect(interrupted).toBe(true);
+    expect(result.answer).toBeUndefined();
+    expect(result).toMatchObject({
+      attempts: 0,
+      elapsedMs: 100,
+      fields: { problem: timeoutProblem, statuses: '' },
+      non200: 0,
+      passes: false,
+    });
+  }),
+);
+
+it.effect('spaces reads after each answer and never dispatches when the retry falls at or after the deadline', () =>
+  Effect.gen(function* cadence() {
+    for (const budget of [2500, 3000]) {
+      const token = yield* issue;
+      let calls = 0;
+      const fiber = yield* pollSearch(
+        'suggestions',
+        () => false,
+        Duration.millis(budget),
+        Effect.succeed(token),
+        () => {
+          calls += 1;
+          return Effect.sleep(readLatency).pipe(Effect.as(answer(calls === 2 ? 200 : 503)));
+        },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust(Duration.millis(budget));
+      const result = yield* Fiber.join(fiber);
+      expect(result.answer).toBeUndefined();
+      expect(result).toMatchObject({
+        attempts: 2,
+        elapsedMs: budget,
+        fields: { problem: timeoutProblem, statuses: '200,503' },
+        non200: 1,
+        passes: false,
+      });
+      expect(calls).toBe(2);
+      expect(Redacted.wipeUnsafe(token)).toBe(false);
+    }
+  }),
+);
+
+it.effect('counts an interrupted Search start but not its late match, and wipes the scoped token', () =>
+  Effect.gen(function* lateAnswer() {
+    for (const priorFailures of [0, 2]) {
+      const token = yield* issue;
+      let calls = 0;
+      let interrupted = false;
+      const budget = priorFailures * 1000 + 100;
       const fiber = yield* pollSearch(
         'suggestions',
         () => true,
-        Duration.millis(100),
-        issue,
-        () => Effect.sleep(latency).pipe(Effect.as(answer(200))),
+        Duration.millis(budget),
+        Effect.succeed(token),
+        () => {
+          calls += 1;
+          if (calls <= priorFailures) {
+            return Effect.succeed(answer(503));
+          }
+          return Effect.sleep(readLatency).pipe(
+            Effect.as(answer(200)),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                interrupted = true;
+              }),
+            ),
+          );
+        },
       ).pipe(Effect.forkChild);
-      yield* TestClock.adjust(latency);
-      expect(yield* Fiber.join(fiber)).toMatchObject({
-        answer: { status: 200 },
-        attempts: 1,
-        elapsedMs: 500,
-        non200: 0,
+      yield* TestClock.adjust(Duration.millis(budget));
+      const result = yield* Fiber.join(fiber);
+      expect(interrupted).toBe(true);
+      expect(calls).toBe(priorFailures + 1);
+      expect(Redacted.wipeUnsafe(token)).toBe(false);
+      expect(result.answer).toBeUndefined();
+      expect(result).toMatchObject({
+        attempts: priorFailures + 1,
+        elapsedMs: budget,
+        fields: { problem: timeoutProblem, statuses: priorFailures === 0 ? '' : '503' },
+        non200: priorFailures,
         passes: false,
       });
-    }),
+    }
+  }),
 );
 
 it.effect('counts issuance toward renewal and stops on a refused renewal without another search', () =>
@@ -202,7 +285,7 @@ it.effect('a refused initial credential has no Search status or attempt', () =>
     const result = yield* pollSearch(
       'listing',
       () => true,
-      Duration.zero,
+      Duration.seconds(3),
       Effect.fail(answer(403)),
       () => Effect.die('unexpected Search'),
     );

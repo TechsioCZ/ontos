@@ -666,7 +666,12 @@ export const runStaffProof = (input: StaffProofInput) =>
     const { value: revision } = ownerRevision;
     const actor = yield* ownerSession(owner, revision);
     input.enter('seed');
-    const seeded = yield* seedRun({ runId: input.runId, session: actor, token: input.token });
+    const seeded = yield* seedRun({
+      grantGuestCategoryFacet: Option.isSome(input.config.storefrontClient),
+      runId: input.runId,
+      session: actor,
+      token: input.token,
+    });
     const records = seeded.records.map((seed) => ({ ...seed, moduleId: seedModules[seed.kind] }));
     if (records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);

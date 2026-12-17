@@ -39,7 +39,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    `authenticated` in their tenant (`access_blocked` for demo-norole).
 2. **Seed** (`seed.mts`), as demo-owner through the owners' governed Actions with run-stable idempotency keys (the local
    harness's `governedAction`): a Party, a Category, a Product (with `cs` facts) and a Project, each titled with the
-   run's own word (`alfa<token><n>`).
+   run's own word (`alfa<token><n>`). Catalog must confirm the Product assignment to the run Category. Only the
+   storefront proof with a configured client then
+   requests guest `FACET` use of `CATEGORY_IDENTITY` for that Category only through the governed discovery Action.
 3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
    holds each owner's LIST capability. Visibility is never assumed from role names, except for Parties: a Party belongs
    to no company, and the owner decided that demo-sales and demo-finance find every Party of the tenant (their tenant
@@ -64,13 +66,23 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner
-   rebuilds, until the re-sealed lane serves it again.
+   rebuilds, until the listing serves it again. Presence alone does not prove a new seal.
+   After the Category rename, a separate readiness poll uses the freshness timeout and the `storefront.filter`
+   checks below when assignment and grant are confirmed. It uses the original Product name if Catalog refused
+   the Product rename. Readiness never replaces, skips or retries a timing sample.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
-   listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
+   listing, full, suggestions and category-filtered listing), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
    machine, network included. Each storefront timing and positive word check requires exactly one hit for the run
    Product ID, with its current `cs` name on that hit, in listing items, full search Products or the PRODUCTS
-   suggestion group. For each storefront route, `slowestCorrelationId` in the private JSON identifies
+   suggestion group.
+   `storefront.filter` runs last with the same release-pinned bearer lifecycle and the 800 ms listing budget.
+   It requests facets and filters by the assigned Category. Each HTTP 200 answer must be a complete listing
+   (no next cursor, explicit total of one) containing only the run Product, with a ready category facet showing
+   one match for that Category. Without confirmed assignment and grant, the proof records a `BLOCKED` check
+   and no filter timing. Token exchanges are not Search samples. This positive check does not prove exclusion
+   of unrelated Products or establish capacity.
+   For each storefront route, `slowestCorrelationId` in the private JSON identifies
    the same request as `slowestIndex` and `slowestPhases` when the edge supplied a UUIDv4. Match that ID to the
    private `Commerce storefront request` log to compare edge and client durations. Neither identifies owner cost.
 

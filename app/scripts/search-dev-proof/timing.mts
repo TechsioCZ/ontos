@@ -11,7 +11,9 @@ import { judgeStaffAnswer, staffSearchRequest, typedPrefix } from './staff.mts';
 import type { StaffBrowser, StaffProofResult, StaffSearchMode } from './staff.mts';
 import {
   edgeRequest,
+  filteredQuestionOf,
   issueToken,
+  judgeFilteredAnswer,
   matchesProduct,
   productsOf,
   questionOf,
@@ -30,6 +32,7 @@ import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 const BUDGETS = {
   'staff.full': SEARCH_LOCAL_BUDGETS_MS.fullSearch,
   'staff.suggestions': SEARCH_LOCAL_BUDGETS_MS.suggestions,
+  'storefront.filter': SEARCH_LOCAL_BUDGETS_MS.listing,
   'storefront.full': SEARCH_LOCAL_BUDGETS_MS.fullSearch,
   'storefront.listing': SEARCH_LOCAL_BUDGETS_MS.listing,
   'storefront.suggestions': SEARCH_LOCAL_BUDGETS_MS.suggestions,
@@ -179,4 +182,22 @@ export const runTimings = (input: TimingInput) =>
       );
     });
     yield* Effect.forEach(routes, measure, { concurrency: 1, discard: true });
+    const { assignedCategoryId } = storefront;
+    if (assignedCategoryId === undefined) {
+      yield* record(
+        check('storefront', 'storefront.filter', 'BLOCKED', {
+          expected: 'The run Category needs a confirmed Product assignment and a guest FACET grant.',
+        }),
+      );
+      return;
+    }
+    const body = filteredQuestionOf(query, assignedCategoryId);
+    yield* timeKind(
+      'storefront.filter',
+      input.samples,
+      next.pipe(
+        Effect.flatMap((bearer) => exchange(http, edgeRequest(input.config, 'listing', bearer, body))),
+        Effect.map((answer) => ({ answer, ok: judgeFilteredAnswer(answer, storefront, assignedCategoryId) })),
+      ),
+    );
   }).pipe(Effect.scoped);

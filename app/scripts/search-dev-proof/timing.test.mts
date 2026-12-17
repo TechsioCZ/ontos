@@ -1,6 +1,17 @@
-import { Duration, Effect, Option, Ref } from 'effect';
+import { Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
-import { pollSearch, scopedBearer, timedBearer } from './storefront.mts';
+import {
+  StorefrontProductSearchRequestSchema,
+  StorefrontProductSearchResponseSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import {
+  filteredQuestionOf,
+  judgeFilteredAnswer,
+  pollFilteredListing,
+  pollSearch,
+  scopedBearer,
+  timedBearer,
+} from './storefront.mts';
 import { expect, it } from 'effect-rstest';
 
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
@@ -9,7 +20,9 @@ import type { JsonBody } from './http.mts';
 import { ProofRecorder, ProofRecorderLive, timingLine } from './report.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import { typedPrefix } from './staff.mts';
-import { staffSample, storefrontSample, summarizeTiming, timeKind } from './timing.mts';
+import { StorefrontClientFileSchema } from './config.mts';
+import type { DevProofConfig } from './config.mts';
+import { runTimings, staffSample, storefrontSample, summarizeTiming, timeKind } from './timing.mts';
 
 const productId = '10000000-0000-4000-8000-000000000001';
 const tenantId = '10000000-0000-4000-8000-000000000002';
@@ -28,6 +41,68 @@ const fullPage = (items: readonly JsonBody[], total?: number, nextCursor?: strin
   products: productPage(items, total, nextCursor),
   state: 'results',
 });
+
+const filterKind = 'storefront.filter';
+const categoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+
+it.effect('requests facets for exactly the assigned Category on the Czech listing', () =>
+  Effect.sync(() => {
+    const question = filteredQuestionOf('orchid', categoryId);
+    expect(question).toStrictEqual({
+      facets: true,
+      filters: { categoryIds: [categoryId] },
+      limit: 24,
+      locale: 'cs',
+      query: 'orchid',
+    });
+    Schema.decodeUnknownSync(StorefrontProductSearchRequestSchema)(question);
+  }),
+);
+
+it.effect('requires one current Product and a unique selected Category count equal to the explicit total', () =>
+  Effect.sync(() => {
+    const product = { ...item, name: 'orchid Bílá orchidej' };
+    const localized = { productId, productName: product.name };
+    const bucket = (count: number, id = categoryId) => ({ count, value: { categoryId: id, kind: 'category' } });
+    const ready = (...values: ReturnType<typeof bucket>[]) => ({
+      items: [{ key: { kind: 'category' }, kind: 'values', values }],
+      state: 'ready',
+    });
+    const page = { facets: ready(bucket(1)), items: [product], sort: 'RELEVANCE', state: 'results' };
+    const complete = { ...page, total: 1 };
+    const decode = Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema);
+    const admit = (body: JsonBody, status = 200) =>
+      judgeFilteredAnswer({ ...encoded(decode(body)), status }, localized, categoryId);
+    expect(admit(complete)).toBe(true);
+    expect(admit(page)).toBe(false);
+    expect(admit({ ...complete, nextCursor: 'another-page' })).toBe(false);
+    expect(admit({ ...complete, items: [stale] })).toBe(false);
+    expect(admit({ ...complete, items: [{ ...product, productId: tenantId }] })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(2)), items: [other, product], total: 2 })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(2)), total: 2 })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(1, tenantId)) })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(1), bucket(1)) })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(2)) })).toBe(false);
+    expect(admit({ ...complete, facets: { state: 'unavailable' } })).toBe(false);
+    expect(admit(complete, 202)).toBe(false);
+    expect(admit(complete, 503)).toBe(false);
+    expect(
+      judgeFilteredAnswer(encoded({ ...complete, items: [{ name: product.name, productId }] }), localized, categoryId),
+    ).toBe(false);
+  }),
+);
+
+it.effect('uses the listing budget for filtered searches and fails on a single overrun', () =>
+  Effect.sync(() => {
+    const { budgetMs } = summarizeTiming('storefront.listing', []);
+    const sample = { elapsedMs: budgetMs, ok: true, status: 200 };
+    expect(summarizeTiming(filterKind, [sample])).toMatchObject({ budgetMs, verdict: 'PASS' });
+    expect(summarizeTiming(filterKind, [sample, { ...sample, elapsedMs: budgetMs + 1 }])).toMatchObject({
+      overBudget: 1,
+      verdict: 'FAIL',
+    });
+  }),
+);
 
 for (const route of ['listing', 'full', 'suggestions'] as const) {
   it.effect(`${route} retains malformed, empty and unrelated 200s as errors and accepts a later target`, () =>
@@ -281,49 +356,53 @@ it.effect('reports no durations if the first credential fails', () =>
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+const tenant = {
+  legalEntityId: '00000000-0000-4000-8000-000000000002',
+  tenantId: '00000000-0000-4000-8000-000000000001',
+};
+const client = {
+  clientId: '00000000-0000-4000-8000-000000000003',
+  sellingLegalEntityId: tenant.legalEntityId,
+  storefrontAppId: 'offline',
+};
+const pin = { buildMarker: 'first', compositionRevision: 'a'.repeat(64) };
+const claims = {
+  aud: 'commerce-storefront-api',
+  compositionRevision: pin.compositionRevision,
+  exp: 900,
+  iat: 600,
+  iss: 'offline',
+  jti: client.clientId,
+  principal: {
+    ...tenant,
+    authBindingId: client.clientId,
+    authContextRef: 'offline',
+    authenticationNamespaceId: 'offline',
+    authMethod: 'api_key',
+    principalId: client.clientId,
+    trustedStorefrontId: client.storefrontAppId,
+  },
+  sub: client.clientId,
+  targetBuildMarker: pin.buildMarker,
+  tokenUse: 'storefront_client_access',
+  ver: 2,
+};
+const accessToken = (overrides: Partial<typeof claims> = {}) =>
+  `e30.${Buffer.from(JSON.stringify({ ...claims, ...overrides })).toString('base64url')}.offline`;
+
+const issue = (status: number, overrides: Partial<typeof claims> = {}) =>
+  Effect.succeed({
+    answer: { body: 'private', elapsedMs: 1, status },
+    token: Option.some({
+      access_token: accessToken(overrides),
+    }),
+  });
+
 const unexpectedSearch = () => Effect.die('invalid token dispatched a search');
 
 it.effect('admits only HTTP 200 storefront credentials bound to the entire timing pin on every issuance', () =>
   Effect.gen(function* binding() {
-    const tenant = {
-      legalEntityId: '00000000-0000-4000-8000-000000000002',
-      tenantId: '00000000-0000-4000-8000-000000000001',
-    };
-    const client = {
-      clientId: '00000000-0000-4000-8000-000000000003',
-      sellingLegalEntityId: tenant.legalEntityId,
-      storefrontAppId: 'offline',
-    };
-    const pin = { buildMarker: 'first', compositionRevision: 'a'.repeat(64) };
-    yield* TestClock.adjust('600 seconds');
-    const claims = {
-      aud: 'commerce-storefront-api',
-      compositionRevision: pin.compositionRevision,
-      exp: 900,
-      iat: 600,
-      iss: 'offline',
-      jti: client.clientId,
-      principal: {
-        ...tenant,
-        authBindingId: client.clientId,
-        authContextRef: 'offline',
-        authenticationNamespaceId: 'offline',
-        authMethod: 'api_key',
-        principalId: client.clientId,
-        trustedStorefrontId: client.storefrontAppId,
-      },
-      sub: client.clientId,
-      targetBuildMarker: pin.buildMarker,
-      tokenUse: 'storefront_client_access',
-      ver: 2,
-    };
-    const issue = (status: number, overrides: Partial<typeof claims> = {}) =>
-      Effect.succeed({
-        answer: { body: 'private', elapsedMs: 1, status },
-        token: Option.some({
-          access_token: `e30.${Buffer.from(JSON.stringify({ ...claims, ...overrides })).toString('base64url')}.offline`,
-        }),
-      });
+    yield* TestClock.adjust(Duration.seconds(claims.iat));
     for (const overrides of [
       { exp: 901, iat: 601 },
       { exp: 600, iat: 300 },
@@ -373,4 +452,159 @@ it.effect('admits only HTTP 200 storefront credentials bound to the entire timin
     expect(yield* Effect.flip(next)).toEqual({ body: '', elapsedMs: 1, status: 200 });
     expect(issued).toBe(2);
   }).pipe(Effect.scoped),
+);
+
+const registered = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
+  ...client,
+  marketId: tenantId,
+  secret: 'offline',
+  storefrontApplicationId: correlationId,
+});
+const account: DevProofConfig['accounts']['owner'] = {
+  email: 'owner@offline.invalid',
+  expectedState: 'authenticated',
+  password: registered.secret,
+  principalId: registered.clientId,
+  tenantId: tenant.tenantId,
+};
+const config = {
+  accounts: {
+    finance: account,
+    norole: account,
+    otherTenant: account,
+    owner: account,
+    sales: account,
+    warehouse: account,
+  },
+  demoTenant: tenant,
+  otherTenant: tenant,
+  pin,
+  shellOrigin: 'https://shell.invalid',
+  storefrontApi: 'https://edge.invalid',
+  storefrontClient: Option.some(registered),
+};
+const served = { ...target, client: registered, query: 'orchid' };
+const assigned = { ...served, assignedCategoryId: categoryId };
+const listing = { items: [item], sort: 'RELEVANCE', state: 'results' };
+const filteredPage = (count: number) => ({
+  ...listing,
+  facets: {
+    items: [
+      { key: { kind: 'category' }, kind: 'values', values: [{ count, value: { categoryId, kind: 'category' } }] },
+    ],
+    state: 'ready',
+  },
+});
+const completePage = { ...filteredPage(1), total: 1 };
+
+const offlineStorefront = (responses: readonly Response[]) => {
+  const calls: string[] = [];
+  let filtered = 0;
+  const http = HttpClient.make((request) => {
+    expect(request.method).toBe('POST');
+    const reply = (response: Response) => Effect.succeed(HttpClientResponse.fromWeb(request, response));
+    if (request.url === `${config.shellOrigin}/shell-super-app-api/auth/oauth2/token`) {
+      calls.push('token');
+      return reply(Response.json({ access_token: accessToken(), expires_in: 300, token_type: 'Bearer' }));
+    }
+    expect(request.headers['authorization']).toBe(`Bearer ${accessToken()}`);
+    expect(request.headers['ontos-channel']).toBe('B2C');
+    const base = `${config.storefrontApi}/storefront/v1`;
+    if (request.url === `${base}/searches`) {
+      calls.push('full');
+      return reply(Response.json(fullPage([item])));
+    }
+    if (request.url === `${base}/search-suggestions`) {
+      calls.push('suggestions');
+      return reply(Response.json({ groups: [{ group: 'PRODUCTS', items: [item] }], state: 'suggestions' }));
+    }
+    expect(request.url).toBe(`${base}/product-searches`);
+    if (!Predicate.isTagged(request.body, 'Uint8Array')) {
+      return Effect.die('expected JSON listing');
+    }
+    const question = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductSearchRequestSchema))(
+      new TextDecoder().decode(request.body.body),
+    );
+    if (question.filters === undefined) {
+      calls.push('listing');
+      return reply(Response.json(listing));
+    }
+    expect(question).toStrictEqual(filteredQuestionOf(served.query, categoryId));
+    calls.push('filter');
+    const response = responses[filtered];
+    filtered += 1;
+    return response === undefined ? Effect.die('unexpected filtered request') : reply(response);
+  });
+  return { calls, http };
+};
+
+for (const scenario of ['wrong count', 'ready', 'unassigned'] as const) {
+  it.effect(`runTimings measures only confirmed Category filters without retries: ${scenario}`, () =>
+    Effect.gen(function* measureFilter() {
+      yield* TestClock.adjust(Duration.seconds(claims.iat));
+      const missing = scenario === 'unassigned';
+      const wrong = scenario === 'wrong count';
+      const { calls, http } = offlineStorefront(
+        missing
+          ? []
+          : [Response.json(wrong ? { ...filteredPage(2), total: 1 } : completePage), Response.json(completePage)],
+      );
+      yield* runTimings({
+        config,
+        owner: Option.none(),
+        pin,
+        samples: 2,
+        storefront: Option.some(missing ? served : assigned),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      const recorder = yield* ProofRecorder;
+      const timings = yield* recorder.timings;
+      const ordinary = ['token', 'listing', 'listing', 'full', 'full', 'suggestions', 'suggestions'];
+      expect(calls).toEqual(missing ? ordinary : [...ordinary, 'filter', 'filter']);
+      const filters = timings.filter(({ kind }) => kind === filterKind);
+      if (missing) {
+        expect(filters).toEqual([]);
+        expect(yield* recorder.checks).toMatchObject([{ phase: 'storefront', step: filterKind, verdict: 'BLOCKED' }]);
+      } else {
+        expect(filters).toMatchObject([
+          { errors: wrong ? 1 : 0, samples: 2, statuses: { '200': 2 }, verdict: wrong ? 'FAIL' : 'PASS' },
+        ]);
+      }
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}
+
+it.effect('filtered readiness waits through a 503 with valid results and a 200 without an explicit total', () =>
+  Effect.gen(function* readiness() {
+    yield* TestClock.adjust(Duration.seconds(claims.iat));
+    const { calls, http } = offlineStorefront([
+      Response.json(completePage, { status: 503 }),
+      Response.json(filteredPage(1)),
+      Response.json(completePage),
+    ]);
+    const fiber = yield* pollFilteredListing(config, assigned, categoryId, Duration.seconds(3)).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('2 seconds');
+    expect(yield* Fiber.join(fiber)).toMatchObject({
+      attempts: 3,
+      fields: { statuses: '200,503' },
+      non200: 1,
+      passes: true,
+    });
+    expect(calls).toEqual(['token', 'filter', 'filter', 'filter']);
+  }),
+);
+
+it.effect('filtered readiness refuses a bearer for another composition before contacting the edge', () =>
+  Effect.gen(function* wrongPin() {
+    yield* TestClock.adjust(Duration.seconds(claims.iat));
+    const { calls, http } = offlineStorefront([]);
+    const changed = { ...config, pin: { ...pin, compositionRevision: 'b'.repeat(64) } };
+    const outcome = yield* pollFilteredListing(changed, assigned, categoryId, Duration.seconds(3)).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+    );
+    expect(outcome).toMatchObject({ attempts: 0, fields: { credentialStatus: 200 }, passes: false });
+    expect(calls).toEqual(['token']);
+  }),
 );

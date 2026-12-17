@@ -48,7 +48,7 @@ const AccountsFileSchema = Schema.Struct({
 });
 
 /** The Storefront Client a storefront registered on DEV searches with, and what the run publishes its Product on. */
-const StorefrontClientFileSchema = Schema.Struct({
+export const StorefrontClientFileSchema = Schema.Struct({
   /** The Storefront Client Principal: `client_id` of the token endpoint. */
   clientId: ProofPrincipalIdSchema,
   /** The market the storefront application is associated with. */
