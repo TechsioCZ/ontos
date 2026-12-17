@@ -24,7 +24,7 @@ import type {
   CoreSearchProjectionUnavailableError,
   CoreSearchStructuredBinding,
 } from '../projection.ts';
-import { structuredFacetMarkerLexeme } from './build.ts';
+import { structuredFacetMarkerLexeme, structuredTitleKey } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter, structuredMarkerFilters } from './compile.ts';
 import {
   compareCoreSearchText,
@@ -52,7 +52,8 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
-import { structuredMemberContributesText, structuredSlotEvidence } from './evaluate.ts';
+import { structuredEvidenceGraph, structuredMemberContributesText, structuredSlotEvidence } from './evaluate.ts';
+import type { StructuredEvidenceGraph } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -126,6 +127,7 @@ const RANGE = 'range';
 const METRIC_RANGE = 'metric-range';
 const FIELD = 'field';
 const CODE = 'code';
+const EXACT_TITLE = 'exact_title';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
 const UNSCORED_WEIGHT: LexemePosition['weight'] = 'D';
 
@@ -434,9 +436,9 @@ const occurrenceOf = (row: OccurrenceRow): Option.Option<CoreSearchStructuredOcc
 
 /* Slot and occurrence evidence ---------------------------------------------------------------- */
 
-const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, bits: readonly boolean[]): boolean => {
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: readonly boolean[]): boolean => {
   const leaf = edge.leaves[level] ?? null;
-  return leaf !== null && bits[leaf] === true;
+  return leaf !== null && holds[leaf] === true;
 };
 
 /** The logical span of a field target: its offsets placed on the role span of its level. */
@@ -477,23 +479,13 @@ const slotOccurrences = (
   );
 };
 
-const edgeEvidence = (
-  evidence: HitEvidence,
-  path: NonNullable<HitEvidence['evidence']>,
-  edge: StructuredCompiledEdge,
-): CoreSearchStructuredSlotEvidence | undefined => {
-  const { compiled, document } = evidence;
-  const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path.bits));
-  const leafIndex = edge.leaves[level] ?? null;
-  const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
-  const mechanism = compiled.tierFormulas[level]?.mechanism;
-  if (leaf === undefined || mechanism === undefined) {
-    return undefined;
-  }
-  const satisfiedBy = (node: TsQueryNode): ReadonlySet<string> =>
+/** The roles of the document text and of the evidence path's member text whose visible span satisfies a leaf. */
+const pathSatisfiedBy =
+  (evidence: HitEvidence, path: NonNullable<HitEvidence['evidence']>) =>
+  (node: TsQueryNode): ReadonlySet<string> =>
     new Set<string>([
-      ...document.spans.flatMap((span) =>
-        evaluateNormalTsQuery(node, withinSpan(document.vector, span)) ? [span.role] : [],
+      ...evidence.document.spans.flatMap((span) =>
+        evaluateNormalTsQuery(node, withinSpan(evidence.document.vector, span)) ? [span.role] : [],
       ),
       ...(path.member?.spans ?? []).flatMap((span) =>
         path.member !== undefined && evaluateNormalTsQuery(node, withinSpan(path.member.vector, span))
@@ -501,6 +493,20 @@ const edgeEvidence = (
           : [],
       ),
     ]);
+
+const edgeEvidence = (
+  evidence: HitEvidence,
+  graph: StructuredEvidenceGraph,
+  satisfiedBy: (node: TsQueryNode) => ReadonlySet<string>,
+  edge: StructuredCompiledEdge,
+): CoreSearchStructuredSlotEvidence | undefined => {
+  const level = graph.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, graph.holds));
+  const leafIndex = edge.leaves[level] ?? null;
+  const leaf = leafIndex === null ? undefined : graph.leaves[leafIndex];
+  const mechanism = graph.tierFormulas[level]?.mechanism;
+  if (leaf === undefined || mechanism === undefined) {
+    return undefined;
+  }
   const satisfied = satisfiedBy(leaf);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
   const slot = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
@@ -512,7 +518,8 @@ const edgeEvidence = (
 /**
  * Slot evidence by the rule of `CompiledStructuredQuery.edges`, on the evidence path: from slot 0,
  * the first edge that starts at the current slot, holds at the hit's best lexical level and from
- * whose end the remaining slots can still be covered.
+ * whose end the remaining slots can still be covered; stated on the evidence graph
+ * (`structuredEvidenceGraph`).
  */
 const slotEvidence = (
   evidence: HitEvidence,
@@ -523,8 +530,13 @@ const slotEvidence = (
   if (path === undefined) {
     return undefined;
   }
+  const satisfiedBy = pathSatisfiedBy(evidence, path);
+  const graph = structuredEvidenceGraph(compiled, level, path.bits, satisfiedBy);
+  if (graph === undefined) {
+    return undefined;
+  }
   const slotCount = compiled.scoreQueries.length;
-  const usable = compiled.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, level, path.bits));
+  const usable = graph.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, graph.level, graph.holds));
   const coverable = new Set<number>();
   const reaches = (slot: number): boolean => slot >= slotCount || coverable.has(slot);
   let from = slotCount;
@@ -540,7 +552,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(evidence, path, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(evidence, graph, satisfiedBy, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -610,6 +622,16 @@ const codeMatchesOf = (details: DetailsRow | undefined): readonly CoreSearchStru
     }),
   );
 
+/**
+ * The statement's exact-title test on the page row: the title the caller sees has the stored title
+ * key (`structuredTitleKey` of the document title) and it equals the query key.
+ */
+const exactTitleHolds = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit): boolean =>
+  context.profile.exactTitle &&
+  context.compiled.queryKey !== null &&
+  !hasBit(row.hidden, STRUCTURED_HIDDEN_TITLE_BIT) &&
+  structuredTitleKey(document.title) === context.compiled.queryKey;
+
 const structuredHit = (
   context: HitContext,
   row: HitRow,
@@ -640,6 +662,9 @@ const structuredHit = (
   );
   if (tier !== undefined) {
     hit.tier = tier;
+  }
+  if (tier !== EXACT_TITLE && exactTitleHolds(context, row, document)) {
+    hit.exactTitle = true;
   }
   if (details === undefined || (compiled.tierFormulas.length === 0 && compiled.codes === undefined)) {
     return Effect.succeed(hit);

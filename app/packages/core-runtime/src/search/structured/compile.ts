@@ -60,6 +60,7 @@ import type {
   StructuredCompiledEdge,
   StructuredLeadingTitle,
   StructuredScoreQueries,
+  StructuredStatedGraph,
   TsQueryLexemeNode,
   TsQueryNode,
   TypoCandidateSource,
@@ -633,7 +634,7 @@ const scoreQueries = (
 
 type LexicalPart = Pick<
   CompiledStructuredQuery,
-  'edges' | 'leadingTitle' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'tierFormulas'
+  'edges' | 'leadingTitle' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'statedGraph' | 'tierFormulas'
 >;
 
 /** The lexical part of a request without `lexical`: nothing to match and no prefilter. */
@@ -772,6 +773,30 @@ interface GraphInput {
  * a level admits a subset of the last level's edges, and the prefilter holds two expressions per
  * leaf occurrence of the last level's expanded formula.
  */
+/**
+ * The stated graph of levels that are not in Core order: the same edges interned at the Core
+ * levels, leaves in normal form. Undefined for levels already in Core order, whose own graph is
+ * the stated one. It is evaluated only on page hits, so the caps do not count it.
+ */
+const statedGraphOf = (input: GraphInput): StructuredStatedGraph | undefined => {
+  const { levels } = input;
+  if (
+    levels.length === CORE_SEARCH_LEXICAL_TIER_MECHANISMS.length &&
+    levels.every((mechanism, level) => mechanism === CORE_SEARCH_LEXICAL_TIER_MECHANISMS[level])
+  ) {
+    return undefined;
+  }
+  const graph = internLeaves(input.edges, input.probes, CORE_SEARCH_LEXICAL_TIER_MECHANISMS);
+  return {
+    edges: graph.edges,
+    leaves: graph.leaves.map(simplifyTsQuery),
+    tierFormulas: CORE_SEARCH_LEXICAL_TIER_MECHANISMS.map((mechanism, level) => ({
+      formula: tierFormula(graph.edges, level, input.slotCount),
+      mechanism,
+    })),
+  };
+};
+
 const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooComplex> => {
   const { levels, slotCount } = input;
   const graph = internLeaves(input.edges, input.probes, levels);
@@ -794,17 +819,21 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   const queryKey = structuredTitleKey(input.query);
   return Result.succeed(
     withOptional(
-      {
-        edges: graph.edges,
-        // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
-        leaves: graph.leaves.map(simplifyTsQuery),
-        prefilter,
-        queryKey,
-        scoreQueries: scores,
-        tierFormulas,
-      },
-      'leadingTitle',
-      input.leading(queryKey),
+      withOptional(
+        {
+          edges: graph.edges,
+          // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
+          leaves: graph.leaves.map(simplifyTsQuery),
+          prefilter,
+          queryKey,
+          scoreQueries: scores,
+          tierFormulas,
+        },
+        'leadingTitle',
+        input.leading(queryKey),
+      ),
+      'statedGraph',
+      statedGraphOf(input),
     ),
   );
 };

@@ -1014,6 +1014,12 @@ export interface CoreSearchStructuredHit {
    */
   readonly codePrefix?: true;
   readonly document: CoreSearchProjectionHit;
+  /**
+   * Present when the visible title equals the query (`profile.exactTitle`) but the order ranks the
+   * hit by another tier. A `tier` of `exact_title` implies it; `coreSearchStructuredExactTitle`
+   * reads both.
+   */
+  readonly exactTitle?: true;
   /** A different matched member contributes its own text to a complete lexical match, before member capping. */
   readonly hasCompetingMemberText?: boolean;
   /**
@@ -1040,13 +1046,21 @@ export interface CoreSearchStructuredHit {
    * Text evidence, present exactly when the hit satisfies a lexical tier formula: one entry per
    * `lexical.request.slots` entry, in slot order, for the edges of one coherent path through the
    * query (a multi-slot synonym edge repeats on each slot it covers). It is taken on the first
-   * matched member that reaches the hit's best lexical level. Weight classes are scoring data and
-   * are not evidence.
+   * matched member that reaches the hit's best lexical level. Its mechanisms follow the Core tier
+   * order whatever order ranked the hit: a slot states the most specific mechanism that holds.
+   * Weight classes are scoring data and are not evidence.
    */
   readonly slots?: readonly CoreSearchStructuredSlotEvidence[];
   /** Best ordinary tier of the hit; absent in browse. */
   readonly tier?: CoreSearchTierMechanism;
 }
+/**
+ * The visible title of the hit equals the query, whatever tier order ranked it: the title's match
+ * reason is the exact title.
+ */
+export const coreSearchStructuredExactTitle = (hit: Pick<CoreSearchStructuredHit, 'exactTitle' | 'tier'>): boolean =>
+  hit.tier === 'exact_title' || hit.exactTitle === true;
+
 export interface CoreSearchStructuredCountBucket {
   readonly count: number;
   /** Inclusive lower boundary; absent = unbounded. */
