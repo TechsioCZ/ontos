@@ -44,7 +44,28 @@ const plain: CatalogProduct = {
   sku: "100084a0040035",
   unit: "ks",
 };
-const products = [withVariants, plain];
+// product-16800: its cheapest variant packs 1 000 ks, the two variants a shopper opens pack 500 and 100 ks.
+const [smallest, large, small] = withVariants.detail.variants;
+const packed: CatalogProduct = {
+  ...withVariants,
+  detail: {
+    ...withVariants.detail,
+    variants: [
+      { ...smallest, packageQuantity: 1000, priceMinor: 50 },
+      { ...large, packageQuantity: 500, priceMinor: 138 },
+      { ...small, packageQuantity: 100, priceMinor: 373 },
+    ].map((variant) => ({
+      ...variant,
+      minimumQuantity: 1,
+      orderQuantityMode: "MINIMUM_MULTIPLE" as const,
+      quantityStep: 1,
+      stockCount: 5000,
+    })),
+  },
+  id: "product-packed",
+  slug: "packed-variants",
+};
+const products = [withVariants, plain, packed];
 const categories = [
   ...new Map(
     products.flatMap((product) => {
@@ -242,6 +263,19 @@ describe("product detail page", () => {
     await renderPage(withVariants, { variantIds: "gone" });
     expect(screen.getByText("Sdílené varianty již nejsou v katalogu.")).toBeTruthy();
     expect(screen.queryByRole("table", { name: "Varianty produktu" })).toBeNull();
+  });
+
+  it("shows a package size only per variant, never the cheapest variant's as the product's", async () => {
+    await renderPage(packed, { variantIds: `${large.id},${small.id}` });
+    expect(screen.queryByText("Počet v balení")).toBeNull();
+    const table = screen.getByRole("table", { name: "Varianty produktu" });
+    const packages = within(table)
+      .getAllByRole("button", { name: /^Koupit celé balení/u })
+      .map((button) => button.textContent?.replaceAll(/\s/gu, " "));
+    expect(packages).toEqual([
+      expect.stringContaining("(500 ks)"),
+      expect.stringContaining("(100 ks)"),
+    ]);
   });
 
   it("shows the source weight and the purchase form of a product without variants", async () => {

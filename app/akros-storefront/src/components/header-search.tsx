@@ -212,16 +212,21 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
           query: trimmedQuery,
           total: answer.total ?? 0,
         };
-        if (answer.partial === true && asked < 8) {
-          next.partial = true;
-        }
         if (answer.partial === true) {
+          // A partial answer is never shown as the whole answer: it stays loading (or its hits stay without the
+          // „all results“ total) while the header asks again, and an answer still partial after the last ask is
+          // an outage with „Zkusit znovu“, not „nothing found“.
           if (asked < 8) {
             askedAgain.current.set(trimmedQuery, asked + 1);
             again = window.setTimeout(
               () => setPartialRequest({ attempt: partialRequest.attempt + 1 }),
               0,
             );
+          }
+          if (asked >= 8 && next.items.length === 0 && next.categories.length === 0) {
+            next.error = cs.search.unavailable;
+          } else {
+            next.partial = true;
           }
         } else {
           seen.current.set(trimmedQuery, next);
@@ -252,7 +257,13 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
       controller.abort();
     };
   }, [request, idle, cs, partialRequest]);
-  return { remote, retry: () => setRemote((current) => ({ ...current, error: "", query: "" })) };
+  return {
+    remote,
+    retry: () => {
+      askedAgain.current.clear();
+      setRemote((current) => ({ ...current, error: "", query: "" }));
+    },
+  };
 };
 
 /** `initialQuery` is the results page's own q: the server renders it into the box before any script runs. */

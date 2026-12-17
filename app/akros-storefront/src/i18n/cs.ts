@@ -403,7 +403,7 @@ export const cs = {
     quantityAdjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množství: ${label}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Ze skladu max. ${quantity} ${unit}`,
+    quantityStockLimit: (quantity: string, unit: string) => `Skladem je jen ${quantity} ${unit}.`,
     quote: {
       acceptPrices: "Přijmout nové ceny",
       blocked: {
@@ -1009,7 +1009,6 @@ export const cs = {
     priceUnavailable: "Cena není dostupná",
     priceUnavailableTitle: (reason: string) => `Cena není dostupná: ${reason}`,
     productActions: "Akce produktu",
-    quantityMaximum: (quantity: string, unit: string) => `Lze koupit nejvýše ${quantity} ${unit}.`,
     quantityMinimum: (quantity: string, unit: string) => `Zadejte alespoň ${quantity} ${unit}.`,
     quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
       `Zadejte násobek ${step} ${unit}, například ${lower} nebo ${upper}.`,

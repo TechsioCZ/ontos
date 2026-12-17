@@ -405,7 +405,7 @@ export const sk: Dictionary = {
     quantityAdjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množstvo: ${label}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Zo skladu max. ${quantity} ${unit}`,
+    quantityStockLimit: (quantity: string, unit: string) => `Na sklade je len ${quantity} ${unit}.`,
     quote: {
       acceptPrices: "Prijať nové ceny",
       blocked: {
@@ -1010,7 +1010,6 @@ export const sk: Dictionary = {
     priceUnavailable: "Cena nie je dostupná",
     priceUnavailableTitle: (reason: string) => `Cena nie je dostupná: ${reason}`,
     productActions: "Akcie produktu",
-    quantityMaximum: (quantity: string, unit: string) => `Možno kúpiť najviac ${quantity} ${unit}.`,
     quantityMinimum: (quantity: string, unit: string) => `Zadajte aspoň ${quantity} ${unit}.`,
     quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
       `Zadajte násobok ${step} ${unit}, napríklad ${lower} alebo ${upper}.`,

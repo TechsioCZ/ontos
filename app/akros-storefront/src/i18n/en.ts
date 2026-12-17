@@ -406,7 +406,7 @@ export const en: Dictionary = {
     quantityAdjusted: (quantity: string, unit: string) => `Adjusted to ${quantity} ${unit}`,
     quantityOf: (label: string) => `Quantity: ${label}`,
     quantityStep: (quantity: string, unit: string) => `In steps of ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Up to ${quantity} ${unit} in stock`,
+    quantityStockLimit: (quantity: string, unit: string) => `Only ${quantity} ${unit} in stock.`,
     quote: {
       acceptPrices: "Accept the new prices",
       blocked: {
@@ -1012,7 +1012,6 @@ export const en: Dictionary = {
     priceUnavailable: "Price unavailable",
     priceUnavailableTitle: (reason: string) => `Price unavailable: ${reason}`,
     productActions: "Product actions",
-    quantityMaximum: (quantity: string, unit: string) => `You can buy at most ${quantity} ${unit}.`,
     quantityMinimum: (quantity: string, unit: string) => `Enter at least ${quantity} ${unit}.`,
     quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
       `Enter a multiple of ${step} ${unit}, for example ${lower} or ${upper}.`,

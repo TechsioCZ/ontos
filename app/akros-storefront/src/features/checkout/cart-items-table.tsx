@@ -18,6 +18,7 @@ import {
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
+import { useStockLimit } from "@/features/cart/stock-limit";
 import { formatCheckoutPrice } from "./checkout-format";
 import { formatCartProductName } from "./cart-product-name";
 import { useCartQuote } from "@/ontos/cart-revalidation";
@@ -97,6 +98,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
   const [draftQuantity, setDraftQuantity] = useState<number | null>(null);
   const [adjustedQuantity, setAdjustedQuantity] = useState<number | null>(null);
   const maximum = getMaximumOrderQuantity(line);
+  const [stockLimited, trackStockLimit] = useStockLimit(maximum);
   const step = line.quantityStep ?? line.minimumQuantity;
   const formatQuantity = (quantity: number) =>
     quantity.toLocaleString(locale, { maximumFractionDigits: 6 });
@@ -148,6 +150,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
           // blur then restores the cart quantity.
           setDraftQuantity(quantity);
           setAdjustedQuantity(null);
+          trackStockLimit(quantity);
           if (!Number.isFinite(quantity)) {
             return;
           }
@@ -184,16 +187,34 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
           />
         </NumericInput.Control>
       </NumericInput>
-      <StatusText data-sf-cart-quantity-details id={`${id}-quantity-details`} size="sm">
-        <span data-sf-cart-quantity-copy>
-          <span>{quantityCopy}</span>
-          {atLimit && (
-            <span className="sr-only">
-              {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
-            </span>
-          )}
-        </span>
-      </StatusText>
+      {stockLimited ? (
+        // A new announced element (not the details changing role), so assistive tech reads it out.
+        <StatusText
+          data-sf-cart-quantity-details
+          id={`${id}-quantity-details`}
+          key="stock-limit"
+          size="sm"
+          status="warning"
+        >
+          {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
+        </StatusText>
+      ) : (
+        <StatusText
+          data-sf-cart-quantity-details
+          id={`${id}-quantity-details`}
+          key="details"
+          size="sm"
+        >
+          <span data-sf-cart-quantity-copy>
+            <span>{quantityCopy}</span>
+            {atLimit && (
+              <span className="sr-only">
+                {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
+              </span>
+            )}
+          </span>
+        </StatusText>
+      )}
     </div>
   );
 };
@@ -334,8 +355,8 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                   <ActionIcon
                     aria-label={cs.cart.removeItem(
                       line.cut === undefined
-                        ? line.name
-                        : `${line.name}, ${formatCartCut(line.cut, money.locale)}`,
+                        ? (line.variantLabel ?? line.name)
+                        : `${line.variantLabel ?? line.name}, ${formatCartCut(line.cut, money.locale)}`,
                     )}
                     icon="token-icon-sf-checkout-remove"
                     onClick={() => dispatch({ lineKey: cartLineKey(line), type: "remove" })}

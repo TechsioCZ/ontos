@@ -15,7 +15,7 @@ export const AddToCartButton = ({
   label?: string;
   quantity?: number;
 }) => {
-  const { adding, addItem } = useCart();
+  const { adding, addItem, ready } = useCart();
   const dictionary = useDictionary();
   const text = label ?? dictionary.actions.addToCart;
 
@@ -24,6 +24,8 @@ export const AddToCartButton = ({
       action="cart"
       aria-disabled={adding}
       aria-label={`${text}: ${item.variantLabel ?? item.name}`}
+      // Until the cart is restored in the browser, the server-rendered button has no click handler.
+      disabled={!ready}
       onClick={() => {
         void addItem(item, quantity);
       }}

@@ -380,8 +380,9 @@ const requestCartAddition = async (
       body: JSON.stringify({ cart: proposed }),
       cache: "no-store",
       headers: { "content-type": "application/json", ...marketRequestHeaders() },
+      // No browser deadline: the route answers within its own operation deadline, so a slow OntOS check ends in its
+      // verdict or its outage message instead of an aborted request.
       method: "POST",
-      signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
       return { kind: "failed" };
