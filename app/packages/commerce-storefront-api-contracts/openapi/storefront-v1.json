@@ -7328,6 +7328,59 @@
                             "_tag": {
                               "type": "string",
                               "enum": [
+                                "REDIRECT"
+                              ]
+                            },
+                            "canonicalUrl": {
+                              "type": "string",
+                              "maxLength": 2400
+                            },
+                            "disposition": {
+                              "type": "string",
+                              "enum": [
+                                "TEMPORARY",
+                                "PERMANENT"
+                              ]
+                            },
+                            "host": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                            },
+                            "language": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "exclusiveMinimum": 0
+                            }
+                          },
+                          "required": [
+                            "_tag",
+                            "canonicalUrl",
+                            "disposition",
+                            "host",
+                            "language",
+                            "path",
+                            "revision"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
                                 "FOUND"
                               ]
                             },
@@ -19436,6 +19489,59 @@
                             "_tag": {
                               "type": "string",
                               "enum": [
+                                "REDIRECT"
+                              ]
+                            },
+                            "canonicalUrl": {
+                              "type": "string",
+                              "maxLength": 2400
+                            },
+                            "disposition": {
+                              "type": "string",
+                              "enum": [
+                                "TEMPORARY",
+                                "PERMANENT"
+                              ]
+                            },
+                            "host": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                            },
+                            "language": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "exclusiveMinimum": 0
+                            }
+                          },
+                          "required": [
+                            "_tag",
+                            "canonicalUrl",
+                            "disposition",
+                            "host",
+                            "language",
+                            "path",
+                            "revision"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
                                 "FOUND"
                               ]
                             },
@@ -20147,6 +20253,59 @@
                           },
                           "required": [
                             "_tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "_tag": {
+                              "type": "string",
+                              "enum": [
+                                "REDIRECT"
+                              ]
+                            },
+                            "canonicalUrl": {
+                              "type": "string",
+                              "maxLength": 2400
+                            },
+                            "disposition": {
+                              "type": "string",
+                              "enum": [
+                                "TEMPORARY",
+                                "PERMANENT"
+                              ]
+                            },
+                            "host": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 253,
+                              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                            },
+                            "language": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "maximum": 9007199254740991,
+                              "exclusiveMinimum": 0
+                            }
+                          },
+                          "required": [
+                            "_tag",
+                            "canonicalUrl",
+                            "disposition",
+                            "host",
+                            "language",
+                            "path",
+                            "revision"
                           ],
                           "additionalProperties": false
                         },

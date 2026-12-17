@@ -154,6 +154,15 @@ const alternates = Schema.Struct({
   status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
 });
 const canonicalUrl = Schema.String.check(Schema.isMaxLength(2400));
+// A campaign or historical alias outside the resource's namespace can only release a verified redirect.
+const redirect = Schema.TaggedStruct('REDIRECT', {
+  canonicalUrl,
+  disposition: Schema.Literals(['TEMPORARY', 'PERMANENT']),
+  host: StorefrontHostBindingSchema.fields.host,
+  language: addressLanguage,
+  path: addressPath,
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+});
 export const StorefrontAddressResponseSchema = Schema.Union([
   Schema.TaggedStruct('UNKNOWN', {}),
   Schema.TaggedStruct('GONE', {}),
@@ -186,6 +195,7 @@ export const StorefrontAddressResponseSchema = Schema.Union([
     ),
     variantId: Schema.optionalKey(variantId),
   }),
+  redirect,
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
 
@@ -222,6 +232,7 @@ const localizedProduct = Schema.Struct({
   page: Schema.Union([
     unknown,
     gone,
+    redirect,
     Schema.TaggedStruct('FOUND', {
       ...routeFields,
       homepage: found.fields.homepage,
@@ -239,6 +250,7 @@ const localizedArticle = Schema.Struct({
   page: Schema.Union([
     unknown,
     gone,
+    redirect,
     Schema.TaggedStruct('FOUND', {
       ...routeFields,
       content: StorefrontContentSchema,
@@ -252,6 +264,7 @@ const homepage = Schema.Struct({
   page: Schema.Union([
     unknown,
     gone,
+    redirect,
     Schema.TaggedStruct('FOUND', {
       ...routeFields,
       target: home,
