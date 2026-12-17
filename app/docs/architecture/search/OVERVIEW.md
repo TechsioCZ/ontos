@@ -417,7 +417,8 @@ continuation.
 presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
 (Product refs and totals). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
 `in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
-match reason of the hit with the query words Core matched by it. Explain reads nothing beyond the two released pages,
+match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what
+Core probes codes with). Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
 state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
 none) or undisclosed matches, and a word prefix stays `direct` as Core's structured evidence reports it.

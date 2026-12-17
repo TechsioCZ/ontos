@@ -300,7 +300,12 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   // Explain reads nothing more: both sides come from the pages just released, whatever the Product is.
   return {
     kind: 'explanation',
-    live: explainProduct(baseline.page.hits, baseline.slots, live.productRefs, explain),
-    proposed: explainProduct(candidate.page.hits, candidate.slots, proposed.productRefs, explain),
+    live: explainProduct(baseline.page.hits, { query: intent.query, slots: baseline.slots }, live.productRefs, explain),
+    proposed: explainProduct(
+      candidate.page.hits,
+      { query: intent.query, slots: candidate.slots },
+      proposed.productRefs,
+      explain,
+    ),
   } as const;
 });

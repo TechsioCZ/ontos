@@ -241,7 +241,7 @@ const explain = Effect.fnUntraced(function* explain(query: string, products: rea
   const { slots } = lexicalPlan.request;
   const productRefs = hits.map(({ document }) => productRef(document.ref.resourceId.slice(-1)));
   return {
-    of: (target: ReturnType<typeof productRef>) => explainProduct(hits, slots, productRefs, target),
+    of: (target: ReturnType<typeof productRef>) => explainProduct(hits, { query, slots }, productRefs, target),
     storefrontReasons: hits.map(
       (hit) =>
         publicReasons(
@@ -315,9 +315,10 @@ describe('Explain of a preview answer', () => {
     }),
   );
 
-  it.effect('states a current code without query words and a pin Core applied', () =>
+  it.effect('states a current code with the whole typed input it was probed by and a pin Core applied', () =>
     Effect.gen(function* orderReasons() {
-      const coded = yield* explain(sku, [
+      // Typed in lower case: the reason names what the staff member typed, not the indexed code.
+      const coded = yield* explain(sku.toLowerCase(), [
         { digit: '1', title: sku },
         { code: true, digit: '2', title: 'Zinc' },
       ]);
@@ -325,7 +326,7 @@ describe('Explain of a preview answer', () => {
         kind: 'in_answer',
         matches: [
           {
-            queryTerms: [],
+            queryTerms: [sku.toLowerCase()],
             reason: { codeKind: 'sku', kind: 'current_code', target: { kind: 'variant', variantRef } },
           },
         ],

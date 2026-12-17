@@ -155,11 +155,12 @@ type ProductRef = (typeof DiscoveryProductHitSchema.Type)['identity']['productRe
 /**
  * Where one Product stands in a released page and which of its public reasons matched which query
  * words, read from the same Core evidence as the page's match reasons. It reads nothing; a Product
- * absent from the page is `not_in_answer` whatever the reason.
+ * absent from the page is `not_in_answer` whatever the reason. `query` is the text the page was
+ * asked for: a text reason names its slot's words, a code reason the whole input it was probed by.
  */
 export const explainProduct = (
   hits: readonly CoreSearchStructuredHit[],
-  slots: Observation['slots'],
+  { query, slots }: { readonly query: string; readonly slots: Observation['slots'] },
   productRefs: readonly ProductRef[],
   target: ProductRef,
 ) => {
@@ -170,6 +171,8 @@ export const explainProduct = (
     return { kind: 'not_in_answer' } as const;
   }
   const words = slots.map(({ alternatives }) => alternatives.map(({ text }) => text));
+  // Core matches a code against the whole trimmed input (`detectCodes`), never against one word of it.
+  const codeInput = [query.trim()];
   const matches = new Map<string, { readonly queryTerms: readonly string[]; readonly reason: MatchReason }>();
   for (const choice of publicReasonChoices(
     hit,
@@ -178,7 +181,7 @@ export const explainProduct = (
     if (Option.isSome(choice)) {
       const { reason, slot } = choice.value;
       const reasonKey = coreSearchStableJson(reason);
-      const terms = slot === undefined ? [] : (words[slot] ?? []);
+      const terms = slot === undefined ? codeInput : (words[slot] ?? []);
       matches.set(reasonKey, { queryTerms: [...(matches.get(reasonKey)?.queryTerms ?? []), ...terms], reason });
     }
   }
