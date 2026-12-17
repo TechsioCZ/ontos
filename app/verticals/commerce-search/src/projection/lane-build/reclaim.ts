@@ -170,14 +170,17 @@ export const reclaimRetiredLanes = Effect.fn('CommerceSearch.reclaimRetiredLanes
       ) {
         return intentOf(stored);
       }
-      // Otherwise reserve a new one at Core's current fences, above every version the slice ever allocated.
+      // Otherwise reserve a new one at Core's current fences, above every version the slice ever allocated (so above
+      // every run of the lane) and every version Core activated for the unit.
+      const allocated = yield* lease('The empty generation could not be reserved', (_state, scope) =>
+        allocateDiscoveryProjectionVersion(scope.routineInvoker, { sliceId: lane.sliceId }),
+      );
+      const above = BigInt(current.latestProjectionVersion) + 1n;
       const next: Reclamation = {
         expectedActiveRevision: current.activeRevision,
         expectedInvalidationRevision: current.invalidationRevision,
         generationKey: yield* crypto.uuidV4(),
-        rebuildVersion: yield* lease('The empty generation could not be reserved', (_state, scope) =>
-          allocateDiscoveryProjectionVersion(scope.routineInvoker, { sliceId: lane.sliceId }),
-        ),
+        rebuildVersion: BigInt(allocated) > above ? allocated : above.toString(),
         state: 'RESERVED',
       };
       const applied = yield* write(lane.laneId, next, 'The empty generation could not be reserved');
