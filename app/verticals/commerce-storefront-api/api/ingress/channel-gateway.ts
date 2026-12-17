@@ -152,8 +152,6 @@ export class ChannelRequestState extends Context.Service<
   ChannelRequestState,
   {
     readonly answered: Ref.Ref<Outcome>;
-    /** The edge configuration a `STOREFRONT_CONFIGURATION_UNAVAILABLE` answer lacked, for the request record. */
-    readonly configurationReason?: Ref.Ref<StorefrontConfigurationReason | null>;
     readonly owners: Ref.Ref<OwnerTrail>;
     /** Whether this request repeats a change its owner had already recorded: `Idempotent-Replayed`. */
     readonly replayed?: Ref.Ref<boolean>;
@@ -163,16 +161,6 @@ export class ChannelRequestState extends Context.Service<
     readonly searchTimings?: Ref.Ref<SearchTimings>;
   }
 >()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
-
-/** Names, for the request record, the edge configuration a refusal of this request found missing or too small. */
-export const noteConfigurationReason = (reason: StorefrontConfigurationReason) =>
-  Effect.serviceOption(ChannelRequestState).pipe(
-    Effect.flatMap((state) =>
-      Option.isSome(state) && state.value.configurationReason !== undefined
-        ? Ref.set(state.value.configurationReason, reason)
-        : Effect.void,
-    ),
-  );
 
 const elapsedMillis = (start: bigint, end: bigint) => Number((end - start) / 1_000_000n);
 
@@ -999,7 +987,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
   const configurationReason = yield* Ref.make<StorefrontConfigurationReason | null>(null);
-  const state = { answered, configurationReason, owners, replayed, retryAfter };
+  const state = { answered, owners, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
       Effect.map((repeat) =>
