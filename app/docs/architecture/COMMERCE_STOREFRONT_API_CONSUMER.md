@@ -68,10 +68,17 @@ The examples are fictional and are not evidence that a route works in a deployme
     returned `binding` for this request only. The `page` contains the localized product or content and the
     canonical destination. No preliminary Market, host, language or identity request is required.
     For required homepage texts, include `homepageUses=TENANT:about-us,STOREFRONT:notice`.
-    The edge accepts up to 14 distinct scope and use pairs. It derives the channel and application
+    The edge accepts up to 14 distinct homepage scope and use pairs. It derives the channel and application
     from the authenticated request. Missing mandatory text hides the homepage. If verifying the
     primary and all translations would exceed 15 text reads, only the primary is returned with
     `LIMIT_REACHED`. The first 16 distinct product references share a link batch across texts.
+    Request `includeHomepage=true` to receive `page.homepage` for a breadcrumb. Use its host and
+    path only when present. The edge checks the required homepage texts in the same language
+    and drops the link if the routing revision differs or the destination cannot be verified.
+    For optional product notes, include up to eight distinct pairs in `productUses` using the same syntax.
+    The reference storefront requests the first eight distinct configured pairs. Render only entries
+    in `page.texts` matching the requested scope, use, language and subject. A missing or unverifiable
+    optional note is omitted. Do not fetch it separately or infer that it was withdrawn.
     If you already know the resource, use `host`, `language` and `resource` instead of `path`.
     Render verified `page.alternates.entries` only for `COMPLETE` at the page revision. For
     `LIMIT_REACHED` or `UNAVAILABLE` keep the primary and omit alternate links.
@@ -216,10 +223,18 @@ the HTTP boundary, scoped routing, alternate limits and a replacement service la
 counts public requests for a product and a homepage with two required texts. The collection test
 checks one Registry batch at both one and 50 visible products. Acquiring the OAuth token is separate.
 
-The inventory records 17 available operations and 38 blocked on owners. Availability alone does
-not certify ADR-0041 compliance. Keep blocked operations open until exercised with their owners.
-For other operations, a case that checks only a response schema leaves request count, maximum
-collection size, interruption or mutation replay unverified wherever applicable.
+The generated inventory below maps every operation to its positive and negative cases.
+The 17 available and 38 owner-gated labels describe release status. The tests exercise the
+mounted routes under both labels. They do not grant approval to release an owner capability.
+
+| ADR-0041 check                           | Executable evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Caller input and complete reply          | The [Shell exchange check](../../apps/shell-super-app/tests/support/storefront-operation.ts) matches each successful API request to one declared method and path, checks authorization, rejects redirects and validates status, headers and the complete response. The [composed acceptance run](../../apps/shell-super-app/tests/integration/storefront-e0-acceptance.test.ts) records the deployment's actual calls for localized pages, route changes, scope refusals and owner faults.                                                                  |
+| Application dispatch and owner isolation | [Route inventory](../../verticals/commerce-storefront-api/tests/unit/channel-route-table.test.ts), [mounted groups](../../verticals/commerce-storefront-api/tests/unit/storefront-group-lists.test.ts), [replacement page services](../../verticals/commerce-storefront-api/tests/unit/pages.test.ts) and [recording transport](../../verticals/commerce-storefront-api/tests/unit/storefront-wire-edge.ts) check the same operation definitions at separate boundaries.                                                                                    |
+| Product and content collections          | [Product scan](../../verticals/commerce-storefront-api/tests/unit/product-scan.test.ts) and [page wire tests](../../verticals/commerce-storefront-api/tests/unit/pages.test.ts) cover one and 50 products. [Content lists and changes](../../verticals/commerce-storefront-api/tests/unit/content-and-change-routes.test.ts) check one and 100 products, at most two batches of 50 and refusal before visibility reads on over-delivery.                                                                                                                    |
+| Other bounded reads                      | [Search](../../verticals/commerce-storefront-api/tests/unit/search-routes.test.ts) checks one and 24 hits with one Search read, including suggestions. Every hit has a destination or a reason it is unavailable. [Markets](../../verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts) checks one and ten distinct markets, one currency decision per market and refusal before currency reads for eleven. Customer lists use the owner collection read identified by their operation, without fetching each item separately. |
+| Scope, failures and interruption         | [Composed refusals](../../apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts) and [boundary limits](../../verticals/commerce-storefront-api/tests/unit/channel-boundary-limits.test.ts) cover admission, failure mapping, deadlines and cancellation.                                                                                                                                                                                                                                                                              |
+| Changes                                  | [Wire characterization](../../verticals/commerce-storefront-api/tests/unit/storefront-wire-characterization.test.ts), [change semantics](../../verticals/commerce-storefront-api/tests/unit/change-semantics.test.ts) and the operation-specific Shell cases exercise preconditions, replay and owner invocation counts.                                                                                                                                                                                                                                    |
 
 ## What the OpenAPI document does not tell you
 

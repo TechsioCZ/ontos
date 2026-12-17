@@ -356,7 +356,7 @@ export const productWorld = ({
             }),
             contentScope: 'TENANT',
           }));
-          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, homepage });
+          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, texts: homepage });
         }
         return reply({ ...found, ...representation, alternates: { entries, revision, status: alternateStatus } });
       },

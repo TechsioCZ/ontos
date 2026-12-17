@@ -1,4 +1,5 @@
-import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
+import { pageAnswer } from './page-answer.ts';
+import type { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { Effect, Option, Schema } from 'effect';
 
 import { readPage } from '../html.ts';
@@ -36,7 +37,6 @@ const BreadcrumbsSchema = Schema.Struct({
 });
 const decodeArticle = Schema.decodeUnknownOption(ArticleSchema);
 const decodeBreadcrumbs = Schema.decodeUnknownOption(BreadcrumbsSchema);
-const decodeContent = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontContentSchema));
 
 const articlesOf = (documents: readonly unknown[]) =>
   documents.flatMap((document) => Option.toArray(decodeArticle(document)));
@@ -79,22 +79,17 @@ const articleFacts = Effect.fn('E1.articleFacts')(function* articleFacts(
 ) {
   const mark = context.ownerCalls().length;
   const answered = yield* visitText(context, ROW, key, 'cs', `an article: the ${key} text`);
-  const read = context
-    .ownerCalls()
-    .slice(mark)
-    .find(
-      ({ request, response }) => request.path.includes(`/storefront/v1/contents/${useKey}?`) && response.status === 200,
-    );
-  const owner = read === undefined ? Option.none() : decodeContent(read.response.body);
-  if (Option.isNone(owner)) {
-    return yield* Effect.fail(`no owner answer of the ${key} article was read while its page was served`);
+  const calls = context.ownerCalls().slice(mark);
+  const owner = pageAnswer(calls[0])?.page.content;
+  if (calls.length !== 1 || owner?.useKey !== useKey) {
+    return yield* Effect.fail(`no single page answer of the ${key} article`);
   }
-  const { title } = owner.value;
+  const { title } = owner;
   const facts = readPage(answered.response.body);
   const [article, ...more] = articlesOf(facts.jsonLd);
   const url = `https://${answered.page.host}${answered.page.path}`;
   const stated = statedFacts(article);
-  const owned = ownedFacts(owner.value, url);
+  const owned = ownedFacts(owner, url);
   return {
     artifacts: [answered.artifact],
     checks: [

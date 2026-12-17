@@ -3782,6 +3782,13 @@
           "required": true,
           "type": "string"
         },
+        "query.includeHomepage": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "query.language": {
           "enum": [],
           "required": false,
@@ -3793,6 +3800,11 @@
           "type": "string"
         },
         "query.path": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.productUses": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -4097,24 +4109,15 @@
         "200.page.homepage": {
           "enum": [],
           "required": false,
-          "type": "array"
-        },
-        "200.page.homepage[]": {
-          "enum": [],
-          "required": false,
           "type": "object"
         },
-        "200.page.homepage[].content": {
+        "200.page.homepage.host": {
           "enum": [],
           "required": false,
-          "type": ""
+          "type": "string"
         },
-        "200.page.homepage[].contentScope": {
-          "enum": [
-            "CHANNEL",
-            "STOREFRONT",
-            "TENANT"
-          ],
+        "200.page.homepage.path": {
+          "enum": [],
           "required": false,
           "type": "string"
         },
@@ -4344,6 +4347,30 @@
         },
         "200.page.target.useKey": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.page.texts": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.page.texts[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.page.texts[].content": {
+          "enum": [],
+          "required": false,
+          "type": ""
+        },
+        "200.page.texts[].contentScope": {
+          "enum": [
+            "CHANNEL",
+            "STOREFRONT",
+            "TENANT"
+          ],
           "required": false,
           "type": "string"
         },

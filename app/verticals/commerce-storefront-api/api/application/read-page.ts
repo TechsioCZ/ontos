@@ -12,7 +12,13 @@ import {
   StorefrontContentReadQuerySchema,
   StorefrontContentScopeSchema,
 } from '@app/commerce-storefront-api-contracts/contents';
-import { answerRead, answerProductRead, withContentLinks, withProductLinks } from '../ingress/contents-ingress.ts';
+import {
+  answerRead,
+  answerProductRead,
+  readVisibleProductText,
+  withContentLinks,
+  withProductLinks,
+} from '../ingress/contents-ingress.ts';
 import { finishByOf, readVisibleProduct } from '../ingress/visible-product.ts';
 import { Clock, Context, Layer, Predicate, Effect, Redacted, Result, Schema, Option } from 'effect';
 import { Digest } from 'effect/crypto';
@@ -286,7 +292,7 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
       }),
       { concurrency: 1 },
     );
-    return { ...address, homepage, language };
+    return { ...address, language, texts: homepage };
   }
   return { ...address, language } satisfies StorefrontAddressResponse;
 });
@@ -353,7 +359,11 @@ const checkAlternates = Effect.fn('Storefront.checkAlternates')(function* verify
 });
 
 const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
-  query: StorefrontAddressQuery & { readonly bindingSnapshot: string; readonly host: string },
+  query: StorefrontAddressQuery & {
+    readonly bindingSnapshot: string;
+    readonly host: string;
+    readonly primaryOnly?: boolean;
+  },
   channel: StorefrontChannelRequestContext,
 ) {
   const { host, language, path } = query;
@@ -366,7 +376,7 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   const answer = yield* callStorefrontOwner(
     channel,
     executeStorefrontApplicationHostsWithAuthorization(
-      { lookup: { ...lookup, alternates: true } },
+      { lookup: { ...lookup, alternates: query.primaryOnly !== true } },
       Redacted.value(delegation.authorization),
       channel.correlationId,
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
@@ -409,6 +419,9 @@ const resolveAddress = Effect.fn('Storefront.resolvePage')(function* resolve(
   if (!Predicate.isTagged(primary, 'FOUND')) {
     return primary;
   }
+  if (query.primaryOnly === true) {
+    return primary;
+  }
   return {
     ...primary,
     alternates: yield* checkAlternates(channel, binding.success, query, primary, alternates),
@@ -440,12 +453,71 @@ const routeForPath = (languages: readonly AddressRoute[], path: string) => {
   return { language: fallback.language, path };
 };
 
-const pageServices = { currentBinding, loadContext, resolveAddress, withContentLinks, withProductLinks };
+// The primary already proved product visibility. Optional notes cannot make a missing translation public.
+const readProductTexts = Effect.fn('Storefront.productTexts')(function* productTexts(
+  page: Found,
+  uses: StorefrontAddressQuery['uses'],
+  marketId: string,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (page.target.kind !== 'PRODUCT' || page.product === undefined || uses.length === 0) {
+    return page.texts;
+  }
+  const product = {
+    marketId,
+    productId: page.target.productId,
+    variantIds: new Set(page.product.variants.map(({ variantId }) => variantId)),
+  };
+  const notes = yield* Effect.forEach(
+    uses,
+    ({ contentScope, useKey }) =>
+      readVisibleProductText(channel, { contentScope, language: page.language, marketId }, product, useKey).pipe(
+        Effect.map((content) =>
+          content.language === page.language &&
+          content.useKey === useKey &&
+          content.subject !== undefined &&
+          'productId' in content.subject &&
+          content.subject.productId === product.productId
+            ? [{ content, contentScope }]
+            : [],
+        ),
+        Effect.orElseSucceed(() => []),
+      ),
+    { concurrency: 2 },
+  );
+  return notes.flat();
+});
+const pageServices = {
+  currentBinding,
+  loadContext,
+  readProductTexts,
+  resolveAddress,
+  withContentLinks,
+  withProductLinks,
+};
 export class PageServices extends Context.Service<PageServices, typeof pageServices>()(
   '@app/commerce-storefront-api/api/application/read-page/PageServices',
 ) {
   static readonly live = Layer.succeed(PageServices, pageServices);
 }
+
+const parseUses = Effect.fn('Storefront.parseUses')(function* parseUses(
+  input: string | undefined,
+  limit: number,
+  channel: StorefrontChannelRequestContext,
+) {
+  const selectors = input?.split(',') ?? [];
+  const uses = Schema.decodeUnknownOption(Schema.Array(homepageUse).check(Schema.isMaxLength(limit)))(
+    selectors.map((item) => {
+      const separator = item.indexOf(':');
+      return separator < 1 ? null : { contentScope: item.slice(0, separator), useKey: item.slice(separator + 1) };
+    }),
+  );
+  if (Option.isNone(uses) || new Set(selectors).size !== selectors.length) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  return uses.value;
+});
 
 const pageUses = Effect.fn('Storefront.pageUses')(function* pageUses(
   query: StorefrontPageQuery,
@@ -459,17 +531,10 @@ const pageUses = Effect.fn('Storefront.pageUses')(function* pageUses(
   ) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });
   }
-  const selectors = query.homepageUses?.split(',') ?? [];
-  const uses = Schema.decodeUnknownOption(Schema.Array(homepageUse).check(Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES)))(
-    selectors.map((item) => {
-      const separator = item.indexOf(':');
-      return separator < 1 ? null : { contentScope: item.slice(0, separator), useKey: item.slice(separator + 1) };
-    }),
-  );
-  if (Option.isNone(uses) || new Set(selectors).size !== selectors.length) {
-    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
-  }
-  return uses.value;
+  return {
+    homepage: yield* parseUses(query.homepageUses, MAXIMUM_HOMEPAGE_USES, channel),
+    product: yield* parseUses(query.productUses, 8, channel),
+  };
 });
 
 export const readPage = Effect.fn('Storefront.readPage')(function* readPage(
@@ -492,27 +557,64 @@ export const readPage = Effect.fn('Storefront.readPage')(function* readPage(
   if (route === null || context.market === undefined) {
     return { binding, context, page: unknownAddress };
   }
-  const page: StorefrontAddressResponse = yield* services.resolveAddress(
+  const primary: StorefrontAddressResponse = yield* services.resolveAddress(
     {
       ...query,
       ...route,
       bindingSnapshot: routing.bindingSnapshot,
       host,
       marketId: context.market.marketId,
-      uses,
+      uses: uses.homepage,
     },
     channel,
   );
-  if (Predicate.isTagged(page, 'FOUND') && page.content !== undefined) {
-    return { binding, context, page: { ...page, content: yield* services.withProductLinks(page.content, channel) } };
+  if (!Predicate.isTagged(primary, 'FOUND')) {
+    return { binding, context, page: primary };
   }
-  if (Predicate.isTagged(page, 'FOUND') && page.homepage !== undefined) {
-    const texts = yield* services.withContentLinks(
-      page.homepage.map(({ content }) => content),
-      channel,
-    );
-    const homepage = page.homepage.map((entry, index) => ({ ...entry, content: texts[index] ?? entry.content }));
-    return { binding, context, page: { ...page, homepage } };
+  const page =
+    query.includeHomepage === 'true' && primary.target.kind !== 'HOMEPAGE'
+      ? yield* services
+          .resolveAddress(
+            {
+              bindingSnapshot: routing.bindingSnapshot,
+              host,
+              language: primary.language,
+              marketId: context.market.marketId,
+              primaryOnly: true,
+              resource: 'homepage',
+              uses: uses.homepage,
+            },
+            channel,
+          )
+          .pipe(
+            Effect.map((home) =>
+              Predicate.isTagged(home, 'FOUND') &&
+              home.target.kind === 'HOMEPAGE' &&
+              home.disposition === 'CANONICAL' &&
+              home.revision === primary.revision &&
+              home.language === primary.language
+                ? { ...primary, homepage: { host: home.host, path: home.path } }
+                : primary,
+            ),
+            Effect.orElseSucceed(() => primary),
+          )
+      : primary;
+  if (page.content !== undefined) {
+    return {
+      binding,
+      context,
+      page: { ...page, content: yield* services.withProductLinks(page.content, channel, page.revision) },
+    };
   }
-  return { binding, context, page };
+  const entries = yield* services.readProductTexts(page, uses.product, context.market.marketId, channel);
+  if (entries === undefined) {
+    return { binding, context, page };
+  }
+  const linked = yield* services.withContentLinks(
+    entries.map(({ content }) => content),
+    channel,
+    page.revision,
+  );
+  const texts = entries.map((entry, index) => ({ ...entry, content: linked[index] ?? entry.content }));
+  return { binding, context, page: { ...page, texts } };
 });

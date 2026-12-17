@@ -329,7 +329,7 @@ it.effect('serves framework assets without spending shared API calls', () => {
 
 for (const kind of ['product', 'homepage']) {
   it.effect(`serves a localized ${kind} with a single authenticated read and no discovery`, () => {
-    const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: [] });
+    const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: ['note'] });
     return Effect.gen(function* serve() {
       const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
       const app = new Hono();

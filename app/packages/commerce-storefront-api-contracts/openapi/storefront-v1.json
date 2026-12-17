@@ -470,6 +470,17 @@
             "required": true
           },
           {
+            "name": "includeHomepage",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ]
+            },
+            "required": false
+          },
+          {
             "name": "language",
             "in": "query",
             "schema": {
@@ -501,6 +512,16 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 2048
+            },
+            "required": false
+          },
+          {
+            "name": "productUses",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1055
             },
             "required": false
           },
@@ -904,29 +925,25 @@
                               ]
                             },
                             "homepage": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "content": {
-                                    "$ref": "#/components/schemas/StorefrontContent"
-                                  },
-                                  "contentScope": {
-                                    "type": "string",
-                                    "enum": [
-                                      "TENANT",
-                                      "CHANNEL",
-                                      "STOREFRONT"
-                                    ]
-                                  }
+                              "type": "object",
+                              "properties": {
+                                "host": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 253,
+                                  "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
                                 },
-                                "required": [
-                                  "content",
-                                  "contentScope"
-                                ],
-                                "additionalProperties": false
+                                "path": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 2048
+                                }
                               },
-                              "maxItems": 14
+                              "required": [
+                                "host",
+                                "path"
+                              ],
+                              "additionalProperties": false
                             },
                             "host": {
                               "type": "string",
@@ -1634,6 +1651,31 @@
                                 }
                               ]
                             },
+                            "texts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "content": {
+                                    "$ref": "#/components/schemas/StorefrontContent"
+                                  },
+                                  "contentScope": {
+                                    "type": "string",
+                                    "enum": [
+                                      "TENANT",
+                                      "CHANNEL",
+                                      "STOREFRONT"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "content",
+                                  "contentScope"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 14
+                            },
                             "variantId": {
                               "type": "string",
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -1831,7 +1873,7 @@
             }
           }
         },
-        "description": "Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed. For a homepage, request up to 14 required texts with homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing texts hide the page. Unverified alternates are omitted.",
+        "description": "Read a localized page by public host and path, or by host, language and stable resource (homepage, product:UUID or content:UUID/useKey/scope). Returns the visible representation, canonical destination and verified translations, a redirect, withdrawal or unknown page. Select a market and seller together when needed. For a homepage, request up to 14 required texts with homepageUses (comma-separated TENANT:key, CHANNEL:key or STOREFRONT:key). Missing texts hide the page. For optional product texts use productUses with the same syntax (up to 8). Only verified texts appear in texts. Request includeHomepage=true for an optional breadcrumb destination verified in the same language and routing revision against the required homepage uses. Unverified alternates are omitted.",
         "x-ontos-acceptance": {
           "negative": [
             {
@@ -26533,6 +26575,7 @@
                               }
                             },
                             "required": [
+                              "link",
                               "matches",
                               "name",
                               "productId"
@@ -27593,10 +27636,12 @@
                                     },
                                     "required": [
                                       "categoryId",
+                                      "link",
                                       "name"
                                     ],
                                     "additionalProperties": false
-                                  }
+                                  },
+                                  "maxItems": 24
                                 },
                                 "state": {
                                   "type": "string",
@@ -27714,11 +27759,13 @@
                                     "required": [
                                       "contentId",
                                       "language",
+                                      "link",
                                       "name",
                                       "useKey"
                                     ],
                                     "additionalProperties": false
-                                  }
+                                  },
+                                  "maxItems": 24
                                 },
                                 "state": {
                                   "type": "string",
@@ -27994,6 +28041,7 @@
                                   }
                                 },
                                 "required": [
+                                  "link",
                                   "matches",
                                   "name",
                                   "productId"
@@ -28634,12 +28682,14 @@
                                         }
                                       },
                                       "required": [
+                                        "link",
                                         "matches",
                                         "name",
                                         "productId"
                                       ],
                                       "additionalProperties": false
-                                    }
+                                    },
+                                    "maxItems": 24
                                   }
                                 },
                                 "required": [
@@ -28735,10 +28785,12 @@
                                       },
                                       "required": [
                                         "categoryId",
+                                        "link",
                                         "name"
                                       ],
                                       "additionalProperties": false
-                                    }
+                                    },
+                                    "maxItems": 24
                                   }
                                 },
                                 "required": [
@@ -28837,11 +28889,13 @@
                                       "required": [
                                         "contentId",
                                         "language",
+                                        "link",
                                         "name",
                                         "useKey"
                                       ],
                                       "additionalProperties": false
-                                    }
+                                    },
+                                    "maxItems": 24
                                   }
                                 },
                                 "required": [

@@ -262,6 +262,16 @@ export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
   return yield* readText(channel, query, { useKey: params.useKey });
 });
 
+export const readVisibleProductText = Effect.fn('Storefront.visibleProductText')(function* productText(
+  channel: StorefrontChannelRequestContext,
+  query: StorefrontContentReadQuery,
+  product: RouteProduct,
+  useKey: string,
+) {
+  const subject = catalogRef(channel, 'commerce.catalog.product', product.productId);
+  return yield* readText(channel, query, { subject, useKey }, product);
+});
+
 export const answerProductRead = Effect.fn('ContentsIngress.productRead')(function* productRead(
   {
     params,
@@ -273,8 +283,7 @@ export const answerProductRead = Effect.fn('ContentsIngress.productRead')(functi
   channel: StorefrontChannelRequestContext,
 ) {
   const product = yield* routeProduct(channel, query, params.productId);
-  const subject = catalogRef(channel, 'commerce.catalog.product', params.productId);
-  return yield* readText(channel, query, { subject, useKey: params.useKey }, product);
+  return yield* readVisibleProductText(channel, query, product, params.useKey);
 });
 
 export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(function* variantRead(
@@ -362,6 +371,9 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
     executePublishedContentSetWithAuthorization(payload, credential, channel.correlationId, options),
     mapContentReadFailure('set', target.scope),
   );
+  if (answer.entries.length > page.limit) {
+    return yield* channel.refuse({ code: 'CONTENT_UNAVAILABLE' });
+  }
   // The subjects come first: only they decide whether an entry is dropped from a page that may claim completeness,
   // and a page has fewer of them than the visibility budget holds.
   const decided = yield* decideProducts(channel, query.marketId, [
@@ -425,10 +437,11 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
 ) {
   const target = contentTargetOf(channel, query.contentScope);
   const positions = yield* positionsOf(channel, scopeBinding(channel, target.scope));
+  const limit = query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM;
   const payload = yield* contentRequest(channel, ContentChangesRequestSchema, {
     after: yield* positions.open(query.after),
     context: target.context,
-    limit: query.limit ?? STOREFRONT_CONTENT_PAGE_MAXIMUM,
+    limit,
   });
   const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
@@ -436,6 +449,9 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
     executeContentChangesWithAuthorization(payload, credential, channel.correlationId, options),
     mapContentReadFailure('changes', target.scope),
   );
+  if (answer.changes.length > limit) {
+    return yield* channel.refuse({ code: 'CONTENT_UNAVAILABLE' });
+  }
   const decided = yield* decideProducts(
     channel,
     query.marketId,
@@ -459,6 +475,7 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
 export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* contentLinks(
   texts: readonly StorefrontContent[],
   channel: StorefrontChannelRequestContext,
+  expectedRevision?: number,
 ) {
   const [first] = texts;
   const references = texts.map((content) => namedCatalog(content.blocks).productIds);
@@ -466,7 +483,7 @@ export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* c
   if (first === undefined || ids.length === 0) {
     return texts;
   }
-  const destinations = yield* productDestinations(channel, { language: first.language }, ids);
+  const destinations = yield* productDestinations(channel, { language: first.language }, ids, expectedRevision);
   return texts.map((content, index) => ({
     ...content,
     destinations: destinations.filter(({ productId }) => references[index]?.has(productId) === true),
@@ -476,8 +493,9 @@ export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* c
 export const withProductLinks = Effect.fn('Storefront.linkText')(function* linkText(
   content: StorefrontContent,
   channel: StorefrontChannelRequestContext,
+  expectedRevision?: number,
 ) {
-  const [linkedText] = yield* withContentLinks([content], channel);
+  const [linkedText] = yield* withContentLinks([content], channel, expectedRevision);
   return linkedText ?? content;
 });
 
