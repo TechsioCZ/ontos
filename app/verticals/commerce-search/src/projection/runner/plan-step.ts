@@ -22,8 +22,15 @@ export interface CompanyObservation {
 }
 
 interface PlanSlicesInput<E, R> {
-  /** Persist only these exact-slice decisions, fenced by the current runner lease. */
-  readonly apply: (decisions: readonly SliceMutation[], requestIds: readonly string[]) => Effect.Effect<void, E, R>;
+  /**
+   * Persist only these exact-slice decisions, fenced by the current runner lease, and remember the enrolled tuple in
+   * the same transaction that acknowledges its requests.
+   */
+  readonly apply: (
+    decisions: readonly SliceMutation[],
+    requestIds: readonly string[],
+    enrollment: SliceEnrollment,
+  ) => Effect.Effect<void, E, R>;
   readonly deadlineMs: number;
   readonly enrollments: readonly { enrollment: SliceEnrollment; requestId: string }[];
   readonly readBasis: (request: GuestDiscoverySliceBasisRequest) => Effect.Effect<SliceBasisObservation, E, R>;
@@ -85,26 +92,22 @@ export const groupEnrollments = <A>(items: readonly A[], enrollmentOf: (item: A)
 };
 
 /**
- * Re-decide the company slices of every tuple the seller has ever planned a slice for, retired ones included, so a
- * company that joins gets its slice and one that leaves loses it at the next reconciliation pass. Each tuple commits
- * on its own; one undecided tuple leaves the others free to move.
+ * Re-decide the company slices of every tuple an ENROLL of the seller was ever acknowledged for, so a company that
+ * joins gets its slice and one that leaves loses it at the next reconciliation pass. The tuple itself is the anchor,
+ * not a stored slice: a B2B-only storefront has no Guest slice, and its companies may be unknown or none at the
+ * ENROLL. Each tuple commits on its own; one undecided tuple leaves the others free to move.
  */
 export const maintainCompanySlices = Effect.fn('CommerceSearch.maintainCompanySlices')(function* maintain<E, R>(input: {
   readonly apply: (decisions: readonly SliceMutation[]) => Effect.Effect<void, E, R>;
   readonly deadlineMs: number;
   readonly readCompanies: PlanSlicesInput<E, R>['readCompanies'];
   readonly readSlices: Effect.Effect<readonly StoredSlice[], E, R>;
+  readonly readTuples: Effect.Effect<readonly SliceEnrollment[], E, R>;
   readonly scope: SlicePlanningScope;
 }) {
-  const slices = yield* input.readSlices;
-  const tuples = groupEnrollments(
-    slices.map(({ key }) => ({
-      languageTag: key.languageTag,
-      marketId: key.marketId,
-      storefrontAppId: key.storefrontAppId,
-    })),
-    (enrollment) => enrollment,
-  ).flatMap((group) => group.slice(0, 1));
+  const tuples = groupEnrollments(yield* input.readTuples, (enrollment) => enrollment).flatMap((group) =>
+    group.slice(0, 1),
+  );
   const decideTuple = Effect.fn('CommerceSearch.maintainTupleCompanies')(function* decideTuple(
     enrollment: SliceEnrollment,
   ) {
@@ -151,13 +154,13 @@ export const planSlicesStep = Effect.fn('CommerceSearch.planSlicesStep')(functio
       if (decisions.some(({ kind }) => kind === 'REFUSED')) {
         return true;
       }
-      // The companies of the tuple are decided alongside its Guest slice but never hold the enrollment: the
-      // reconciliation pass decides them again for every known tuple.
+      // The companies of the tuple are decided alongside its Guest slice but never hold the enrollment: the tuple is
+      // remembered with the acknowledgement, and the reconciliation pass decides its companies again.
       const companies = yield* companyMutations(
         { enrollment, readCompanies: input.readCompanies, scope: input.scope },
         slices,
       );
-      yield* input.apply([...mutationsOf(decisions), ...companies], requestIds);
+      yield* input.apply([...mutationsOf(decisions), ...companies], requestIds, enrollment);
       return false;
     });
     return yield* unit;

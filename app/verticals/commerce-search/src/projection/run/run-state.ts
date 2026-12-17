@@ -11,6 +11,7 @@ import { Data, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import {
   PROJECTION_WORK_PARSE_OPTIONS,
+  ProjectionWorkTupleSchema,
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../../shared/actions/request-search-projection-work.ts';
@@ -174,6 +175,8 @@ const definitions = {
   noteRunnerWake: define(runRoutines.noteRunnerWake, Schema.toEncoded(DueRowSchema)),
   promoteLane: define(runRoutines.promoteLane, applied),
   readClaimStatus: define(runRoutines.readClaimStatus, Schema.Struct({ claimStatus: ClaimStatusSchema })),
+  // An enrolled tuple is exactly the tuple an ENROLL named, under the same published contract.
+  readDiscoveryTuples: define(runRoutines.readDiscoveryTuples, ProjectionWorkTupleSchema),
   readLaneSlice: define(
     runRoutines.readLaneSlice,
     Schema.Struct({
@@ -189,6 +192,7 @@ const definitions = {
   readRunPages: define(runRoutines.readRunPages, pageRow),
   readRunRecord: define(runRoutines.readRunRecord, RunRecordRowSchema),
   readSlices: define(runRoutines.readSlices, SliceWireRowSchema),
+  recordDiscoveryTuple: define(runRoutines.recordDiscoveryTuple, applied),
   recordRunPage: define(runRoutines.recordRunPage, applied),
   recoverSeller: define(runRoutines.recoverSeller, recoveryReceipt),
   releaseRunnerLease: define(runRoutines.releaseRunnerLease, Schema.toEncoded(ReleaseRowSchema)),
@@ -610,6 +614,11 @@ export const makeRunState = (
         }),
       ),
     ),
+  /** Every tuple an acknowledged ENROLL of the seller named, whether or not any slice exists for it. */
+  readDiscoveryTuples: () =>
+    invoker
+      .invoke(definitions.readDiscoveryTuples, [])
+      .pipe(Effect.mapError(failedRoutine(runRoutines.readDiscoveryTuples.routineKey))),
   /** Enrolled slices of the seller that no lane serves, at the current committed recovery epoch. */
   readPendingSlices: () =>
     invoker.invoke(definitions.readPendingSlices, []).pipe(Effect.map((rows) => rows.map(({ sliceId }) => sliceId))),
@@ -633,6 +642,18 @@ export const makeRunState = (
     ),
   /** Stored slices of the verified seller for the planner, retired ones included. */
   readSlices: () => readSlices(invoker),
+  /** Remember the tuple of an ENROLL in the transaction that acknowledges it; fails when the runner row is missing. */
+  recordDiscoveryTuple: (input: {
+    readonly languageTag: string;
+    readonly marketId: string;
+    readonly storefrontAppId: string;
+  }) =>
+    invoker.invoke(definitions.recordDiscoveryTuple, [input.storefrontAppId, input.marketId, input.languageTag]).pipe(
+      Effect.mapError(failedRoutine(runRoutines.recordDiscoveryTuple.routineKey)),
+      Effect.flatMap((rows) =>
+        rows.length === 1 ? Effect.void : Effect.fail(unavailable('Projection enrolled tuple could not be recorded')),
+      ),
+    ),
   recordRunPage: (input: Parameters<typeof recordRunPage>[1]) => recordRunPage(invoker, input),
   recoverSeller: (input: { requestId: string }) => recoverSeller(invoker, runnerId, input.requestId),
   requestLane: (input: {

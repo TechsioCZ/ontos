@@ -1289,6 +1289,52 @@ it.live('keeps one slice per company of a tuple beside its Guest slice, and the 
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
+it.live('remembers each enrolled tuple of a seller once, without any slice, and only for that seller', () =>
+  Effect.gen(function* verifyEnrolledTuples() {
+    const { admin, first, tenant } = yield* fixture;
+    const seller = crypto.randomUUID();
+    const otherSeller = crypto.randomUUID();
+    const record = (tupleSeller: string, storefront: string, market: string) =>
+      scope(
+        first,
+        tenant,
+        tupleSeller,
+        first<{ applied: boolean }>`select * from commerce_search.commerce_search_record_discovery_tuple(
+        ${tenant}, ${tupleSeller}, ${storefront}, ${market}, 'cs')`,
+      );
+    const read = (tupleSeller: string) =>
+      scope(
+        first,
+        tenant,
+        tupleSeller,
+        first`select * from commerce_search.commerce_search_read_discovery_tuples(${tenant}, ${tupleSeller})`,
+      );
+    // A seller without a runner row has no queue an ENROLL could have been acknowledged from.
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([]);
+    for (const runnerSeller of [seller, otherSeller]) {
+      yield* admin`insert into commerce_search.projection_runners
+        (tenant_id, selling_legal_entity_id, lease_owner, lease_expires_at, heartbeat_at)
+        values (${tenant}, ${runnerSeller}, '', '-infinity', clock_timestamp())`;
+    }
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([{ applied: true }]);
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([{ applied: true }]);
+    expect(yield* record(seller, 'a-store', 'market-b')).toEqual([{ applied: true }]);
+    expect(yield* read(seller)).toEqual([
+      { languageTag: 'cs', marketId: 'market-b', storefrontAppId: 'a-store' },
+      { languageTag: 'cs', marketId: 'market-a', storefrontAppId: 'b2b-store' },
+    ]);
+    expect(yield* read(otherSeller)).toEqual([]);
+    expect(
+      yield* scope(
+        first,
+        tenant,
+        seller,
+        first`select count(*)::int as slices from commerce_search.discovery_slices where selling_legal_entity_id = ${seller}`,
+      ),
+    ).toEqual([{ slices: 0 }]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
 it.live('preserves opaque Market spellings and rejects invalid stored enrollment shapes', () =>
   Effect.gen(function* verifyEnrollment() {
     const { first, tenant } = yield* fixture;

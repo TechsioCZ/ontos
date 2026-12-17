@@ -97,6 +97,21 @@ const readObservation = (source: SliceBasisSource, request: Parameters<SliceBasi
 const readStoredSlices = (runState: RunStateService['Service'], withLease: StepInput['withLease']) =>
   withLease((scope) => runState.forScope(scope.routineInvoker).readSlices());
 
+const readEnrolledTuples = (runState: RunStateService['Service'], withLease: StepInput['withLease']) =>
+  withLease((scope) => runState.forScope(scope.routineInvoker).readDiscoveryTuples());
+
+/** The decisions of one enrolled tuple and the tuple itself, in the transaction that acknowledges its requests. */
+const applyEnrollment = (
+  runState: RunStateService['Service'],
+  scope: LeaseScope,
+  decisions: readonly Mutation[],
+  enrollment: SliceEnrollment,
+) =>
+  runState
+    .forScope(scope.routineInvoker)
+    .recordDiscoveryTuple(enrollment)
+    .pipe(Effect.mapError(planningFailed), Effect.andThen(applyDecisions(runState, scope, decisions)));
+
 type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 
 const companiesUnavailable = (cause: unknown) =>
@@ -140,7 +155,7 @@ export const readCompanies =
       },
     );
 
-/** Re-decide every known tuple's company slices; each tuple's decisions commit in their own leased transaction. */
+/** Re-decide every enrolled tuple's company slices; each tuple's decisions commit in their own leased transaction. */
 const maintainCompanies =
   (runState: RunStateService['Service'], companies: CompanySources, seller: SellerIdentity) =>
   ({ deadlineMs, withLease }: Pick<StepInput, 'deadlineMs' | 'withLease'>) =>
@@ -149,6 +164,7 @@ const maintainCompanies =
       deadlineMs,
       readCompanies: readCompanies(companies),
       readSlices: readStoredSlices(runState, withLease),
+      readTuples: readEnrolledTuples(runState, withLease),
       scope: { sellingLegalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
     }).pipe(
       Effect.matchEffect({
@@ -162,8 +178,8 @@ const planStep =
   (runState: RunStateService['Service'], owners: Owners, companies: CompanySources, seller: SellerIdentity) =>
   ({ completeEnrollment, deadlineMs, requests, withLease }: StepInput) =>
     planSlicesStep({
-      apply: (decisions, requestIds) =>
-        completeEnrollment(requestIds, (scope) => applyDecisions(runState, scope, decisions)),
+      apply: (decisions, requestIds, enrollment) =>
+        completeEnrollment(requestIds, (scope) => applyEnrollment(runState, scope, decisions, enrollment)),
       deadlineMs,
       enrollments: requests.flatMap(({ request, requestId }) =>
         request.kind === 'ENROLL' ? [{ enrollment: request, requestId }] : [],

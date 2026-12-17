@@ -35,6 +35,7 @@ import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
   COUNTERPARTY_SLICE_ROUTINE_SQL,
+  DISCOVERY_TUPLE_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
@@ -353,6 +354,7 @@ describe('Commerce Search database contract', () => {
       'promote_configuration_lane(uuid, uuid, jsonb)',
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
+      'read_discovery_tuples(uuid, uuid)',
       'read_lane_slice(uuid, uuid, uuid)',
       'read_lane_work(uuid, uuid)',
       'read_pending_slices(uuid, uuid)',
@@ -362,6 +364,7 @@ describe('Commerce Search database contract', () => {
       'read_run_pages(uuid, uuid, uuid)',
       'read_run_record(uuid, uuid, uuid)',
       'read_slices(uuid, uuid)',
+      'record_discovery_tuple(uuid, uuid, text, text, text)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
       'recover_seller(uuid, uuid, text, uuid)',
       'release_runner_lease(uuid, uuid, text)',
@@ -635,8 +638,7 @@ describe('Commerce Search database contract', () => {
 
   it('adds the company of a B2B slice after the seller lane freshness and recreates the routines that carry it', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(12);
-    const [sellerFreshness, folder] = folders.slice(10);
+    const [sellerFreshness, folder] = folders.slice(10, 12);
     expect(sellerFreshness).toMatch(/_seller_lane_freshness$/u);
     expect(folder).toMatch(/_counterparty_slices$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -652,6 +654,32 @@ describe('Commerce Search database contract', () => {
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toContainEqual(
       expect.objectContaining({ entityType: 'columns', name: 'counterparty_id', notNull: false, type: 'uuid' }),
+    );
+  });
+
+  it('records the enrolled tuples of each seller after the company slices, seeded from the stored slices', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(13);
+    const [companySlices, folder] = folders.slice(11);
+    expect(companySlices).toMatch(/_counterparty_slices$/u);
+    expect(folder).toMatch(/_discovery_tuples$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(
+      `ALTER TABLE "commerce_search"."projection_runners" ADD COLUMN "discovery_tuples" jsonb DEFAULT '[]' NOT NULL;\n--> statement-breakpoint\n${DISCOVERY_TUPLE_ROUTINE_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(companySlices));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 1);
+    expect(current.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'discovery_tuples',
+        notNull: true,
+        table: 'projection_runners',
+        type: 'jsonb',
+      }),
     );
   });
 
@@ -1040,6 +1068,7 @@ describe('Commerce Search projection schema', () => {
         'version_counter:bigint:true',
       ],
       [
+        'discovery_tuples:jsonb:true',
         'heartbeat_at:timestamp with time zone:true',
         'lease_expires_at:timestamp with time zone:true',
         'lease_owner:text:true',

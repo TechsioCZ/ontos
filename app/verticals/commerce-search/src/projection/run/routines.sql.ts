@@ -146,6 +146,11 @@ const runRecordFence = `CASE $5
 const sealCut = '(SELECT clock_timestamp() AS checked_at) cut';
 const currentSeal = `l.valid_from <= cut.checked_at AND cut.checked_at < l.valid_until
         AND (l.release_deadline IS NULL OR cut.checked_at < l.release_deadline)`;
+// An enrolled tuple is exactly these three keys, so containment of one is equality with it.
+const tupleObject = (storefront: string, market: string, language: string) =>
+  `jsonb_build_object('languageTag', ${language}, 'marketId', ${market}, 'storefrontAppId', ${storefront})`;
+const namedTuple = tupleObject('$3', '$4', '$5');
+const tupleItem = 'known.item';
 const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_fingerprint = $5
       AND l.attribute_role_bindings = $6 AND l.state = 'VERIFIED'`;
 
@@ -453,6 +458,18 @@ export const runRoutines = {
     LEFT JOIN commerce_search.configuration_heads h ON h.tenant_id = runner.tenant_id
     WHERE ${runnerScope}`,
   ),
+  // Every tuple an ENROLL of the seller was acknowledged for, slice or no slice, in tuple order.
+  readDiscoveryTuples: routine(
+    'read_discovery_tuples',
+    [],
+    '"languageTag" text, "marketId" text, "storefrontAppId" text',
+    `
+    SELECT ${tupleItem}->>'languageTag', ${tupleItem}->>'marketId', ${tupleItem}->>'storefrontAppId'
+    FROM commerce_search.projection_runners runner
+    CROSS JOIN LATERAL jsonb_array_elements(runner.discovery_tuples) AS known(item)
+    WHERE ${runnerScope}
+    ORDER BY 3, 2, 1`,
+  ),
   // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan.
   readSlices: routine(
     'read_slices',
@@ -468,6 +485,20 @@ export const runRoutines = {
     FROM commerce_search.discovery_slices s
     WHERE ${sliceScope}
     ORDER BY s.slice_id`,
+  ),
+  // Remembers the tuple of an acknowledged ENROLL once, in the enrollment's own transaction.
+  recordDiscoveryTuple: routine(
+    'record_discovery_tuple',
+    [text, text, text],
+    applied,
+    `
+    UPDATE commerce_search.projection_runners runner
+    SET discovery_tuples = CASE WHEN runner.discovery_tuples @> jsonb_build_array(${namedTuple})
+      THEN runner.discovery_tuples ELSE runner.discovery_tuples || jsonb_build_array(${namedTuple}) END
+    WHERE ${runnerScope}
+    RETURNING true`,
+    `
+    IF $3 IS NULL OR $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}`,
   ),
   recordRunPage: routine(
     'record_run_page',
@@ -813,6 +844,21 @@ export const COUNTERPARTY_SLICE_ROUTINE_SQL = [
   ...[runRoutines.readLaneWork, runRoutines.readSlices, runRoutines.requestLaneRebuild].map((definition) =>
     renderRoutine(definition, replaceKeepAcl),
   ),
+].join(statementBreakpoint);
+
+/**
+ * The enrolled tuples of each seller. Every slice stored so far was planned from an acknowledged ENROLL of its tuple,
+ * so those tuples are the seller's enrolled tuples until now; from here on each acknowledged ENROLL records its own.
+ */
+export const DISCOVERY_TUPLE_ROUTINE_SQL = [
+  `UPDATE commerce_search.projection_runners runner
+SET discovery_tuples = coalesce((
+  SELECT jsonb_agg(DISTINCT ${tupleObject('s.storefront_app_id', 's.market_id', 's.language_tag')})
+  FROM commerce_search.discovery_slices s
+  WHERE s.tenant_id = runner.tenant_id AND s.selling_legal_entity_id = runner.selling_legal_entity_id
+), '[]'::jsonb);`,
+  renderRoutine(runRoutines.recordDiscoveryTuple),
+  renderRoutine(runRoutines.readDiscoveryTuples),
 ].join(statementBreakpoint);
 
 /** The successor publication a runner stages before its Core commit, created once after the lane build. */

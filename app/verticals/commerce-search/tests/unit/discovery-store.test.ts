@@ -139,9 +139,13 @@ const fixture = (
 ) => {
   const dialect = new PgDialect();
   const writes: { readonly name: string; readonly params: readonly unknown[] }[] = [];
+  const recorded: (readonly unknown[])[] = [];
   const rowsFor = (sql: string): readonly object[] => {
     if (sql.includes(runRoutines.readSlices.name)) {
       return stored;
+    }
+    if (sql.includes(runRoutines.recordDiscoveryTuple.name)) {
+      return [{ applied: true }];
     }
     if (sql.includes(runRoutines.upsertSlicePlan.name)) {
       return [{ sliceId: storedSliceId }];
@@ -156,6 +160,9 @@ const fixture = (
       );
       if (name !== undefined) {
         writes.push({ name, params: query.params });
+      }
+      if (query.sql.includes(runRoutines.recordDiscoveryTuple.name)) {
+        recorded.push(query.params);
       }
       return Effect.succeed(rowsFor(query.sql));
     },
@@ -185,7 +192,7 @@ const fixture = (
     Effect.provideService(DiscoveryLaneStores, { forRegistration: () => Effect.die('unused') }),
     Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );
-  return { completed, input, steps, writes };
+  return { completed, input, recorded, steps, writes };
 };
 
 it.effect(
@@ -234,6 +241,26 @@ it.effect('an unavailable company owner neither holds the enrollment nor touches
     expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
     expect(completed).toEqual([[requestId]]);
     expect(writes.map(({ params }) => params.at(-1))).toEqual([null]);
+  }),
+);
+
+it.effect('remembers a B2B-only tuple whose companies are unknown at the ENROLL, without planning any slice', () =>
+  Effect.gen(function* remembersTheTuple() {
+    // No Guest basis applies to a storefront that serves only business buyers, so no Guest slice anchors the tuple.
+    const { completed, input, recorded, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }));
+    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+    expect(completed).toEqual([[requestId]]);
+    expect(writes).toEqual([]);
+    expect(recorded).toEqual([[tenantId, sellerKey, 'cz-shop', 'cz', 'cs-CZ']]);
+  }),
+);
+
+it.effect('an unavailable Guest owner records no tuple, because the ENROLL stays queued', () =>
+  Effect.gen(function* keepsTheTupleUnrecorded() {
+    const { completed, input, recorded, steps } = fixture(Effect.fail(ownerDown));
+    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: true });
+    expect(completed).toEqual([]);
+    expect(recorded).toEqual([]);
   }),
 );
 

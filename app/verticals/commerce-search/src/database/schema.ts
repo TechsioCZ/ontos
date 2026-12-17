@@ -634,6 +634,14 @@ export const sliceRunPages = commerceSearchSchema.table.withRLS(
 export const projectionRunners = commerceSearchSchema.table.withRLS(
   'projection_runners',
   {
+    /**
+     * Every tuple (storefront, Market, language) an ENROLL of the seller was acknowledged for, whether or not a slice
+     * exists for it: the reconciliation pass re-decides the companies of each one, so a company of a B2B-only
+     * storefront, or one enrolled after the ENROLL, still gets its slice.
+     */
+    discoveryTuples: jsonb('discovery_tuples')
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
     heartbeatAt: instant('heartbeat_at').notNull(),
     leaseExpiresAt: leaseExpiresAt(),
     leaseOwner: leaseOwner(),
