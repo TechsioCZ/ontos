@@ -137,7 +137,7 @@ describe("mock hosted payment", () => {
     expect(orderRequests).toHaveLength(1);
   });
 
-  it("tells the payer honestly that a cancelled order took no payment, and does not redirect", async () => {
+  it("returns the payer to the gateway, which says a cancelled order took no payment", async () => {
     actionAnswer = {
       issues: [
         { code: "ORDER_NOT_PAYABLE", message: "Objednávka je stornovaná, platbu nelze přijmout." },
@@ -145,11 +145,11 @@ describe("mock hosted payment", () => {
       lines: [],
       outcome: "REJECTED",
     };
-    const response = await submit(signMockPaymentToken(session), "PAID");
-    expect(response.status).toBe(409);
-    expect(response.headers.get("location")).toBeNull();
-    expect(await response.text()).toBe(
-      "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
+    const token = signMockPaymentToken(session);
+    const response = await submit(token, "PAID");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(
+      `/cs/platba/mock?token=${encodeURIComponent(token)}&refused=not-payable`,
     );
   });
 });

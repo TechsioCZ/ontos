@@ -618,7 +618,9 @@ export const en: Dictionary = {
     paymentMock: {
       amount: "Amount to pay",
       cancel: "Cancel payment",
+      demo: "DEMO",
       intro: "This is a test payment gateway. No real payment or card is used.",
+      notPayable: "The order was cancelled and no longer takes a payment. No payment was recorded.",
       note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
       order: "Order number",
       pay: "Pay with a test card",
@@ -635,6 +637,12 @@ export const en: Dictionary = {
         "We have passed the order to the shop for processing. You can track its status and payment progress in this tab.",
       loading: "Loading confirmation…",
       myOrders: "My orders",
+      pay: "Pay",
+      payFailed: "The payment gateway could not be opened. Please try again.",
+      paying: "Opening the payment gateway…",
+      paymentDueText:
+        "The order is saved, but the card payment has not gone through yet. You can pay it again on the test payment gateway.",
+      paymentDueTitle: "The payment was not completed",
       saved: (orderNumber: string) => `Order no. ${orderNumber} has been saved to OntOS`,
       title: "Order confirmation",
       unavailableText:
@@ -1233,6 +1241,7 @@ export const en: Dictionary = {
       orders: "Orders could not be loaded from OntOS.",
       orderStatus:
         "The order status could not be loaded from OntOS right now. Please try again shortly.",
+      payment: "The payment gateway could not be opened right now. Please try again shortly.",
       search: "Search in OntOS is unavailable right now. Please try again shortly.",
       shipping: "Delivery options could not be loaded from OntOS.",
     },
@@ -1243,6 +1252,11 @@ export const en: Dictionary = {
       refused: "This account cannot change its password.",
       signIn: "Please sign in to change your password.",
       unavailable: "The password could not be changed. Please try again later.",
+    },
+    payment: {
+      invalid: "Invalid payment request.",
+      notDue: "This order can no longer be paid online: it is paid or cancelled.",
+      notFound: "The order was not found.",
     },
     productVariants: { invalid: "Invalid product.", notFound: "The product was not found." },
     profile: {

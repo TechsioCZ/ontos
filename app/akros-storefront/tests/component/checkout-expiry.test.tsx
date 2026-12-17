@@ -669,7 +669,7 @@ describe("an order this page is sending", () => {
     expect(screen.getAllByText(cs.checkout.errors.saveUnconfirmed).length).toBeGreaterThan(0);
   });
 
-  it("continues to the payment page of an unpaid online order OntOS settled the lost submission with", async () => {
+  it("continues to the confirmation, which opens the gateway, of an unpaid online order OntOS settled the lost submission with", async () => {
     await sendAndLoseTheAnswer();
     placementReply = () =>
       Response.json({
@@ -680,7 +680,53 @@ describe("an order this page is sending", () => {
       });
     await act(async () => confirmButton()?.click());
     await network.idle();
-    await waitFor(() => expect(route()).toBe("/cs/platba/mock?token=signed"));
+    await waitFor(() =>
+      expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-7&payment=signed"),
+    );
     expect(sessionStorage.getItem(pendingKey)).toBe("null");
+  });
+});
+
+describe("review submission", () => {
+  it("shows the VAT the owner verified between the price without VAT and the total", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await network.idle();
+    const recap = screen.getByRole("region", { name: cs.checkout.steps.summary });
+    const terms = [...recap.querySelectorAll("dt")].map((term) => term.textContent);
+    expect(terms.slice(-3)).toEqual([
+      cs.checkout.review.netPrice,
+      cs.checkout.summary.vat,
+      cs.checkout.review.totalWithVat,
+    ]);
+    const vat = [...recap.querySelectorAll("dt")].find(
+      (term) => term.textContent === cs.checkout.summary.vat,
+    );
+    await waitFor(() => expect(vat?.nextElementSibling?.textContent).toMatch(/^0,21\sKč$/u));
+  });
+
+  it("lands an online-payment order on its confirmation, which carries the gateway session once", async () => {
+    orderReplies = [
+      () =>
+        Response.json({
+          orderId: "order-1",
+          orderNumber: "OBJ-1",
+          outcome: "PLACED",
+          paymentRedirectUrl: "/cs/platba/mock?token=signed.session",
+          totalMinor: 13_021,
+          totalVatMinor: 21,
+        }),
+    ];
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary");
+    await network.idle();
+    shipping.call(1).reply.resolve(methodsPage([ppl]));
+    await act(async () => submitButton().click());
+    await network.idle();
+    // The gateway is opened from the confirmation: Back and "cancel" return there, never to the emptied cart.
+    await waitFor(() =>
+      expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1&payment=signed.session"),
+    );
+    expect(navigations()).not.toContain("/cs/platba/mock");
   });
 });

@@ -1,9 +1,12 @@
 import "server-only";
 import { Option, Schema } from "effect";
 import {
+  mockPaymentPath,
   mockPaymentReference,
   readMockPaymentRevision,
   verifyMockPaymentToken,
+  MOCK_PAYMENT_REFUSAL_PARAM,
+  NOT_PAYABLE,
 } from "@/ontos/mock-payment";
 import { storefrontAction } from "@/ontos/gateway";
 
@@ -50,11 +53,13 @@ export const POST = async (request: Request) => {
       invocationKey,
     );
     if (isNotPayable(answer)) {
-      // OntOS recorded nothing: the order no longer waits for payment (staff cancelled it).
-      return textResponse(
-        "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
-        409,
-      );
+      // OntOS recorded nothing: the order no longer waits for payment (staff cancelled it). The gateway says so.
+      return new Response(null, {
+        headers: {
+          location: `${mockPaymentPath(session.locale, token)}&${MOCK_PAYMENT_REFUSAL_PARAM}=${NOT_PAYABLE}`,
+        },
+        status: 303,
+      });
     }
     const target = `/${session.locale}/potvrzeni-objednavky?order=${encodeURIComponent(session.orderId)}`;
     return new Response(null, { headers: { location: target }, status: 303 });

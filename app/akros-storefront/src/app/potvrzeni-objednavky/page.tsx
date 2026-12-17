@@ -3,29 +3,43 @@ import { readRequestAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
+import { mockPaymentPath, verifyMockPaymentToken } from "@/ontos/mock-payment";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { OrderConfirmation } from "@/features/checkout/order-confirmation";
 import { GuestOrderConfirmation } from "@/features/checkout/guest-order-confirmation";
+import { GatewayForward } from "@/features/checkout/online-payment";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = async (): Promise<Metadata> => {
   const { checkout } = await getDictionary();
   return { title: checkout.placed.title };
 };
+
+/** The placement's gateway session of this very order, if the confirmation was opened with one. */
+const gatewayOf = (orderId: string, token: string | undefined) => {
+  const session = token === undefined ? null : verifyMockPaymentToken(token);
+  return session === null || token === undefined || session.orderId !== orderId
+    ? undefined
+    : mockPaymentPath(session.locale, token);
+};
+
 const OrderConfirmationPage = async ({
   searchParams,
 }: {
-  searchParams: Promise<{ order?: string }>;
+  searchParams: Promise<{ order?: string; payment?: string }>;
 }) => {
   const account = await readRequestAccount();
-  const { order: id } = await searchParams;
+  const { order: id, payment } = await searchParams;
   if (id === undefined || id === "") {
     notFound();
   }
+  const gateway = gatewayOf(id, payment);
+  const forward = gateway === undefined ? null : <GatewayForward href={gateway} />;
   if (!account) {
     return (
       <StorefrontWideShell>
         <GuestOrderConfirmation orderId={id} />
+        {forward}
       </StorefrontWideShell>
     );
   }
@@ -37,6 +51,7 @@ const OrderConfirmationPage = async ({
   return (
     <StorefrontWideShell>
       <OrderConfirmation order={order} />
+      {forward}
     </StorefrontWideShell>
   );
 };

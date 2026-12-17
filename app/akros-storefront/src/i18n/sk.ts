@@ -618,8 +618,10 @@ export const sk: Dictionary = {
     paymentMock: {
       amount: "Suma na zaplatenie",
       cancel: "Zrušiť platbu",
+      demo: "DEMO",
       intro:
         "Toto je testovacia platobná brána. Žiadna skutočná platba ani platobná karta sa nepoužije.",
+      notPayable: "Objednávka bola stornovaná a platbu už neprijíma. Platba nebola zaznamenaná.",
       note: "Platobné údaje tu nezadávate. Po potvrdení sa výsledok odošle do OntOS a vrátite sa na prehľad objednávky.",
       order: "Číslo objednávky",
       pay: "Zaplatiť testovacou kartou",
@@ -636,6 +638,12 @@ export const sk: Dictionary = {
         "Objednávku sme odovzdali obchodu na vybavenie. Jej stav a priebeh platby môžete sledovať na tejto karte.",
       loading: "Načítavam potvrdenie…",
       myOrders: "Moje objednávky",
+      pay: "Zaplatiť",
+      payFailed: "Platobnú bránu sa nepodarilo otvoriť. Skúste to prosím znova.",
+      paying: "Otváram platobnú bránu…",
+      paymentDueText:
+        "Objednávka je uložená, ale platba kartou zatiaľ neprebehla. Zaplatiť ju môžete znova v testovacej platobnej bráne.",
+      paymentDueTitle: "Platba nebola dokončená",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} bola uložená do OntOS`,
       title: "Potvrdenie objednávky",
       unavailableText:
@@ -1227,6 +1235,7 @@ export const sk: Dictionary = {
       orders: "Objednávky sa nepodarilo načítať z OntOS.",
       orderStatus:
         "Stav objednávky sa teraz nepodarilo načítať z OntOS. Skúste to prosím o chvíľu.",
+      payment: "Platobnú bránu sa teraz nepodarilo otvoriť. Skúste to prosím o chvíľu.",
       search: "Vyhľadávanie v OntOS je teraz nedostupné. Skúste to prosím o chvíľu.",
       shipping: "Možnosti dopravy sa nepodarilo načítať z OntOS.",
     },
@@ -1237,6 +1246,11 @@ export const sk: Dictionary = {
       refused: "Zmenu hesla z tohto účtu nie je možné vykonať.",
       signIn: "Pre zmenu hesla sa prosím prihláste.",
       unavailable: "Heslo sa nepodarilo zmeniť. Skúste to prosím neskôr.",
+    },
+    payment: {
+      invalid: "Neplatná požiadavka na platbu.",
+      notDue: "Túto objednávku už nie je možné zaplatiť online: je zaplatená alebo stornovaná.",
+      notFound: "Objednávka nebola nájdená.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebol nájdený." },
     profile: {

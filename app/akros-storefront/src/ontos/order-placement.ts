@@ -7,7 +7,9 @@ import { portalCookie, readAccount } from "./account";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { storefrontAction } from "./gateway";
 import { requestOrigin } from "./http";
-import { isConfirmedOrder, onlinePaymentRedirectUrl } from "./order-answer";
+import { MARKET_LOCALE_HEADER } from "./market-locale";
+import { onlinePaymentRedirectUrl } from "./mock-payment";
+import { isConfirmedOrder } from "./order-answer";
 
 /** The secret submission id this storefront generated for one order request (`sf-` + UUID). */
 const PlacementRequestSchema = Schema.Struct({
@@ -71,7 +73,10 @@ export const settleSubmission = async (
   if (!isConfirmedOrder(answer)) {
     throw new Error("OntOS did not settle the submission");
   }
-  const paymentRedirectUrl = onlinePaymentRedirectUrl(request, answer, market);
+  const paymentRedirectUrl = onlinePaymentRedirectUrl(answer, {
+    currency: market.currency,
+    locale: request.headers.get(MARKET_LOCALE_HEADER),
+  });
   const placed = {
     orderId: answer.orderId,
     orderNumber: answer.orderNumber,

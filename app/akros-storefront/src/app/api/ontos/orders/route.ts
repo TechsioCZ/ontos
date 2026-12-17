@@ -3,7 +3,9 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
-import { isConfirmedOrder, onlinePaymentRedirectUrl } from "@/ontos/order-answer";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { onlinePaymentRedirectUrl } from "@/ontos/mock-payment";
+import { isConfirmedOrder } from "@/ontos/order-answer";
 import {
   guard,
   jsonBody,
@@ -312,7 +314,10 @@ export const POST = async (request: Request) => {
     if (!isConfirmedOrder(order)) {
       throw new Error(ORDER_UNCONFIRMED);
     }
-    const redirectUrl = onlinePaymentRedirectUrl(request, order, market);
+    const redirectUrl = onlinePaymentRedirectUrl(order, {
+      currency: market.currency,
+      locale: request.headers.get(MARKET_LOCALE_HEADER),
+    });
     if (redirectUrl === undefined) {
       return Response.json(order, { headers: responseHeaders });
     }

@@ -16,6 +16,7 @@ import { checkoutSteps, getReachableStep } from "@/features/checkout/checkout-st
 import { useCheckout } from "./checkout-provider";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import { CheckoutSummary } from "./checkout-summary";
+import { placedOrderHref } from "./placed-order";
 
 const UnconfirmedOrder = () => {
   const cs = useDictionary();
@@ -33,10 +34,7 @@ const UnconfirmedOrder = () => {
     try {
       const order = await completeOrder();
       if (order) {
-        router.push(
-          order.redirectUrl ??
-            storeHref(`/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}`),
-        );
+        router.push(storeHref(placedOrderHref(order.orderId, order.redirectUrl)));
       }
     } catch (error) {
       sendingRef.current = false;

@@ -3,7 +3,9 @@ import StoreLink from "@/components/store-link";
 import { AccountOrderDetail } from "@/features/account/account-order-detail";
 import { OrderEmailStatus } from "./order-email-status";
 import { useDictionary } from "@/ontos/market-context";
+import { isOnlinePaymentDue } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
+import { OnlinePaymentDue } from "./online-payment";
 
 export const OrderConfirmation = ({ order }: { order: CustomerOrder }) => {
   const copy = useDictionary().checkout.placed;
@@ -14,6 +16,7 @@ export const OrderConfirmation = ({ order }: { order: CustomerOrder }) => {
         <h1 className="text-lg font-bold">{copy.saved(order.number)}</h1>
         <p className="mt-4">{copy.accountText}</p>
       </header>
+      {isOnlinePaymentDue(order) && <OnlinePaymentDue orderId={order.id} />}
       {email !== undefined && email !== "" && (
         <OrderEmailStatus email={email} orderNumber={order.number} />
       )}
