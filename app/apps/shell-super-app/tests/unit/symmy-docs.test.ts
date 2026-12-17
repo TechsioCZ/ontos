@@ -153,4 +153,21 @@ describe('Symmy API documentation', () => {
     expect(description).not.toContain('one-time preparation');
     expect(description).not.toContain('Not available yet');
   });
+
+  it('tells the connector how an order becomes one ABRA document and how stock rows are ordered', () => {
+    const { description } = symmyOpenApiDocument.info;
+    for (const text of [
+      'ExternalNumber',
+      'Never deduplicate by content',
+      'priceswithvat',
+      'No discounts',
+      '## 8. Outage and recovery',
+    ]) {
+      expect(description).toContain(text);
+    }
+    for (const text of ['businessObservedAt', 'INSUFFICIENT_STOCK', 'free for sale', 'digits only']) {
+      expect(symmyDocumentedRoutes.inventoryStockBatch.description).toContain(text);
+    }
+    expect(symmyDocumentedRoutes.demoOrderErpImport.description).toContain('exported `sku`');
+  });
 });
