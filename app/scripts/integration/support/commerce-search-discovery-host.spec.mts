@@ -179,32 +179,6 @@ const companyRouteLimits = Effect.fnUntraced(function* companyRouteLimits(text: 
   return yield* Schema.encodeEffect(RouteLimitsSchema)(raised);
 });
 
-/**
- * Party Registry serves requests only as its own database identity (PARTY_REGISTRY_REQUEST_IDENTITY): its tables
- * admit that role, not the shared runtime role. Point the provisioned identity at this host's own database clone,
- * as Party Registry's and the Symmy composed tests do.
- */
-const partyDatabase = Effect.fnUntraced(function* partyDatabase(runtimeUrl: string) {
-  const clone = new URL(runtimeUrl);
-  // The CI environment names these identities on its own database; a child inherits them unless retargeted.
-  const retarget = (url: Redacted.Redacted) => {
-    const target = new URL(Redacted.value(url));
-    target.pathname = clone.pathname;
-    target.hostname = clone.hostname;
-    target.port = clone.port;
-    return target.href;
-  };
-  const request = yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL');
-  const worker = yield* Config.option(Config.Redacted('PARTY_REGISTRY_WORKER_DATABASE_URL'));
-  return Option.match(worker, {
-    onNone: () => ({ PARTY_REGISTRY_DATABASE_URL: retarget(request) }),
-    onSome: (url) => ({
-      PARTY_REGISTRY_DATABASE_URL: retarget(request),
-      PARTY_REGISTRY_WORKER_DATABASE_URL: retarget(url),
-    }),
-  });
-});
-
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
   options: { readonly companies?: boolean } = {},
 ) {
@@ -263,16 +237,14 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
           };
     const configured =
       owner === customerContext ? { ...issuer, ...contextSettings, ...authority.portalEnvironment } : issuer;
-    const owned =
-      owner === parties ? { ...configured, ...(yield* partyDatabase(authority.environment.DATABASE_URL)) } : configured;
     const environment =
       owner === edge
         ? {
-            ...owned,
+            ...configured,
             ...edgeSettings,
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
-        : owned;
+        : configured;
     const { diagnostic, transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,

@@ -368,6 +368,14 @@ const readySchema = Schema.Struct({
   port: Schema.Int,
   type: Schema.Literal('ready'),
 });
+/** The database identities an owner process may connect as besides the shared runtime role (DATABASE_URL). */
+const ownerIdentityUrlKeys = [
+  'ASSORTMENT_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
+  'PARTY_REGISTRY_DATABASE_URL',
+  'PARTY_REGISTRY_WORKER_DATABASE_URL',
+] as const;
+
 export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(function* startOwner(input: {
   readonly artifacts: Effect.Success<ReturnType<typeof buildProductOwner>>;
   readonly contract: OntosModuleDeploymentContract;
@@ -414,11 +422,18 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     input.artifacts.receiverArtifact,
   ];
   const ownerEnvironment = { ...input.environment };
-  if (input.contract.deployment.appId === 'assortment') {
-    const assortment = yield* Config.schema(Schema.URLFromString, 'ASSORTMENT_DATABASE_URL');
-    const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
-    assortment.pathname = clone.pathname;
-    ownerEnvironment['ASSORTMENT_DATABASE_URL'] = assortment.href;
+  // The child inherits this process's environment. Every owner identity the environment names but the fixture did
+  // not set itself must reach the fixture's own database clone, never the database the environment was made for.
+  const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
+  for (const key of ownerIdentityUrlKeys) {
+    const inherited = yield* Config.option(Config.schema(Schema.URLFromString, key));
+    if (ownerEnvironment[key] === undefined && Option.isSome(inherited)) {
+      const target = inherited.value;
+      target.pathname = clone.pathname;
+      target.hostname = clone.hostname;
+      target.port = clone.port;
+      ownerEnvironment[key] = target.href;
+    }
   }
   const child = yield* ChildProcess.make('env', args, {
     cwd: `${c14AppRoot}/verticals/${input.contract.deployment.appId}`,
