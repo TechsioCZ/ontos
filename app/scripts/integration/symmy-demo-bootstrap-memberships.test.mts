@@ -370,6 +370,8 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
     PARTY_REGISTRY_DATABASE_URL: yield* ownerUrl('PARTY_REGISTRY_DATABASE_URL'),
     PARTY_REGISTRY_WORKER_DATABASE_URL: yield* ownerUrl('PARTY_REGISTRY_WORKER_DATABASE_URL'),
+    // Every AKROS environment is a stage deployment; Privacy admits the source sync policy only there.
+    ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
   };
   const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
   for (const appId of appIds) {
