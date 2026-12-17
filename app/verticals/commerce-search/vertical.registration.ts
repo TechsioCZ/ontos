@@ -15,6 +15,7 @@ import { observeAssortmentRuleRetiredWorker } from './src/workers/observe-assort
 import { observeAssortmentRuleRevisionCreatedWorker } from './src/workers/observe-assortment-rule-revision-created.worker.ts';
 import { observeCatalogBrandDescriptiveChangedWorker } from './src/workers/observe-catalog-brand-descriptive-changed.worker.ts';
 import { observeCatalogPackageDefinitionRevisedWorker } from './src/workers/observe-catalog-package-definition-revised.worker.ts';
+import { observeCatalogProductCategoryChangedWorker } from './src/workers/observe-catalog-product-category-changed.worker.ts';
 import { observeCatalogProductConfigurationPublishedWorker } from './src/workers/observe-catalog-product-configuration-published.worker.ts';
 import { observeCatalogProductDescriptionChangedWorker } from './src/workers/observe-catalog-product-description-changed.worker.ts';
 import { observeCatalogProductLifecycleChangedWorker } from './src/workers/observe-catalog-product-lifecycle-changed.worker.ts';
@@ -104,6 +105,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeAssortmentRuleRevisionCreatedWorker,
     observeCatalogBrandDescriptiveChangedWorker,
     observeCatalogPackageDefinitionRevisedWorker,
+    observeCatalogProductCategoryChangedWorker,
     observeCatalogProductConfigurationPublishedWorker,
     observeCatalogProductDescriptionChangedWorker,
     observeCatalogProductLifecycleChangedWorker,
