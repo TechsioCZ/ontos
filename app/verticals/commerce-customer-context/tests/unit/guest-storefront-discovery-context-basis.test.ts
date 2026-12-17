@@ -32,7 +32,7 @@ import type {
   CurrentStorefrontApplicationResponse,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Logger, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -162,12 +162,22 @@ interface RelayedPrincipal {
   readonly relay?: 'assortment' | 'commerce-search' | 'commerce-storefront-api' | 'none';
 }
 
-type EligibleTuple = ReturnType<typeof marketTuple> | ReturnType<typeof foreignTenantTuple>;
+/** The signed tenant's tuple, but sold by another seller than the signed one. */
+const otherSellerTuple = (index: number) => {
+  const tuple = marketTuple(index);
+  return { ...tuple, sellingLegalEntityRef: { ...tuple.sellingLegalEntityRef, resourceId: principalId } } as const;
+};
+type EligibleTuple =
+  | ReturnType<typeof marketTuple>
+  | ReturnType<typeof foreignTenantTuple>
+  | ReturnType<typeof otherSellerTuple>;
 
 const compositionRevision = 'a'.repeat(64);
 
 const fixture = ({
   advanceAfterRecheck,
+  correlationId = 'guest-basis-test',
+  eligibleAskedFirst = false,
   eligibleSnapshot = marketSnapshot,
   eligibleTuples = [first, replacement],
   oauthExpiry,
@@ -180,6 +190,9 @@ const fixture = ({
 }: {
   /** Time that passes after the second Registry leg answers, before CCC publishes its admission. */
   readonly advanceAfterRecheck?: Duration.Input;
+  readonly correlationId?: string;
+  /** The first Registry leg answers only once Market eligibility was asked: the two run side by side. */
+  readonly eligibleAskedFirst?: boolean;
   readonly eligibleSnapshot?: typeof marketSnapshot;
   readonly eligibleTuples?: readonly EligibleTuple[];
   readonly oauthExpiry?: DateTime.Utc | undefined;
@@ -193,6 +206,7 @@ const fixture = ({
   let current = first;
   let policyReads = 0;
   let registryRead = 0;
+  const eligibleAsked = Deferred.makeUnsafe<boolean>();
   const selectDefault = (tuple: typeof first) => {
     current = tuple;
   };
@@ -221,17 +235,20 @@ const fixture = ({
           expiry === undefined ? fact : { ...fact, nextApplicabilityBoundary: DateTime.formatIso(expiry) },
           input,
         );
+        if (leg % 2 === 0 && eligibleAskedFirst) {
+          return Effect.as(Deferred.await(eligibleAsked), answer);
+        }
         return leg % 2 === 1 && advanceAfterRecheck !== undefined
           ? Effect.as(TestClock.adjust(advanceAfterRecheck), answer)
           : Effect.succeed(answer);
       },
       eligibleTuples: ({ effectiveAt }) =>
-        Effect.succeed({
-          _tag: 'Ok',
+        Effect.as(Deferred.succeed(eligibleAsked, true), {
+          _tag: 'Ok' as const,
           value: {
             ...eligibleSnapshot(effectiveAt, effectiveAt),
             effectiveAt,
-            outcome: 'ELIGIBLE_MARKET_TUPLES',
+            outcome: 'ELIGIBLE_MARKET_TUPLES' as const,
             tuples: eligibleTuples,
           },
         }),
@@ -301,7 +318,7 @@ const fixture = ({
     authContextRef: 'unit:shop-service',
     authenticationNamespaceId: principal.authenticationNamespaceId ?? STAFF_AUTHENTICATION_NAMESPACE_ID,
     authMethod: principal.authMethod ?? 'api_key',
-    correlationId: 'guest-basis-test',
+    correlationId,
     legalEntityId: sellerId,
     principalId,
     tenantId,
@@ -606,17 +623,18 @@ const expectRegistryOutcome = (
   expectedCalls: readonly string[],
 ) =>
   Effect.gen(function* checkRegistry() {
-    const { context, steps } = fixture({ registry });
+    const { context, steps } = fixture({ eligibleAskedFirst: true, registry });
     yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
     const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, context);
     expect(result).toStrictEqual(expected);
     expect(ownerCalls(steps())).toEqual(expectedCalls);
   });
 
-const firstLegOnly = ['currentStorefront'] as const;
+/** The first Registry leg and Market eligibility start together; a first leg that is not CURRENT ends the read. */
+const firstLegOnly = ['currentStorefront', 'eligibleTuples'] as const;
 const bothLegs = ['currentStorefront', 'eligibleTuples', 'resolveMarket', 'currentStorefront'] as const;
 
-it.effect('denies a binding the Registry refuses for the signed seller before Market', () =>
+it.effect('denies a binding the Registry refuses for the signed seller without resolving or rechecking', () =>
   expectRegistryOutcome(
     (leg, current) => (leg === 0 ? forbidden : { _tag: 'Ok', value: current }),
     deniedOutcome,
@@ -975,4 +993,111 @@ it.effect.each([
       unavailableOutcome,
       bothLegs,
     ),
+);
+
+const transactionsOf = (steps: ReturnType<ReturnType<typeof fixture>['steps']>) =>
+  steps.filter((step) => step.kind === 'begin').length;
+
+it.effect('opens one owner transaction per admission, which also reads the default policy once', () =>
+  Effect.gen(function* oneTransaction() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const defaultMarket = fixture();
+    yield* requireAdmission(request, defaultMarket.context);
+    // Before: one transaction for the enrollment, then a second one for the policy between the Market calls.
+    expect(transactionsOf(defaultMarket.steps())).toBe(1);
+    expect(defaultMarket.policyReads()).toBe(1);
+    // The transaction ends before the first owner call starts.
+    expect(defaultMarket.steps().slice(0, 2)).toEqual([
+      { kind: 'begin', sequence: 1 },
+      { kind: 'end', sequence: 1 },
+    ]);
+    expect(ownerCalls(defaultMarket.steps())).toEqual(bothLegs);
+
+    const namedMarket = fixture();
+    yield* requireAdmission(explicit, namedMarket.context);
+    expect(transactionsOf(namedMarket.steps())).toBe(1);
+    expect(namedMarket.policyReads()).toBe(0);
+
+    const notEnrolled = fixture({ storefrontClientAdmission: Option.some(false) });
+    const { result } = yield* runGuestStorefrontDiscoveryContext(request, notEnrolled.context);
+    expect(result).toStrictEqual(deniedOutcome);
+    expect(transactionsOf(notEnrolled.steps())).toBe(1);
+    expect(notEnrolled.policyReads()).toBe(0);
+  }),
+);
+
+it.effect('fails closed when Market eligibility names a seller outside the signed restriction', () =>
+  Effect.gen(function* foreignSeller() {
+    const { context, policyReads } = fixture({ eligibleTuples: [first, otherSellerTuple(2)] });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const { result } = yield* runGuestStorefrontDiscoveryContext(request, context);
+    expect(result).toStrictEqual(unavailableOutcome);
+    // Read once, for the signed seller only; the other seller's policy is never read in a second transaction.
+    expect(policyReads()).toBe(1);
+  }),
+);
+
+it.effect('asks Market eligibility while the first Registry leg is still open', () =>
+  Effect.gen(function* sideBySide() {
+    // The first Registry leg answers only after eligibility was asked. Before, it had to answer first, so the
+    // admission could never finish: one sequential hop fewer on every cold admission.
+    const { context, steps } = fixture({ eligibleAskedFirst: true });
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const admission = yield* Effect.forkChild(requireAdmission(explicit, context));
+    for (let turn = 0; turn < 20; turn += 1) {
+      yield* Effect.yieldNow;
+    }
+    expect(admission.pollUnsafe()).toBeDefined();
+    const answer = yield* Fiber.join(admission);
+    expect(answer.storefrontAppId).toBe(storefrontAppId);
+    expect(ownerCalls(steps())).toEqual(bothLegs);
+  }),
+);
+
+it.effect('logs one private timing line per admission and keeps timing out of the answer', () =>
+  Effect.gen(function* timingLine() {
+    const entries: unknown[] = [];
+    const logger = Logger.make((options) => {
+      const { annotations, level, message, spans } = Logger.formatStructured.log(options);
+      entries.push({ annotations, level, message, spans });
+    });
+    const record = Effect.provideService(Logger.CurrentLoggers, new Set([logger]));
+    const correlationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
+    const { result } = yield* runGuestStorefrontDiscoveryContext(
+      request,
+      fixture({ advanceAfterRecheck: 7, correlationId }).context,
+    ).pipe(Effect.annotateLogs({ query: 'private search' }), Effect.withLogSpan('private span'), record);
+    // The answer is exactly the response schema, with nothing added.
+    const wire = yield* Schema.encodeEffect(GuestStorefrontDiscoveryContextResponseSchema)(result);
+    const decoded = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextResponseSchema, {
+      onExcessProperty: 'error',
+    })(wire);
+    expect(decoded.outcome).toBe(admitted);
+    expect(JSON.stringify(wire)).not.toMatch(/Millis|timing/iu);
+    expect(entries).toEqual([
+      {
+        annotations: {
+          correlationId,
+          eligibleMillis: 0,
+          outcome: admitted,
+          policyMillis: 0,
+          recheckMillis: 7,
+          registryMillis: 0,
+          resolveMillis: 0,
+          totalMillis: 7,
+          transactionMillis: 0,
+          transactionOpenMillis: 0,
+        },
+        level: 'INFO',
+        message: 'Customer Context guest discovery timing',
+        spans: {},
+      },
+    ]);
+
+    // A request without a well-formed correlation id cannot be joined, so it logs nothing.
+    entries.length = 0;
+    yield* runGuestStorefrontDiscoveryContext(request, fixture().context).pipe(record);
+    expect(entries).toEqual([]);
+  }),
 );

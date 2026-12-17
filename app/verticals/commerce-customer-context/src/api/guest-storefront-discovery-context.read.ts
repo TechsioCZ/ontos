@@ -6,7 +6,7 @@ import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Clock, DateTime, Effect, Option, Result, Schema } from 'effect';
 import {
   guestDiscoveryEvidenceType,
   guestDiscoveryOwner,
@@ -20,7 +20,18 @@ import type {
 import type { MarketBootstrapResolutionResponse } from '../../shared/apis/market-bootstrap-resolution.ts';
 import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market-bootstrap-resolution.ts';
 import { assessGuestProjectionBasis } from '../services/guest-projection-basis.ts';
-import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
+import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
+import {
+  askEligibleMarketTuples,
+  checkMarketBootstrapScope,
+  resolveMarketBootstrap,
+} from './market-bootstrap-resolution.read.ts';
+import {
+  finishGuestDiscoveryPhase,
+  timeGuestDiscoveryPhase,
+  withGuestDiscoveryTiming,
+} from './guest-discovery-timing.ts';
 import {
   admitScope,
   readCurrentStorefront,
@@ -114,9 +125,63 @@ const bootstrapRequest = Effect.fn('GuestStorefrontDiscoveryContextRead.bootstra
   });
 });
 
-/** Whether Core admitted this read through the enrolled storefront-client subject, not another branch. */
-const readStorefrontClientEnrollment = ({ transaction }: GuestStorefrontDiscoveryContextRunContext) =>
-  transaction((services) => Effect.succeed(services.storefrontClientAdmission));
+type PolicyRead = Result.Result<MarketBootstrapPolicyBatchCurrentResponse, MarketBootstrapDependencyUnavailable>;
+
+/**
+ * The read's one owner transaction: whether Core admitted this read through the enrolled storefront-client subject,
+ * not another branch, and, for an enrolled subject that names no market, the signed seller's Current bootstrap
+ * policy at the evaluation instant. The Market owner answers eligibility only for the signed seller (the request
+ * restricts it), so this is the policy the resolution needs; a non-enrolled subject reads no policy.
+ */
+const openOwnerTransaction = Effect.fn('GuestStorefrontDiscoveryContextRead.openOwnerTransaction')(function* open(
+  input: GuestStorefrontDiscoveryContextRequest,
+  { transaction }: GuestStorefrontDiscoveryContextRunContext,
+  sellerId: string,
+  evaluatedAt: DateTime.Utc,
+) {
+  const asked = yield* Clock.monotonicTimeNanos;
+  return yield* transaction(
+    Effect.fn('GuestStorefrontDiscoveryContextRead.ownerTransaction')(function* ownerTransaction(
+      services: GuestStorefrontDiscoveryContextServices,
+    ) {
+      yield* finishGuestDiscoveryPhase('transactionOpen', asked);
+      const enrollment = services.storefrontClientAdmission;
+      if (input.marketId !== undefined || !Option.contains(enrollment, true)) {
+        return { enrollment, policy: Option.none<PolicyRead>() };
+      }
+      const policy = yield* services
+        .loadPolicyCandidates([sellerId], DateTime.formatIso(evaluatedAt))
+        .pipe(Effect.result, timeGuestDiscoveryPhase('policy'));
+      return { enrollment, policy: Option.some(policy) };
+    }),
+  ).pipe(timeGuestDiscoveryPhase('transaction'));
+});
+
+/**
+ * The policy read in the owner transaction, for exactly the seller it was read for. Eligibility naming any other
+ * seller set contradicts the restriction the request carried, so it cannot be verified and fails closed.
+ */
+const policyReadFor =
+  (sellerId: string, policy: Option.Option<PolicyRead>) =>
+  (sellerIds: readonly string[]): Effect.Effect<PolicyRead> =>
+    Effect.succeed(
+      Option.isSome(policy) && sellerIds.length === 1 && sellerIds[0] === sellerId
+        ? policy.value
+        : Result.fail(
+            new MarketBootstrapDependencyUnavailable({
+              dependency: 'POLICY',
+              reason: 'The Market owner named sellers outside the signed seller restriction',
+              retryable: true,
+            }),
+          ),
+    );
+
+const registryUnavailableStage = (kind: 'UNAVAILABLE' | 'UNVERIFIABLE', leg: 'initial' | 'recheck') => {
+  if (kind === 'UNVERIFIABLE') {
+    return 'CccRegistryApplicationUnverifiable';
+  }
+  return leg === 'initial' ? 'CccRegistryInitialUnavailable' : 'CccRegistryRecheckUnavailable';
+};
 
 const assessLiveMaterialBasis = (
   input: GuestStorefrontDiscoveryContextRequest,
@@ -247,7 +312,13 @@ const admitWithMaterialBasis = Effect.fn('GuestStorefrontDiscoveryContextRead.ad
   },
 );
 
-export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function* run(
+/**
+ * One owner transaction (enrollment, and the bootstrap policy when no market is named), then the first Registry leg
+ * and Market eligibility side by side, then the Market resolution, then the second Registry leg. A first Registry
+ * leg that is not CURRENT ends the read at once and the eligibility call with it; its answer is never used. No call
+ * runs while the transaction is open.
+ */
+const admitGuest = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function* run(
   input: GuestStorefrontDiscoveryContextRequest,
   context: GuestStorefrontDiscoveryContextRunContext,
 ) {
@@ -261,7 +332,8 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
     return denied();
   }
   const { sellerId } = admission;
-  const enrollment = yield* readStorefrontClientEnrollment(context);
+  const evaluatedAt = yield* DateTime.now;
+  const { enrollment, policy } = yield* openOwnerTransaction(input, context, sellerId, evaluatedAt);
   if (Option.isNone(enrollment)) {
     yield* logDiscoveryFailure(scope, 'CccScopeEnrollmentUnavailable');
     return unavailable();
@@ -270,26 +342,40 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
     return denied();
   }
 
-  const evaluatedAt = yield* DateTime.now;
-  const storefront = yield* readCurrentStorefront(input, context, evaluatedAt);
-  if (storefront.kind !== 'CURRENT') {
-    if (storefront.kind === 'DENIED') {
-      return denied();
-    }
-    yield* logDiscoveryFailure(
-      scope,
-      storefront.kind === 'UNVERIFIABLE' ? 'CccRegistryApplicationUnverifiable' : 'CccRegistryInitialUnavailable',
-    );
-    return unavailable();
-  }
-
   const bootstrap = yield* bootstrapRequest(input, sellerId);
   if (Option.isNone(bootstrap)) {
     return denied();
   }
+  yield* checkMarketBootstrapScope(bootstrap.value, scope);
 
   // Market receives the public Guest class, never a shopper, service-principal ID or session.
-  const { result } = yield* runMarketBootstrapResolution(bootstrap.value, context, evaluatedAt);
+  const opening = yield* Effect.all(
+    [
+      readCurrentStorefront(input, context, evaluatedAt).pipe(
+        timeGuestDiscoveryPhase('registry'),
+        Effect.flatMap((initial) => (initial.kind === 'CURRENT' ? Effect.succeed(initial) : Effect.fail(initial))),
+      ),
+      askEligibleMarketTuples(bootstrap.value, context, evaluatedAt).pipe(timeGuestDiscoveryPhase('eligible')),
+    ],
+    { concurrency: 2 },
+  ).pipe(Effect.result);
+  if (Result.isFailure(opening)) {
+    const refused = opening.failure;
+    if (refused.kind === 'DENIED') {
+      return denied();
+    }
+    yield* logDiscoveryFailure(scope, registryUnavailableStage(refused.kind, 'initial'));
+    return unavailable();
+  }
+  const [storefront, eligible] = opening.success;
+
+  const { result } = yield* resolveMarketBootstrap(
+    bootstrap.value,
+    context,
+    evaluatedAt,
+    eligible,
+    policyReadFor(sellerId, policy),
+  ).pipe(timeGuestDiscoveryPhase('resolve'));
   if (result.marketResolution.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {
     yield* logDiscoveryFailure(scope, marketUnavailableStage(result));
     return unavailable();
@@ -299,15 +385,12 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
     return denied();
   }
   const checkedAt = yield* DateTime.now;
-  const current = yield* readCurrentStorefront(input, context, checkedAt);
+  const current = yield* readCurrentStorefront(input, context, checkedAt).pipe(timeGuestDiscoveryPhase('recheck'));
   if (current.kind !== 'CURRENT') {
     if (current.kind === 'DENIED') {
       return denied();
     }
-    yield* logDiscoveryFailure(
-      scope,
-      current.kind === 'UNVERIFIABLE' ? 'CccRegistryApplicationUnverifiable' : 'CccRegistryRecheckUnavailable',
-    );
+    yield* logDiscoveryFailure(scope, registryUnavailableStage(current.kind, 'recheck'));
     return unavailable();
   }
   // Both legs must state one material fact: the same application, revision and registered interval.
@@ -328,6 +411,11 @@ export const runGuestStorefrontDiscoveryContext = Effect.fn('GuestStorefrontDisc
     ),
   );
 });
+
+export const runGuestStorefrontDiscoveryContext = (
+  input: GuestStorefrontDiscoveryContextRequest,
+  context: GuestStorefrontDiscoveryContextRunContext,
+) => admitGuest(input, context).pipe(withGuestDiscoveryTiming(context.scope));
 
 const guestStorefrontDiscoveryContextEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
