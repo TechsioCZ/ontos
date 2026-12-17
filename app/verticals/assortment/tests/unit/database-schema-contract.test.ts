@@ -537,7 +537,44 @@ it('issues one immutable seal per build and keeps a build row unchanged after BE
   const sql = coverageMigration();
   expect(sql).toContain(`CONSTRAINT "guest_coverage_seals_digest_ck" CHECK ("digest" ~ '^v1-[0-9a-f]{64}$')`);
   expect(sql).toContain('CONSTRAINT "guest_coverage_seals_validity_ck" CHECK ("valid_until" > "valid_from")');
-  expect(sql).toContain(`CONSTRAINT "guest_coverage_builds_channel_ck" CHECK ("channel" = 'B2C')`);
+});
+
+const SnapshotChecksSchema = Schema.fromJsonString(
+  Schema.Struct({
+    ddl: Schema.Array(
+      Schema.Struct({
+        entityType: Schema.String,
+        name: Schema.String,
+        table: Schema.optional(Schema.String),
+        value: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+);
+/** The checks of one table in the newest snapshot, which the typed schema is diffed against. */
+const latestSnapshotChecks = (table: string) => {
+  const latest = EffectArray.sort(readdirSync(migrationRoot), Order.String).at(-1);
+  const { ddl } = Schema.decodeUnknownSync(SnapshotChecksSchema)(
+    readFileSync(new URL(`${latest ?? ''}/snapshot.json`, migrationRoot), 'utf-8'),
+  );
+  return ddl.filter((entity) => entity.entityType === 'checks' && entity.table === table);
+};
+
+it('lets a build name a Counterparty exactly when it is a B2B build', () => {
+  // A Guest build is B2C and names no Counterparty; a Counterparty build is B2B and always names its Counterparty.
+  const predicate = `("channel" = 'B2C' and "counterparty_id" is null) or ("channel" = 'B2B' and "counterparty_id" is not null)`;
+  const audience = onlyMigration('_counterparty-coverage-audience');
+  expect(audience).toContain(
+    'ALTER TABLE "assortment"."guest_coverage_builds" DROP CONSTRAINT "guest_coverage_builds_channel_ck";',
+  );
+  expect(audience).toContain(
+    `ALTER TABLE "assortment"."guest_coverage_builds" ADD CONSTRAINT "guest_coverage_builds_audience_ck" CHECK (${predicate});`,
+  );
+  expect(checkNames(guestCoverageBuilds)).toContain('guest_coverage_builds_audience_ck');
+  expect(checkNames(guestCoverageBuilds)).not.toContain('guest_coverage_builds_channel_ck');
+  const live = latestSnapshotChecks('guest_coverage_builds');
+  expect(live.map(({ name }) => name)).not.toContain('guest_coverage_builds_channel_ck');
+  expect(live.find(({ name }) => name === 'guest_coverage_builds_audience_ck')).toMatchObject({ value: predicate });
 });
 
 it('lets a catch-up continue only an existing seal of its own tenant and selling Legal Entity', () => {
