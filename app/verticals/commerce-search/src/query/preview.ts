@@ -130,6 +130,7 @@ const coversDraftSchedule = (
 
 const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   result: Effect.Success<ReturnType<typeof runBoundDiscoveryQuery>>,
+  { configuration }: DiscoveryQueryBinding,
 ) {
   const observation = readVerifiedDiscoveryPage(result.verifiedPage);
   const { total } = result.page;
@@ -139,7 +140,14 @@ const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   }
   const hits = yield* assembleProducts(observation);
   // Full search requests no facet counts; an empty projection is not a measured result.
-  return { observation, page: { productRefs: hits.map(({ identity }) => identity.productRef), total } };
+  return {
+    observation,
+    page: {
+      groupOrder: configuration.options.groupOrder,
+      productRefs: hits.map(({ identity }) => identity.productRef),
+      total,
+    },
+  };
 });
 
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
@@ -258,7 +266,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   const compare = (binding: DiscoveryQueryBinding) =>
     runBoundDiscoveryQuery(input, binding, context).pipe(
       Effect.catchIf(Schema.is(QueryInvalid), () => Effect.fail(unavailable())),
-      Effect.flatMap(comparisonSide),
+      Effect.flatMap((result) => comparisonSide(result, binding)),
     );
   const [{ observation: baseline, page: live }, { observation: candidate, page: proposed }] = yield* Effect.all(
     [compare(bindings.live), compare(bindings.proposed)],

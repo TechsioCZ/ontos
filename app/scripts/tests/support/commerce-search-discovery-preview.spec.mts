@@ -8,6 +8,7 @@ type Input = Pick<
 >;
 export const previewResults = (input: Input) => {
   const side = (...indexes: number[]) => ({
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     productRefs: indexes.map((index) => ({
       moduleId: 'commerce.catalog',
       resourceId: index === 7 ? input.productId : (input.rankingProductIds[index] ?? input.hiddenProductId),

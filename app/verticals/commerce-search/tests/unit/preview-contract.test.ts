@@ -49,8 +49,16 @@ describe('governed preview contracts', () => {
   });
 
   it('releases only an empty outcome or two complete comparison sides', () => {
-    const live = { productRefs: [], total: 0 };
+    const live = { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'], productRefs: [], total: 0 };
     const comparison = { kind: 'comparison', live, proposed: live };
+    expect(
+      Option.isSome(
+        result({ ...comparison, proposed: { ...live, groupOrder: ['CONTENT', 'CATEGORIES', 'PRODUCTS'] } }),
+      ),
+    ).toBe(true);
+    const { groupOrder: _order, ...unordered } = live;
+    expect(Option.isNone(result({ ...comparison, live: unordered }))).toBe(true);
+    expect(Option.isNone(result({ ...comparison, live: { ...live, groupOrder: ['PRODUCTS', 'CONTENT'] } }))).toBe(true);
     expect(Option.isSome(result({ kind: 'empty_query' }))).toBe(true);
     expect(Option.isSome(result(comparison))).toBe(true);
     expect(Option.isNone(result({ ...comparison, live: { ...live, facets: { state: 'unavailable' } } }))).toBe(true);

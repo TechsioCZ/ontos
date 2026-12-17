@@ -191,6 +191,8 @@ interface Settings {
   readonly cursor?: boolean;
   readonly draft?: 'missing' | 'protected-alias' | 'scheduled' | 'semantic' | 'unsupported-sort';
   readonly draftCondition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
+  /** A group order only the draft sets; the active revision keeps the default. */
+  readonly draftOrder?: readonly ('CATEGORIES' | 'CONTENT' | 'PRODUCTS')[];
   readonly expireReceipt?: boolean;
   /** The Product the staff read authorizes Explain for. */
   readonly explain?: ReturnType<typeof productRef>;
@@ -418,6 +420,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
                         ? [{ enabled: false, key: { kind: 'CONTENT_TITLE' } } as const]
                         : []),
                     ],
+                    groupOrder:
+                      selected === revisionId && settings.draftOrder !== undefined
+                        ? settings.draftOrder
+                        : discoveryDefaultsV1.options.groupOrder,
                     priceAvailabilityPolicy: 'PRODUCT_LEVEL',
                     semanticEnabled: selected === revisionId && settings.draft === 'semantic',
                   },
@@ -699,6 +705,30 @@ describe('Guest configuration preview', () => {
     }),
   );
 
+  it.effect('shows each side in the group order of its own configuration, with the reads of the default order', () =>
+    Effect.gen(function* draftOrder() {
+      const control = yield* fixture();
+      const controlled = yield* control.run();
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'] as const;
+      const test = yield* fixture({ draftOrder: reordered });
+      const result = yield* test.run();
+      expect(result).toMatchObject({
+        kind: 'comparison',
+        live: { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'] },
+        proposed: { groupOrder: reordered },
+      });
+      // Only the proposed order differs; the pages, the reads and the Core requests are the default order's.
+      expect(controlled).toMatchObject({ proposed: { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'] } });
+      const sides = (answer: typeof result) => (answer.kind === 'comparison' ? [answer.live, answer.proposed] : []);
+      const [live, proposed] = sides(result);
+      const [controlLive, controlProposed] = sides(controlled);
+      expect(live).toEqual(controlLive);
+      expect(proposed).toEqual({ ...controlProposed, groupOrder: reordered });
+      expect(test.steps).toEqual(control.steps);
+      expect(test.requests).toEqual(control.requests);
+    }),
+  );
+
   it.effect('reuses serving when full role bindings differ only by key order', () =>
     Effect.gen(function* reuseServing() {
       const test = yield* fixture({ reuse: true });
@@ -729,7 +759,7 @@ describe('Guest configuration preview', () => {
   it.effect('distinguishes a verified no-match from incomplete owner evidence', () =>
     Effect.gen(function* confirmedEmpty() {
       const test = yield* fixture({ noMatch: true });
-      const empty = { productRefs: [], total: 0 };
+      const empty = { groupOrder: discoveryDefaultsV1.options.groupOrder, productRefs: [], total: 0 };
       expect(yield* test.run()).toEqual({ kind: 'comparison', live: empty, proposed: empty });
       expect(test.steps.filter((step) => step === 'coverage')).toHaveLength(2);
     }),

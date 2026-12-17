@@ -19,7 +19,7 @@ import {
 import { StaffPreviewAuthorizeRequestSchema } from '../../../verticals/commerce-search/shared/apis/staff-preview-authorize.ts';
 import { executeGuestPreviewWithAuthorization } from '../../../verticals/commerce-search/src/api/guest-preview-client.ts';
 import { executeStaffPreviewAuthorizeWithAuthorization } from '../../../verticals/commerce-search/src/api/staff-preview-authorize-client.ts';
-import { discoveryRankingCorpus } from './commerce-search-discovery-expected.mts';
+import { discoveryDefaultGroupOrder, discoveryRankingCorpus } from './commerce-search-discovery-expected.mts';
 
 const sameScope = Struct.makeEquivalence({
   compositionRevision: Equivalence.String,
@@ -97,7 +97,12 @@ export const runDiscoveryPreview = Effect.fnUntraced(
       resourceType: 'commerce.catalog.product',
       tenantId,
     });
-    const side = (ordered: readonly string[]) => ({ productRefs: ordered.map(ref), total: ordered.length });
+    // Neither the active revision nor the draft configures a group order.
+    const side = (ordered: readonly string[]) => ({
+      groupOrder: discoveryDefaultGroupOrder,
+      productRefs: ordered.map(ref),
+      total: ordered.length,
+    });
     const random = yield* SecureRandom.SecureRandom;
     const proofs = MutableHashSet.empty<Redacted.Redacted>();
     const credentials = MutableHashSet.empty<Redacted.Redacted>();

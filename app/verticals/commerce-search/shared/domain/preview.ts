@@ -2,6 +2,7 @@ import { InitialFullSearchIntentSchema } from './full-search-intent.ts';
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import {
+  StorefrontFullSearchResultsSchema,
   StorefrontSearchEmptySchema,
   StorefrontSearchProductPageSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
@@ -29,7 +30,9 @@ export const GuestPreviewRequestSchema = Schema.Struct({
   request: StaffPreviewAuthorizeRequestSchema,
 });
 
+/** One side's Products and the group order of the configuration that side was computed under. */
 const side = Schema.Struct({
+  groupOrder: StorefrontFullSearchResultsSchema.fields.groupOrder,
   productRefs: Schema.Array(productRef).check(Schema.isMaxLength(pageSize)),
   total: StorefrontSearchProductPageSchema.fields.total.schema.fields.value,
 });
