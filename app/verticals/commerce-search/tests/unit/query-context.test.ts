@@ -39,6 +39,7 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
+import { LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
@@ -199,6 +200,8 @@ const expectRetryableUnavailable = (
   expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
 };
 const empty = { layers: [], schemaVersion: 1 } as const;
+const brandEnabled = (config: Effect.Success<ReturnType<typeof readEffectiveConfiguration>>) =>
+  config.options.fields.find(({ key }) => key.kind === 'BRAND_NAME')?.enabled;
 const configurationLayers = Layer.merge(CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive);
 
 /** A Drizzle database whose session records every statement and answers no rows. */
@@ -812,6 +815,67 @@ describe('guest discovery context', () => {
       expect(yield* read(nextDiscovery)).toBe(next);
       expectRetryableUnavailable(yield* Effect.flip(read()));
       expect(sectionLoads).toBe(5);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+
+  it.effect('answers the next query under an activation that retires a synonym or switches a field off', () =>
+    Effect.gen(function* nextActivation() {
+      const now = yield* testNow;
+      const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', context);
+      const television = {
+        from: 'TV',
+        kind: 'ONE_WAY',
+        languageTag: 'cs',
+        revision: '1',
+        ruleId: 'television',
+        to: ['televizor'],
+      } as const;
+      const added = { changes: [{ kind: 'ADD', rule: television }], kind: 'TENANT' } as const;
+      const sections = {
+        1: { lexicon: [added], options: [] },
+        // The activation retires the synonym in its defining layer and switches the Brand field off.
+        2: {
+          lexicon: [{ ...added, changes: [{ kind: 'RETIRE', ruleId: television.ruleId }, ...added.changes] }],
+          options: [{ kind: 'TENANT', options: { fields: [{ enabled: false, key: { kind: 'BRAND_NAME' } }] } }],
+        },
+      } as const;
+      let generation: 1 | 2 = 1;
+      const repository: QueryConfigurationReads = {
+        loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
+        loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+        // The retirement ledger holds the rule from the activation that retired it on.
+        loadRetirements: () => Effect.sync(() => (generation === 2 ? [{ ruleId: television.ruleId }] : [])),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () =>
+          Effect.sync(() => ({
+            lexicon: Schema.decodeUnknownSync(LexiconSectionSchema)({
+              layers: sections[generation].lexicon,
+              schemaVersion: 1,
+            }),
+            merchandising: empty,
+            options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+              layers: sections[generation].options,
+              schemaVersion: 1,
+            }),
+          })),
+      };
+      const before = yield* readEffectiveConfiguration(discovery, repository, scope);
+      expect(before.lexicon.map(({ ruleId }) => ruleId)).toEqual([television.ruleId]);
+      expect(brandEnabled(before)).toBe(true);
+
+      generation = 2;
+      // A read admitted under the earlier activation never answers with its cached configuration.
+      expectRetryableUnavailable(yield* Effect.flip(readEffectiveConfiguration(discovery, repository, scope)));
+      const next = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, 2))));
+      const after = yield* readEffectiveConfiguration(
+        yield* establishDiscoveryContext('cs', next.context),
+        repository,
+        scope,
+      );
+      expect(after.generation).toBe(2);
+      expect(after.lexicon).toEqual([]);
+      expect(brandEnabled(after)).toBe(false);
     }).pipe(Effect.provide(configurationLayers)),
   );
 

@@ -719,7 +719,8 @@ const fixture = Effect.fnUntraced(function* fixture({
         return Option.isSome(recorder) ? recorder.value.ownerCall(name)(run) : run;
       }),
     );
-  const generationNumber = Number(effectivePatch !== undefined);
+  /** The active configuration head; a test advances it to model an activation, which promotes the lane with it. */
+  const configuration = { generation: Number(effectivePatch !== undefined), sectionLoads: 0 };
   /** The fence statements of the fast path, with the Catalog arguments each named. */
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
@@ -733,7 +734,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const nextGenerationRead: PauseGate & { delayMs: number; missing: boolean } = { delayMs: 0, missing: false };
   const laneEntry = () =>
     Option.some({
-      configurationGeneration: generationNumber,
+      configurationGeneration: configuration.generation,
       lane: {
         analyzerIdentity: 'none',
         attributeRoleBindings,
@@ -885,18 +886,22 @@ const fixture = Effect.fnUntraced(function* fixture({
     operationAt: now,
     services: () => ({
       configuration: {
-        loadActive: () => Effect.succeed(Option.some({ generation: generationNumber, revisionId: 'options' })),
-        loadHead: () => Effect.succeed({ activeGeneration: generationNumber }),
+        loadActive: () =>
+          Effect.sync(() => Option.some({ generation: configuration.generation, revisionId: 'options' })),
+        loadHead: () => Effect.sync(() => ({ activeGeneration: configuration.generation })),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: () =>
-          Effect.succeed({
-            lexicon: emptySection,
-            merchandising: emptySection,
-            options:
-              effectivePatch === undefined
-                ? emptySection
-                : { layers: [{ kind: 'TENANT', options: effectivePatch }], schemaVersion: 1 },
+          Effect.sync(() => {
+            configuration.sectionLoads += 1;
+            return {
+              lexicon: emptySection,
+              merchandising: emptySection,
+              options:
+                effectivePatch === undefined
+                  ? emptySection
+                  : { layers: [{ kind: 'TENANT', options: effectivePatch }], schemaVersion: 1 },
+            };
           }),
       },
       directory: {
@@ -1033,6 +1038,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
   return {
     catalogState,
+    configuration,
     context,
     coverageStatuses,
     events,
@@ -3916,6 +3922,28 @@ describe('storefront fast path', () => {
         }).pipe(Effect.provide(keyring)),
     );
   }
+  it.effect.each(['listing', 'full', 'suggestions'] as const)(
+    'answers the next warm Guest %s under the configuration activated since its memo',
+    (operation) =>
+      Effect.gen(function* answerUnderActivation() {
+        const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operations[operation], memo);
+        const first = yield* yield* read();
+        const loaded = selected.configuration.sectionLoads;
+        // A warm read reuses the configuration its lane memo was made with.
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBe(loaded);
+        // The activation moves the head and promotes the lane in one transaction; the next read's fence sees it,
+        // drops the memo and answers under the configuration read at the new generation.
+        selected.configuration.generation += 1;
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBeGreaterThan(loaded);
+        const reloaded = selected.configuration.sectionLoads;
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBe(reloaded);
+      }).pipe(Effect.provide(keyring)),
+  );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();
