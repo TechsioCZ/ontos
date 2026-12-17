@@ -150,6 +150,7 @@ const memoKey = (key: DiscoveryLaneKey, registration: string | undefined): strin
 const admissionLive = ({ admitted, at }: AdmissionMemo, now: DateTime.Utc): boolean => {
   const materialEnd = admitted.materialBasis?.interval.validUntil;
   return (
+    !DateTime.isLessThan(now, at) &&
     DateTime.isLessThan(now, DateTime.add(at, ADMISSION_REUSE)) &&
     (admitted.nextApplicabilityBoundary === undefined ||
       DateTime.isLessThan(now, admitted.nextApplicabilityBoundary)) &&
@@ -342,9 +343,22 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   guest: GuestRequest,
   now: DateTime.Utc,
 ) {
-  const kept = Effect.map(Ref.get(slot.memos), ({ admissions }) =>
-    Option.filter(Option.fromNullishOr(admissions.get(slot.key)), (memo) => admissionLive(memo, now)),
-  );
+  const kept = Effect.gen(function* readAdmission() {
+    const memo = (yield* Ref.get(slot.memos)).admissions.get(slot.key);
+    if (memo === undefined) {
+      return Option.none<AdmissionMemo>();
+    }
+    if (admissionLive(memo, yield* DateTime.now)) {
+      return Option.some(memo);
+    }
+    // A clock correction must never revive a rejected lease. Do not remove a concurrent replacement.
+    yield* Ref.update(slot.memos, (memos) =>
+      memos.admissions.get(slot.key) === memo
+        ? { ...memos, admissions: withoutEntry(memos.admissions, slot.key) }
+        : memos,
+    );
+    return Option.none<AdmissionMemo>();
+  });
   const make = Effect.gen(function* makeAdmission() {
     const generations = yield* readGenerations(context);
     if (Option.isNone(generations)) {
@@ -617,12 +631,22 @@ const makeHandle = ({
     cancelRestart: Ref.set(signal, 'none'),
     configuration: lane.configuration,
     discovery: lane.discovery,
-    // Core rejected this publication before the owner fence could certify either memo.
-    laneMoved: Ref.update(slot.memos, (memos) =>
-      memos.admissions.get(slot.key) === admission
-        ? { ...memos, admissions: withoutEntry(memos.admissions, slot.key) }
-        : memos,
-    ).pipe(Effect.andThen(moved('lane'))),
+    // Core rejected the lane before release. Only unchanged owners can justify reusing the original Guest lease.
+    laneMoved: Effect.gen(function* restartRejectedLane() {
+      const generations = yield* readGenerations(context);
+      const now = yield* DateTime.now;
+      const retain =
+        Option.isSome(generations) &&
+        sameGenerations(generations.value, admission.generations) &&
+        admissionLive(admission, now);
+      yield* Ref.update(slot.memos, ({ admissions, asking, lanes }) => ({
+        admissions: !retain && admissions.get(slot.key) === admission ? withoutEntry(admissions, slot.key) : admissions,
+        asking,
+        lanes: lanes.get(slot.key) === lane ? withoutEntry(lanes, slot.key) : lanes,
+      }));
+      yield* Ref.set(signal, 'moved');
+      return yield* fenceUnavailable(scope, 'FastLaneMoved');
+    }),
     release,
   };
 };
