@@ -266,16 +266,18 @@ const sourceSyncMembershipNamespaces = (policy: SourceSyncProcessingPolicy): rea
 ];
 
 /**
- * Symmy's intake of an organisation's membership: the CUSTOMER_GROUP_MEMBERSHIP record of the group's membership source,
- * naming the counterparty's purchasing profile as the organisation's group membership. An organisation is never a
- * Privacy subject, so no subject admission or CHILD binding exists for it; in source-sync mode the policy answers it.
+ * Symmy's intake of a member of a group: the CUSTOMER_GROUP_MEMBERSHIP record of the group's membership source, naming
+ * an organisation's purchasing profile as its group membership, or a person's retail profile. In source-sync mode the
+ * policy answers it without a subject admission or CHILD binding: an organisation is never a Privacy subject, and the
+ * person's own customer record was already decided by the same policy when it was imported.
  */
-const isOrganizationMembershipIntake = (request: SourceProcessingEligibilityRequest) =>
+const isMembershipIntake = (request: SourceProcessingEligibilityRequest) =>
   request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
   request.operation === SymmyCustomerSourceIntakeOperation &&
   request.source?.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' &&
-  request.target?.kind === 'COUNTERPARTY_PURCHASING_PROFILE' &&
-  request.organizationBusinessUse === 'GROUP_MEMBERSHIP' &&
+  ((request.target?.kind === 'COUNTERPARTY_PURCHASING_PROFILE' &&
+    request.organizationBusinessUse === 'GROUP_MEMBERSHIP') ||
+    (request.target?.kind === 'RETAIL_CUSTOMER_PROFILE' && request.organizationBusinessUse === undefined)) &&
   request.describedSubjectSource === undefined &&
   request.partySourceReference === undefined &&
   request.preparation === undefined;
@@ -283,12 +285,12 @@ const isOrganizationMembershipIntake = (request: SourceProcessingEligibilityRequ
 /**
  * Under the group membership route the policy answers only what a membership needs: Commerce's read of the member's
  * current profile, Party's evidence read of the member, the membership write (and its receipt recovery) and Symmy's
- * intake of an organisation's membership. Every customer write (profile, address, Party create, update, onboarding,
+ * intake of the membership. Every customer write (profile, address, Party create, update, onboarding,
  * contact point) stays with the customers route.
  */
 const isSourceSyncMembershipRouteUse = (request: SourceProcessingEligibilityRequest) =>
   isSourceSyncMembershipUse(request) ||
-  isOrganizationMembershipIntake(request) ||
+  isMembershipIntake(request) ||
   (request.consumerModuleId === commerceConsumer && request.operation === customerProfileSourceRead) ||
   (request.consumerModuleId === partyConsumer && request.operation === partyEvidenceRead);
 
@@ -299,7 +301,7 @@ const sourceSyncRecordMatches = (
 ): boolean => {
   const membership = isSourceSyncMembershipUse(request);
   const intake = request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule;
-  if (intake && isOrganizationMembershipIntake(request)) {
+  if (intake && isMembershipIntake(request)) {
     return (
       sourceSyncMembershipNamespaces(policy).includes(source.namespace) &&
       source.routeRef === policy.groupRouteId &&
@@ -356,11 +358,10 @@ export const sourceSyncProcessingPolicyMatches = (
   const { source } = request;
   const route = readVerifiedGatewayRouteScope(scope);
   if (
-    // Under the group membership route the policy answers only the membership's own uses; a person's membership intake
-    // keeps needing the membership route's standing grant and the person's subject admission.
+    // Under the group membership route the policy answers only the membership's own uses.
     (route?.routeKey === 'customerGroupCustomersBatch' && !isSourceSyncMembershipRouteUse(request)) ||
-    // An organisation's membership intake is answered only on the membership route itself.
-    (isOrganizationMembershipIntake(request) && route?.routeKey !== 'customerGroupCustomersBatch') ||
+    // A membership intake is answered only on the membership route itself.
+    (isMembershipIntake(request) && route?.routeKey !== 'customerGroupCustomersBatch') ||
     request.consumerModuleId === CommunicationsSourceProcessingConsumerModule ||
     scope.tenantId !== policy.tenantId ||
     scope.legalEntityId !== policy.legalEntityId ||
@@ -450,7 +451,7 @@ const nativeIntakeRequestMatches = (
     );
   }
   // An organisation's membership names its business use; every other selected record names none.
-  if (selected && isOrganizationMembershipIntake(request)) {
+  if (selected && isMembershipIntake(request)) {
     return true;
   }
   if (
