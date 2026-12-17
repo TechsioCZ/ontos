@@ -1,3 +1,5 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
@@ -31,6 +33,7 @@ import {
   Clock,
   ConfigProvider,
   Context,
+  DateTime,
   Deferred,
   Effect,
   Exit,
@@ -148,7 +151,7 @@ interface Outbound {
   readonly audience?: string;
   readonly body: string;
   readonly headers: readonly (readonly [name: string, value: string])[];
-  readonly kind: 'exchange' | 'proof' | 'registry' | 'search' | 'session';
+  readonly kind: 'exchange' | 'read' | 'proof' | 'registry' | 'search' | 'session';
   readonly url: string;
 }
 
@@ -160,6 +163,7 @@ type SearchAnswer =
 /** Scripted owner answers, changed before sending a request. */
 interface OwnerAnswers {
   failedExchange?: string;
+  listingReads?: Schema.JsonObject[];
   proof: Schema.JsonObject | 'network failure';
   registry: 'CURRENT' | 'NOT_CURRENT';
   search: SearchAnswer;
@@ -187,6 +191,12 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     registry: 'CURRENT',
     search: searchAnswer({ state: 'empty_query' }),
     session: 'authenticated',
+  };
+  const grantToken = (audience: string, pathname: string) => {
+    if (answers.listingReads !== undefined && audience !== 'storefront-registry') {
+      return `grant-${calls.length}`;
+    }
+    return pathname.endsWith('/auth/identity/external/gateway-context') ? 'customer' : 'delegated';
   };
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -220,8 +230,17 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
         apiBaseUrl: `/${audience}-api`,
         compositionRevision: answers.wrongRelease === audience ? 'a'.repeat(64) : compositionRevision,
         expiresAt: Math.floor(issuedMillis / 1000) + 60,
-        token: pathname.endsWith('/auth/identity/external/gateway-context') ? 'customer' : 'delegated',
+        token: grantToken(audience, pathname),
       });
+    }
+    if (
+      answers.listingReads !== undefined &&
+      pathname.includes('/reads/') &&
+      !pathname.startsWith('/storefront-registry-api/')
+    ) {
+      calls.push({ ...sent, kind: 'read' });
+      const answer = answers.listingReads.shift();
+      return answer === undefined ? new Response(null, { status: 404 }) : json(200, answer);
     }
     if (pathname === '/commerce-customer-context-api/reads/issue-storefront-discovery-proof') {
       calls.push({ ...sent, kind: 'proof' });
@@ -1089,6 +1108,7 @@ const retailRequest = { body: retailBody, headers: signedHeaders };
 const expectPrivate = (
   edge: { readonly logs: readonly unknown[]; readonly spans: readonly Tracer.NativeSpan[] },
   answer: { readonly headers: Outbound['headers']; readonly status: number; readonly text: string },
+  additionalSecrets: readonly string[] = [],
 ) => {
   const exceptions = edge.spans.flatMap(({ status }) =>
     Predicate.isTagged(status, 'Ended') && Exit.isFailure(status.exit)
@@ -1104,6 +1124,7 @@ const expectPrivate = (
     continuationProof,
     retail.retailProfileId,
     portalSession.sessionRef,
+    ...additionalSecrets,
   ]) {
     expect(diagnostics.includes(secret)).toBe(false);
   }
@@ -1165,6 +1186,260 @@ const expectRetailHops = (
 };
 
 describe('Retail public Product listing', () => {
+  it.effect.each(['fresh', 'replayed'] as const)(
+    'spends eight attempts on signed one-unit pricing with %s renewal',
+    (renewal) =>
+      Effect.gen(function* pricedListing() {
+        const edge = yield* makeEdge(Effect.void, 8);
+        const { answers, calls } = edge.owners;
+        const operationTime = new Date(frozenMillis).toISOString();
+        const validUntil = new Date(frozenMillis + 25_000).toISOString();
+        const wire = makeCatalogSearchPricingWire({
+          amount: '1',
+          assessedAt: DateTime.makeUnsafe(frozenMillis),
+          tenantId,
+          validUntil: DateTime.makeUnsafe(pricingLeaseEnd(operationTime)),
+        });
+        const { expectedBasis, group, id, response } = wire;
+        const marketId = id(12);
+        const buyerId = id(15);
+        expect(buyerId).not.toBe(principalId);
+        const sellingLegalEntityId = '70000000-0000-4000-8000-000000000001';
+        const profileId = retail.retailProfileId;
+        const scope = {
+          channelId: 'B2C',
+          currencyCode: 'CZK',
+          marketId,
+          operationTime,
+          outcome: 'ISSUED',
+          sellingLegalEntityId,
+          validUntil,
+        };
+        const page = (seed: number) => ({
+          appliedSort: 'RELEVANCE',
+          products: {
+            hits: [{ ...productHit, identity: { kind: 'product', productRef: wire.productRef } }],
+            total: { kind: 'exact', value: 1 },
+          },
+          retailPricing: {
+            catalog: {
+              kind: 'verified',
+              pricing: {
+                ...response,
+                handoffs: response.handoffs.map(({ evidence, ...handoff }, index) => ({
+                  ...handoff,
+                  evidence: { ...evidence, membership: { ...evidence.membership, attestationId: id(seed + index) } },
+                })),
+              },
+              selections: { basis: expectedBasis, kind: 'verified', products: [group] },
+            },
+            context: {
+              channel: 'B2C',
+              evaluatedAt: operationTime,
+              evidenceRef: `v1:${'a'.repeat(64)}`,
+              languageTag: locale,
+              marketId,
+              nextApplicabilityBoundary: validUntil,
+              principalId: buyerId,
+              retailProfileId: profileId,
+              sellingLegalEntityId,
+              storefrontAppId: 'shop-a',
+              storefrontApplicationId: id(13),
+              subject: { bindingId: id(14), kind: 'RETAIL', profileId },
+              tenantId,
+              visibility: 'PUBLIC',
+            },
+            publication: 'b'.repeat(64),
+            validUntil,
+          },
+          state: 'results',
+        });
+        const purchasingContext = {
+          accessDecision: { decisionRef: 'access', decisionRevision: '1' },
+          actor: { kind: 'PRINCIPAL', principalId: buyerId },
+          commercialSettingsDecision: { decisionRef: 'settings', decisionRevision: '1' },
+          contextRef: 'context',
+          contextRevision: '1',
+          currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency', resolutionRevision: '1' },
+          subject: {
+            authorizationSubject: { kind: 'RETAIL' },
+            kind: 'PROFILE',
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: profileId,
+              resourceType: 'commerce.customer-context.retail-customer-profile',
+              tenantId,
+            },
+          },
+        };
+        const original = page(20);
+        const purchases = original.retailPricing.catalog.pricing.handoffs.map((catalog, index) => ({
+          decision: {
+            commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId },
+            currencyCode: 'CZK',
+            lines: [
+              { catalog, occurrenceId: `selection-${index}`, pricingBasis: { quantity: '1', unitRef: wire.unitRef } },
+            ],
+            monetaryBoundary: 'PRE_TAX',
+            operationTime,
+            purchasingContext,
+            tenantId,
+          },
+          subject: purchasingContext.subject,
+        }));
+        answers.listingReads = [
+          issued,
+          original,
+          { ...scope, marketContextRef: 'market' },
+          {
+            ...scope,
+            purchasingContext,
+          },
+          {
+            kind: 'verified',
+            prices: ['12.50', '25.75']
+              .map((amount, index) => ({
+                amount,
+                currencyCode: 'CZK',
+                monetaryBoundary: 'PRE_TAX',
+                nextApplicabilityBoundary: validUntil,
+                observedAt: operationTime,
+                occurrenceId: `selection-${index}`,
+              }))
+              .toReversed(),
+          },
+          { ...issued, discoveryProof: continuationProof },
+          page(renewal === 'fresh' ? 30 : 20),
+        ];
+        const answer = yield* edge.send('search.list', {
+          body: { locale, query: canary, retail: { marketId, pricing: 'one_unit', retailProfileId: profileId } },
+          headers: signedHeaders,
+        });
+        const proof = [customerAudience, 'issue-storefront-discovery-proof', 'customer'] as const;
+        const search = [searchAudience, 'storefront-product-search', 'workload'] as const;
+        const steps = [
+          proof,
+          search,
+          [customerAudience, 'storefront-purchasing-context', 'workload'],
+          [customerAudience, 'customer-purchasing-context', 'customer'],
+          ['pricing', 'current-pricing-alternatives', 'customer'],
+          proof,
+          search,
+        ] as const;
+        expect(kindsOf(calls)).toEqual([
+          'storefront-registry',
+          'registry',
+          'session',
+          ...steps.flatMap(([audience]) => [audience, 'read']),
+        ]);
+        const discovery = {
+          channel: 'B2C',
+          languageTag: locale,
+          marketId,
+          retailProfileId: profileId,
+          storefrontAppId: 'shop-a',
+          tenantId,
+        };
+        const question = (proofValue: string) => ({
+          languageTag: locale,
+          query: canary,
+          retail: { discoveryProof: proofValue, marketId, pricing: 'one_unit' },
+        });
+        expect(calls.filter(({ kind }) => kind === 'read').map(({ body }) => JSON.parse(body))).toStrictEqual([
+          discovery,
+          question(discoveryProof),
+          { channel: 'B2C', marketId },
+          { marketContextRef: 'market', subject: { kind: 'RETAIL', profileId } },
+          { purchases },
+          discovery,
+          question(continuationProof),
+        ]);
+        const { compositionRevision } = edge.owners;
+        const correlation = headerOf(answer.headers, 'x-correlation-id');
+        expect(correlation).toMatch(uuid);
+        for (const { body, headers, kind, url } of calls) {
+          expect(headerOf(headers, 'x-correlation-id')).toBe(correlation);
+          expect(headerOf(headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+          expect(headerOf(headers, 'x-trace-id')).toMatch(/^[0-9a-f]{32}$/u);
+          expect(headerOf(headers, 'x-trace-id')).not.toBe(traceQuestion);
+          for (const secret of [discoveryProof, continuationProof]) {
+            expect(JSON.stringify([headers, url])).not.toContain(secret);
+            if (kind !== 'read') {
+              expect(body).not.toContain(secret);
+            }
+          }
+        }
+        for (const [index, [audience, path, actor]] of steps.entries()) {
+          const offset = 3 + 2 * index;
+          const grant = Option.getOrThrow(Option.fromNullishOr(calls[offset]));
+          const read = Option.getOrThrow(Option.fromNullishOr(calls[offset + 1]));
+          expect(grant.url).toBe(
+            `${shellBaseUrl}/auth/${actor === 'customer' ? 'identity/external' : 'delegated'}/gateway-context`,
+          );
+          if (actor === 'workload') {
+            expect(JSON.parse(grant.body)).not.toHaveProperty('authenticationRef');
+            expect(JSON.parse(grant.body)).not.toHaveProperty('providerSubjectId');
+          }
+          expect(new URL(read.url).pathname).toBe(`/${audience}-api/reads/${path}`);
+          expect(headerOf(read.headers, 'authorization')).toBe(`Bearer grant-${offset + 1}`);
+          expect(JSON.parse(grant.body)).toMatchObject({
+            audience,
+            compositionRevision,
+            ...(actor === 'customer'
+              ? { authenticationRef: portalSession.sessionRef, providerSubjectId: portalSession.providerSubjectId }
+              : { legalEntityScope: 'subject', subject: { _tag: 'Assertion' } }),
+          });
+          expect(headerOf(read.headers, 'x-ontos-composition-revision')).toBe(compositionRevision);
+          expect(headerOf(read.headers, 'x-ontos-deadline-ms')).toBe('5000');
+          for (const hop of [grant, read]) {
+            expect(headerOf(hop.headers, 'cookie')).toBeUndefined();
+          }
+        }
+        expect(recordsOf(edge.logs)).toMatchObject([{ correlationId: correlation, routeKey: 'search.list' }]);
+        expect(edge.spans.length).toBeGreaterThan(0);
+        expectPrivate(edge, { ...answer, text: '' }, ['12.50', '25.75']);
+        expectPrivate(edge, answer, [
+          'grant-',
+          buyerId,
+          id(20),
+          id(21),
+          id(30),
+          id(31),
+          ...(renewal === 'replayed' ? ['12.50', '25.75'] : []),
+        ]);
+        if (renewal === 'replayed') {
+          expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+          expect(answer.text).not.toContain('Drill');
+          return;
+        }
+        const display = {
+          authority: 'DISPLAY_ONLY',
+          currencyCode: 'CZK',
+          evaluatedAt: operationTime,
+          outcome: 'PRICED',
+          quantity: '1',
+          taxBasis: 'PRE_TAX',
+          unitId: wire.unitRef.resourceId,
+          variantId: wire.variantRef.resourceId,
+        };
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toStrictEqual({
+          items: [
+            {
+              ...publicProduct,
+              prices: [
+                { ...display, amount: '12.50' },
+                { ...display, amount: '25.75', packageId: wire.optionRef.resourceId },
+              ],
+              productId: wire.productRef.resourceId,
+            },
+          ],
+          sort: 'RELEVANCE',
+          state: 'results',
+          total: 1,
+        });
+      }),
+  );
   it.effect('permits unpriced Retail listings at seven attempts but refuses pricing before proof issuance', () =>
     Effect.gen(function* insufficientPriceBudget() {
       const edge = yield* makeEdge(Effect.void, 7);

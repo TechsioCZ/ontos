@@ -53,6 +53,7 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 import { mapAssortmentReadFailure, mapOwnerChangeFailure } from '../../api/ingress/owner-outcome-mapping.ts';
 import { finishByOf } from '../../api/ingress/visible-product.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { portalSession } from './storefront-wire-edge.ts';
 
 /*
  * The whole edge boundary over HTTP, with a signed storefront token, a controlled clock and a Shell whose answers the
@@ -72,7 +73,14 @@ const probeGroup = <const Name extends 'context' | 'me'>(name: Name) =>
   HttpApiGroup.make(name)
     .add(HttpApiEndpoint.post('read', `/${name}`, { success: probeAnswer }))
     .middleware(StorefrontChannelBoundary);
-const probeApi = HttpApi.make('ChannelBoundaryProbe').add(probeGroup('context')).add(probeGroup('me'));
+const probeApi = HttpApi.make('ChannelBoundaryProbe')
+  .add(probeGroup('context'))
+  .add(probeGroup('me'))
+  .add(
+    HttpApiGroup.make('search')
+      .add(HttpApiEndpoint.post('list', '/search', { success: probeAnswer }))
+      .middleware(StorefrontChannelBoundary),
+  );
 
 type Handle = (
   channel: StorefrontChannelRequestContext,
@@ -160,7 +168,14 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     calls.push([new URL(request.url).pathname, request.headers]);
-    if (new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')) {
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith('/api/portal-auth/get-session')) {
+      return json(200, { session: portalSession, state: 'authenticated' });
+    }
+    if (
+      pathname.endsWith('/auth/delegated/gateway-context') ||
+      pathname.endsWith('/auth/identity/external/gateway-context')
+    ) {
       state.delegations += 1;
       if (refusal !== null) {
         return refusal.clone();
@@ -221,7 +236,7 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
 });
 
 interface EdgeOptions {
-  /** The access class both route groups are declared with. */
+  /** The access class the route groups are declared with. */
   readonly access?: 'read' | 'write';
   readonly environment?: Readonly<Record<string, string>>;
   readonly handle?: Handle;
@@ -342,6 +357,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
             ),
       ),
     ).pipe(Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access)))),
+    HttpApiBuilder.group(probeApi, 'search', (handlers) => handlers.handle('list', answer(handle))).pipe(
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('search'))),
+    ),
     HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
       Layer.provide(storefrontChannelBoundaryLive(entrypoint('me', access))),
     ),
@@ -382,7 +400,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
 
   interface Sent {
     readonly body?: BodyInit;
-    readonly group?: 'context' | 'me';
+    readonly group?: 'context' | 'me' | 'search';
     readonly headers?: Readonly<Record<string, string>>;
     readonly signal?: AbortSignal;
     readonly token?: string;
@@ -792,6 +810,51 @@ describe('Commerce Storefront request budgets', () => {
       expect(over.status).toBe(429);
       expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');
       expect(edge.owners.state.delegations).toBe(2 * maxOwnerAttempts);
+    }),
+  );
+
+  it.effect('shares the signed listing budget across Registry, customer and workload exchanges per request', () =>
+    Effect.gen(function* signedBudget() {
+      const limits = Object.fromEntries(routeLimitEntries(deadlineMillis));
+      const body = JSON.stringify({ retail: {} });
+      let further = 8;
+      const edge = yield* makeEdge({
+        environment: {
+          ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
+          ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
+            ...limits,
+            'search.list': { deadlineMillis, maxBodyBytes: body.length, maxOwnerAttempts: 8 },
+          }),
+        },
+        handle: Effect.fnUntraced(function* alternate(channel: StorefrontChannelRequestContext) {
+          const { customer } = channel;
+          if (customer === undefined) {
+            return yield* Effect.die('expected a verified customer');
+          }
+          for (let index = 0; index < further; index += 1) {
+            yield* index % 2 === 0
+              ? customer.delegate('commerce-customer-context')
+              : channel.delegate('commerce-search');
+          }
+          return 'served';
+        }),
+      });
+      const list = () =>
+        edge.get(shopA, {
+          body,
+          group: 'search',
+          headers: {
+            'content-type': 'application/json',
+            'ontos-customer-session': 'commerce-portal.session_token=portal-canary-1234567',
+          },
+        });
+      const over = yield* list();
+      expect(over.status).toBe(429);
+      expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');
+      expect(edge.owners.state.delegations).toBe(8);
+      further = 7;
+      expect((yield* list()).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(16);
     }),
   );
 
