@@ -177,6 +177,12 @@ const VariantSchema = Schema.Struct({
     Schema.Array(PriceSchema).check(Schema.makeFilter((prices) => priceTierProblem(prices) ?? true)),
   ),
   sku: Schema.optionalKey(text(300)),
+  /**
+   * The ERP's main unit code of the card (Abra), e.g. `ks`, `m`, `kg`. The plan maps it to the shop's unit; a code the
+   * mapping has no unit for is reported unsupported and the rest of the product still imports. Left out, the shop
+   * keeps its unit.
+   */
+  unitCode: Schema.optionalKey(text(16)),
 });
 
 const SymmyProductSchema = Schema.Struct({

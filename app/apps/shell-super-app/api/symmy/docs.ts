@@ -903,6 +903,10 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   no pack: a pack the ERP sent earlier is removed, one staff entered stays. While the ERP's pack is in force staff see
   it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS names the
   field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
+- \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it, for example \`"ks"\`, \`"m"\`,
+  \`"kg"\`, \`"l"\`, \`"bal"\`, \`"pár"\` or \`"sada"\`. \`"St."\` is an alias of \`"ks"\`. The shop takes the variant's unit from
+  it. A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
+  \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -990,6 +994,27 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
                 {
                   identifier: { type: 'variantId', value: 'AKROS-10005-V1' },
                   prices: [{ amount: '18.90', currencyCode: 'CZK' }],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      unitOfMeasure: {
+        summary: 'A metre card (ABRA main unit "m") sold in decimal metres, with no multiple and no pack',
+        value: {
+          products: [
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-0M' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební kabel na metry',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-0M-V' },
+                  packaging: { orderMultiple: null, packageQuantity: null },
+                  prices: [{ amount: '12.50', currencyCode: 'CZK' }],
+                  sku: 'SYMMY-TEST-0M',
+                  unitCode: 'm',
                 },
               ],
             },
