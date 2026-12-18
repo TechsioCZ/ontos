@@ -302,85 +302,36 @@ export const newsCopy: PerLocale<{
   },
 };
 
-/** Blog page chrome and the featured story (the four article cards come from `blogArticles`). */
+/** Blog chrome; the articles themselves are OntOS Content (`src/ontos/articles.ts`). */
 export const blogCopy: PerLocale<{
-  badge: string;
-  date: string;
-  featuredAlt: string;
-  featuredExcerpt: string;
-  featuredTitle: string;
-  latest: string;
-  popularHeading: string;
-  readFull: string;
-  readingTime: string;
+  backToBlog: string;
+  empty: string;
+  intro: string;
   readMore: string;
-  searchHeading: string;
-  searchLabel: string;
-  searchPlaceholder: string;
-  tags: readonly string[];
   title: string;
-  toolsLabel: string;
 }> = {
   cs: {
-    badge: "NÁVODY A RADY",
-    date: "12. února 2026",
-    featuredAlt: "Nerezové šrouby třídy A2 a A4",
-    featuredExcerpt:
-      "Často se setkáváme s otázkou, který nerezový spojovací materiál zvolit. Je pro venkovní terasu lepší A2, nebo kyselinovzdorná A4? Podíváme se na odolnost vůči solím a praktické příklady z praxe.",
-    featuredTitle: "Nerezová ocel A2 vs A4: Kompletní průvodce pro správnou volbu",
-    latest: "Nejnovější příspěvky",
-    popularHeading: "Populární témata",
-    readFull: "Přečíst celý článek",
-    readingTime: "Doba čtení: 6 min",
-    readMore: "Číst více →",
-    searchHeading: "Hledat v článcích",
-    searchLabel: "Hledat v článcích",
-    searchPlaceholder: "Zadejte hledané slovo…",
-    tags: ["# nerez-a2-vs-a4", "# fotovoltaika-montaz", "# utahovaci-momenty", "# normy-din-iso"],
+    backToBlog: "← Zpět na blog",
+    empty:
+      "Zatím jsme nezveřejnili žádný článek. Brzy se tu objeví návody a novinky ze světa spojovacího materiálu.",
+    intro: "Návody, rady a novinky ze světa spojovacího a nerezového materiálu.",
+    readMore: "Číst článek →",
     title: "Blog",
-    toolsLabel: "Nástroje blogu",
   },
   en: {
-    badge: "GUIDES AND ADVICE",
-    date: "12 February 2026",
-    featuredAlt: "A2 and A4 stainless steel screws",
-    featuredExcerpt:
-      "We are often asked which stainless steel fasteners to choose. Which is better for an outdoor terrace: A2 or acid-resistant A4? We look at resistance to salt and at practical examples.",
-    featuredTitle: "Stainless steel A2 vs A4: the complete guide to choosing the right one",
-    latest: "Latest posts",
-    popularHeading: "Popular topics",
-    readFull: "Read the full article",
-    readingTime: "Reading time: 6 min",
-    readMore: "Read more →",
-    searchHeading: "Search articles",
-    searchLabel: "Search articles",
-    searchPlaceholder: "Enter a search term…",
-    tags: [
-      "# stainless-a2-vs-a4",
-      "# solar-mounting",
-      "# tightening-torques",
-      "# din-iso-standards",
-    ],
+    backToBlog: "← Back to the blog",
+    empty:
+      "We have not published any articles yet. Guides and news about fasteners will appear here soon.",
+    intro: "Guides, advice and news about fasteners and stainless steel.",
+    readMore: "Read the article →",
     title: "Blog",
-    toolsLabel: "Blog tools",
   },
   sk: {
-    badge: "NÁVODY A RADY",
-    date: "12. februára 2026",
-    featuredAlt: "Nerezové skrutky triedy A2 a A4",
-    featuredExcerpt:
-      "Často sa stretávame s otázkou, aký nerezový spojovací materiál zvoliť. Je pre vonkajšiu terasu lepšia A2, alebo kyselinovzdorná A4? Pozrieme sa na odolnosť voči soliam a praktické príklady z praxe.",
-    featuredTitle: "Nerezová oceľ A2 vs A4: kompletný sprievodca správnou voľbou",
-    latest: "Najnovšie príspevky",
-    popularHeading: "Populárne témy",
-    readFull: "Prečítať celý článok",
-    readingTime: "Čas čítania: 6 min",
-    readMore: "Čítať viac →",
-    searchHeading: "Hľadať v článkoch",
-    searchLabel: "Hľadať v článkoch",
-    searchPlaceholder: "Zadajte hľadané slovo…",
-    tags: ["# nerez-a2-vs-a4", "# fotovoltaika-montaz", "# utahovacie-momenty", "# normy-din-iso"],
+    backToBlog: "← Späť na blog",
+    empty:
+      "Zatiaľ sme nezverejnili žiadny článok. Čoskoro tu nájdete návody a novinky zo sveta spojovacieho materiálu.",
+    intro: "Návody, rady a novinky zo sveta spojovacieho a nerezového materiálu.",
+    readMore: "Čítať článok →",
     title: "Blog",
-    toolsLabel: "Nástroje blogu",
   },
 };

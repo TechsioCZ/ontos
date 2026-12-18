@@ -61,14 +61,6 @@ interface Branch {
   title: BranchText;
 }
 
-export interface BlogArticle {
-  category: string;
-  date: string;
-  excerpt: string;
-  imageSrc: string;
-  title: string;
-}
-
 /** One storefront brand: everything the shop shows that is not OntOS data or generic shop copy. */
 export interface Brand {
   carousel: readonly BrandCarouselSlide[];
@@ -99,8 +91,6 @@ export interface Brand {
   pages: {
     /** `/o-nas` body (inside the content article). */
     about: PerLocale<ReactNode>;
-    /** `/blog` articles and the featured story image. */
-    blog: { articles: PerLocale<readonly BlogArticle[]>; featuredImage: string };
     /** `/kontakty` locations. */
     branches: readonly Branch[];
     /** `/novinky-a-akce` hero image. */

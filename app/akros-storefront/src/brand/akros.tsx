@@ -4,7 +4,6 @@ import "server-only";
 import type { ReactNode } from "react";
 import { ContentGallery } from "@/components/content-gallery";
 import StoreLink from "@/components/store-link";
-import { blogArticles } from "@/content/editorial";
 import { akrosCopy } from "./akros-copy";
 import type { Brand, GalleryImage, PerLocale } from "./types";
 
@@ -429,13 +428,6 @@ const productionEn = (
   </>
 );
 
-const blogImages = [
-  "/akros/content/blog-outdoor-screw.png",
-  "/storefront/content/blog-torque.png",
-  "/storefront/content/blog-news.png",
-  "/storefront/content/blog-photovoltaics.png",
-] as const;
-
 const about: PerLocale<ReactNode> = { cs: aboutCs, en: aboutEn, sk: aboutSk };
 
 export const akros: Brand = {
@@ -534,10 +526,6 @@ export const akros: Brand = {
   ],
   pages: {
     about,
-    blog: {
-      articles: blogArticles(blogImages),
-      featuredImage: "/storefront/content/blog-featured.png",
-    },
     branches: [
       {
         address: "Chřibská 207/41, 182 00 Praha 8 – Ďáblice",
