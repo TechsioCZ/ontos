@@ -106,7 +106,7 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
       ) {
         return unavailable;
       }
-      const ids = decodeDiscoveryDirectCategoryIds(document, seal.classificationBasis);
+      const ids = decodeDiscoveryDirectCategoryIds(document);
       if (ids === undefined) {
         return unavailable;
       }

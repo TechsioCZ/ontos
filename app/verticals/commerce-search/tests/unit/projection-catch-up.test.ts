@@ -394,7 +394,7 @@ const candidate = (productRef: CatalogSearchProductRef, title = 'Lamp') =>
   ({
     _tag: 'CANDIDATE',
     brand: { kind: 'UNKNOWN' },
-    categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+    categories: { ancestors: [], direct: [] },
     docDigest: 'b'.repeat(64),
     lifecycle: 'ACTIVE',
     locale: basis.locale,
@@ -406,7 +406,7 @@ const candidate = (productRef: CatalogSearchProductRef, title = 'Lamp') =>
     vector: {
       attributes: emptyFamily,
       brand: emptyFamily,
-      classification: { assignments: 0, hierarchy: 0 },
+      classification: emptyFamily,
       codes: emptyFamily,
       localized: { revision: 1, state: 'PRESENT' },
       measurementUnits: emptyFamily,

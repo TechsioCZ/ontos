@@ -95,7 +95,7 @@ const sourceDigest = 'b'.repeat(64);
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   docDigest: sourceDigest,
   lifecycle: 'ACTIVE',
   locale: basis.locale,
@@ -107,7 +107,7 @@ const candidate = {
   vector: {
     attributes: emptyFamily,
     brand: emptyFamily,
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: emptyFamily,
     codes: emptyFamily,
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: emptyFamily,

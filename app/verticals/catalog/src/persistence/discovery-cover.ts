@@ -16,6 +16,7 @@ import { Effect, Option, Schema } from 'effect';
 
 import { productInventoryEpochs, products, searchSourceImpacts } from '../database/schema.ts';
 import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
+import { categorySubtreeProductIds } from './catalog-search-source-impact.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -134,10 +135,13 @@ const breaksRange = (previous: CatalogSearchBasis, basis: CatalogSearchBasis): b
 /**
  * IMPACTED (decision 7c): the complete changed set of one catch-up, in ONE statement that reads the
  * owner basis and the settled ledger in the same snapshot: the distinct Products named by PRODUCT
- * impacts with epoch in `(previousBasis.sourceEpoch, basis.sourceEpoch]`, ascending. `STALE` when
- * `basis` is not current. `REBUILD` when the range holds a SHARED_FAMILY impact, the previous basis
- * has another Tenant, locale or incarnation, a source or inventory epoch above `basis`, a boundary
- * that is present and not after the read instant, or when more than 1000 Products changed.
+ * impacts with epoch in `(previousBasis.sourceEpoch, basis.sourceEpoch]`, together with the Products
+ * assigned anywhere in the subtree of a Category a shared impact of that range is keyed by, ascending.
+ * The subtree is resolved by the same walk as the IMPACT_SINCE read, so a Search patch and its
+ * Assortment check name the same Products. `STALE` when `basis` is not current. `REBUILD` when the
+ * range holds a shared impact not keyed by a Category, the previous basis has another Tenant, locale
+ * or incarnation, a source or inventory epoch above `basis`, a boundary that is present and not
+ * after the read instant, or when more than 1000 Products changed.
  */
 export const readDiscoveryImpacted = (
   executor: CatalogSearchBasisExecutor,
@@ -153,13 +157,19 @@ export const readDiscoveryImpacted = (
     previousBasis.nextBoundary === undefined
       ? sql<boolean>`false`
       : sql<boolean>`${previousBasis.nextBoundary}::text collate "C" <= to_char(read_instant.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+  const keyedCategories = sql`select i.shared_id from ${searchSourceImpacts} i
+    where ${range} and i.impact_kind = 'SHARED_FAMILY' and i.shared_kind = 'CATEGORY'`;
   const productIds = sql<readonly string[]>`array(
-    select distinct i.product_id from ${searchSourceImpacts} i
-    where ${range} and i.impact_kind = 'PRODUCT'
-    order by i.product_id limit ${DISCOVERY_IMPACTED_PRODUCT_LIMIT + 1}
+    select changed.product_id from (
+      select i.product_id from ${searchSourceImpacts} i where ${range} and i.impact_kind = 'PRODUCT'
+      union
+      (${categorySubtreeProductIds(tenantId, keyedCategories)})
+    ) changed
+    order by changed.product_id limit ${DISCOVERY_IMPACTED_PRODUCT_LIMIT + 1}
   )::text[]`;
   const shared = sql<boolean>`exists(
-    select 1 from ${searchSourceImpacts} i where ${range} and i.impact_kind = 'SHARED_FAMILY'
+    select 1 from ${searchSourceImpacts} i
+    where ${range} and i.impact_kind = 'SHARED_FAMILY' and i.shared_kind is distinct from 'CATEGORY'
   )`;
   return Effect.gen(function* impacted() {
     const {

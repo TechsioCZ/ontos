@@ -633,7 +633,6 @@ const fixture = Effect.fnUntraced(function* fixture({
                     ? [{ categoryRef: catalogRef('product-category', '3'), uses: ['FACET'] }]
                     : []),
                 ],
-          revision: { assignments: 1, hierarchy: 1 },
         },
         docDigest: 'b'.repeat(64),
         lifecycle: 'ACTIVE',
@@ -648,7 +647,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         vector: {
           attributes: hasAttributes(variants) ? family : empty,
           brand: family,
-          classification: { assignments: 1, hierarchy: 1 },
+          classification: family,
           codes: variants.length === 0 ? empty : family,
           localized: { revision: 1, state: 'PRESENT' },
           measurementUnits: empty,

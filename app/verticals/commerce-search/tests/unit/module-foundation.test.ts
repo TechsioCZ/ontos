@@ -1413,7 +1413,6 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                       },
                     ]),
               ],
-              revision: { assignments: 1, hierarchy: 1 },
             },
             docDigest: 'b'.repeat(64),
             lifecycle: 'ACTIVE',
@@ -1426,7 +1425,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             vector: {
               attributes: withAxes ? pipelineFamily : pipelineEmpty,
               brand: pipelineFamily,
-              classification: { assignments: 1, hierarchy: 1 },
+              classification: pipelineFamily,
               codes: pipelineEmpty,
               localized: { revision: 1, state: 'PRESENT' },
               measurementUnits: withAxes ? pipelineFamily : pipelineEmpty,

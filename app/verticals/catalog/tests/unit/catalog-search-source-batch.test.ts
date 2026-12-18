@@ -911,7 +911,7 @@ describe('catalog search source batch reader', () => {
       const row = candidateOf(page.rows[0]);
       expect(row).toMatchObject({
         brand: { kind: 'UNKNOWN' },
-        categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+        categories: { ancestors: [], direct: [] },
         lifecycle: activeLifecycle,
         locale: 'cs',
         productRef: productRef(product(1)),
@@ -931,7 +931,7 @@ describe('catalog search source batch reader', () => {
       });
       // The emitted title carries the uses the publication gate decided, and the digest covers them.
       expect([...row.title.uses].toSorted()).toEqual(['DISPLAY', 'MATCH']);
-      expect(row.docDigest).toBe('68a3ac0262ac953bbc0cb6020bc16b098ab553e2c3d6c3adf7173872806f8d7b');
+      expect(row.docDigest).toBe('bea58e5914ca9a3bc1db4eafaeb5fc080969a96937b01e264f5eececba8a90ef');
       expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
       const [capture, ...rest] = script.owned;
       expect(capture?.sql).toContain("date_trunc('milliseconds', clock_timestamp())");
@@ -1384,6 +1384,54 @@ describe('catalog search source batch reader', () => {
       expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual([a]);
       expect(pageOf(yield* read(after(product(0), basis, 1), script)).rows).toEqual([a]);
       expect(refsOf(yield* read(byRefs(product(2), product(1)), script))).toEqual([page.rows[1], a]);
+    }),
+  );
+
+  it.effect('digests only the Product own public classification, whatever else moves in the hierarchy', () =>
+    Effect.gen(function* ownClassification() {
+      // Products 1 and 3 sit in Category 1, Product 2 in Category 2, Product 4 in none.
+      const closure = {
+        [product(1)]: categorized(product(1), 1),
+        [product(2)]: categorized(product(2), 2).slice(1),
+        [product(3)]: categorized(product(3), 1),
+      };
+      const pageWith = (labels: readonly [string, string], fence: { assignments: number; hierarchy: number }) => {
+        const families = labelledCategories(2);
+        return read(
+          root(),
+          sourceFixture({
+            closure,
+            families: {
+              ...families,
+              'classifications.fence': [fence],
+              'profile.labels': families['profile.labels'].map((label, index) => ({ ...label, label: labels[index] })),
+            },
+            inventory: [titled(1), titled(2), titled(3), titled(4)],
+          }),
+        ).pipe(Effect.map((response) => pageOf(response).rows.map(candidateOf)));
+      };
+      const before = yield* pageWith(['Nářadí', 'Zahrada'], { assignments: 1, hierarchy: 1 });
+      const [one, two, three, bare] = before.map(({ vector }) => vector.classification);
+      expect([one?.state, two?.state, three?.state, bare?.state]).toEqual([
+        'PRESENT',
+        'PRESENT',
+        'PRESENT',
+        'ESTABLISHED_EMPTY',
+      ]);
+      // Equal public classifications digest equally, different ones differently.
+      expect(three).toEqual(one);
+      expect(two?.digest).not.toBe(one?.digest);
+      // A sibling Category renamed while the tenant-wide counters moved: only its own Product changes,
+      // and every other candidate stays byte-identical, its document digest included.
+      const sibling = yield* pageWith(['Nářadí', 'Zahrádka'], { assignments: 7, hierarchy: 9 });
+      expect([sibling[0], sibling[2], sibling[3]]).toEqual([before[0], before[2], before[3]]);
+      expect(sibling[1]?.vector.classification.digest).not.toBe(two?.digest);
+      expect(sibling[1]?.docDigest).not.toBe(before[1]?.docDigest);
+      // Its own Category renamed: the Product's classification digest moves.
+      const own = yield* pageWith(['Kladiva', 'Zahrada'], { assignments: 1, hierarchy: 1 });
+      expect(own[0]?.vector.classification.digest).not.toBe(one?.digest);
+      expect(own[0]?.vector.classification).toEqual(own[2]?.vector.classification);
+      expect(own[1]).toEqual(before[1]);
     }),
   );
 

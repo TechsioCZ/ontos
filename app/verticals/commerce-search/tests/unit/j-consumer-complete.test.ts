@@ -972,7 +972,6 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
     step: 'PAGE',
   });
   const family = { digest: 'a'.repeat(64), state: 'ESTABLISHED_EMPTY' };
-  const revision = { assignments: 1, hierarchy: 1 };
   const label = { locale, revision: 1, text: 'Category', uses: ['DISPLAY'] };
   return yield* Effect.fromNullishOr(
     yield* buildDiscoveryDocument({
@@ -997,7 +996,6 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
             { categoryRef: hidden, label, uses: ['DISPLAY'] },
             { categoryRef: facetOnly, label: { ...label, uses: ['FACET'] }, uses: ['FACET'] },
           ],
-          revision,
         },
         docDigest: first.member.revision,
         lifecycle: 'ACTIVE',
@@ -1010,7 +1008,7 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
         vector: {
           attributes: family,
           brand: family,
-          classification: revision,
+          classification: { ...family, state: 'PRESENT' },
           codes: family,
           localized: { revision: 1, state: 'PRESENT' },
           measurementUnits: family,
@@ -1226,7 +1224,9 @@ it.effect('withholds enrichment for stale evidence, foreign scope, expiry or exh
       page: { ...value.page, hits: [value.page.hits[0], second.hit] },
     });
     expect(yield* run(budget, stale.index, stale.classificationRequest)).toEqual({ kind: 'unavailable' });
-    const wrongBasis = yield* bindClassification({
+    // Documents carry the digest of their own classification, which no lane counter names: the verified
+    // lane seal alone decides currentness, and its edges are stated under that seal's basis.
+    const movedCounter = yield* bindClassification({
       ...value,
       publication: {
         ...value.publication,
@@ -1236,7 +1236,10 @@ it.effect('withholds enrichment for stale evidence, foreign scope, expiry or exh
         },
       },
     });
-    expect(yield* run(budget, wrongBasis.index, wrongBasis.classificationRequest)).toEqual({ kind: 'unavailable' });
+    expect(yield* run(budget, movedCounter.index, movedCounter.classificationRequest)).toEqual({
+      categories: [edge.target],
+      kind: 'available',
+    });
     const { publication } = value;
     const deadline = at(25);
     const bounded = yield* bindClassification({

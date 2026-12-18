@@ -317,10 +317,10 @@ it('carries an IMPACTED answer of at most 1000 unique ascending Products in one 
 });
 
 const empty = (seed: string) => ({ digest: seed.repeat(64), state: 'ESTABLISHED_EMPTY' });
-const candidate = (index: number, revision = classificationRevision, locale = basis.locale) => ({
+const candidate = (index: number, classification = empty('8'), locale = basis.locale) => ({
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision },
+  categories: { ancestors: [], direct: [] },
   docDigest: 'a'.repeat(64),
   lifecycle: 'ACTIVE',
   locale,
@@ -332,7 +332,7 @@ const candidate = (index: number, revision = classificationRevision, locale = ba
   vector: {
     attributes: empty('1'),
     brand: empty('2'),
-    classification: revision,
+    classification,
     codes: empty('3'),
     localized: { revision: 5, state: 'PRESENT' },
     measurementUnits: empty('4'),
@@ -351,17 +351,15 @@ const rootPage = (rows: readonly { readonly productRef: { readonly resourceId: s
 });
 const refs = (rows: readonly unknown[], onBasis = basis) => ({ _tag: 'REFS', basis: onBasis, rows });
 
-it('requires a common classification vector among candidates even after an oversize row', () => {
+it('lets each candidate carry the digest of its own classification, with no tenant-wide revision', () => {
   for (const receipt of [rootPage, refs]) {
     expect(() => response(receipt([first, candidate(2), candidate(3)]))).not.toThrow();
-    for (const revision of [
-      { assignments: 5, hierarchy: 9 },
-      { assignments: 4, hierarchy: 10 },
-    ]) {
-      const changed = candidate(3, revision);
-      expect(() => decodeCandidate(changed)).not.toThrow();
-      expect(() => response(receipt([first, candidate(2), changed]))).toThrow();
-    }
+    const changed = candidate(3, empty('9'));
+    expect(() => decodeCandidate(changed)).not.toThrow();
+    expect(() => response(receipt([first, candidate(2), changed]))).not.toThrow();
+    const counted = { ...candidate(3), vector: { ...candidate(3).vector, classification: classificationRevision } };
+    expect(() => decodeCandidate(counted)).toThrow();
+    expect(() => response(receipt([first, candidate(2), counted]))).toThrow();
   }
 });
 

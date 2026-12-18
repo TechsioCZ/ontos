@@ -24,7 +24,6 @@ import { CATALOG_SEARCH_PARSE_OPTIONS } from './catalog-search-member.ts';
 const requestLimit = Schema.Int.check(Schema.isBetween({ maximum: CATALOG_SEARCH_REF_LIMIT, minimum: 1 }));
 const rootTag = 'ROOT';
 const afterTag = 'AFTER';
-const candidateTag = 'CANDIDATE';
 const pageTag = 'PAGE';
 const refsTag = 'REFS';
 const byRefsTag = 'BY_REFS';
@@ -156,19 +155,6 @@ const isCandidatePart = Schema.is(CatalogSearchCandidatePartSchema);
 const startsItsParts = (rows: readonly CatalogSearchSourceRow[]): boolean =>
   rows.every((row) => !isCandidatePart(row) || row.part === 0);
 
-const hasSharedClassificationRevision = (rows: readonly CatalogSearchSourceRow[]): boolean => {
-  const revisions = rows.flatMap((row) =>
-    Match.value(row).pipe(
-      Match.tag(candidateTag, ({ vector }) => [vector.classification]),
-      Match.orElse(() => []),
-    ),
-  );
-  const [first] = revisions;
-  return revisions.every(
-    ({ assignments, hierarchy }) => assignments === first?.assignments && hierarchy === first.hierarchy,
-  );
-};
-
 export const CatalogSearchSourcePageSchema = Schema.TaggedStruct(pageTag, {
   ...CatalogSearchPageCoverageSchema.fields,
   rows: Schema.Array(Schema.Union(pageRows)).check(Schema.isMaxLength(CATALOG_SEARCH_REF_LIMIT)),
@@ -176,8 +162,7 @@ export const CatalogSearchSourcePageSchema = Schema.TaggedStruct(pageTag, {
   Schema.makeFilter(({ basis, interval, position, rows }) => {
     const start = 'afterProductId' in interval ? interval.afterProductId : undefined;
     return (
-      (hasSharedClassificationRevision(rows) &&
-        startsItsParts(rows) &&
+      (startsItsParts(rows) &&
         rows.every((row, index) => {
           const previous = rows[index - 1]?.productRef.resourceId ?? start;
           return (
@@ -209,8 +194,7 @@ export const CatalogSearchSourceRefsSchema = Schema.TaggedStruct(refsTag, {
 }).check(
   Schema.makeFilter(
     ({ basis, rows }) =>
-      (hasSharedClassificationRevision(rows) &&
-        startsItsParts(rows) &&
+      (startsItsParts(rows) &&
         catalogSearchDistinctTenantRefs(rows.map(({ productRef }) => productRef)) &&
         rows.every(
           (row) => row.productRef.tenantId === basis.tenantId && (!('locale' in row) || row.locale === basis.locale),

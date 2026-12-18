@@ -48,14 +48,13 @@ const member = (n: number, sku: string, display: boolean) => {
 };
 const anchor = member(3, query, true);
 const hidden = member(4, 'DRILL-02', false);
-const classification = { assignments: 1, hierarchy: 1 };
 const digest = 'a'.repeat(64);
 const empty = { digest, state: 'ESTABLISHED_EMPTY' };
 const present = { digest, state: 'PRESENT' };
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: classification },
+  categories: { ancestors: [], direct: [] },
   docDigest: digest,
   lifecycle: 'ACTIVE',
   locale,
@@ -67,7 +66,7 @@ const candidate = {
   vector: {
     attributes: empty,
     brand: empty,
-    classification,
+    classification: empty,
     codes: present,
     localized: { revision: 5, state: 'PRESENT' },
     measurementUnits: empty,

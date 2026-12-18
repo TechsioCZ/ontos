@@ -64,7 +64,6 @@ const candidate = {
   categories: {
     ancestors: [{ ancestorRef, uses: ['FACET'], viaDirectCategories: [categoryRef] }],
     direct: [{ categoryRef, uses: ['FACET'] }],
-    revision: { assignments: 1, hierarchy: 2 },
   },
   docDigest: 'b'.repeat(64),
   lifecycle: 'ACTIVE',
@@ -84,7 +83,7 @@ const candidate = {
   vector: {
     attributes: family,
     brand: { ...family, state: 'ESTABLISHED_EMPTY' },
-    classification: { assignments: 1, hierarchy: 2 },
+    classification: family,
     codes: { ...family, state: 'ESTABLISHED_EMPTY' },
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: family,
@@ -166,16 +165,16 @@ describe('owner-authorized facet mapping', () => {
           [3, ancestorOnlyRef, ['FACET'], [false, true, true]],
           [4, ancestorOnlyRef, ['MATCH'], [false, false, true]],
         ] as const) {
-          const revision = { assignments: 1, hierarchy };
+          // Each reparent is another public classification of this Product, so another digest.
+          const classification = { digest: String(hierarchy).repeat(64), state: 'PRESENT' };
           const mapped = yield* mapAuthorizedFacetValues(
             {
               ...memberless,
               categories: {
                 ancestors: [{ ancestorRef: parent, uses, viaDirectCategories: [categoryRef] }],
                 direct: memberless.categories.direct,
-                revision,
               },
-              vector: { ...memberless.vector, classification: revision },
+              vector: { ...memberless.vector, classification },
             },
             options,
           );

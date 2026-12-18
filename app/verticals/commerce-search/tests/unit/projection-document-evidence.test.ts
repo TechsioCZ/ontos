@@ -187,7 +187,6 @@ const rowOf = (locale: Locale) => ({
       label: label(locale, `kategorie${ordinal}`),
       uses: shown,
     })),
-    revision: { assignments: 1, hierarchy: 1 },
   },
   description: { locale, revision: 1, text: description(locale), uses: ['MATCH'] },
   docDigest: 'b'.repeat(64),
@@ -201,7 +200,7 @@ const rowOf = (locale: Locale) => ({
   vector: {
     attributes: family,
     brand: family,
-    classification: { assignments: 1, hierarchy: 1 },
+    classification: family,
     codes: family,
     localized: { revision: 1, state: PRESENT },
     measurementUnits: { ...family, state: 'ESTABLISHED_EMPTY' },
@@ -807,10 +806,9 @@ describe('discovery document evidence', () => {
     }),
   );
 
-  it.effect('states every DISPLAY direct category Catalog admits under the classification basis', () =>
+  it.effect('states every DISPLAY direct category Catalog admits under the digest of its classification', () =>
     Effect.gen(function* directCategories() {
-      const revision = { assignments: 2, hierarchy: 3 };
-      const basis = 'assignments:2;hierarchy:3';
+      const classification = { digest: 'd'.repeat(64), state: PRESENT };
       const direct = Array.from({ length: 4096 }, (_, ordinal) => ({
         categoryRef: directRef(ordinal),
         uses: ordinal % 7 === 0 ? [MATCH] : [DISPLAY],
@@ -821,24 +819,32 @@ describe('discovery document evidence', () => {
       const row = rowOf('cs-CZ');
       const classified = (entries: typeof direct) => ({
         ...row,
-        categories: { ancestors: [], direct: entries, revision },
+        categories: { ancestors: [], direct: entries },
         variants: [memberOf('cs-CZ', 0)],
-        vector: { ...row.vector, classification: revision },
+        vector: { ...row.vector, classification },
       });
       const document = yield* build('cs-CZ', classified(direct));
       expect(shownIds.length).toBeGreaterThan(2450);
-      expect(decodeDiscoveryDirectCategoryIds(document, basis)).toEqual(shownIds);
+      expect(decodeDiscoveryDirectCategoryIds(document)).toEqual(shownIds);
       // Read back from the served hit, the ids survive storage whole and in order.
       const [hit] = (yield* (yield* serve(document)).text(words['cs-CZ'].word)).hits;
-      expect(hit === undefined ? undefined : decodeDiscoveryDirectCategoryIds(hit.document, basis)).toEqual(shownIds);
-      // Another basis is no proof.
-      expect(decodeDiscoveryDirectCategoryIds(document, 'assignments:2;hierarchy:4')).toBeUndefined();
+      expect(hit === undefined ? undefined : decodeDiscoveryDirectCategoryIds(hit.document)).toEqual(shownIds);
+      // A tenant-wide revision in place of the digest is no proof.
+      const counted = {
+        ...document,
+        metadata: document.metadata.map((field) =>
+          field.kind === 'string' && field.key === 'commerce.classification.v3.digest'
+            ? { ...field, value: 'assignments:2;hierarchy:3' }
+            : field,
+        ),
+      };
+      expect(decodeDiscoveryDirectCategoryIds(counted)).toBeUndefined();
 
       // No DISPLAY direct assignment is a proven empty set, distinct from no proof.
       const hidden = yield* build('cs-CZ', classified(direct.map((entry) => ({ ...entry, uses: [MATCH] }))));
-      expect(decodeDiscoveryDirectCategoryIds(hidden, basis)).toEqual([]);
-      const ids = document.metadata.filter(({ key }) => key.startsWith('commerce.classification.v2.direct.'));
-      expect(decodeDiscoveryDirectCategoryIds({ ...hidden, metadata: [] }, basis)).toBeUndefined();
+      expect(decodeDiscoveryDirectCategoryIds(hidden)).toEqual([]);
+      const ids = document.metadata.filter(({ key }) => key.startsWith('commerce.classification.v3.direct.'));
+      expect(decodeDiscoveryDirectCategoryIds({ ...hidden, metadata: [] })).toBeUndefined();
 
       // Only the exact packing of whole canonical ids is evidence.
       const tampered = (change: (texts: readonly string[], ordinal: number) => readonly string[]) => ({
@@ -858,7 +864,7 @@ describe('discovery document evidence', () => {
         tampered((texts, ordinal) => (ordinal === 1 ? [`${first.slice(0, 36)}${first}`, ...texts.slice(2)] : texts)),
         tampered((texts) => [...texts, '']),
       ];
-      expect(rejected.map((candidate) => decodeDiscoveryDirectCategoryIds(candidate, basis) === undefined)).toEqual(
+      expect(rejected.map((candidate) => decodeDiscoveryDirectCategoryIds(candidate) === undefined)).toEqual(
         rejected.map(() => true),
       );
     }),

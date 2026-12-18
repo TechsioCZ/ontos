@@ -12,6 +12,7 @@ import type { CatalogSearchImpactSeq } from '@app/catalog-selection-contracts/ca
 import { CATALOG_SEARCH_PARSE_OPTIONS } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchSourceResponse } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import {
@@ -78,20 +79,25 @@ const instantSource = sql`"catalog"."search_source_basis"() as basis
   cross join (select date_trunc('milliseconds', clock_timestamp()) as at) as read_instant`;
 
 /**
- * The Products assigned to the Category a ledger row `l` names or to any Category below it, ascending, at most one
- * more than the keyed limit. The same subtree walk as the Guest search fence's catch-up drop list: a Product that
- * left the subtree after the marker, or a Category moved out of it, wrote a later ledger entry of its own.
+ * The Products assigned to a Category `roots` selects or to any Category below one, distinct and unordered. The ONE
+ * subtree walk of Catalog's Search impact reads (IMPACT_SINCE and IMPACTED), the same walk as the Guest search
+ * fence's catch-up drop list: it reads the subtree in the reader's snapshot, and a Product that left the subtree
+ * after the marker, or a Category moved out of it, wrote a later ledger entry of its own. `roots` is a query of
+ * Category ids and may refer to the enclosing statement.
  */
-const categorySubtreeProducts = (tenantId: string) => sql`with recursive subtree(category_id) as (
-        select l.shared_id
+export const categorySubtreeProductIds = (tenantId: string, roots: SQL) => sql`with recursive subtree(category_id) as (
+        ${roots}
         union
         select c.category_id from ${productCategories} c
         join subtree s on c.tenant_id = ${tenantId}::uuid and c.parent_category_id = s.category_id
       )
-      select to_jsonb(array(
-        select distinct a.product_id from ${productCategoryAssignments} a
-        where a.tenant_id = ${tenantId}::uuid and a.category_id in (select s.category_id from subtree s)
-        order by a.product_id limit ${CATALOG_SEARCH_KEYED_IMPACT_LIMIT + 1}
+      select distinct a.product_id from ${productCategoryAssignments} a
+      where a.tenant_id = ${tenantId}::uuid and a.category_id in (select s.category_id from subtree s)`;
+
+/** The subtree Products of the Category a ledger row `l` names, ascending, at most one more than the keyed limit. */
+const categorySubtreeProducts = (tenantId: string) => sql`select to_jsonb(array(
+        select p.product_id from (${categorySubtreeProductIds(tenantId, sql`select l.shared_id`)}) p
+        order by p.product_id limit ${CATALOG_SEARCH_KEYED_IMPACT_LIMIT + 1}
       )::text[])`;
 
 const ledgerStatement = (tenantId: string, { afterImpactSeq, basis, limit }: CatalogSearchImpactsRead) => {

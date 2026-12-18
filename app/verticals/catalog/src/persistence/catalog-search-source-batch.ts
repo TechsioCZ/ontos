@@ -7,6 +7,7 @@ import type { CatalogSearchBasis, CatalogSearchLocale } from '@app/catalog-selec
 import {
   CatalogSearchCandidateSchema,
   CatalogSearchDocDigestSchema,
+  CatalogSearchPublicClassificationSchema,
 } from '@app/catalog-selection-contracts/catalog-search-facts';
 import type { CatalogSearchPublicClassification } from '@app/catalog-selection-contracts/catalog-search-facts';
 import {
@@ -168,6 +169,12 @@ const encodeValues = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(Catalog
 const encodeCodes = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchCodeSchema)));
 const encodePackages = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchPackageSchema)));
 const encodeBrand = Schema.encodeUnknownEffect(Schema.toCodecJson(CatalogSearchCandidateSchema.fields.brand));
+const encodeAncestor = Schema.encodeEffect(
+  Schema.toCodecJson(CatalogSearchPublicClassificationSchema.fields.ancestors.value),
+);
+const encodeDirect = Schema.encodeEffect(
+  Schema.toCodecJson(CatalogSearchPublicClassificationSchema.fields.direct.value),
+);
 
 // ---------------------------------------------------------------------------------------------
 // Set statements
@@ -1336,6 +1343,50 @@ const grantsOf = (facts: PageFacts, parts: CandidateParts): readonly Schema.Json
   );
 };
 
+const byCategoryId = (left: { readonly resourceId: string }, right: { readonly resourceId: string }) =>
+  compareText(left.resourceId, right.resourceId);
+
+const sortedUses = (uses: CatalogSearchPublicUses): CatalogSearchPublicUses => uses.toSorted(compareText);
+const labelOf = (label: CatalogSearchPublicClassification['direct'][number]['label']) =>
+  label === undefined ? {} : { label: { ...label, uses: sortedUses(label.uses) } };
+
+/**
+ * The Product's own public classification in one spelling: every use set, label use set, via set,
+ * direct list and ancestor list in canonical order. Two Products, or two reads of one Product, with
+ * equal public classifications spell it identically, so the family digest moves exactly when that
+ * classification does: a rename, move, retirement, grant or use change of a Category the Product
+ * reaches, or its own assignment. Nothing tenant-wide is part of it.
+ */
+const publishedClassification = Effect.fn('Catalog.encodeCatalogSearchClassification')(
+  function* publishedClassification({ ancestors, direct }: CatalogSearchPublicClassification) {
+    const encoded = yield* Effect.all(
+      {
+        ancestors: Effect.forEach(
+          ancestors,
+          ({ ancestorRef, label, uses, viaDirectCategories }) =>
+            encodeAncestor({
+              ancestorRef,
+              ...labelOf(label),
+              uses: sortedUses(uses),
+              viaDirectCategories: viaDirectCategories.toSorted(byCategoryId),
+            }),
+          sequential,
+        ),
+        direct: Effect.forEach(
+          direct,
+          ({ categoryRef, label, uses }) => encodeDirect({ categoryRef, ...labelOf(label), uses: sortedUses(uses) }),
+          sequential,
+        ),
+      },
+      sequential,
+    ).pipe(Effect.mapError(inconsistent));
+    return {
+      ancestors: yield* sortedCanonically(encoded.ancestors),
+      direct: yield* sortedCanonically(encoded.direct),
+    };
+  },
+);
+
 /** Source heads and published facts of every family, digested into the source vector. */
 const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vectorOf(
   facts: PageFacts,
@@ -1364,6 +1415,8 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
     },
     sequential,
   ).pipe(Effect.mapError(inconsistent));
+  const classification = yield* publishedClassification(parts.categories);
+  const { ancestors, direct } = parts.categories;
   const withAxes = (values: Schema.Json): Schema.Json =>
     measuredAxes.length === 0 ? values : { measuredAxes, values };
   return yield* Effect.all(
@@ -1375,7 +1428,8 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
         allValues.length + measuredAxes.length,
       ),
       brand: familyVector('brand', brandSource(parts.head), published.brand, brandFacts.length),
-      classification: Effect.succeed(parts.categories.revision),
+      // Published facts only, no source rows: the digest is a function of the public classification alone.
+      classification: familyVector('classification', [], classification, direct.length + ancestors.length),
       codes: familyVector('codes', sources.codes, published.codes, allCodes.length),
       localized: Effect.succeed({ revision: parts.presentation.revision, state: present }),
       measurementUnits: familyVector(
