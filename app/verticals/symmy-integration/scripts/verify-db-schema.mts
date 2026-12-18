@@ -273,7 +273,8 @@ const verification = Effect.gen(function* verifySymmySchema() {
         where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public_execute,
       has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') as runtime_execute,
       p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp']
-        and (not p.prosecdef or p.proconfig @> array['row_security=on']) as safe_settings
+        and (not p.prosecdef or p.proconfig @> array['row_security=on'])
+        and (p.proname <> 'restore_symmy_job_plan' or p.provolatile = 's') as safe_settings
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'symmy_integration' order by p.proname
   `;
@@ -282,6 +283,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'can_execute_symmy_job_effect',
     'claim_symmy_job_effect',
     'claim_symmy_job_notification',
+    'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
@@ -311,16 +313,19 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'require_membership_order_binding',
     'require_membership_order_reservation',
     'reserve_symmy_membership_order',
+    'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
     'settle_symmy_job_effect',
     'settle_symmy_job_notification',
+    'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
     'symmy_original_route_active',
     'symmy_source_selector_code',
   ];
   const noRuntime = new Set([
+    'restore_symmy_job_plan',
     'lock_membership_pin_authority',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
@@ -337,6 +342,9 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'symmy_membership_lineage',
   ]);
   const notDefiner = new Set([
+    'compact_symmy_job_plan',
+    'restore_symmy_job_plan',
+    'symmy_job_effect_pin',
     'settle_fenced_membership_orders',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
