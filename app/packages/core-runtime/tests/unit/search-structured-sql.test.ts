@@ -599,7 +599,7 @@ describe('prospective counts', () => {
   it('adds the kept members under an own filter; lists keep request order, discovery sorts by count', () => {
     const [color, brand] = structuredCountExpressions(planOf(filtered)).map(render);
     expect(color?.sql).toBe(
-      `(select coalesce(jsonb_agg(jsonb_build_array(x.value_key, x.n) order by x.n desc, x.value_key collate "C"), '[]'::jsonb) from (select r.value_key, coalesce(tc.hyp, 0) + (select count(*) from result) - coalesce(tc.carried, 0) as n from req r join tc on tc.key_id = r.key_id where r.ci = 0 and coalesce(tc.hyp, 0) + (select count(*) from result) - coalesce(tc.carried, 0) > 0 order by n desc, r.value_key collate "C" limit $1::integer) x)`,
+      `(select coalesce(jsonb_agg(jsonb_build_array(x.value_key, x.n) order by x.n desc, x.value_key collate "C"), '[]'::jsonb) from (select r.value_key, coalesce(tc.hyp, 0) + (select n from size) - coalesce(tc.carried, 0) as n from req r join tc on tc.key_id = r.key_id where r.ci = 0 and coalesce(tc.hyp, 0) + (select n from size) - coalesce(tc.carried, 0) > 0 order by n desc, r.value_key collate "C" limit $1::integer) x)`,
     );
     expect(color?.params).toEqual([20]);
     expect(brand?.sql).toBe(
@@ -885,6 +885,7 @@ describe('page statement', () => {
       'paths',
       'agg',
       'result',
+      'size',
       'req',
       'lf',
       'tv',
@@ -913,8 +914,14 @@ describe('page statement', () => {
     );
     // An anchor this read does not hold is reported, the total and counts are over the whole result.
     expect(query.sql).toContain(
-      ' as hits, (select count(*) from anchor)::integer as anchored, (select count(*) from result)::integer as total, (select coalesce(jsonb_agg(',
+      ' as hits, (select count(*) from anchor)::integer as anchored, (select n from size) as total, (select coalesce(jsonb_agg(',
     );
+    // The population is counted once, however many columns read its size: the total and the
+    // lifted terms count both read `size` instead of counting `result` one more time each.
+    expect([...query.sql.matchAll(/count\(\*\)[^)]* from result/gu)]).toHaveLength(1);
+    expect(query.sql).toContain('size as (select count(*)::integer as n from result)');
+    // Three readers of that one count: the total, the lifted count's value and its `> 0` filter.
+    expect([...query.sql.matchAll(/select n from size/gu)]).toHaveLength(3);
     expect(query.sql.endsWith(' as c0')).toBe(true);
     // Members, codes and occurrences of the page rows are read by the details statement only; the
     // only arrays built are the ordinals of the text probes that hold.

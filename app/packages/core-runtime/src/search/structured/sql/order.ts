@@ -68,7 +68,14 @@ import type {
   StructuredTextProbes,
 } from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
-import { structuredCountColumn, structuredCountExpressions, structuredTermsCountRelations } from './counts.ts';
+import {
+  STRUCTURED_RESULT_SIZE,
+  structuredCountColumn,
+  structuredCountExpressions,
+  structuredReadsResultSize,
+  structuredResultSizeSql,
+  structuredTermsCountRelations,
+} from './counts.ts';
 import {
   STRUCTURED_MATCHED_PATH,
   structuredAggSql,
@@ -647,6 +654,9 @@ export const structuredPageRelations = (plan: StructuredSqlPlan): readonly SQL[]
     relation('paths', structuredPathsSql(plan, { details: false })),
     relation('agg', structuredAggSql(plan)),
     relation('result', structuredResultSql(plan)),
+    ...(structuredReadsResultSize(plan.compiled, plan.window.include.total)
+      ? [relation(STRUCTURED_RESULT_SIZE, structuredResultSizeSql())]
+      : []),
     ...structuredTermsCountRelations(plan).map(({ body, name }) => relation(name, body)),
     relation('ranked', structuredRankedSql(plan)),
     ...(after === undefined ? [] : [relation('anchor', anchorSql(after.key.rowId))]),
@@ -661,7 +671,7 @@ export const structuredPageRelations = (plan: StructuredSqlPlan): readonly SQL[]
  */
 export const structuredPageStatement = (plan: StructuredSqlPlan): SQL => {
   const { compiled, visibility, window } = plan;
-  const total = window.include.total ? sql`(select count(*) from result)::integer` : SQL_NULL_INTEGER;
+  const total = window.include.total ? sql`(select n from ${sql.raw(STRUCTURED_RESULT_SIZE)})` : SQL_NULL_INTEGER;
   const counts = structuredCountExpressions(plan).map(
     (expression, index) => sql`${expression} as ${sql.raw(structuredCountColumn(index))}`,
   );

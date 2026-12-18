@@ -56,7 +56,8 @@ import type { StructuredNumberKey } from './paths.ts';
  *
  * Relations: `req` (the dictionary keys of the counted facets), `lf` (entry eligibility masks
  * or per-own-bit metric folds of lifted paths), `tv` (per key and entry, the metric folds of the
- * carrying paths), `tc` (per key, the two entry counts).
+ * carrying paths), `tc` (per key, the two entry counts), and `size` (how many rows `result` has,
+ * read by the total and by every lifted terms count instead of counting `result` once per reader).
  */
 
 const TERMS = 'terms';
@@ -260,7 +261,21 @@ export const structuredTermsCountRelations = (
 const termsCountValue = (request: TermsCount): SQL =>
   request.filterIndex === null
     ? sql`coalesce(tc.hyp, 0)`
-    : sql`coalesce(tc.hyp, 0) + (select count(*) from result) - coalesce(tc.carried, 0)`;
+    : sql`coalesce(tc.hyp, 0) + (select n from size) - coalesce(tc.carried, 0)`;
+
+/** The name of the relation holding how many rows `result` has, counted once per statement. */
+export const STRUCTURED_RESULT_SIZE = 'size';
+
+/**
+ * The size of the `result` relation as one relation, `n`: the total and every terms count whose own
+ * filter is lifted read it. Counting `result` per reader scanned the materialized population once
+ * per count column; one relation is one scan, however many readers it has.
+ */
+export const structuredResultSizeSql = (): SQL => sql`select count(*)::integer as n from result`;
+
+/** Whether the statement reads the size of `result`: a requested total or a lifted terms count. */
+export const structuredReadsResultSize = (compiled: CompiledStructuredQuery, total: boolean): boolean =>
+  total || termsCounts(compiled).some(({ request }) => request.filterIndex !== null);
 
 /**
  * Listed values keep the request order and may count zero (a value the scope never allocated
