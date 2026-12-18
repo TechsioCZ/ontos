@@ -54,11 +54,19 @@ const bindKey = Effect.fn('MediaMachineE2e.bindKey')(function* bindKey(
   name: string,
   tenantId = world.tenantId,
   kind: 'service' | 'integration' = 'integration',
+  existingPrincipalId?: string,
 ) {
   const key = `d20-machine-${name}-`.padEnd(48, '0');
   const keyId = `machine-${name}`;
-  const { principalId } = yield* world.enrolSystemWorkload('core.media.ingest', tenantId, { kind: 'service' });
-  yield* world.admin.unsafe('update core.principals set kind = $1 where principal_id = $2::uuid', [kind, principalId]);
+  const principalId =
+    existingPrincipalId ??
+    (yield* world.enrolSystemWorkload('core.media.ingest', tenantId, { kind: 'service' })).principalId;
+  if (existingPrincipalId === undefined) {
+    yield* world.admin.unsafe('update core.principals set kind = $1 where principal_id = $2::uuid', [
+      kind,
+      principalId,
+    ]);
+  }
   yield* world.admin.unsafe(
     `insert into auth."user" (id, name, email, email_verified, created_at, updated_at)
      values ($1, $1, $1 || '@example.invalid', true, now(), now())`,
@@ -269,16 +277,28 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
           Effect.scoped(
             Effect.gen(function* refusedKeyKinds() {
               const edge = yield* world.shell;
+              const person = yield* needed(world.people.get('uploader'), 'uploader');
+              yield* world.grant(person, [MEDIA_CAPABILITIES.upload, MEDIA_CAPABILITIES.confirm]);
               for (const kind of ['deployment', 'human', 'system'] as const) {
-                const machine = yield* bindKey(world, kind);
-                if (kind !== 'deployment') {
+                // The person has valid Core rights and a matching user origin: another denial must not mask this edge.
+                const machine = yield* bindKey(
+                  world,
+                  kind,
+                  world.tenantId,
+                  'integration',
+                  kind === 'human' ? person.principalId : undefined,
+                );
+                if (kind === 'system') {
                   yield* world.admin.unsafe('update core.principals set kind = $1 where principal_id = $2::uuid', [
                     kind,
                     machine.principalId,
                   ]);
                 }
                 const result = yield* edge.request({
-                  body: JSON.stringify({ ...reservationPayload(bytesOf('never stored')), ingestionSource: 'system' }),
+                  body: JSON.stringify({
+                    ...reservationPayload(bytesOf('never stored')),
+                    ingestionSource: kind === 'human' ? 'user' : 'system',
+                  }),
                   headers: {
                     'content-type': 'application/json',
                     'idempotency-key': `kind-${kind}`,

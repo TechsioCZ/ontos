@@ -1397,14 +1397,51 @@ function bffImportedType(node: Syntax, imported: string, imports: readonly BffIm
   const arguments_ = node.typeArguments?.params ?? node.typeParameters?.params;
   return arguments_?.length === 1 && arguments_[0].type === "TSTypeQuery" && arguments_[0].exprName.type === "Identifier" && arguments_[0].exprName.name === api.name;
 }
-/** An injected tuple element is a Layer only when its immutable rest tuple names an actual Core runtime service. */
+/** Initialization only: borrowing data, deferred functions and native Layer values must acquire no hidden service. */
+function bffDefaultValue(node: Syntax, source: ProcessSource, imports: readonly BffImport[], seen = new Set<Syntax>(), depth = 0): boolean {
+  if (depth > 32) return false;
+  if (node.type === "Identifier") {
+    const binding = bffBinding(node, source);
+    if (binding === null || seen.has(binding) || !bffImmutable(binding, source, imports)) return false;
+    if (imports.some((entry) => entry.binding === binding && !entry.typeOnly)) return true;
+    const initializer = bffConst(binding, source);
+    return initializer !== null && bffDefaultValue(initializer, source, imports, new Set(seen).add(binding), depth + 1);
+  }
+  if (node.type === "Literal" || isFunction(node)) return true;
+  const safe = (value: Syntax): boolean => bffDefaultValue(value, source, imports, seen, depth + 1);
+  if (node.type === "ArrayExpression") return node.elements.every((item: Syntax | null) => item === null || safe(item));
+  if (node.type === "ObjectExpression") return node.properties.every((item: Syntax) =>
+    item.type === "Property" && item.kind === "init" && !item.method && !item.computed && safe(item.value));
+  const nativeMember = (member: Syntax, imported: string): string | null => {
+    if (member.type !== "MemberExpression" || member.computed || member.optional) return null;
+    const binding = bffBinding(member.object, source);
+    return binding !== null && bffImmutable(binding, source, imports) && imports.some((entry) =>
+      entry.binding === binding && !entry.typeOnly && entry.imported === imported &&
+      ["effect", "@modern-js/bff-effect/effect-edge"].includes(entry.source)) ? member.property.name : null;
+  };
+  if (node.type === "MemberExpression") return nativeMember(node, "Effect") === "void" || nativeMember(node, "Layer") === "empty";
+  if (node.type !== "CallExpression" || node.optional || node.arguments.some((item: Syntax) => item.type === "SpreadElement")) return false;
+  const operation = nativeMember(node.callee, "Layer");
+  const arity = operation === "mergeAll" ||
+    (["effect", "succeed", "merge"].includes(operation ?? "") && node.arguments.length === 2) ||
+    (operation === "effectDiscard" && node.arguments.length === 1);
+  return arity && node.arguments.every((item: Syntax) => safe(item));
+}
+/** An immutable readonly tuple may inject a native Core service Layer or an exact configuration-only Layer<never>. */
 function bffRuntimeLayerParameter(binding: Syntax, source: ProcessSource, imports: readonly BffImport[]): boolean {
   if (bffReferences(binding, source).some((reference) => bffBindingWritten(reference, source))) return false;
-  const pattern = source.parents.get(binding);
+  const bindingParent = source.parents.get(binding);
+  const element = bindingParent?.type === "AssignmentPattern" && bindingParent.left === binding ? bindingParent : binding;
+  const pattern = source.parents.get(element);
   const declaration = pattern === undefined ? undefined : source.parents.get(pattern);
   const statement = declaration === undefined ? undefined : source.parents.get(declaration);
   if (pattern?.type !== "ArrayPattern" || declaration?.type !== "VariableDeclarator" || declaration.id !== pattern ||
-    statement?.type !== "VariableDeclaration" || statement.kind !== "const" || pattern.elements.some((element: Syntax) => element?.type !== "Identifier")) return false;
+    statement?.type !== "VariableDeclaration" || statement.kind !== "const" || pattern.elements.some((item: Syntax) => {
+      if (item?.type === "Identifier") return false;
+      // Selecting a tuple member also evaluates siblings' defaults, even when those bindings are unused.
+      return item?.type !== "AssignmentPattern" || item.left.type !== "Identifier" || item.right.type !== "Identifier" ||
+        !bffDefaultValue(item.right, source, imports);
+    })) return false;
   const tupleBinding = bffBinding(declaration.init, source);
   const rest = tupleBinding === null ? undefined : source.parents.get(tupleBinding);
   const factory = rest === undefined ? undefined : source.parents.get(rest);
@@ -1422,28 +1459,78 @@ function bffRuntimeLayerParameter(binding: Syntax, source: ProcessSource, import
   const tuple = aliases.length === 1 && aliases[0].typeAnnotation?.type === "TSTypeOperator" && aliases[0].typeAnnotation.operator === "readonly" ? aliases[0].typeAnnotation.typeAnnotation : undefined;
   const elements = tuple?.type === "TSTupleType" ? tuple.elementTypes : undefined;
   if (elements?.length !== pattern.elements.length) return false;
-  const item = elements[pattern.elements.indexOf(binding)];
+  const item = elements[pattern.elements.indexOf(element)];
   const layer = item?.type === "TSNamedTupleMember" ? item.elementType : item;
   if (layer?.type !== "TSTypeReference" || layer.typeName.type !== "TSQualifiedName" || layer.typeName.left.type !== "Identifier" || layer.typeName.right.name !== "Layer") return false;
   const layerImport = imports.find((entry) => entry.binding.name === layer.typeName.left.name && entry.imported === "Layer" && ["effect", "@modern-js/bff-effect/effect-edge"].includes(entry.source));
   const role = (layer.typeArguments?.params ?? layer.typeParameters?.params)?.[0];
-  return layerImport !== undefined && role?.type === "TSTypeReference" && role.typeName.type === "Identifier" &&
+  if (layerImport === undefined) return false;
+  // Configuration-only Layers export no contextual service. A default must retain its exact native no-output
+  // origin; an arbitrary service factory or a dependency-bearing fallback is never identity evidence.
+  if (role?.type === "TSNeverKeyword") {
+    if ((layer.typeArguments?.params ?? layer.typeParameters?.params)?.length !== 1) return false;
+    if (element.type !== "AssignmentPattern") return true;
+    const fallbackBinding = bffBinding(element.right, source);
+    const fallback = fallbackBinding === null ? null : bffConst(fallbackBinding, source);
+    if (fallbackBinding === null || fallback === null || !bffImmutable(fallbackBinding, source, imports) ||
+      bffReferences(fallbackBinding, source).some((reference) => reference !== element.right)) return false;
+    const callee = fallback.type === "CallExpression" ? asNode(fallback.callee) : null;
+    const layerBinding = callee?.type === "MemberExpression" ? bffBinding(callee.object, source) : null;
+    const argument = fallback.arguments?.[0];
+    return fallback.type === "CallExpression" && !fallback.optional && fallback.arguments.length === 1 &&
+      callee?.type === "MemberExpression" && !callee.computed && !callee.optional && callee.property.name === "effectDiscard" &&
+      imports.some((entry) => entry.binding === layerBinding && entry.imported === "Layer" && !entry.typeOnly &&
+        ["effect", "@modern-js/bff-effect/effect-edge"].includes(entry.source)) &&
+      argument?.type === "MemberExpression" && !argument.computed && !argument.optional && argument.property.name === "void" &&
+      imports.some((entry) => entry.binding === bffBinding(argument.object, source) && entry.imported === "Effect" &&
+        !entry.typeOnly && ["effect", "@modern-js/bff-effect/effect-edge"].includes(entry.source));
+  }
+  return element.type === "Identifier" && role?.type === "TSTypeReference" && role.typeName.type === "Identifier" &&
     imports.some((entry) => entry.binding.name === role.typeName.name && entry.source === "@app/core-runtime" &&
       ["ReadRuntime", "ActionRuntime", "GatewayAssertionRedemptionService"].includes(entry.imported));
 }
-function bffLayerExpression(node: Syntax, source: ProcessSource, imports: readonly BffImport[], layers: ReadonlySet<Syntax>, mode: "handlers" | "transport", filename: string, owner: string): boolean {
+function bffLayerExpression(node: Syntax, source: ProcessSource, imports: readonly BffImport[], layers: ReadonlySet<Syntax>, mode: "handlers" | "transport", filename: string, owner: string, ownerApis: ReadonlySet<Syntax>): boolean {
   const layerMember = (value: Syntax, name: string): boolean => {
     const object = asNode(value.object);
     const binding = object === null ? null : bffBinding(object, source);
     return value.type === "MemberExpression" && !value.computed && !value.optional && value.property.name === name && binding !== null && layers.has(binding);
   };
+  const checkingPipelineUses = new Set<Syntax>();
   const closedLocalPipelineUse = (reference: Syntax): boolean => {
-    const member = processMember(reference, source);
-    const call = member === null ? null : directProcessCall(member, source);
-    return member !== null && staticProcessMember(member) === "pipe" && call !== null &&
-      !call.optional && call.arguments.length > 0 &&
-      call.arguments.every((argument: Syntax) => transform(unwrap(argument))) &&
-      bffLayerValueUse(call, source, layers);
+    if (checkingPipelineUses.has(reference)) return false;
+    checkingPipelineUses.add(reference);
+    try {
+      const member = processMember(reference, source);
+      const call = member === null ? null : directProcessCall(member, source);
+      return member !== null && staticProcessMember(member) === "pipe" && call !== null &&
+        !call.optional && call.arguments.length > 0 &&
+        call.arguments.every((argument: Syntax) => transform(unwrap(argument))) &&
+        bffLayerValueUse(call, source, layers, new Set(), transform);
+    } finally { checkingPipelineUses.delete(reference); }
+  };
+  const ownerGroupPipeline = (node: Syntax, seen = new Set<Syntax>(), depth = 0): boolean => {
+    if (depth > 32) return false;
+    const value = unwrap(node);
+    const binding = bffBinding(value, source);
+    if (binding !== null) {
+      const initializer = bffConst(binding, source);
+      const declaration = source.parents.get(binding);
+      const statement = declaration === undefined ? undefined : source.parents.get(declaration);
+      if (seen.has(binding) || initializer === null || source.parents.get(statement!)?.type.startsWith("Export") ||
+        bffReferences(binding, source).some((reference) => !closedLocalPipelineUse(reference))) return false;
+      return ownerGroupPipeline(initializer, new Set(seen).add(binding), depth + 1);
+    }
+    if (value.type !== "CallExpression" || value.optional || value.arguments.some((argument: Syntax) => argument.type === "SpreadElement")) return false;
+    const callee = asNode(value.callee);
+    if (callee?.type !== "MemberExpression" || callee.computed || callee.optional) return false;
+    if (callee.property.name === "pipe") return value.arguments.length > 0 &&
+      value.arguments.every((argument: Syntax) => transform(unwrap(argument), depth + 1)) &&
+      ownerGroupPipeline(callee.object, seen, depth + 1);
+    const builder = bffBinding(callee.object, source);
+    return callee.property.name === "group" && value.arguments.length === 3 &&
+      ownerApis.has(bffBinding(value.arguments[0], source)!) && stringOf(asNode(value.arguments[1])) !== null &&
+      isFunction(value.arguments[2]) && imports.some((entry) => entry.binding === builder && !entry.typeOnly &&
+        entry.imported === "HttpApiBuilder" && entry.source === "@modern-js/bff-effect/effect-edge");
   };
   const immutableArgument = (argument: Syntax, depth = 0): boolean => {
     if (depth > 32) return false;
@@ -1463,8 +1550,8 @@ function bffLayerExpression(node: Syntax, source: ProcessSource, imports: readon
           if (resolved === null || nodePath.relative(realpathSync(owner), realpathSync(resolved)).startsWith("..")) return false;
         } catch { return false; }
       } else {
-        // A local pipeline must begin at a genuine immutable native Layer constructor, not an
-        // arbitrary make* call or an injected capability. Its only use is this composition edge.
+        // A local pipeline begins at a native Layer constructor or this owner's native HTTP group.
+        // Every alias remains in closed composition edges; arbitrary make* calls are never accepted.
         const initializer = bffConst(handler, source);
         const declaration = source.parents.get(handler);
         const statement = declaration === undefined ? undefined : source.parents.get(declaration);
@@ -1472,10 +1559,11 @@ function bffLayerExpression(node: Syntax, source: ProcessSource, imports: readon
         if (wrapper?.type.startsWith("Export")) return false;
         const native = initializer === null ? null : unwrap(initializer);
         const constructor = native?.type === "CallExpression" ? asNode(native.callee) : null;
-        if (native?.type !== "CallExpression" || native.optional || constructor === null ||
-          !["effect", "succeed", "merge", "mergeAll"].some((method) => layerMember(constructor, method)) ||
-          (!layerMember(constructor, "mergeAll") && native.arguments.length !== 2) ||
-          native.arguments.some((entry: Syntax) => entry.type === "SpreadElement") ||
+        const nativeLayer = native?.type === "CallExpression" && !native.optional && constructor !== null &&
+          ["effect", "succeed", "merge", "mergeAll"].some((method) => layerMember(constructor, method)) &&
+          (layerMember(constructor, "mergeAll") || native.arguments.length === 2) &&
+          !native.arguments.some((entry: Syntax) => entry.type === "SpreadElement");
+        if ((!nativeLayer && (initializer === null || !ownerGroupPipeline(initializer))) ||
           bffReferences(handler, source).some((reference) => !closedLocalPipelineUse(reference))) return false;
       }
       return value.arguments.length > 0 && value.arguments.every((entry: Syntax) => transform(unwrap(entry), depth + 1));
@@ -1545,17 +1633,24 @@ function bffLayerExpression(node: Syntax, source: ProcessSource, imports: readon
   return base.type === "CallExpression" && !base.optional && callee !== null && layerMember(callee, "mergeAll") &&
     base.arguments.length > 0 && base.arguments.every((argument: Syntax) => immutableArgument(argument));
 }
-function bffLayerValueUse(node: Syntax, source: ProcessSource, layers: ReadonlySet<Syntax>, seen = new Set<Syntax>()): boolean {
+function bffLayerValueUse(node: Syntax, source: ProcessSource, layers: ReadonlySet<Syntax>, seen = new Set<Syntax>(), pipelineTransform?: (node: Syntax) => boolean): boolean {
   const value = liftedProcessNode(node, source);
   const parent = source.parents.get(value);
-  if (parent?.type === "ConditionalExpression" && (parent.consequent === value || parent.alternate === value)) return bffLayerValueUse(parent, source, layers, seen);
+  if (pipelineTransform !== undefined && parent?.type === "MemberExpression" && parent.object === value &&
+    !parent.computed && !parent.optional && parent.property.name === "pipe") {
+    const call = source.parents.get(parent);
+    return call?.type === "CallExpression" && call.callee === parent && !call.optional && call.arguments.length > 0 &&
+      call.arguments.every((argument: Syntax) => pipelineTransform(unwrap(argument))) &&
+      bffLayerValueUse(call, source, layers, seen, pipelineTransform);
+  }
+  if (parent?.type === "ConditionalExpression" && (parent.consequent === value || parent.alternate === value)) return bffLayerValueUse(parent, source, layers, seen, pipelineTransform);
   if (parent?.type === "VariableDeclarator" && parent.init === value && parent.id.type === "Identifier") {
     const binding = parent.id as Syntax;
     const declaration = source.parents.get(parent);
     if (seen.has(binding) || bffConst(binding, source) === null ||
       (declaration !== undefined && source.parents.get(declaration)?.type.startsWith("Export"))) return false;
     const references = bffReferences(binding, source);
-    return references.length > 0 && references.every((reference) => bffLayerValueUse(reference, source, layers, new Set(seen).add(binding)));
+    return references.length > 0 && references.every((reference) => bffLayerValueUse(reference, source, layers, new Set(seen).add(binding), pipelineTransform));
   }
   const callee = parent?.type === "CallExpression" ? asNode(parent.callee) : null;
   return parent?.type === "CallExpression" && !parent.optional && parent.arguments.includes(value) &&
@@ -1656,10 +1751,10 @@ function ownsGovernedBff(program: ESTree.Program, importedName: string, filename
   const handlerBinding = handlers === undefined ? null : bffBinding(handlers, source);
   const handlerInitializer = handlerBinding === null ? null : bffConst(handlerBinding, source);
   if (handlerInitializer === null || bffReferences(handlerBinding!, source).some((reference) => reference !== handlers) ||
-    !bffLayerExpression(handlerInitializer, source, imports, layers, "handlers", filename, owner)) return false;
+    !bffLayerExpression(handlerInitializer, source, imports, layers, "handlers", filename, owner, new Set(apiFamily))) return false;
   const transport = properties.get("transport");
   if (transport !== undefined) {
-    if (!bffLayerExpression(transport, source, imports, layers, "transport", filename, owner)) return false;
+    if (!bffLayerExpression(transport, source, imports, layers, "transport", filename, owner, new Set(apiFamily))) return false;
 
   }
   return true;

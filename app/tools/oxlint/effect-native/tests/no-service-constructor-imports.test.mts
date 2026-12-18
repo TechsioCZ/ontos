@@ -17,6 +17,9 @@ import {
 import type { InvalidCase, ValidCase } from './rule-tester.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
 
+const nativeEffectImport = "import { Effect } from 'effect';";
+const nativeEdgeLayerImport = "import { Layer } from '@modern-js/bff-effect/effect-edge';";
+const nativeBffHandlerComposition = 'const handlers = Layer.mergeAll(group).pipe(Layer.provide(group), Layer.orDie);';
 const bootstrapFilename = 'bootstrap.ts';
 const privacyCompletionProcess = 'verticals/privacy/tests/support/privacy-completion-http.ts';
 const processImports = "import { NodeRuntime } from '@effect/platform-node'; import { Effect } from 'effect';";
@@ -1113,7 +1116,7 @@ describe('recognizes only owner-local executable test process roots for service 
     const runtimeImport = "import { NodeRuntime } from '@effect/platform-node';";
     const constructors = names.map((name) => `${name}({ read: () => 'fixture' });`).join(' ');
     const run = directRunMain;
-    const effectImport = "import { Effect } from 'effect';";
+    const effectImport = nativeEffectImport;
     const count = (path: string, source: string, expected: number, name?: string) => {
       write(path, source);
       if (expected === 0) {
@@ -1988,13 +1991,13 @@ interface BffCase {
 }
 const bffFactorySource = [
   "import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';",
-  "import { Layer } from '@modern-js/bff-effect/effect-edge';",
+  nativeEdgeLayerImport,
   "import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';",
   "import { Api } from '../shared/api.ts';",
   "const header = (headers: unknown, key: string) => headers[key]; header({}, 'x-correlation-id'); header({}, 'idempotency-key');",
   bffEmptyGroup,
   'export const makeRuntime = (): EffectBffDefinition<typeof Api> & EffectBffRuntime<typeof Api> => {',
-  'const handlers = Layer.mergeAll(group).pipe(Layer.provide(group), Layer.orDie);',
+  nativeBffHandlerComposition,
   bffAssemblyReturn,
   '};',
   'const runtime = makeRuntime(); void runtime;',
@@ -2810,7 +2813,7 @@ describe('keeps scoped Effect-valued acquisitions inside the genuine native fact
 
 const injectedBffFactorySource = bffFactorySource
   .replace(
-    "import { Layer } from '@modern-js/bff-effect/effect-edge';",
+    nativeEdgeLayerImport,
     "import { Layer } from '@modern-js/bff-effect/effect-edge';\nimport { Layer as GovernedReadLayer } from 'effect';\nimport type { ReadRuntime } from '@app/core-runtime';\nimport { HandlerLive } from './handler.ts';",
   )
   .replace(
@@ -2818,7 +2821,7 @@ const injectedBffFactorySource = bffFactorySource
     'type RuntimeArgs = readonly [read: Layer.Layer<ReadRuntime>];\nexport const makeRuntime = (...args: RuntimeArgs):',
   )
   .replace(
-    'const handlers = Layer.mergeAll(group).pipe(Layer.provide(group), Layer.orDie);',
+    nativeBffHandlerComposition,
     'const [read] = args; const handlers = Layer.mergeAll(HandlerLive.pipe(GovernedReadLayer.provide(read))).pipe(Layer.provide(Layer.mergeAll(group, read)), Layer.orDie);',
   )
   .replace('const runtime = makeRuntime();', 'const runtime = makeRuntime(group);');
@@ -2841,8 +2844,160 @@ const repeatedNativeLayerBffSource = injectedBffFactorySource
     'export const productionArguments = Object.freeze([group] as const); const runtime = makeRuntime(...productionArguments);',
   );
 
+const scopedOwnerGroupBffSource = bffFactorySource
+  .replace(
+    nativeEdgeLayerImport,
+    "import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge'; import { Effect } from 'effect';",
+  )
+  .replace(
+    bffEmptyGroup,
+    "const group = HttpApiBuilder.group(Api, 'fixture', (handlers) => handlers); const dependency = Layer.mergeAll(); const originalHandlers = group.pipe(Layer.provide(dependency)); const defaultConfiguration = Layer.effectDiscard(Effect.void);",
+  )
+  .replace(
+    'export const makeRuntime = ():',
+    'type RuntimeArgs = readonly [configuration?: Layer.Layer<never>]; export const makeRuntime = (...args: RuntimeArgs):',
+  )
+  .replace(
+    nativeBffHandlerComposition,
+    'const [configuration = defaultConfiguration] = args; const handlers = Layer.mergeAll(originalHandlers.pipe(Layer.provide(configuration))).pipe(Layer.orDie);',
+  );
+
+describe('proves scoped native owner handler pipelines with configuration-only default Layers', () => {
+  inspectBffCases([
+    { expected: 0, name: 'bff-scoped-owner-handler-configuration', source: scopedOwnerGroupBffSource },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-private-channel',
+      source: scopedOwnerGroupBffSource.replace('Layer.Layer<never>', 'Layer.Layer<never, unknown, PrivateService>'),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-dependency-provider',
+      source: scopedOwnerGroupBffSource.replace(
+        'Layer.provide(configuration)',
+        'Layer.provide(makeContextualService())',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-constructor',
+      source: scopedOwnerGroupBffSource.replace(
+        "HttpApiBuilder.group(Api, 'fixture', (handlers) => handlers)",
+        'makeContextualService()',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-cast-fallback',
+      source: scopedOwnerGroupBffSource.replace(
+        'Layer.effectDiscard(Effect.void)',
+        'makeContextualService() as Layer.Layer<never>',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-foreign-layer',
+      source: scopedOwnerGroupBffSource
+        .replace(
+          nativeEffectImport,
+          "import { Effect } from 'effect'; import type { Layer as ForeignLayer } from 'foreign-effect';",
+        )
+        .replace('Layer.Layer<never>', 'ForeignLayer.Layer<never>'),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-foreign-api',
+      source: scopedOwnerGroupBffSource.replace(
+        "HttpApiBuilder.group(Api, 'fixture'",
+        "HttpApiBuilder.group(otherApi, 'fixture'",
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-foreign-builder',
+      source: scopedOwnerGroupBffSource.replace(
+        "import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';",
+        "import { Layer } from '@modern-js/bff-effect/effect-edge'; import { HttpApiBuilder } from 'foreign-effect';",
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-depth-bound',
+      source: scopedOwnerGroupBffSource.replace(
+        'group.pipe(Layer.provide(dependency))',
+        `group${'.pipe(Layer.provide(dependency))'.repeat(40)}`,
+      ),
+    },
+    {
+      expected: 1,
+      extra: 'consume(originalHandlers);',
+      name: 'bff-scoped-owner-handler-escape',
+      source: scopedOwnerGroupBffSource,
+    },
+    {
+      expected: 1,
+      extra: 'consume(defaultConfiguration);',
+      name: 'bff-scoped-owner-default-escape',
+      source: scopedOwnerGroupBffSource,
+    },
+    {
+      expected: 1,
+      extra: 'defaultConfiguration.pipe = fake;',
+      name: 'bff-scoped-owner-default-mutation',
+      source: scopedOwnerGroupBffSource,
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-configuration-mutation',
+      source: scopedOwnerGroupBffSource.replace(
+        'const [configuration = defaultConfiguration] = args;',
+        'const [configuration = defaultConfiguration] = args; configuration.pipe = fake;',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-cycle',
+      source: scopedOwnerGroupBffSource.replace(
+        'const originalHandlers = group.pipe(Layer.provide(dependency));',
+        'const originalHandlers = cyclic.pipe(Layer.provide(dependency)); const cyclic = originalHandlers.pipe(Layer.provide(dependency));',
+      ),
+    },
+  ]);
+});
+
+const immutableSiblingBffSource = injectedBffFactorySource
+  .replace(
+    'type RuntimeArgs = readonly [read: Layer.Layer<ReadRuntime>];',
+    'type RuntimeArgs = readonly [read: Layer.Layer<ReadRuntime>, privateLayer?: unknown];',
+  )
+  .replace('const [read] = args;', 'const defaultSibling = {}; const [read, privateLayer = defaultSibling] = args;');
+
 describe('proves actual parameterized owner BFF composition without admitting constructors or foreign Layers', () => {
   const cases: readonly BffCase[] = [
+    { expected: 0, name: 'bff-injected-immutable-sibling-default', source: immutableSiblingBffSource },
+    {
+      expected: 1,
+      name: 'bff-injected-unused-sibling-constructor',
+      source: immutableSiblingBffSource.replace(
+        'privateLayer = defaultSibling',
+        'privateLayer = makeContextualService()',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-injected-unused-sibling-value-acquisition',
+      source: immutableSiblingBffSource.replace(
+        'const defaultSibling = {};',
+        'const defaultSibling = makeContextualService();',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-injected-unused-sibling-aliased-constructor',
+      source: immutableSiblingBffSource
+        .replace('const defaultSibling = {};', 'const defaultSibling = makeContextualService;')
+        .replace('privateLayer = defaultSibling', 'privateLayer = defaultSibling()'),
+    },
     { expected: 0, name: 'bff-injected-nested-layers', source: injectedBffFactorySource },
     { expected: 0, name: 'bff-repeated-native-layer-with-frozen-tuple', source: repeatedNativeLayerBffSource },
     {
