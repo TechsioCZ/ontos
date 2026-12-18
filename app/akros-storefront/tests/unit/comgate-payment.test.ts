@@ -1,0 +1,293 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { ComgateConfig } from "@/ontos/config";
+import {
+  createComgatePayment,
+  mapComgateStatus,
+  readComgateStatus,
+  verifyComgatePush,
+  verifyComgateStatus,
+} from "@/ontos/comgate";
+import type { ComgateStatusFound } from "@/ontos/comgate";
+import { serveHttp } from "../support/http";
+
+const config: ComgateConfig = { merchant: "123456", secret: "shop-secret-value", test: true };
+const transId = "AB12-CD34-EF56";
+const orderNumber = "OBJ-2026-0042";
+const totalMinor = 13_425;
+
+const pushJson = (
+  overrides: Partial<Record<"merchant" | "secret" | "status" | "test", string>> = {},
+) =>
+  JSON.stringify({
+    curr: "CZK",
+    merchant: overrides.merchant ?? "123456",
+    price: "13425",
+    refId: orderNumber,
+    secret: overrides.secret ?? "shop-secret-value",
+    status: overrides.status ?? "PAID",
+    test: overrides.test ?? "true",
+    transId,
+  });
+
+const statusFound = (overrides: Partial<ComgateStatusFound> = {}): ComgateStatusFound => ({
+  code: 0,
+  curr: "CZK",
+  merchant: "123456",
+  message: "OK",
+  price: "13425",
+  refId: orderNumber,
+  status: "PAID",
+  test: "true",
+  transId,
+  ...overrides,
+});
+
+describe("Comgate status mapping", () => {
+  it.each([
+    ["PAID", "PAID"],
+    ["CANCELLED", "CANCELLED"],
+    ["PENDING", "PENDING"],
+    ["AUTHORIZED", "PENDING"],
+    ["SOMETHING_NEW", "FAILED"],
+    ["paid", "FAILED"],
+  ])("maps %s to %s", (status, outcome) => {
+    expect(mapComgateStatus(status)).toBe(outcome);
+  });
+});
+
+describe("Comgate push verification", () => {
+  it("accepts a JSON push with the shop secret, merchant and mode", () => {
+    const verdict = verifyComgatePush(
+      { contentType: "application/json; charset=utf-8", text: pushJson() },
+      config,
+    );
+    expect(verdict.ok).toBe(true);
+  });
+
+  it("accepts a form push (v1 payments) with the same fields", () => {
+    const text = new URLSearchParams({
+      curr: "CZK",
+      merchant: "123456",
+      price: "13425",
+      refId: orderNumber,
+      secret: "shop-secret-value",
+      status: "PAID",
+      test: "true",
+      transId,
+    }).toString();
+    const verdict = verifyComgatePush(
+      { contentType: "application/x-www-form-urlencoded", text },
+      config,
+    );
+    expect(verdict.ok).toBe(true);
+  });
+
+  it("refuses a push with a bad secret", () => {
+    const verdict = verifyComgatePush(
+      { contentType: "application/json", text: pushJson({ secret: "forged" }) },
+      config,
+    );
+    expect(verdict).toEqual({ ok: false, reason: "SECRET_MISMATCH" });
+  });
+
+  it("refuses a push of another merchant", () => {
+    const verdict = verifyComgatePush(
+      { contentType: "application/json", text: pushJson({ merchant: "999" }) },
+      config,
+    );
+    expect(verdict).toEqual({ ok: false, reason: "MERCHANT_MISMATCH" });
+  });
+
+  it("refuses a production push to a test storefront", () => {
+    const verdict = verifyComgatePush(
+      { contentType: "application/json", text: pushJson({ test: "false" }) },
+      config,
+    );
+    expect(verdict).toEqual({ ok: false, reason: "ENVIRONMENT_MISMATCH" });
+  });
+
+  it("refuses an unknown content type, invalid JSON and a repeated form key", () => {
+    expect(verifyComgatePush({ contentType: "text/plain", text: pushJson() }, config)).toEqual({
+      ok: false,
+      reason: "MALFORMED",
+    });
+    expect(verifyComgatePush({ contentType: "application/json", text: "{" }, config)).toEqual({
+      ok: false,
+      reason: "MALFORMED",
+    });
+    expect(
+      verifyComgatePush(
+        {
+          contentType: "application/x-www-form-urlencoded",
+          text: `${new URLSearchParams({ secret: "shop-secret-value" })}&secret=other`,
+        },
+        config,
+      ),
+    ).toEqual({ ok: false, reason: "MALFORMED" });
+  });
+});
+
+describe("Comgate status verification for one order", () => {
+  const expected = { currency: "CZK" as const, orderNumber, totalMinor, transId };
+
+  it("records PAID only for the order's transaction, reference, merchant, mode and amount", () => {
+    expect(verifyComgateStatus(statusFound(), expected, config)).toEqual({
+      _tag: "OUTCOME",
+      outcome: "PAID",
+    });
+  });
+
+  it("refuses PAID for a different amount, currency, order or transaction", () => {
+    expect(verifyComgateStatus(statusFound({ price: "100" }), expected, config)).toEqual({
+      _tag: "MISMATCH",
+      reason: "AMOUNT",
+    });
+    expect(verifyComgateStatus(statusFound({ curr: "EUR" }), expected, config)).toEqual({
+      _tag: "MISMATCH",
+      reason: "AMOUNT",
+    });
+    expect(verifyComgateStatus(statusFound({ refId: "OBJ-2026-0043" }), expected, config)).toEqual({
+      _tag: "MISMATCH",
+      reason: "ORDER",
+    });
+    expect(verifyComgateStatus(statusFound({ transId: "ZZ99-ZZ99" }), expected, config)).toEqual({
+      _tag: "MISMATCH",
+      reason: "TRANSACTION",
+    });
+  });
+
+  it("does not check the amount of a status that is not PAID", () => {
+    expect(
+      verifyComgateStatus(statusFound({ price: "100", status: "CANCELLED" }), expected, config),
+    ).toEqual({
+      _tag: "OUTCOME",
+      outcome: "CANCELLED",
+    });
+  });
+});
+
+const returnUrls = {
+  cancelled: "https://shop.test/potvrzeni-objednavky?order=1&state=cancelled",
+  paid: "https://shop.test/potvrzeni-objednavky?order=1",
+  pending: "https://shop.test/potvrzeni-objednavky?order=1&state=pending",
+};
+
+const createInput = {
+  amountMinor: totalMinor,
+  email: "shopper@example.test",
+  fullName: "Test Shopper",
+  orderNumber,
+  returnUrls,
+};
+
+describe("Comgate server-to-server calls", () => {
+  it("creates a payment with the order amount, reference, test flag and basic authorization", async () => {
+    const network = await serveHttp(() =>
+      Response.json({
+        code: 0,
+        message: "OK",
+        redirect: "https://payments.comgate.cz/client/instructions/index?id=AB12-CD34-EF56",
+        transId,
+      }),
+    );
+    try {
+      const answer = await createComgatePayment(config, createInput, network.origin);
+      expect(answer).toEqual({
+        _tag: "CREATED",
+        redirect: "https://payments.comgate.cz/client/instructions/index?id=AB12-CD34-EF56",
+        transId,
+      });
+      const [sent] = network.requests;
+      expect(sent?.method).toBe("POST");
+      expect(new URL(sent?.url ?? "").pathname).toBe("/v2.0/payment.json");
+      expect(sent?.headers.get("authorization")).toBe(
+        `Basic ${Buffer.from("123456:shop-secret-value").toString("base64")}`,
+      );
+      const payload: unknown = JSON.parse((await sent?.text()) ?? "");
+      expect(payload).toMatchObject({
+        curr: "CZK",
+        method: "ALL",
+        price: totalMinor,
+        refId: orderNumber,
+        test: true,
+        url_paid: returnUrls.paid,
+      });
+    } finally {
+      await network.close();
+    }
+  });
+
+  it("reports a refused create as a refusal, not as a payment", async () => {
+    const network = await serveHttp(() =>
+      Response.json({ code: 1100, message: "Unknown merchant" }),
+    );
+    try {
+      const answer = await createComgatePayment(config, createInput, network.origin);
+      expect(answer).toEqual({ _tag: "REFUSED", code: 1100, message: "Unknown merchant" });
+    } finally {
+      await network.close();
+    }
+  });
+
+  it("reads the status of a transaction with the merchant authorization", async () => {
+    const network = await serveHttp(() =>
+      Response.json({
+        code: 0,
+        curr: "CZK",
+        message: "OK",
+        price: "13425",
+        refId: orderNumber,
+        status: "PAID",
+        test: "true",
+        transId,
+      }),
+    );
+    try {
+      const lookup = await readComgateStatus(config, transId, network.origin);
+      expect(lookup).toMatchObject({
+        _tag: "FOUND",
+        payment: { refId: orderNumber, status: "PAID" },
+      });
+      const [sent] = network.requests;
+      expect(sent?.method).toBe("GET");
+      expect(new URL(sent?.url ?? "").pathname).toBe(`/v2.0/payment/transId/${transId}.json`);
+    } finally {
+      await network.close();
+    }
+  });
+
+  it("reports a missing transaction as a provider error", async () => {
+    const network = await serveHttp(() =>
+      Response.json({ code: 1400, message: "Payment not found" }),
+    );
+    try {
+      await expect(readComgateStatus(config, transId, network.origin)).resolves.toEqual({
+        _tag: "PROVIDER_ERROR",
+        code: 1400,
+      });
+    } finally {
+      await network.close();
+    }
+  });
+
+  it("treats a server error or an unreadable answer as unavailable, never as an answer", async () => {
+    const down = await serveHttp(() => new Response("<html>gateway</html>", { status: 502 }));
+    try {
+      await expect(readComgateStatus(config, transId, down.origin)).rejects.toThrow("server error");
+      await expect(createComgatePayment(config, createInput, down.origin)).rejects.toThrow(
+        "server error",
+      );
+    } finally {
+      await down.close();
+    }
+    const garbled = await serveHttp(() => new Response("<html>ok</html>"));
+    try {
+      await expect(readComgateStatus(config, transId, garbled.origin)).rejects.toThrow(
+        "unreadable",
+      );
+    } finally {
+      await garbled.close();
+    }
+  });
+});
