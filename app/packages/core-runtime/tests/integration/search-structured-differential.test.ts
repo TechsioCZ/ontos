@@ -1,4 +1,7 @@
 import type { StructuredFixture } from '../support/structured-fixtures.ts';
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -10,9 +13,16 @@ import {
 } from '../../src/search/projection.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
+import { structuredFacetUnitKey } from '../../src/search/structured/model.ts';
+import type { CompiledStructuredQuery, ResolvedFilter, TsQueryNode } from '../../src/search/structured/model.ts';
+import { STRUCTURED_KEY_KIND_NUMBER, structuredSqlList } from '../../src/search/structured/sql/candidates.ts';
+import type { StructuredSqlPlan } from '../../src/search/structured/sql/candidates.ts';
+import { structuredCountExpressions } from '../../src/search/structured/sql/counts.ts';
+import { structuredPageRelations } from '../../src/search/structured/sql/order.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
 import { CORE_SEARCH_TIER_MECHANISMS, coreSearchStructuredCursorAfter } from '../../src/search/structured/contracts.ts';
 import type {
+  CoreSearchStructuredDocumentInput,
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequestInput,
   CoreSearchTierMechanism,
@@ -205,6 +215,56 @@ const colorMember = (key: string) =>
     key,
     metrics: [],
   }) as const;
+
+const dialect = new PgDialect();
+const BufferRowsSchema = Schema.Array(
+  Schema.Struct({
+    'QUERY PLAN': Schema.Tuple([
+      Schema.Struct({
+        Plan: Schema.Struct({
+          'Shared Hit Blocks': Schema.Number,
+          'Shared Read Blocks': Schema.Number,
+          'Temp Read Blocks': Schema.Number,
+          'Temp Written Blocks': Schema.Number,
+        }),
+      }),
+    ]),
+  }),
+);
+
+const numberValue = (unitKey: string, value: string) => ({ kind: 'number', unit: unitKey, value }) as const;
+const rangeOf = (facet: string, unitKey: string) => ({ facet, kind: 'range', unit: unitKey }) as const;
+const atLeastOf = (facet: string, unitKey: string, value: string) =>
+  ({ facet, kind: 'range', min: { inclusive: true, value }, unit: unitKey }) as const;
+const rangeFilterOf = (facet: string, unitKey: string, value: string): ResolvedFilter => ({
+  facet,
+  facetUnit: structuredFacetUnitKey(facet, unitKey),
+  kind: 'range',
+  min: { inclusive: true, value },
+  unit: unitKey,
+});
+const rangeCountOf = (facet: string, unitKey: string, filterIndex: number | null) =>
+  ({ facet, facetUnit: structuredFacetUnitKey(facet, unitKey), filterIndex, kind: 'range', unit: unitKey }) as const;
+/** A compiled browse in name order: no text, no codes, no candidate query. */
+const browseOf = (
+  counts: CompiledStructuredQuery['counts'],
+  filters: readonly ResolvedFilter[],
+  prefilter?: TsQueryNode,
+): CompiledStructuredQuery => ({
+  counts,
+  edges: [],
+  filters,
+  fingerprint: 'f'.repeat(64),
+  leaves: [],
+  order: { direction: 'asc', kind: 'name' },
+  prefilter,
+  queryKey: null,
+  scoreQueries: [],
+  tierFormulas: [],
+});
+/** The counts of a page read alone over its relations, rendered with their parameters. */
+const countsStatement = (relations: readonly SQL[], expressions: readonly SQL[]) =>
+  dialect.sqlToQuery(sql`with ${structuredSqlList(relations)} select ${structuredSqlList(expressions)}`);
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
   suite.effect('matches every word of a connector-joined title the same way in both stores', () =>
@@ -636,6 +696,238 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         yield* generationOps(fixture, projectionStore, generationTwo, { active: '3', invalidation: '1' }).checkpoint();
         expect((yield* structuredStore.readFacetDictionary(dictionary, scope)).entries).toEqual([]);
       }
+    }),
+  );
+
+  suite.effect('reads range counts that share an own filter bit the same way in both stores', () =>
+    Effect.gen(function* groupedRangeCounts() {
+      const fixture = yield* fixtureEffect();
+      const { memory, postgres, product, requestOf, scope } = fixture;
+      const length = 'length';
+      const weight = 'weight';
+      type FacetInput = CoreSearchStructuredDocumentInput['facets'][number];
+      /** One facet in two units: [value in the first unit, value in the second]. */
+      const inUnits = (facet: string, [first, second]: readonly [string, string], values: readonly [string, string]) =>
+        ({
+          facet,
+          values: [numberValue(first, values[0]), numberValue(second, values[1])],
+        }) as const satisfies FacetInput;
+      const measured = (
+        key: string,
+        values: { readonly length?: readonly [string, string]; readonly weight?: readonly [string, string] },
+        priceValue: string | null,
+      ): CoreSearchStructuredDocumentInput['members'][number] => {
+        const facets: FacetInput[] = [
+          { facet: color, values: [{ kind: 'term', value: key.endsWith('r') ? red : blue }] },
+        ];
+        if (values.length !== undefined) {
+          facets.push(inUnits(length, ['cm', 'mm'], values.length));
+        }
+        if (values.weight !== undefined) {
+          facets.push(inUnits(weight, ['kg', 'g'], values.weight));
+        }
+        return {
+          facets,
+          fields: [],
+          key,
+          metrics: [
+            { key: price, value: priceValue === null ? { kind: 'unknown' } : { kind: 'known', value: priceValue } },
+          ],
+        };
+      };
+      yield* seedStores(fixture, [
+        product('a', 'Alfa', {
+          members: [
+            measured('a1r', { length: ['10', '100'], weight: ['2', '2000'] }, '50'),
+            measured('a2b', { length: ['20', '200'], weight: ['4', '4000'] }, '500'),
+          ],
+        }),
+        // Only one Variant carries a weight.
+        product('b', 'Beta', {
+          members: [
+            measured('b1r', { length: ['5', '50'] }, '120'),
+            measured('b2b', { length: ['30', '300'], weight: ['8', '8000'] }, null),
+          ],
+        }),
+        // A product-level length on every path and Variant weights.
+        product('c', 'Gama', {
+          facets: [inUnits(length, ['cm', 'mm'], ['15', '150'])],
+          members: [measured('c1r', { weight: ['1', '1000'] }, '80'), measured('c2b', { weight: ['6', '6000'] }, '90')],
+        }),
+        product('d', 'Delta'),
+      ]);
+      const allUnits = [rangeOf(length, 'cm'), rangeOf(length, 'mm'), rangeOf(weight, 'kg'), rangeOf(weight, 'g')];
+      const matching = {
+        kind: 'metric-range',
+        max: { inclusive: true, value: '200' },
+        members: 'matching',
+        metric: price,
+      } as const;
+      const fixed = {
+        kind: 'metric-range',
+        members: 'all',
+        metric: price,
+        min: { inclusive: true, value: '60' },
+      } as const;
+      const requests: readonly CoreSearchStructuredPageRequestInput[] = [
+        // No range facet filtered: every count shares one pass.
+        requestOf({ counts: allUnits }),
+        requestOf({ counts: allUnits, filters: [filterTerm(color, red)] }),
+        // One filtered, the other not.
+        requestOf({ counts: [rangeOf(length, 'cm'), rangeOf(weight, 'kg')], filters: [atLeastOf(length, 'cm', '12')] }),
+        // Both filtered, in one unit and in two units each.
+        requestOf({
+          counts: [rangeOf(length, 'cm'), rangeOf(weight, 'kg')],
+          filters: [atLeastOf(length, 'cm', '12'), atLeastOf(weight, 'kg', '3')],
+        }),
+        requestOf({ counts: allUnits, filters: [atLeastOf(length, 'cm', '12'), atLeastOf(weight, 'kg', '3')] }),
+        // One attribute in two units, unfiltered and filtered in one of them.
+        requestOf({ counts: [rangeOf(length, 'cm'), rangeOf(length, 'mm')] }),
+        requestOf({
+          counts: [rangeOf(length, 'cm'), rangeOf(length, 'mm')],
+          filters: [atLeastOf(length, 'mm', '150')],
+        }),
+        // Metric filters beside the shared counts: a matching one folds over the lifted paths.
+        requestOf({ counts: allUnits, filters: [matching] }),
+        requestOf({ counts: allUnits, filters: [fixed, filterTerm(color, blue)] }),
+        // A bucketed count beside two shared ones, and an empty population.
+        requestOf({
+          counts: [rangeOf(length, 'mm'), { ...rangeOf(length, 'cm'), buckets: ['12'] }, rangeOf(weight, 'g')],
+        }),
+        requestOf({ counts: allUnits, filters: [atLeastOf(length, 'cm', '1000')] }),
+      ];
+      yield* Effect.forEach(requests, (request, index) => comparePages(fixture, request, request, 2, index), {
+        concurrency: 1,
+      });
+      // Without any filter every product with a value counts: lengths 5 to 30 cm, weights 1 to 8 kg.
+      const [first] = requests;
+      if (first !== undefined) {
+        const { counts } = yield* postgres.structuredStore.queryPage(first, scope);
+        expect(counts).toEqual((yield* memory.structuredStore.queryPage(first, scope)).counts);
+        expect(counts).toEqual([
+          { facet: length, kind: 'range', max: '30', min: '5', unit: 'cm' },
+          { facet: length, kind: 'range', max: '300', min: '50', unit: 'mm' },
+          { facet: weight, kind: 'range', max: '8', min: '1', unit: 'kg' },
+          { facet: weight, kind: 'range', max: '8000', min: '1000', unit: 'g' },
+        ]);
+      }
+    }),
+  );
+
+  suite.effect('reads no more buffers for a listing with two filtered range facets than one pass per count', () =>
+    Effect.gen(function* rangeCountBuffers() {
+      const fixture = yield* fixtureEffect();
+      const { admin, postgres, product, unit } = fixture;
+      const length = 'length';
+      const weight = 'weight';
+      const variant = (key: string, centimetres: number, kilograms: number) =>
+        ({
+          facets: [
+            {
+              facet: length,
+              values: [
+                { kind: 'number', unit: 'cm', value: String(centimetres) },
+                { kind: 'number', unit: 'mm', value: String(centimetres * 10) },
+              ],
+            },
+            {
+              facet: weight,
+              values: [
+                { kind: 'number', unit: 'kg', value: String(kilograms) },
+                { kind: 'number', unit: 'g', value: String(kilograms * 1000) },
+              ],
+            },
+          ],
+          fields: [],
+          key,
+          metrics: [{ key: price, value: { kind: 'known', value: String(100 + kilograms) } }],
+        }) as const;
+      const ops = generationOps(fixture, postgres.projectionStore, generationOne);
+      yield* ops.begin('1');
+      yield* ops.activate(
+        yield* ops.stage(
+          Array.from({ length: 300 }, (_, index) =>
+            product(`p${String(index)}`, `Product ${String(index)}`, {
+              members: [0, 1, 2].map((offset) =>
+                variant(
+                  `p${String(index)}-${String(offset)}`,
+                  1 + ((index * 7 + offset * 13) % 97),
+                  1 + ((index + offset) % 23),
+                ),
+              ),
+            }),
+          ),
+        ),
+      );
+      const [scopeRow] = yield* admin.unsafe<{ scope_id: string }>(
+        'select scope_id::text as scope_id from core.search_structured_scopes where tenant_id = $1::uuid',
+        [unit.tenantId],
+      );
+      const scopeId = scopeRow?.scope_id ?? (yield* Effect.die('the generation has a structured scope'));
+      const keyRows = yield* admin.unsafe<{ facet_key: string; key_id: number; unit_key: string }>(
+        'select facet_key, unit_key, key_id from core.search_structured_keys where tenant_id = $1::uuid and scope_id = $2::bigint and kind = $3::smallint',
+        [unit.tenantId, scopeId, STRUCTURED_KEY_KIND_NUMBER],
+      );
+      const numberKeyIds = new Map(
+        keyRows.map((row) => [structuredFacetUnitKey(row.facet_key, row.unit_key), row.key_id]),
+      );
+      // The listing: length and weight filtered in cm and kg, each counted in both of its units.
+      const filters = [rangeFilterOf(length, 'cm', '20'), rangeFilterOf(weight, 'kg', '5')];
+      const counts = [
+        rangeCountOf(length, 'cm', 0),
+        rangeCountOf(length, 'mm', null),
+        rangeCountOf(weight, 'kg', 1),
+        rangeCountOf(weight, 'g', null),
+      ];
+      const planOf = (planCounts: CompiledStructuredQuery['counts']): StructuredSqlPlan => {
+        const compiled = browseOf(planCounts, filters);
+        return {
+          compiled,
+          exactTitle: true,
+          numberKeyIds,
+          prefilter: compiled.prefilter,
+          scope: { scopeId, tenantId: unit.tenantId },
+          termKeyIds: new Map(),
+          window: { include: { matchedMembers: 0, total: false }, pageSize: 24 },
+        };
+      };
+      // Before: every range count reads the lifted paths in a pass of its own, as each count alone does.
+      const before = countsStatement(
+        structuredPageRelations(planOf([])),
+        counts.map((count) => structuredCountExpressions(planOf([count]))[0] ?? sql`null`),
+      );
+      // After: the counts in mm and g share an own bit (no filter of theirs is lifted) and one pass.
+      const full = planOf(counts);
+      const after = countsStatement(structuredPageRelations(full), structuredCountExpressions(full));
+      expect(after.sql).toContain('rv0 as (');
+      expect(before.sql).not.toContain('rv0');
+      // The same answers, column by column.
+      const [beforeRow] = yield* admin.unsafe(before.sql, before.params);
+      const [afterRow] = yield* admin.unsafe(after.sql, after.params);
+      expect(afterRow).toEqual(beforeRow);
+      const buffersOf = (statement: { readonly params: readonly unknown[]; readonly sql: string }) =>
+        Effect.gen(function* explainCounts() {
+          const rows = yield* admin.unsafe(
+            `explain (analyze, buffers, format json) ${statement.sql}`,
+            statement.params,
+          );
+          const [row] = yield* Schema.decodeUnknownEffect(BufferRowsSchema)(rows);
+          const plan = row?.['QUERY PLAN'][0].Plan ?? (yield* Effect.die('EXPLAIN answered no plan'));
+          return {
+            blocks:
+              plan['Shared Hit Blocks'] +
+              plan['Shared Read Blocks'] +
+              plan['Temp Read Blocks'] +
+              plan['Temp Written Blocks'],
+            rows,
+          };
+        });
+      const beforeBuffers = yield* buffersOf(before);
+      const afterBuffers = yield* buffersOf(after);
+      const planText = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+      yield* Effect.logInfo('range counts, one pass per count (before)', yield* planText(beforeBuffers.rows));
+      yield* Effect.logInfo('range counts, one pass per own bit (after)', yield* planText(afterBuffers.rows));
+      expect(afterBuffers.blocks).toBeLessThanOrEqual(beforeBuffers.blocks);
     }),
   );
 

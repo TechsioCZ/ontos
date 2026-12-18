@@ -40,6 +40,8 @@ import { structuredFacetUnitKey, structuredValueKey } from '../../src/search/str
 import type {
   CompiledStructuredQuery,
   LeafFormula,
+  ResolvedCountRequest,
+  ResolvedFilter,
   ResolvedOrder,
   StructuredIndexDocument,
   TsQueryNode,
@@ -62,6 +64,7 @@ import type { StructuredSqlPlan, StructuredSqlVisibility } from '../../src/searc
 import {
   structuredCountColumn,
   structuredCountExpressions,
+  structuredRangeCountRelations,
   structuredTermsCountRelations,
 } from '../../src/search/structured/sql/counts.ts';
 import {
@@ -515,6 +518,26 @@ describe('entry-level decisions and member paths', () => {
   });
 });
 
+type RangeCountRequest = Extract<ResolvedCountRequest, { readonly kind: 'range' }>;
+const rangeCount = (facet: string, unitKey: string, filterIndex: number | null): RangeCountRequest => ({
+  facet,
+  facetUnit: structuredFacetUnitKey(facet, unitKey),
+  filterIndex,
+  kind: 'range',
+  unit: unitKey,
+});
+const rangeFilter = (facet: string, unitKey: string): ResolvedFilter => ({
+  facet,
+  facetUnit: structuredFacetUnitKey(facet, unitKey),
+  kind: 'range',
+  min: { inclusive: true, value: '5' },
+  unit: unitKey,
+});
+const pathScans = (statement: string): number => statement.split('from paths p ').length - 1;
+/** Value lookups of one key: every incidence read names the key id as a parameter. */
+const lookupsOf = (query: { readonly params: readonly unknown[]; readonly sql: string }, keyId: number): number =>
+  paramsAt(query, /n\.i = \$(?<param>\d+)::integer/gu).filter((id) => id === keyId).length;
+
 describe('prospective counts', () => {
   const filtered: CompiledStructuredQuery = {
     ...browseQuery,
@@ -664,6 +687,172 @@ describe('prospective counts', () => {
     expect(paramsAt(range ?? expect.fail('one range count'), /n\.i = \$(?<param>\d+)::integer/gu)).toEqual(
       Array.from({ length: 10 }, () => 9),
     );
+  });
+
+  describe('range counts that share an own filter bit', () => {
+    const LENGTH_CM = structuredFacetUnitKey('length', 'cm');
+    const LENGTH_MM = structuredFacetUnitKey('length', 'mm');
+    const WEIGHT_KG = structuredFacetUnitKey('weight', 'kg');
+    const WEIGHT_G = structuredFacetUnitKey('weight', 'g');
+    const keyIds = new Map([
+      [LENGTH_CM, 21],
+      [LENGTH_MM, 22],
+      [WEIGHT_KG, 23],
+      [WEIGHT_G, 24],
+    ]);
+    const planWith = (counts: CompiledStructuredQuery['counts'], filters: readonly ResolvedFilter[]) =>
+      planOf({ ...browseQuery, counts, filters }, { numberKeyIds: keyIds });
+    /**
+     * The page statement of the counts against the statement each count makes alone: the counts
+     * rendered alone are the per-count pass every range count had before groups existed.
+     */
+    const compare = (counts: readonly RangeCountRequest[], filters: readonly ResolvedFilter[]) => {
+      const together = render(structuredPageStatement(planWith(counts, filters)));
+      const none = render(structuredPageStatement(planWith([], filters)));
+      const alone = counts.map((count) => render(structuredPageStatement(planWith([count], filters))));
+      const scansOf = (query: typeof none) => pathScans(query.sql) - pathScans(none.sql);
+      const keyLookups = (query: typeof none, keyId: number) => lookupsOf(query, keyId) - lookupsOf(none, keyId);
+      return {
+        // Value lookups per key by the counts: together, and summed over the counts alone.
+        lookups: [...keyIds.values()].map((keyId) => [
+          keyLookups(together, keyId),
+          alone.reduce((sum, query) => sum + keyLookups(query, keyId), 0),
+        ]),
+        // Scans of `paths` by the counts: together, and summed over the counts alone.
+        scans: [scansOf(together), alone.reduce((sum, query) => sum + scansOf(query), 0)],
+      };
+    };
+    const relationNames = (counts: readonly RangeCountRequest[], filters: readonly ResolvedFilter[]) =>
+      structuredRangeCountRelations(planWith(counts, filters)).map(({ name }) => name);
+    const expressions = (counts: readonly RangeCountRequest[], filters: readonly ResolvedFilter[]) =>
+      structuredCountExpressions(planWith(counts, filters)).map((expression) => render(expression).sql);
+    const aloneExpression = (count: RangeCountRequest, filters: readonly ResolvedFilter[]) =>
+      expressions([count], filters)[0];
+
+    it('reads every range count of an unfiltered listing from one pass with one lateral per key', () => {
+      const counts = [
+        rangeCount('length', 'cm', null),
+        rangeCount('length', 'mm', null),
+        rangeCount('weight', 'kg', null),
+        rangeCount('weight', 'g', null),
+      ];
+      const filters = [{ facet: 'color', kind: 'terms', valueKeys: [RED] } as const];
+      expect(relationNames(counts, filters)).toEqual(['rv0']);
+      const [group] = structuredRangeCountRelations(planWith(counts, filters)).map(({ body }) => render(body).sql);
+      const body = group ?? expect.fail('one group');
+      expect(pathScans(body)).toBe(1);
+      expect(body.split('left join lateral (select min(z.v) as lo, max(z.v) as hi from (').length - 1).toBe(4);
+      expect(body).toContain(
+        'select p.entry_id, min(n0.lo) as lo0, max(n0.hi) as hi0, min(n1.lo) as lo1, max(n1.hi) as hi1, min(n2.lo) as lo2, max(n2.hi) as hi2, min(n3.lo) as lo3, max(n3.hi) as hi3 from paths p join doc d on d.entry_id = p.entry_id left join lateral',
+      );
+      expect(body.endsWith(') n3 on true where p.live and p.fails = 0 group by p.entry_id')).toBe(true);
+      expect(expressions(counts, filters)).toEqual(
+        [0, 1, 2, 3].map(
+          (column) =>
+            `(select jsonb_build_object('buckets', null::jsonb, 'max', trim_scale(max(e.hi${column}))::text, 'min', trim_scale(min(e.lo${column}))::text) from rv0 e join agg a on a.entry_id = e.entry_id where (true and true))`,
+        ),
+      );
+      // One scan of paths instead of four, and every key looked up exactly as often as alone.
+      expect(compare(counts, filters)).toEqual({ lookups: [...keyIds.values()].map(() => [5, 5]), scans: [1, 4] });
+    });
+
+    it('keeps the own pass of each count when one range facet is filtered and the other is not', () => {
+      const counts = [rangeCount('length', 'cm', 0), rangeCount('weight', 'kg', null)];
+      const filters = [rangeFilter('length', 'cm')];
+      expect(relationNames(counts, filters)).toEqual([]);
+      expect(expressions(counts, filters)).toEqual(counts.map((count) => aloneExpression(count, filters)));
+      expect(compare(counts, filters)).toEqual({
+        lookups: [
+          [5, 5],
+          [0, 0],
+          [5, 5],
+          [0, 0],
+        ],
+        scans: [2, 2],
+      });
+    });
+
+    it('keeps the own pass of each filtered facet and shares the unfiltered units when both are filtered', () => {
+      const filters = [rangeFilter('length', 'cm'), rangeFilter('weight', 'kg')];
+      const single = [rangeCount('length', 'cm', 0), rangeCount('weight', 'kg', 1)];
+      expect(relationNames(single, filters)).toEqual([]);
+      expect(expressions(single, filters)).toEqual(single.map((count) => aloneExpression(count, filters)));
+      expect(compare(single, filters).scans).toEqual([2, 2]);
+      // In two units each, only the counts in the unfiltered units share an own bit (none lifted).
+      const both = [
+        rangeCount('length', 'cm', 0),
+        rangeCount('length', 'mm', null),
+        rangeCount('weight', 'kg', 1),
+        rangeCount('weight', 'g', null),
+      ];
+      expect(relationNames(both, filters)).toEqual(['rv0']);
+      const [lengthCm, lengthMm, weightKg, weightG] = expressions(both, filters);
+      expect(lengthCm).toBe(aloneExpression(rangeCount('length', 'cm', 0), filters));
+      expect(weightKg).toBe(aloneExpression(rangeCount('weight', 'kg', 1), filters));
+      expect(lengthMm).toContain("trim_scale(max(e.hi0))::text, 'min', trim_scale(min(e.lo0))::text) from rv0 e");
+      expect(weightG).toContain("trim_scale(max(e.hi1))::text, 'min', trim_scale(min(e.lo1))::text) from rv0 e");
+      expect(compare(both, filters)).toEqual({ lookups: [...keyIds.values()].map(() => [5, 5]), scans: [3, 4] });
+    });
+
+    it('shares one pass between two units of one facet unless a filter in one unit lifts only its own', () => {
+      const units = [rangeCount('length', 'cm', null), rangeCount('length', 'mm', null)];
+      expect(relationNames(units, [])).toEqual(['rv0']);
+      expect(compare(units, [])).toEqual({
+        lookups: [
+          [5, 5],
+          [5, 5],
+          [0, 0],
+          [0, 0],
+        ],
+        scans: [1, 2],
+      });
+      // The filter in cm is the own filter of the cm count only: the mm count keeps it, so the two
+      // counts select different paths and each keeps its own pass.
+      const filters = [rangeFilter('length', 'cm')];
+      const oneFiltered = [rangeCount('length', 'cm', 0), rangeCount('length', 'mm', null)];
+      expect(relationNames(oneFiltered, filters)).toEqual([]);
+      expect(expressions(oneFiltered, filters)).toEqual(oneFiltered.map((count) => aloneExpression(count, filters)));
+      expect(compare(oneFiltered, filters).scans).toEqual([2, 2]);
+    });
+
+    it('keeps bucketed counts on their own pass and carries the folds of a matching metric filter', () => {
+      const bucketed = { ...rangeCount('length', 'cm', null), buckets: ['50'] };
+      const counts = [rangeCount('length', 'mm', null), bucketed, rangeCount('weight', 'kg', null)];
+      const filters: readonly ResolvedFilter[] = [
+        {
+          kind: 'metric-range',
+          max: { inclusive: true, value: '500' },
+          members: 'matching',
+          metric: 'price',
+          metricIndex: 0,
+        },
+      ];
+      expect(relationNames(counts, filters)).toEqual(['rv0']);
+      const [group] = structuredRangeCountRelations(planWith(counts, filters)).map(({ body }) => render(body).sql);
+      // The folds aggregate the same one row per lifted path as the per-count pass.
+      expect(group).toContain(
+        'max(n1.hi) as hi1, bool_and(p.metrics[1] is not null) as k0, min(p.metrics[1]) as m0 from paths p',
+      );
+      const [lengthMm, lengthCm, weightKg] = expressions(counts, filters);
+      expect(lengthCm).toBe(aloneExpression(bucketed, filters));
+      expect(lengthMm).toContain(
+        'from rv0 e join agg a on a.entry_id = e.entry_id where (true and (e.k0 and (e.m0 is not null and e.m0 <= $1::numeric))))',
+      );
+      expect(weightKg).toContain(
+        'from rv0 e join agg a on a.entry_id = e.entry_id where (true and (e.k0 and (e.m0 is not null and e.m0 <= $1::numeric))))',
+      );
+      // The same unit counted twice is looked up once.
+      const twice = [rangeCount('weight', 'kg', null), rangeCount('weight', 'kg', null)];
+      expect(compare(twice, [])).toEqual({
+        lookups: [
+          [0, 0],
+          [0, 0],
+          [5, 10],
+          [0, 0],
+        ],
+        scans: [1, 2],
+      });
+    });
   });
 
   it('counts a metric over the members left once its own filter is lifted', () => {
@@ -1789,6 +1978,21 @@ describe('statement grammar', () => {
       { buckets: ['100'], filterIndex: 2, kind: 'metric-range', members: 'matching', metric: 'price', metricIndex: 0 },
     ],
   };
+  /** Two unfiltered units share one pass under a matching metric fold; the filtered unit keeps its own. */
+  const sharedRanges: CompiledStructuredQuery = {
+    ...filteredBrowse,
+    counts: [
+      { facet: 'weight', facetUnit: WEIGHT_KG, filterIndex: null, kind: 'range', unit: 'kg/m²' },
+      { facet: 'width', facetUnit: WIDTH_CM, filterIndex: 1, kind: 'range', unit: 'cm' },
+      {
+        facet: 'width',
+        facetUnit: structuredFacetUnitKey('width', 'mm'),
+        filterIndex: null,
+        kind: 'range',
+        unit: 'mm',
+      },
+    ],
+  };
   const orders: readonly ResolvedOrder[] = [
     {
       ...relevance,
@@ -1809,6 +2013,7 @@ describe('statement grammar', () => {
     ['strict code', { ...textQuery, codes: { compatibility: 'strict', prefixes: [], probes: ['TR-001'] } }],
     ['broad code browse', { ...browseQuery, codes: { compatibility: 'broad', prefixes: [], probes: ['TR-001'] } }],
     ['filters and counts', filtersAndCounts],
+    ['shared range counts', sharedRanges],
     ['filtered text', { ...positional, counts: filtersAndCounts.counts, filters: filtersAndCounts.filters }],
     ['browse', browseQuery],
     ...orders.map((order): readonly [string, CompiledStructuredQuery] => [

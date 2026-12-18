@@ -72,6 +72,7 @@ import {
   STRUCTURED_RESULT_SIZE,
   structuredCountColumn,
   structuredCountExpressions,
+  structuredRangeCountRelations,
   structuredReadsResultSize,
   structuredResultSizeSql,
   structuredTermsCountRelations,
@@ -658,6 +659,7 @@ export const structuredPageRelations = (plan: StructuredSqlPlan): readonly SQL[]
       ? [relation(STRUCTURED_RESULT_SIZE, structuredResultSizeSql())]
       : []),
     ...structuredTermsCountRelations(plan).map(({ body, name }) => relation(name, body)),
+    ...structuredRangeCountRelations(plan).map(({ body, name }) => relation(name, body)),
     relation('ranked', structuredRankedSql(plan)),
     ...(after === undefined ? [] : [relation('anchor', anchorSql(after.key.rowId))]),
     relation('page', structuredPageSql(plan)),
