@@ -394,8 +394,13 @@ const ask = Effect.fnUntraced(function* ask(shop: Shop, withheld: readonly strin
   );
   const { headers, status } = response;
   const received = headers['x-correlation-id'];
+  const expectedStatus = refused ? 503 : 200;
+  if (status !== expectedStatus) {
+    // A problem body names only the public code and correlation; it tells which refusal this was.
+    const problem = yield* response.text.pipe(Effect.orElseSucceed(() => 'unreadable answer'));
+    return yield* fail(`HTTP ${status}, expected ${expectedStatus}: ${problem}`);
+  }
   if (
-    status !== (refused ? 503 : 200) ||
     headers['cache-control'] !== 'no-store' ||
     headers['content-type']?.split(';')[0] !== (refused ? 'application/problem+json' : 'application/json') ||
     !isCorrelation(received)
@@ -443,11 +448,13 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   const b = yield* openShop(second, tenantB);
   const unknown = randomUUID();
   // Catalog's cm/mm fact: 800 mm is 80 cm and 1200 mm is 120 cm.
+  // Each Tenant is first asked in its stored Unit: a refusal there means its lane does not serve the axis at all,
+  // a refusal only in the converted Unit means the lane lacks Catalog's converted amounts.
   const cm = yield* unitOf(a, 'cm');
   const otherCm = yield* unitOf(b, 'cm');
   const questionsA: readonly Question[] = [
-    ['70..90 cm', range('70', '90', cm), listing(a, ['800'])],
     ['700..900 mm', range('700', '900', a.canonicalUnitId), listing(a, ['800'])],
+    ['70..90 cm', range('70', '90', cm), listing(a, ['800'])],
     ['100..130 cm', range('100', '130', cm), listing(a, ['1200'])],
     ['70..130 cm, one Product for both Variants', range('70', '130', cm), listing(a, ['800', '1200'])],
     ['130..200 cm', range('130', '200', cm), listing(a, [])],
@@ -458,8 +465,8 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   const palec = yield* unitOf(b, 'palec');
   const loket = yield* unitOf(b, 'loket');
   const questionsB: readonly Question[] = [
-    ['40..60 palců', range('40', '60', palec), listing(b, ['127'])],
     ['100..150 cm', range('100', '150', b.canonicalUnitId), listing(b, ['127'])],
+    ['40..60 palců', range('40', '60', palec), listing(b, ['127'])],
     ['90..110 palců', range('90', '110', palec), listing(b, ['254'])],
     ['40..110 palců, one Product for both Variants', range('40', '110', palec), listing(b, ['127', '254'])],
     ['1..5 loktů, a Unit with no conversion', range('1', '5', loket), null],
