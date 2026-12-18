@@ -1504,4 +1504,4 @@ export const seedDiscoveryCompanyProducts = Effect.fn('Discovery.seedCompanyProd
 });
 
 // Shared with the converted-unit scenario, which seeds its own measured Variant Axes.
-export { applyAttribute, catalogActions, confirmMember, createBlue, publishMug, typeMug };
+export { applyAttribute, confirmMember, createBlue, publishMug, typeMug };
