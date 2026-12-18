@@ -170,7 +170,7 @@ require_full_proof() {
       full_proof_missing "The candidate runs of $head are unreadable."
     [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
     IFS=$'\t' read -r run_id url status conclusion <<<"${candidates%%$'\n'*}"
-    [[ "$status" != completed ]] && ((SECONDS < deadline)) || break
+    if [[ "$status" == completed ]] || ((SECONDS >= deadline)); then break; fi
     echo "Run $url is $status on $head; waiting for its verdict ($((deadline - SECONDS)) s left)."
     sleep "$poll_seconds"
   done
