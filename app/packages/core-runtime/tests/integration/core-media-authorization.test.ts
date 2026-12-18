@@ -2682,13 +2682,20 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(
               Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, second))),
             ).toBe(true);
-            // The person path never needed a link and still does not.
-            expect(yield* bodyOf(yield* downloadAs(world, DOWNLOAD_HOLDER, first))).toEqual(Buffer.from(content));
+            // Neither ending the last link nor naming a different document turns a Core grant into owner access.
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, first)))).toBe(
+              true,
+            );
+            expect(
+              Schema.is(ReadHandlerNotFound)(
+                yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, second, { document: 'other' })),
+              ),
+            ).toBe(true);
           }),
         ),
     );
     suite.effect(
-      'a restore hold refuses a new document link only: a link restored from the backup can still be ended while the tenant is held',
+      'a restore hold blocks LINK but END restores protection even when the first link postdates the backup',
       () =>
         withMediaWorld((world) =>
           Effect.gen(function* heldTenantLinks() {
@@ -2702,6 +2709,9 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(yield* activeLinkCount(world, asset)).toBe(1);
 
             const held = makeMediaRestoreHold(parseRestoreHold(jsonText([{ tenantId: scenario.tenantId }])));
+            // Outside reconciliation, END on a standalone asset is still a no-op.
+            yield* linkAs(world, OWNER, other, 'END', 'no-such-link');
+            expect(yield* bodyOf(yield* downloadAs(world, OWNER, other))).toEqual(Buffer.from(content));
             // Held: no new link, and nothing is recorded.
             expect(
               Schema.is(MediaUnavailable)(
@@ -2715,6 +2725,27 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, asset)))).toBe(
               true,
             );
+
+            // No row in the snapshot: reconstruct the missing restriction, never a live link. Read helpers
+            // use the released hold, so the restriction must survive the end of reconciliation.
+            yield* linkAs(world, OWNER, other, 'END', 'restore-missing', {}, held);
+            yield* linkAs(world, OWNER, other, 'END', 'restore-missing-again', {}, held);
+            const history = yield* scenario.admin.unsafe<{ ended: boolean }>(
+              `select deleted_at = created_at as ended from core.media_links
+               where tenant_id = $1 and media_asset_id = $2 and link_source = 'system'`,
+              [scenario.tenantId, other.resourceId],
+            );
+            expect(history).toEqual([{ ended: true }]);
+            expect(yield* activeLinkCount(world, other)).toBe(0);
+            const before = yield* providerCalls(world);
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(readAs(world, OWNER, other)))).toBe(true);
+            for (const principal of [OWNER, SYSTEM_MACHINE]) {
+              expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, principal, other)))).toBe(true);
+            }
+            expect(yield* providerCalls(world)).toBe(before);
+            // Only a new authorized LINK after release can reopen the workload path.
+            yield* linkAs(world, OWNER, other, 'LINK', 'reconciled-link');
+            expect(yield* bodyOf(yield* downloadAs(world, SYSTEM_MACHINE, other))).toEqual(Buffer.from(content));
           }),
         ),
     );

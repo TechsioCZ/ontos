@@ -4,6 +4,7 @@ import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
+import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { verifyRestoredMediaAsset, verifyRestoredMediaAssets } from '../../src/media/restore-verification.ts';
 import type { RestoredMediaAssetRow } from '../../src/media/restore-verification.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
@@ -51,18 +52,63 @@ const verify = (storage: Pick<InMemoryObjectStorage, 'service'>, row = rowOf()) 
 const callsAfterSetup = (storage: Effect.Success<ReturnType<typeof stored>>) =>
   storage.calls.pipe(Effect.map((calls) => calls.map(({ operation }) => operation).filter((op) => op !== 'put')));
 
+const advertising = (store: InMemoryObjectStorage): ObjectStorageService => ({
+  ...store.service,
+  stat: (objectKey) =>
+    store.service.stat(objectKey).pipe(Effect.map((stat) => ({ ...stat, advertisesAtRestEncryption: true as const }))),
+});
+
 it.effect(
   'verifies a restored object whose size and SHA-256 are the sealed identity, with a stat and one read only',
   () =>
     Effect.gen(function* healthy() {
       const storage = yield* stored(content);
       const report = yield* verify(storage);
-      expect(report).toMatchObject({ mediaAssetId: assetId, pin: 'not_recorded', status: 'verified', tenantId });
+      expect(report).toMatchObject({
+        atRestEncryption: 'unverified',
+        mediaAssetId: assetId,
+        pin: 'not_recorded',
+        status: 'verified',
+        tenantId,
+      });
       // Nothing but a stat, then a read (whose own consistency check stats again): no put beyond the fixture, no delete.
       expect(yield* callsAfterSetup(storage)).toEqual(['stat', 'get', 'stat']);
       expect(Object.keys(storage.service).toSorted()).toEqual(
         ['get', 'maximumObjectBytes', 'providerId', 'put', 'stat'].filter((name) => name in storage.service).toSorted(),
       );
+    }),
+);
+
+it.effect(
+  'attributes HEAD encryption evidence only to the same verified object, even after a restore changes its pin',
+  () =>
+    Effect.gen(function* encryptionEvidence() {
+      const storage = yield* stored(content, { versionRefs: true });
+      const service = advertising(storage);
+      const restored = yield* verify({ service }, rowOf({ storageObjectVersionRef: 'v0' }));
+      expect(restored).toMatchObject({ atRestEncryption: 'provider_advertised', pin: 'changed', status: 'verified' });
+      expect(yield* callsAfterSetup(storage)).toEqual(['stat', 'get', 'stat']);
+
+      const corrupt = yield* verify({ service }, rowOf({ contentSha256: 'a'.repeat(64) }));
+      expect(corrupt.status).toBe('integrity_failed');
+      expect(corrupt).not.toHaveProperty('atRestEncryption');
+
+      const unpinned = advertising(yield* stored(content));
+      expect(yield* verify({ service: unpinned })).toMatchObject({
+        atRestEncryption: 'unverified',
+        status: 'verified',
+      });
+
+      // Only the initial HEAD advertises encryption. That fact cannot speak for the later verified read.
+      const responses = [service, storage.service];
+      const replaced: ObjectStorageService = {
+        ...service,
+        stat: (objectKey) => (responses.shift() ?? storage.service).stat(objectKey),
+      };
+      expect(yield* verify({ service: replaced })).toMatchObject({
+        atRestEncryption: 'unverified',
+        status: 'verified',
+      });
     }),
 );
 
@@ -76,7 +122,7 @@ it.effect(
       expect(report.status).toBe('verified');
       expect(report.pin).toBe('changed');
       const unchanged = yield* verify(storage, rowOf({ storageObjectVersionRef: 'v1' }));
-      expect(unchanged).toMatchObject({ pin: 'matches', status: 'verified' });
+      expect(unchanged).toMatchObject({ atRestEncryption: 'unverified', pin: 'matches', status: 'verified' });
     }),
 );
 

@@ -88,6 +88,8 @@ export type MediaIntegrityFinding = typeof MediaIntegrityFindingSchema.Type;
 export const isMediaIntegrityFinding = Schema.is(MediaIntegrityFindingSchema);
 
 export interface MediaVerifiedBytes {
+  /** Final HEAD evidence, only when its pin matches the verified object. */
+  readonly advertisesAtRestEncryption?: true;
   readonly byteSize: MediaByteSize;
   readonly contentSha256: MediaContentSha256;
   readonly outcome: 'verified';
@@ -238,12 +240,15 @@ const verdictOf = Effect.fn('MediaVerifiedRead.verdict')(function* verdictOf(
     return yield* interrupted({ outcome: 'unavailable', reason: 'object_changed' });
   }
   if (observed.byteSize === opened.recorded.byteSize && observed.contentSha256 === opened.recorded.contentSha256) {
-    return {
+    const verified: MediaVerifiedBytes = {
       byteSize: observed.byteSize,
       contentSha256: observed.contentSha256,
       outcome: 'verified',
       versionRef: opened.stat.versionRef,
-    } as const satisfies MediaVerifiedBytes;
+    };
+    return after.advertisesAtRestEncryption === true && after.versionRef !== undefined
+      ? { ...verified, advertisesAtRestEncryption: true as const }
+      : verified;
   }
   const { versionRef, ...pinless } = opened.recorded;
   const finding = yield* Schema.decodeUnknownEffect(MediaIntegrityFindingSchema)({
