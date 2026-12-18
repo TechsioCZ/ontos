@@ -24,12 +24,7 @@ sleep "\${PUSH_SECONDS:-0}"
 /** Answers the Zerops service read: the app service in APP_STATUS (default ACTIVE) on APP_VERSION (default HEAD). */
 const fakeCurl = `#!/usr/bin/env bash
 printf 'curl %s\\n' "\${!#}" >>"$RUNNER_TEMP/calls"
-printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}]}' "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$GITHUB_SHA}"
-`;
-/** Answers `git ls-remote` with REMOTE_HEAD, as the stage branch head. */
-const fakeGit = `#!/usr/bin/env bash
-[ -n "\${REMOTE_HEAD:-}" ] || exit 128
-printf '%s\\trefs/heads/demo/sales-crm\\n' "$REMOTE_HEAD"
+printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}]}' "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$RELEASE_SHA}"
 `;
 
 const fixture = Effect.gen(function* stagePushFixture() {
@@ -41,8 +36,6 @@ const fixture = Effect.gen(function* stagePushFixture() {
   yield* fs.makeDirectory(bin);
   yield* fs.copyFile(path.join(import.meta.dirname, SCRIPT), path.join(scripts, SCRIPT));
   yield* fs.writeFileString(path.join(scripts, 'push-service.sh'), fakePush);
-  yield* fs.writeFileString(path.join(bin, 'git'), fakeGit);
-  yield* fs.chmod(path.join(bin, 'git'), 0o700);
   yield* fs.writeFileString(path.join(bin, 'curl'), fakeCurl);
   yield* fs.chmod(path.join(bin, 'curl'), 0o700);
   for (const setup of ['storefront', 'n1']) {
@@ -52,10 +45,11 @@ const fixture = Effect.gen(function* stagePushFixture() {
   const env = {
     APP_LIVE_POLL_SECONDS: '0',
     APP_LIVE_SECONDS: '0',
-    GITHUB_SHA: HEAD,
+    // The dispatch ran on a newer trunk head; every push delivers the release commit.
+    GITHUB_SHA: 'c'.repeat(40),
     GITHUB_STEP_SUMMARY: summaryFile,
     PATH: `${bin}:${yield* Config.String('PATH')}`,
-    REMOTE_HEAD: HEAD,
+    RELEASE_SHA: HEAD,
     RUNNER_TEMP: directory,
     ZEROPS_APP_SERVICE_ID: 'app-id',
     ZEROPS_N1_STOREFRONT_SERVICE_ID: 'n1-id',
@@ -123,19 +117,6 @@ it.effect('returns once the upload is done while Zerops still builds, and the wa
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-// Hotfix delivery (6c6620eafb): a started run delivers its own commit even when a newer push arrived, so frequent
-// pushes never starve stage; deliver_app skips only when stage already runs a newer commit.
-it.effect("pushes this run's commit even when the stage branch moved on or cannot be read", () =>
-  Effect.gen(function* movedHead() {
-    for (const head of ['c'.repeat(40), '']) {
-      const { calls, directory, stagePush } = yield* fixture;
-      const started = yield* stagePush(['start', 'app'], { REMOTE_HEAD: head });
-      expect(started.status, started.stderr).toBe(0);
-      expect(yield* calls).toEqual([`app|app-id|app|${HEAD}|${directory}`]);
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
 it.effect('refuses a missing service ID before any push', () =>
   Effect.gen(function* missingServiceId() {
     const { calls, stagePush } = yield* fixture;
@@ -167,17 +148,6 @@ it.effect('fails a push that ends before Zerops builds, and names a failed store
     expect(all.stdout).toContain(SHOP_GROUP);
     // A service whose push never started cannot be waited for.
     expect((yield* late.stagePush(['wait', 'n1'])).status).not.toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('says when a newer push follows, and goes on to the origin check whatever the head', () =>
-  Effect.gen(function* superseded() {
-    const { stagePush } = yield* fixture;
-    expect((yield* stagePush(['superseded'])).status).toBe(0);
-    expect((yield* stagePush(['superseded'], { REMOTE_HEAD: '' })).status).toBe(0);
-    const moved = yield* stagePush(['superseded'], { REMOTE_HEAD: 'c'.repeat(40) });
-    expect(moved.status).toBe(0);
-    expect(moved.stdout).toContain('the stage branch moved on');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

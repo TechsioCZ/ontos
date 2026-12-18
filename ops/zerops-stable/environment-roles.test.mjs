@@ -16,7 +16,10 @@ test('the preserved ontos-stage STABLE workflow is explicitly named and dispatch
   assert.match(stable.name, /dispatch/iu);
   assert.deepEqual(Object.keys(stable.on), ['workflow_dispatch']);
   assert.equal(stable.env.STAGE_SHELL_URL, 'https://ontos-stage.web-revolution.cz');
-  const delivery = stable.jobs.deliver_app;
+  // One job releases; it alone holds the stage-edge secrets, and only on demo/sales-crm.
+  assert.deepEqual(Object.keys(stable.jobs), ['deliver']);
+  const delivery = stable.jobs.deliver;
+  assert.equal(delivery.if, "github.ref == 'refs/heads/demo/sales-crm'");
   assert.equal(delivery.environment.name, 'stage-edge');
   assert.equal(delivery.env.ZEROPS_PROJECT_ID, '${{ vars.ZEROPS_PROJECT_ID }}');
   const guard = delivery.steps.find((step) => step.env?.EXPECTED_PROJECT === STABLE_PROJECT);

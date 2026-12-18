@@ -326,11 +326,14 @@ it('fails the application build whose Zephyr upload fails', () => {
 
 it('excludes compressed asset copies from both CI archives and the final Zerops package', () => {
   const deployIgnore = readFileSync(new URL('../../../.deployignore', import.meta.url), 'utf-8');
-  // Every shard archive, built or reused, is packed by the one pack step (scripts/zerops/reuse-shard-units.sh).
-  const workflow = readFileSync(stageWorkflowPath, 'utf-8');
+  // Every STABLE unit archive is packed by the one pack step (scripts/zerops/reuse-shard-units.sh) in the gates'
+  // stage-units job, which the release takes them from.
+  const workflow = readFileSync(
+    new URL('../../../.github/workflows/ultramodern-workspace-gates.yml', import.meta.url),
+    'utf-8',
+  );
   const shardPack = readFileSync(new URL('../zerops/reuse-shard-units.sh', import.meta.url), 'utf-8');
   expect(workflow).toContain('bash scripts/zerops/reuse-shard-units.sh pack "$RUNNER_TEMP/units.tar.zst" $units');
-  expect(workflow).toContain('bash scripts/zerops/reuse-shard-units.sh reuse "$RUNNER_TEMP/zerops-unit-identities"');
   for (const extension of ['br', 'gz']) {
     expect(deployIgnore).toContain(`app/apps/*/dist/**/*.${extension}`);
     expect(deployIgnore).toContain(`app/verticals/*/dist/**/*.${extension}`);
@@ -585,7 +588,7 @@ it('runs the pseudonymous demo e-shop on shared CPU and pushes it from the store
   expect(stagePush).toContain(
     `shop) printf '%s storefront' "\${ZEROPS_SHOP_STOREFRONT_SERVICE_ID:?shop service id is required}"`,
   );
-  expect(stagePush).toContain('push-service.sh" "$id" "$setup" "$GITHUB_SHA"');
+  expect(stagePush).toContain('push-service.sh" "$id" "$setup" "$RELEASE_SHA"');
 });
 
 it('runs the N1 e-shop on one minimal service of its own, from the n1 setup, with no AKROS or shop identity', () => {
@@ -628,13 +631,16 @@ it('declares no project-level variable that could carry a database credential', 
 });
 
 const DeliveryStepSchema = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
   'continue-on-error': Schema.optional(Schema.Boolean),
   env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   id: Schema.optional(Schema.String),
   if: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String),
+  'timeout-minutes': Schema.optional(Schema.Number),
   uses: Schema.optional(Schema.String),
+  wait: Schema.optional(Schema.String),
   with: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
 type DeliveryStep = typeof DeliveryStepSchema.Type;
@@ -643,85 +649,114 @@ const deliverySteps = (): readonly DeliveryStep[] =>
   Schema.decodeUnknownSync(Schema.Struct({ runs: Schema.Struct({ steps: Schema.Array(DeliveryStepSchema) }) }))(
     parse(readFileSync(deliverStageActionPath, 'utf-8')),
   ).runs.steps;
-const stageJobs = () =>
+/** The release's one job: it plans, takes the proven units and delivers. */
+const stageJob = () =>
   Schema.decodeUnknownSync(
     Schema.Struct({
-      jobs: Schema.Struct({
-        deliver: Schema.Struct({
-          outputs: Schema.Struct({ missing: Schema.String }),
-          steps: Schema.Array(DeliveryStepSchema),
-        }),
-        deliver_app: Schema.Struct({
+      jobs: Schema.Record(
+        Schema.String,
+        Schema.Struct({
           'continue-on-error': Schema.optional(Schema.Boolean),
           env: Schema.Record(Schema.String, Schema.String),
+          environment: Schema.Struct({ deployment: Schema.Boolean, name: Schema.String }),
+          if: Schema.String,
           permissions: Schema.Struct({ actions: Schema.Literal('read'), contents: Schema.Literal('read') }),
           steps: Schema.Array(DeliveryStepSchema),
         }),
-      }),
+      ),
     }),
   )(parse(readFileSync(stageWorkflowPath, 'utf-8'))).jobs;
+const RELEASE_STEP = 'Choose the release commit on demo/sales-crm';
+const PROOF_STEP = 'Require full CI proof for this commit';
+const APP_PLANNED = "steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'";
 
 // Hotfix delivery (6c6620eafb): no browser install and no warm-up, MCP OAuth or N1 checkout proof; the delivery checks
 // that every public origin answers. The browser and proof assertions went with those steps.
-it('requires full CI before stage secrets and marks the attempt before any remote mutation', () => {
-  const jobs = stageJobs();
-  // The planning job only plans (0fcf2ae30d): it syncs no secret, pushes nothing and runs no delivery.
-  const { deliver, deliver_app: deliverApp } = jobs;
-  expect(deliver.steps.some(({ name }) => name === MUTATION_MARKER)).toBe(false);
-  expect(deliver.steps.some(({ uses }) => uses === DELIVER_STAGE)).toBe(false);
-  for (const step of deliver.steps) {
-    expect(step.run ?? '', step.name).not.toMatch(/sync-service-secret|stage-push|push-service/u);
-  }
-  const plan = deliver.steps.findIndex(({ name }) => name === 'Retain the delivery decision');
-  expect(plan).toBeGreaterThan(-1);
-  const index = (name: string) => deliverApp.steps.findIndex((step) => step.name === name);
-  const checkout = deliverApp.steps.findIndex(({ uses }) => uses?.startsWith('actions/checkout@') === true);
-  const proof = index('Require full CI proof for this commit');
-  const firstSecret = deliverApp.steps.findIndex((step) => /\bsecrets\./u.test(JSON.stringify(step)));
-  expect(checkout).toBe(0);
-  expect(deliverApp.steps[checkout]?.with?.['ref']).toBeUndefined();
+it('releases only a CI-proven commit on the trunk and marks the attempt before any remote mutation', () => {
+  const jobs = stageJob();
+  // No lint and no unit build: the proof linted and built the exact commit.
+  expect(Object.keys(jobs)).toEqual(['deliver']);
+  const job = jobs['deliver'];
+  assert(job !== undefined, 'Expected the deliver job');
+  expect(job.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
+  expect(job.environment).toEqual({ deployment: false, name: 'stage-edge' });
+  const { steps } = job;
+  const index = (name: string) => steps.findIndex((step) => step.name === name);
+  const checkouts = steps.flatMap(({ uses }, at) => (uses?.startsWith('actions/checkout@') === true ? [at] : []));
+  const release = index(RELEASE_STEP);
   const targetGuard = index('Refuse any target except preserved STABLE');
-  expect(targetGuard).toBe(checkout + 1);
+  const proof = index(PROOF_STEP);
+  const firstSecret = steps.findIndex((step) => /\bsecrets\./u.test(JSON.stringify(step)));
+  // Only the workflow file, from the trunk head, chooses the commit: the head, or a commit the head contains.
+  expect(release).toBe(0);
+  expect(steps[release]?.id).toBe('release');
+  expect(steps[release]?.env).toEqual({ GH_TOKEN: `\${{ github.token }}`, REQUESTED: `\${{ inputs.sha }}` });
+  for (const part of [
+    `sha="\${REQUESTED:-$GITHUB_SHA}"`,
+    '^[0-9a-f]{40}$',
+    'compare/$GITHUB_SHA...$sha',
+    'identical | behind) ;;',
+    'echo "RELEASE_SHA=$sha" >>"$GITHUB_ENV"',
+  ]) {
+    expect(steps[release]?.run, part).toContain(part);
+  }
   // Executable target/event rejection cases live in ops/zerops-stable/environment-roles.test.mjs.
-  expect(proof).toBe(targetGuard + 1);
-  expect(deliverApp.steps[proof]).toEqual({
+  expect(targetGuard).toBe(release + 1);
+  expect(checkouts).toEqual([targetGuard + 1]);
+  expect(steps[targetGuard + 1]?.with?.['ref']).toBe(`\${{ steps.release.outputs.sha }}`);
+  expect(proof).toBeGreaterThan(targetGuard + 1);
+  // A proof still running is waited for (commit-proof.sh), within the step's own bound.
+  expect(steps[proof]).toEqual({
     env: { GH_TOKEN: `\${{ github.token }}` },
-    name: 'Require full CI proof for this commit',
+    id: 'proof',
+    name: PROOF_STEP,
     run: 'bash app/scripts/ci/commit-proof.sh require-full',
+    'timeout-minutes': 50,
   });
-  expect(deliverApp['continue-on-error']).toBeUndefined();
+  expect(job['continue-on-error']).toBeUndefined();
   expect(firstSecret).toBeGreaterThan(proof);
-  expect(deliverApp.steps[firstSecret]?.id).toBe('head');
-  expect(deliverApp.steps[firstSecret]?.if).toBeUndefined();
-  const mark = deliverApp.steps[index(MUTATION_MARKER)];
-  const deliverStep = deliverApp.steps.findIndex(({ uses }) => uses === DELIVER_STAGE);
+  expect(steps[firstSecret]?.id).toBe('head');
+  expect(steps[firstSecret]?.if).toBe("steps.plan.outputs.any == 'true'");
+  const retained = index('Retain the delivery decision');
+  expect(retained).toBeGreaterThan(proof);
+  const mark = steps[index(MUTATION_MARKER)];
+  const deliverStep = steps.findIndex(({ uses }) => uses === DELIVER_STAGE);
   expect(index(MUTATION_MARKER)).toBeGreaterThan(firstSecret);
+  expect(firstSecret).toBeGreaterThan(retained);
   expect(deliverStep).toBeGreaterThan(index(MUTATION_MARKER));
   // No status function bypasses the implicit success() check after a failed proof.
   expect(mark?.if).toBe("steps.head.outputs.current == 'true'");
-  expect(deliverApp.steps[deliverStep]?.if).toBe(mark?.if);
+  expect(steps[deliverStep]?.if).toBe(mark?.if);
   // Nothing before the mark syncs a secret or pushes.
-  for (const step of deliverApp.steps.slice(0, index(MUTATION_MARKER))) {
+  for (const step of steps.slice(0, index(MUTATION_MARKER))) {
     expect(step.run ?? '', step.name).not.toMatch(/sync-service-secret|stage-push|push-service/u);
   }
+});
+
+it('syncs the app secrets before the first push, ends with the origin check, and delivers the release commit', () => {
   // The delivery syncs the app's secrets and checks every storefront secret before its first push, and ends with the
   // origin check, unconditionally.
-  const steps = deliverySteps();
-  const sync = steps.findIndex(({ run }) => run?.includes(SYNC_SECRET) === true);
-  const firstPush = steps.findIndex(({ run }) => run?.includes('stage-push.sh start') === true);
+  const delivered = deliverySteps();
+  const sync = delivered.findIndex(({ run }) => run?.includes(SYNC_SECRET) === true);
+  const firstPush = delivered.findIndex(({ run }) => run?.includes('stage-push.sh start') === true);
   expect(sync).toBe(0);
   expect(firstPush).toBeGreaterThan(sync);
-  const origins = steps.find(({ name }) => name === 'Check that the stage origins answer');
+  const origins = delivered.find(({ name }) => name === 'Check that the stage origins answer');
   expect(origins).toBeDefined();
   expect(origins?.if).toBeUndefined();
   expect(origins?.['continue-on-error']).toBeUndefined();
   for (const url of ['STAGE_SHELL_URL', 'STAGE_STOREFRONT_URL', 'STAGE_SHOP_URL', 'STAGE_N1_URL']) {
     expect(origins?.run, url).toContain(`"$${url}"`);
   }
-  for (const step of steps) {
+  for (const step of delivered) {
     expect(step.with?.['fail-on-cache-miss'], step.name ?? step.uses).not.toBe(true);
   }
-  expect(readFileSync(stageWorkflowPath, 'utf-8')).not.toContain('actions/caches?key=');
+  const source = readFileSync(stageWorkflowPath, 'utf-8');
+  expect(source).not.toContain('actions/caches?key=');
+  // Every script reads the release commit, never the dispatch's own GITHUB_SHA.
+  for (const script of ['stage-push.sh', 'build-storefront.sh', 'read-delivery-history.sh']) {
+    expect(readFileSync(new URL(`../zerops/${script}`, import.meta.url), 'utf-8'), script).not.toContain('GITHUB_SHA');
+  }
 });
 
 it('keeps the worker only with its closure, all hosted identities, materializer inputs and flags proved', () => {
@@ -738,43 +773,58 @@ it('keeps the worker only with its closure, all hosted identities, materializer 
   expect(digest).toContain('pnpm-lock.yaml');
 });
 
-it('keeps every unit of an app push for the next one, building those the Zerops build builds while the app deploys', () => {
-  const steps = deliverySteps();
-  const at = (predicate: (step: DeliveryStep) => boolean) => steps.findIndex(predicate);
-  const appPush = at(({ id }) => id === 'push-app');
-  const aside = at(({ name }) => name === 'Set the pushed unit builds aside');
-  const install = at(({ name }) => name === INSTALL_WORKSPACE);
-  const build = at(({ name }) => name === 'Build the units the Zerops build builds, for the next push');
-  const kept = at(({ with: options }) => options?.['name'] === 'zerops-units-0');
-  const storefront = at(({ run }) => run?.includes('build-storefront.sh') === true);
-  const appWait = at(({ run }) => run === 'bash app/scripts/zerops/stage-push.sh wait app');
-  // Hotfix: after the app deployment, off the path to live, and allowed to fail (a failure only costs the next push a
-  // rebuild); still on a clean checkout of this commit, and kept only after the build.
-  expect(appPush).toBeGreaterThanOrEqual(0);
-  expect(aside).toBeGreaterThan(appPush);
-  expect(steps[aside]?.run).toContain('mv app/.zerops-prebuilt.tar.zst "$RUNNER_TEMP/units-keep/units.tar.zst"');
-  expect(install).toBeGreaterThan(aside);
-  expect(storefront).toBeGreaterThan(install);
-  expect(appWait).toBeGreaterThan(storefront);
-  expect(build).toBeGreaterThan(appWait);
-  expect(kept).toBeGreaterThan(build);
-  expect(steps[build]?.['continue-on-error']).toBe(true);
-  expect(steps[build]?.run).toContain('git status --porcelain --untracked-files=all');
-  expect(steps[build]?.run).toContain('pack-prebuilt-units.sh "$DISTS" "$RUNNER_TEMP/units-keep/units.tar.zst"');
-  // The same declared build environment as the identity step, so each build carries this commit's identity.
-  const { deliver } = stageJobs();
-  const identities = deliver.steps.find(({ name }) => name === 'Write the unit identities and shard lists');
-  expect(Object.keys(identities?.env ?? {}).length).toBeGreaterThan(0);
-  for (const [variable, value] of Object.entries(identities?.env ?? {})) {
-    expect(steps[build]?.env?.[variable], variable).toBe(value);
-  }
-  expect(steps[build]?.run).toContain('zerops-unit-identities/digests.tsv');
-  // The units it builds are the ones the front path could not lend; the planning job hands them to deliver_app.
-  const delivery = stageJobs().deliver_app.steps.find(({ uses }) => uses === DELIVER_STAGE);
-  expect(delivery?.with?.['build-units']).toBe(
-    `\${{ needs.deliver.outputs.build_units != 'true' && needs.deliver.outputs.missing || '' }}`,
+it('takes the app units from the exact run that proved the release, by identity, and builds none', () => {
+  const { steps } = stageJob()['deliver'] ?? { steps: [] };
+  const at = (name: string) => steps.findIndex((step) => step.name === name);
+  const proof = at(PROOF_STEP);
+  const identities = at('Write the unit identities');
+  const download = at("Download the proven run's STABLE unit builds");
+  const take = at("Take this commit's units from the proven run by identity");
+  expect(identities).toBeGreaterThan(proof);
+  expect(download).toBeGreaterThan(identities);
+  expect(take).toBe(download + 1);
+  expect(take).toBeLessThan(at(MUTATION_MARKER));
+  expect(steps[download]?.with).toEqual({
+    'github-token': `\${{ github.token }}`,
+    path: `\${{ runner.temp }}/proven-units`,
+    pattern: 'zerops-units-*',
+    'run-id': `\${{ steps.proof.outputs.run_id }}`,
+  });
+  expect(steps[take]?.run).toContain(
+    'reuse-shard-units.sh take-units "$RUNNER_TEMP/zerops-unit-identities" \\\n  "$RUNNER_TEMP/proven-units" "$RUNNER_TEMP/dists"',
   );
-  expect(deliver.outputs.missing).toBe(`\${{ steps.taken.outputs.missing }}`);
+  // The proving run built them with the release's declared build environment, so the identities agree.
+  const gates = Schema.decodeUnknownSync(
+    Schema.Struct({
+      jobs: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+          needs: Schema.optional(Schema.Unknown),
+        }),
+      ),
+    }),
+  )(
+    parse(
+      readFileSync(new URL('../../../.github/workflows/ultramodern-workspace-gates.yml', import.meta.url), 'utf-8'),
+    ),
+  );
+  const stageUnits = gates.jobs['stage-units']?.env ?? {};
+  expect(Object.keys(steps[identities]?.env ?? {}).length).toBeGreaterThan(0);
+  for (const [variable, value] of Object.entries(steps[identities]?.env ?? {})) {
+    expect(stageUnits[variable], variable).toBe(value);
+  }
+  const workflowEnvironment = Schema.decodeUnknownSync(
+    Schema.Struct({ env: Schema.Record(Schema.String, Schema.String) }),
+  )(parse(readFileSync(stageWorkflowPath, 'utf-8'))).env;
+  expect(stageUnits['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(workflowEnvironment['ONTOS_INTERNAL_SYMMY_INGRESS']);
+  // Every run that can prove a release carries them: Workspace gates requires the job.
+  expect(gates.jobs['workspace-gates']?.needs).toContain('stage-units');
+  // No runner of the release builds a unit; the Zerops build builds whatever the proven run did not lend.
+  expect(readFileSync(stageWorkflowPath, 'utf-8').match(/sh scripts\/zerops\/build-app\.sh[^\n]*/gu)).toEqual([
+    'sh scripts/zerops/build-app.sh --digests-only "$RUNNER_TEMP/zerops-unit-identities/digests.tsv"',
+  ]);
+  expect(readFileSync(deliverStageActionPath, 'utf-8')).not.toContain('build-app.sh');
 });
 
 // STABLE, twice: the storefronts went live on the new commit within a minute while the app stayed UPGRADING for 21
@@ -864,19 +914,13 @@ it('keeps the shared app upload independent of the toolchain and installs the fu
   const steps = deliverySteps();
   const index = (name: string) => steps.findIndex((step) => step.name === name);
   const appPush = steps.findIndex(({ id }) => id === 'push-app');
-  const setup = index('Set up the toolchain and install the app workspace');
-  const install = index(INSTALL_WORKSPACE);
-  // A caller that installed nothing gets the toolchain, the pnpm store and the whole workspace here; one that ran the
-  // root importer install gets the whole workspace from its store. Exactly one of the two runs.
-  expect(steps[setup]?.uses).toBe(INSTALL_APP);
-  expect(steps[setup]?.with?.['install-args']).toBe('--trust-lockfile');
-  expect(steps[setup]?.if).toBe("inputs.toolchain == 'none'");
-  expect(steps[install]?.if).toBe("inputs.toolchain == 'installed'");
-  expect(steps[0]?.run).toContain('installed | none) ;;');
+  const firstInstall = index(INSTALL_WORKSPACE);
+  // The caller's root importer install restored the pnpm store; the whole workspace installs from it, once.
+  expect(steps[firstInstall]?.if).toBeUndefined();
+  expect(steps.some(({ uses }) => uses === INSTALL_APP)).toBe(false);
   expect(appPush).toBeGreaterThanOrEqual(0);
-  const firstInstall = Math.min(setup, install);
   expect(firstInstall).toBeGreaterThan(appPush);
-  // The boot reader starts right after the upload in both paths (a reader started after the new boot loses it) and
+  // The boot reader starts right after the upload (a reader started after the new boot loses it) and
   // is the one step before the install that brings its own tool: the pinned zcli, from the npm on PATH there.
   const reader = index("Read the new app container's boot stages");
   expect(reader).toBe(appPush + 1);
@@ -906,33 +950,41 @@ it('keeps the shared app upload independent of the toolchain and installs the fu
 });
 
 it('provisions STABLE logins over a scoped VPN only for a marked app delivery, before the shared push', () => {
-  const { deliver, deliver_app: deliverApp } = stageJobs();
-  const { steps } = deliverApp;
-  const mark = steps.findIndex(({ name }) => name === MUTATION_MARKER);
-  const push = delivery(deliverApp);
+  const job = stageJob()['deliver'];
+  assert(job !== undefined, 'Expected the deliver job');
+  const { steps } = job;
+  const at = (name: string) => steps.findIndex((step) => step.name === name);
+  const mark = at(MUTATION_MARKER);
+  const push = delivery(job);
   expect(mark).toBeGreaterThan(-1);
-  expect(steps[push]?.with?.['toolchain']).toBe(`\${{ needs.deliver.outputs.app == 'true' && 'installed' || 'none' }}`);
-  expect(steps[push]?.with?.['app']).toBe(`\${{ needs.deliver.outputs.app }}`);
-  for (const step of steps.slice(0, mark + 1)) {
-    expect(step.uses ?? '', step.name).not.toBe(INSTALL_APP);
-    expect(code(step.run ?? ''), step.name).not.toMatch(TOOLCHAIN);
-  }
+  expect(steps[push]?.with?.['toolchain']).toBeUndefined();
+  expect(steps[push]?.with?.['app']).toBe(`\${{ steps.plan.outputs.app }}`);
+
+  // One root importer install serves the planner, the identities and the login launcher, before any mutation. The VPN
+  // tools install in the background beside it: they need neither.
+  const installs = steps.filter(({ uses }) => uses === INSTALL_APP);
+  assert(Predicate.isTupleOf(installs, 1), 'Expected one install-app');
+  expect(installs[0].with).toEqual({ 'install-args': '--trust-lockfile --filter app' });
+  expect(installs[0].env).toBeUndefined();
+  expect(steps.indexOf(installs[0])).toBeLessThan(at('Plan from the last verified run, never HEAD parent'));
+  const tools = steps.find(({ id }) => id === 'vpn-tools');
+  assert(tools !== undefined, 'Expected the VPN tools install');
+  expect(tools.background).toBe(true);
+  expect(steps.indexOf(tools)).toBeLessThan(at(PROOF_STEP));
+  expect(tools.run).toContain('npm install --global --prefix "$RUNNER_TEMP/zcli" @zerops/zcli@1.1.3');
+  expect(tools.env).toBeUndefined();
 
   // Storefront-only plans skip the whole block: only a join that allocated state can trigger cleanup.
   const provisioning = steps.slice(mark + 1, push);
-  assert(Predicate.isTupleOf(provisioning, 6), 'Expected install, keys, tools, VPN, logins and cleanup before push');
-  const [install, keys, tools, vpn, logins, clear] = provisioning;
+  assert(Predicate.isTupleOf(provisioning, 5), 'Expected keys, the tools wait, VPN, logins and cleanup before push');
+  const [keys, wait, vpn, logins, clear] = provisioning;
   for (const step of provisioning) {
     expect(step['continue-on-error'], step.name).toBeUndefined();
-    if (step !== clear) {
-      expect(step.if, step.name).toBe("steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'");
-    }
   }
-  expect(steps.filter(({ uses }) => uses === INSTALL_APP)).toEqual([install]);
-  expect(install.with).toEqual({ 'install-args': '--trust-lockfile --filter app' });
-  expect(install.env).toBeUndefined();
-  expect(tools.run).toContain('npm install --global @zerops/zcli@1.1.3');
-  expect(tools.env).toBeUndefined();
+  for (const step of [keys, vpn, logins]) {
+    expect(step.if, step.name).toBe(APP_PLANNED);
+  }
+  expect(wait.wait).toBe('vpn-tools');
   const token = `\${{ secrets.ZEROPS_TOKEN }}`;
   expect(keys.run).toBe('node ops/zerops-stable/stage-storefront-keys.mjs verify');
   expect(keys.env).toEqual({ OWNER_SECRETS: `\${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}`, ZEROPS_TOKEN: token });
@@ -943,12 +995,14 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
   expect(markets?.['continue-on-error']).toBeUndefined();
   expect(vpn.id).toBe('vpn');
   expect(vpn.env).toEqual({ ZEROPS_TOKEN: token });
+  expect(vpn.run).toContain('"$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js"');
   expect(vpn.run).toContain('mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX"');
   expect(vpn.run).toMatch(/state-directory=.*cli-path=.*GITHUB_OUTPUT.*vpn up/su);
   expect(vpn.run).toContain('vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350');
-  expect(deliverApp.env['ZEROPS_PROJECT_ID']).toBe(`\${{ vars.ZEROPS_PROJECT_ID }}`);
-  expect(deliverApp.env['ZEROPS_APP_SERVICE_ID']).toBe(`\${{ vars.ZEROPS_APP_SERVICE_ID }}`);
-  expect(JSON.stringify(deliverApp.env)).not.toContain('secrets.');
+  expect(job.env['ZEROPS_PROJECT_ID']).toBe(`\${{ vars.ZEROPS_PROJECT_ID }}`);
+  expect(job.env['ZEROPS_APP_SERVICE_ID']).toBe(`\${{ vars.ZEROPS_APP_SERVICE_ID }}`);
+  expect(JSON.stringify(job.env)).not.toContain('secrets.');
+  // The script itself waits until db18 answers through the VPN (ops/zerops-stable/stage-logins.test.mjs).
   expect(logins.run).toBe('node ops/zerops-stable/stage-logins.mjs');
   expect(logins.env).toEqual({ DATABASE_ADMIN_URL: `\${{ secrets.DATABASE_ADMIN_URL }}`, ZEROPS_TOKEN: token });
   expect(steps.filter((step) => JSON.stringify(step).includes('secrets.DATABASE_ADMIN_URL'))).toEqual([logins]);
@@ -962,19 +1016,17 @@ it('provisions STABLE logins over a scoped VPN only for a marked app delivery, b
   expect(clear.run).toContain('vpn clear --project-id "$ZEROPS_PROJECT_ID"');
   expect(clear.run).toContain('sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY"');
   expect(clear.run).toContain('exit "$cleanup_status"');
-  expect(delivery(deliver)).toBe(-1);
-  expect(deliver.steps.findIndex(({ uses }) => uses === INSTALL_APP)).toBeGreaterThanOrEqual(0);
 });
 
 it('plans from the run history with only the root importer and a depth-1 checkout', () => {
-  const { steps } = stageJobs().deliver;
+  const { steps } = stageJob()['deliver'] ?? { steps: [] };
   expect(steps.find(({ uses }) => uses?.startsWith('actions/checkout@') === true)?.with?.['fetch-depth']).toBe(1);
   expect(steps.find(({ uses }) => uses === INSTALL_APP)?.with?.['install-args']).toBe('--trust-lockfile --filter app');
   // The changes come from GitHub's compare API: the checkout the app push ships stays shallow.
   const source = readFileSync(stageWorkflowPath, 'utf-8');
   expect(source).not.toContain('--unshallow');
   // No delivery state lives in the Actions cache, which evicts at will.
-  expect(source).not.toMatch(/zerops-stage-(?:delivery|attempt)-|zerops-planner-modules-/u);
+  expect(source).not.toMatch(/zerops-stage-(?:delivery|attempt)-|zerops-planner-modules-|actions\/cache/u);
   const history = steps.findIndex(({ run }) => run?.includes('read-delivery-history.sh') === true);
   const plan = steps.findIndex(({ run }) => run?.includes('delivery-plan-cli.mts plan') === true);
   expect(history).toBeGreaterThanOrEqual(0);
