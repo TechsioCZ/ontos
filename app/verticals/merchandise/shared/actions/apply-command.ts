@@ -575,14 +575,14 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       /**
        * The ERP's order multiple (Abra's indivisible quantity): a line must be a multiple of it and it is the minimum.
-       * `null`: the ERP states none (minimum 1, whole steps). Either way the ERP owns the variant's order rule from then
-       * on (`sourceOrderMultiple`); left out, the stored rule stays.
+       * The ERP then owns the variant's order rule (`sourceOrderMultiple`). `null`: the ERP holds none, so no step is
+       * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
       orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       /**
-       * The ERP's pieces per pack, sold as whole packs beside loose pieces; `null`: no pack. Either way the ERP owns
-       * the variant's pack from then on (`sourcePackaging`) and its order rule (as with `orderMultiple`, 1 unless it
-       * states one); left out, the stored pack stays.
+       * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the
+       * ERP then owns the pack (`sourcePackaging`). `null`: the ERP holds none; a pack it set goes, one staff set stays.
+       * Left out, the stored pack stays.
        */
       packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),

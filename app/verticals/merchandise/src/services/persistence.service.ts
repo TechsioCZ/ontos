@@ -89,6 +89,7 @@ import type {
   OrderLine,
   OrderErpImport,
   OrderPayment,
+  OrderQuantityMode,
   OrderShipping,
   OrderStatus,
   Product,
@@ -811,57 +812,89 @@ interface SourceSalesTerms {
   readonly packageQuantity?: number | null | undefined;
 }
 
+/** The order rule and pack of one product or variant. */
+interface OrderTerms {
+  readonly minimumQuantity?: number;
+  readonly orderQuantityMode?: OrderQuantityMode;
+  readonly packageQuantity?: number;
+  readonly sourceOrderMultiple?: number;
+  readonly sourcePackaging?: true;
+}
+
 /**
- * The order rule and pack the ERP's terms set, given the stored order multiple. Any stated term makes the ERP own the
- * order rule: its multiple (Abra's indivisible quantity; the stored one when not stated, else 1) is the minimum and
- * the step (`MINIMUM_MULTIPLE`, so a pack is never a forced multiple). A stated pack (or `null`, none) makes the ERP
- * own the pack too. Null when the terms state nothing.
+ * The order rule and pack after the ERP's terms. A stated multiple (Abra's indivisible quantity) is the minimum and the
+ * step (`MINIMUM_MULTIPLE`) and the ERP owns it (`sourceOrderMultiple`); a stated pack is the ERP's (`sourcePackaging`).
+ * `null` means the ERP holds none: what the ERP had set goes (no minimum, no step: any quantity of 1 or more, decimals
+ * too), and what it never set stays the row's own. A pack is sold beside loose pieces only under `MINIMUM_MULTIPLE` (the
+ * legacy mode would force it as a multiple), so a row with a pack and no multiple is ordered in whole units.
  */
-const sourceSalesTermsOf = (storedMultiple: number | undefined, terms: SourceSalesTerms) => {
-  if (terms.orderMultiple === undefined && terms.packageQuantity === undefined) {
-    return null;
+const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms => {
+  const erpPack = row.sourcePackaging === true ? row.packageQuantity : undefined;
+  const erpRuled = row.sourceOrderMultiple !== undefined || erpPack !== undefined;
+  // What the ERP never set is the row's own (staff's or the native catalogue's) and stays.
+  const own: { -readonly [Key in keyof OrderTerms]: OrderTerms[Key] } = {};
+  if (row.sourceOrderMultiple === undefined && row.minimumQuantity !== undefined) {
+    own.minimumQuantity = row.minimumQuantity;
   }
-  const multiple = terms.orderMultiple === undefined ? (storedMultiple ?? 1) : (terms.orderMultiple ?? 1);
-  return {
-    pack: terms.packageQuantity,
-    rule: { minimumQuantity: multiple, orderQuantityMode: 'MINIMUM_MULTIPLE', sourceOrderMultiple: multiple } as const,
-  };
+  if (row.sourcePackaging !== true && row.packageQuantity !== undefined) {
+    own.packageQuantity = row.packageQuantity;
+  }
+  if (!erpRuled && row.orderQuantityMode !== undefined) {
+    own.orderQuantityMode = row.orderQuantityMode;
+  }
+  const multiple = terms.orderMultiple === undefined ? row.sourceOrderMultiple : (terms.orderMultiple ?? undefined);
+  const pack = terms.packageQuantity === undefined ? erpPack : (terms.packageQuantity ?? undefined);
+  if (multiple !== undefined) {
+    own.minimumQuantity = multiple;
+    own.sourceOrderMultiple = multiple;
+  }
+  if (pack !== undefined) {
+    own.packageQuantity = pack;
+    own.sourcePackaging = true;
+  }
+  if (multiple !== undefined || (own.packageQuantity !== undefined && (pack !== undefined || erpRuled))) {
+    own.orderQuantityMode = 'MINIMUM_MULTIPLE';
+  }
+  return own;
 };
+
+const statesNothing = (terms: SourceSalesTerms) =>
+  terms.orderMultiple === undefined && terms.packageQuantity === undefined;
 
 /** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
 const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
   orderMultiple: stored?.sourceOrderMultiple,
-  packageQuantity: stored?.sourcePackaging === true ? (stored.packageQuantity ?? null) : undefined,
+  packageQuantity: stored?.sourcePackaging === true ? stored.packageQuantity : undefined,
 });
 
 const productWithSourceTerms = (product: Product, terms: SourceSalesTerms): Product => {
-  const stated = sourceSalesTermsOf(product.sourceOrderMultiple, terms);
-  if (stated === null) {
+  if (statesNothing(terms)) {
     return product;
   }
-  const ruled: Product = { ...product, ...stated.rule };
-  if (stated.pack === undefined) {
-    return ruled;
-  }
-  const { packageQuantity: _stored, ...unpacked } = ruled;
-  return stated.pack === null
-    ? { ...unpacked, sourcePackaging: true }
-    : { ...unpacked, packageQuantity: stated.pack, sourcePackaging: true };
+  const {
+    minimumQuantity: _minimum,
+    orderQuantityMode: _mode,
+    packageQuantity: _pack,
+    sourceOrderMultiple: _multiple,
+    sourcePackaging: _packaging,
+    ...rest
+  } = product;
+  return { ...rest, ...ruledOrderTerms(product, terms) };
 };
 
 const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms): ProductVariant => {
-  const stated = sourceSalesTermsOf(variant.sourceOrderMultiple, terms);
-  if (stated === null) {
+  if (statesNothing(terms)) {
     return variant;
   }
-  const ruled: ProductVariant = { ...variant, ...stated.rule };
-  if (stated.pack === undefined) {
-    return ruled;
-  }
-  const { packageQuantity: _stored, ...unpacked } = ruled;
-  return stated.pack === null
-    ? { ...unpacked, sourcePackaging: true }
-    : { ...unpacked, packageQuantity: stated.pack, sourcePackaging: true };
+  const {
+    minimumQuantity: _minimum,
+    orderQuantityMode: _mode,
+    packageQuantity: _pack,
+    sourceOrderMultiple: _multiple,
+    sourcePackaging: _packaging,
+    ...rest
+  } = variant;
+  return { ...rest, ...ruledOrderTerms(variant, terms) };
 };
 
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
@@ -2064,6 +2097,24 @@ interface OrderBuild {
 }
 
 /**
+ * Abra refuses a line that is not a whole multiple of its indivisible quantity, whichever channel placed the order, so
+ * a staff order or edit is held to the ERP's multiple (`sourceOrderMultiple`) too. Staff keep their freedom below a
+ * minimum only the shop set.
+ */
+const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(function* refuseOffErpMultiple(
+  unit: Product | ProductVariant,
+  quantity: number,
+) {
+  const multiple = unit.sourceOrderMultiple;
+  if (multiple !== undefined && (quantity <= 0 || !isQuantityMultipleOf(quantity, multiple))) {
+    return yield* conflict(
+      `${unit.sku ?? ''}: ERP (Abra) přijme jen násobky nedělitelného množství ${String(multiple)}.`.trim(),
+    );
+  }
+  return yield* Effect.void;
+});
+
+/**
  * Snapshots one line (name, SKU, current net price, VAT rate) and its ORDER movement onto the build.
  * Stock is checked against the running ledger, so a product listed twice cannot oversell.
  */
@@ -2081,6 +2132,7 @@ const addOrderLine = Effect.fn('Merchandise.addOrderLine')(function* addOrderLin
   if (variant === undefined && realVariantsOf(product).length > 0) {
     return yield* conflict(`Choose a variant of ${product.sku}`);
   }
+  yield* refuseOffErpMultiple(variant ?? product, request.quantity);
   const available =
     variant === undefined
       ? stockOnHandOf(build.movements, product.id)
@@ -4006,6 +4058,15 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
       seen.add(key);
       const before = previous.get(key);
       yield* validateEditedStorefrontQuantity(state, existing, request, before, input);
+      if (before?.quantity !== request.quantity) {
+        // A changed or added line of any channel reaches Abra: it must be a multiple the ERP accepts.
+        const product = state.products.find((entry) => entry.id === request.productId);
+        const variant = product?.variants?.find((entry) => entry.id === request.variantId);
+        const unit = request.variantId === undefined ? product : variant;
+        if (unit !== undefined) {
+          yield* refuseOffErpMultiple(unit, request.quantity);
+        }
+      }
       // A line the editor added (also one it removed and added again) is priced as a new line, never kept.
       const kept = request.offeredUnitPriceMinor === undefined ? before : undefined;
       if (kept !== undefined) {

@@ -176,12 +176,12 @@ export const ProductVariantSchema = Schema.Struct({
   /** Server-owned: the main Catalog variant a Symmy import maps here. A value a client sends is ignored. */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
-   * Server-owned: the order multiple the ERP sets through Symmy (Abra's indivisible quantity; 1 when it states none).
-   * While present the ERP owns the order rule: `minimumQuantity` equals it and is the step (`MINIMUM_MULTIPLE`), and a
-   * staff edit keeps both. A value a client sends is ignored.
+   * Server-owned: the order multiple the ERP sets through Symmy (Abra's indivisible quantity; absent when it holds
+   * none). While present the ERP owns the order rule: `minimumQuantity` equals it and is the step (`MINIMUM_MULTIPLE`),
+   * and a staff edit keeps both. A value a client sends is ignored.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
-  /** Server-owned: the ERP sets `packageQuantity` (none when absent); a staff edit keeps it. A client value is ignored. */
+  /** Server-owned: `packageQuantity` is the ERP's pack; a staff edit keeps it. A client value is ignored. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
@@ -373,11 +373,11 @@ export const ProductSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: the order multiple the ERP sets through Symmy for a product sold without variants (Abra's indivisible
-   * quantity; 1 when it states none). While present the ERP owns the order rule: `minimumQuantity` equals it and is the
-   * step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
+   * quantity; absent when it holds none). While present the ERP owns the order rule: `minimumQuantity` equals it and is
+   * the step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
-  /** Server-owned: the ERP sets `packageQuantity` of a product sold without variants; a staff edit keeps it. */
+  /** Server-owned: `packageQuantity` of a product sold without variants is the ERP's pack; a staff edit keeps it. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link

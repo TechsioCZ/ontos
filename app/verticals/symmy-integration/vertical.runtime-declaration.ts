@@ -283,7 +283,6 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       },
       {
         apiKey: 'symmy-variant-sales-terms',
-        integrationWorkloads: ['integration.symmy-admit', 'integration.symmy-poll'],
         operationKey: 'symmyVariantSalesTerms.execute',
         registration: symmyVariantSalesTermsRead,
       },
