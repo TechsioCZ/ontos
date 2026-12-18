@@ -13,6 +13,7 @@ import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
 import { ProductGrid } from "@/components/product-grid";
 import { ProductVariantDetail } from "@/components/product-variant-detail";
+import { StockLocations } from "@/components/stock-locations";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
@@ -52,7 +53,7 @@ interface ProductPageProps {
 
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
 const getProductDetail = cache(async (slug: string) => {
-  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full" });
+  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full", warehouses: true });
   return page.model;
 });
 
@@ -631,8 +632,11 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
 const ProductStock = ({ data }: { data: ProductPageData }) => {
   const {
     availableVariantCount,
+    cs,
     hasMultipleVariants,
     invalidSingleSelection,
+    money,
+    purchaseItem,
     simpleStockLabel,
     stockState,
   } = data;
@@ -647,6 +651,13 @@ const ProductStock = ({ data }: { data: ProductPageData }) => {
       <p className={`sf-product-detail__stock sf-product-detail__stock--${stockState}`}>
         {simpleStockLabel}
       </p>
+      <StockLocations
+        dictionary={cs}
+        locale={money.locale}
+        locations={purchaseItem.stockLocations}
+        mode="detail"
+        unit={purchaseItem.unit}
+      />
 
       {!invalidSingleSelection && <ProductBuying data={data} />}
     </>

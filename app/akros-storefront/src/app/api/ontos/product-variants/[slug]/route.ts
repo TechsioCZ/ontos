@@ -31,7 +31,7 @@ export const GET = async (
       throw new RequestError(400, t.server.productVariants.invalid);
     }
     const catalog = createCatalog(
-      await read({ pageSize: 1, slug }, "full", false, { operation: lifetime }),
+      await read({ pageSize: 1, slug }, "full", false, { operation: lifetime, warehouses: true }),
       {
         categories: [],
       },

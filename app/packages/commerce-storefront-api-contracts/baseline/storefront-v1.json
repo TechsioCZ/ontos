@@ -8956,6 +8956,92 @@
         }
       }
     },
+    "storefront-catalog-reads.inventory-on-hand": {
+      "method": "POST",
+      "path": "/storefront/v1/catalog-reads/inventory-on-hand",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.customerConfigurationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variantIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "body.variantIds[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.items[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items[].positions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.items[].positions[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items[].positions[].locationName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.items[].positions[].quantity": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "storefront-inquiries.submit": {
       "method": "POST",
       "path": "/storefront/v1/inquiries",

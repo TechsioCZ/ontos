@@ -156,7 +156,7 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
   });
 
 describe("OntOS category and search pages", () => {
-  it("sends only supported category filters and preserves sorting, paging and total", async () => {
+  it("sends only supported category filters and keeps the default name order with paging and total", async () => {
     const document = await renderPage(() =>
       CategoryPage({
         params: Promise.resolve({ slug: "srouby" }),
@@ -176,7 +176,7 @@ describe("OntOS category and search pages", () => {
       page: 2,
       pageSize: 24,
       q: "DIN",
-      sort: "price-asc",
+      sort: "name",
       storefrontAppId: "akros-storefront",
     });
     // The staff-edited heading is the page heading; the name stays the navigation label (d893cf61f4).

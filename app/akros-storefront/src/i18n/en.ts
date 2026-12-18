@@ -887,10 +887,6 @@ export const en: Dictionary = {
     priceTo: (symbol: string) => `Price up to (${symbol})`,
     query: "Name or SKU",
     queryPlaceholder: "Search in category",
-    sort: "Sort by",
-    sortName: "Name A–Z",
-    sortPriceAsc: "Price, lowest first",
-    sortPriceDesc: "Price, highest first",
     submit: "Filter",
     unitPriceNote: "Unit price incl. VAT; for variants, the lowest “from” price.",
   },
@@ -1068,6 +1064,10 @@ export const en: Dictionary = {
     selectQuantity: "Choose quantity",
     sendToFriend: "Send to a friend",
     sku: "Product code",
+    stockLocations: "Warehouses",
+    stockLocationsSummary: (count: number) =>
+      count === 1 ? "at 1 warehouse" : `at ${formatCount(count)} warehouses`,
+    stockLocationUnknown: "Unknown",
     stockStatus: {
       "below-package": "Less than one package in stock",
       "in-stock": "In stock",

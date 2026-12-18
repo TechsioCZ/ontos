@@ -96,7 +96,7 @@ afterEach(async () => {
 });
 
 describe("market copy outside the product cards", () => {
-  it("keeps search and sorting without the removed category controls", () => {
+  it("keeps search without the removed category controls", () => {
     const { container } = render(
       <MarketProvider market={enMarket}>
         <CategoryFilters
@@ -112,8 +112,10 @@ describe("market copy outside the product cards", () => {
       </MarketProvider>,
     );
     expect(container.querySelector<HTMLInputElement>('input[name="q"]')?.value).toBe("DIN");
-    expect(screen.getAllByRole("combobox")).toHaveLength(1);
-    expect(container.querySelector('[name="min"], [name="max"], [name="availability"]')).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(
+      container.querySelector('[name="min"], [name="max"], [name="availability"], [name="sort"]'),
+    ).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

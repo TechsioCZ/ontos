@@ -5,6 +5,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { ProductVariantLink } from "@/components/product-variant-link";
+import { StockLocations } from "@/components/stock-locations";
 import type { ProductVariantList } from "@/features/cart/product-variants-context";
 import { useProductVariants } from "@/features/cart/product-variants-context";
 
@@ -617,21 +618,39 @@ const VariantRow = ({
       </td>
       <td data-align="center">{item.unit}</td>
       <td>
-        <strong
-          className="sf-variant-table__availability sf-variant-table__stock"
-          data-available={isAvailable}
-          title={
-            item.availabilityUnknown === true ? cs.product.variantAvailabilityUnknown : undefined
-          }
-        >
-          {variantAvailabilityLabel(cs, item)}
-        </strong>
+        <div className="sf-variant-table__stock-cell">
+          <strong
+            className="sf-variant-table__availability sf-variant-table__stock"
+            data-available={isAvailable}
+            title={
+              item.availabilityUnknown === true ? cs.product.variantAvailabilityUnknown : undefined
+            }
+          >
+            {variantAvailabilityLabel(cs, item)}
+          </strong>
+          <StockLocations
+            dictionary={cs}
+            locale={money.locale}
+            locations={item.stockLocations}
+            mode="row"
+            unit={item.unit}
+          />
+        </div>
       </td>
       <td>
         <div className="sf-variant-table__price">
           <div className="sf-variant-table__list-only sf-variant-table__list-stock">
-            <span className="sf-variant-table__availability" data-available={isAvailable}>
-              {variantAvailabilityLabel(cs, item)}
+            <span className="sf-variant-table__stock-cell">
+              <span className="sf-variant-table__availability" data-available={isAvailable}>
+                {variantAvailabilityLabel(cs, item)}
+              </span>
+              <StockLocations
+                dictionary={cs}
+                locale={money.locale}
+                locations={item.stockLocations}
+                mode="row"
+                unit={item.unit}
+              />
             </span>
           </div>
           {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
@@ -847,7 +866,7 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "16%",
+                    width: "12%",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
@@ -870,7 +889,7 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "8%",
+                    width: "10%",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
