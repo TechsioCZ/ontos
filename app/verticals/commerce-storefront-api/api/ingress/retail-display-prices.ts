@@ -38,15 +38,15 @@ const selectionKey = ({ packageOption, productRef, variantRef }: PricedSelection
 
 /** The selection of each purchase Pricing proved has no applicable price; `null` for a line that is not one. */
 const unpricedSelections = (withoutPrice: readonly AskedPurchase[]) => {
-  const keys = new Set<string>();
+  const keys = [];
   for (const { decision } of withoutPrice) {
     const [line] = decision.lines;
     if (line === undefined || decision.lines.length !== 1) {
       return null;
     }
-    keys.add(selectionKey(line.catalog.selection));
+    keys.push(selectionKey(line.catalog.selection));
   }
-  return keys;
+  return new Set(keys);
 };
 
 type Item = StorefrontProductSearchResults['items'][number];
@@ -292,12 +292,10 @@ const shownDomains = (
   pairs: readonly ReleasedPrice[],
   unpriced: ReadonlySet<string>,
 ) => {
-  const answered = new Set(unpriced);
-  for (const { purchase } of pairs) {
-    for (const { catalog } of purchase.decision.lines) {
-      answered.add(selectionKey(catalog.selection));
-    }
-  }
+  const answered = new Set([
+    ...unpriced,
+    ...pairs.flatMap(({ purchase }) => purchase.decision.lines.map(({ catalog }) => selectionKey(catalog.selection))),
+  ]);
   const shown = [];
   for (const domain of domains) {
     if (!domain.selections.every((selection) => answered.has(selectionKey(selection)))) {
