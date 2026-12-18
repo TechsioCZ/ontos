@@ -189,17 +189,38 @@ const expectSameLine = (
   expect(current.input).toBe(previous.input);
   expect(current.input.value).toBe(String(quantity));
 };
-/** `lastTotal`: the summary keeps the last confirmed total (marked as updating) while a new quote is fetched. */
+const linePrices = () =>
+  [...screen.getByRole("table").querySelectorAll<HTMLElement>("[data-sf-line-price]")].map(
+    (price) => ({
+      busy: price.getAttribute("aria-busy"),
+      state: price.dataset.sfLinePrice,
+      text: price.textContent,
+    }),
+  );
+/**
+ * `lastTotal`: while a new quote is fetched, the summary keeps the last confirmed total and every line its last
+ * confirmed price, all marked as updating (never blank, never presented as confirmed).
+ */
 const expectUnverifiedCart = (originalSummary: HTMLElement, lastTotal?: string) => {
   expect(getSummary()).toBe(originalSummary);
   if (lastTotal === undefined) {
     expect(originalSummary.textContent).not.toContain("Kč");
+    expect(screen.getByRole("table").textContent).not.toContain("Kč");
+    for (const price of linePrices()) {
+      expect(price.state).toBe("unconfirmed");
+    }
   } else {
     expect(originalSummary.getAttribute("aria-busy")).toBe("true");
     expect(originalSummary.textContent).toContain(`Celkem s DPH${lastTotal}`);
     expect(originalSummary.textContent).not.toContain("—");
+    const prices = linePrices();
+    expect(prices.length).toBeGreaterThan(0);
+    for (const price of prices) {
+      expect(price).toMatchObject({ busy: "true", state: "updating" });
+      expect(price.text).toContain("Kč");
+      expect(price.text).toContain("Aktualizuji částky podle OntOS…");
+    }
   }
-  expect(screen.getByRole("table").textContent).not.toContain("Kč");
   expect(screen.queryByRole("link", chooseDelivery)).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", chooseDelivery).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Doprava a platba" }).disabled).toBe(
@@ -223,17 +244,22 @@ describe("checkout cart composition", () => {
     expect(originalSummary.textContent).toContain("38 Kč");
     expect(edited.row.textContent).toContain("30 Kč");
     const changeQuantity = async (action: string, quantity: number, lastTotal: string) => {
+      const lastQuantity = Number(edited.input.value);
       const release = holdQuote();
       await user.click(screen.getByRole("button", { name: `${action} množství: Vrut` }));
       await waitFor(() => expect(pendingQuote?.cart?.lines[1]?.quantity).toBe(quantity));
       expectSameLine("Vrut", edited, quantity);
       expectSameLine("Matice", untouched, 4);
       expectUnverifiedCart(originalSummary, lastTotal);
+      // The edited line keeps the price OntOS confirmed for its previous quantity until the new one is confirmed.
+      expect(edited.row.textContent).toContain(`${lastQuantity} Kč`);
+      expect(untouched.row.textContent).toContain("8 Kč");
       release();
       await screen.findByRole("link", chooseDelivery);
       expectSameLine("Vrut", edited, quantity);
       expectSameLine("Matice", untouched, 4);
       expect(edited.row.textContent).toContain(`${quantity} Kč`);
+      expect(linePrices().map((price) => price.state)).toEqual(["confirmed", "confirmed"]);
       expect(getSummary()).toBe(originalSummary);
       expect(originalSummary.textContent).toContain(`${quantity + 8} Kč`);
     };

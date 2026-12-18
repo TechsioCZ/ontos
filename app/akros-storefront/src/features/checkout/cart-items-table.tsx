@@ -219,6 +219,42 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
   );
 };
 
+interface ConfirmedLine {
+  line: CartLine;
+  /** The price OntOS confirmed for an earlier cart, shown while the current one is re-quoted. */
+  updating: boolean;
+}
+
+/** `confirmed`: the owner confirmed this price for the current cart; `updating`: last confirmed, being re-quoted. */
+const priceState = (confirmed: ConfirmedLine | null) => {
+  if (confirmed === null) {
+    return "unconfirmed";
+  }
+  return confirmed.updating ? "updating" : "confirmed";
+};
+
+/** The customer's own (Price Group) unit price excluding VAT, as OntOS confirmed it; blank space while it has none. */
+const YourPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  const net = confirmed?.line.priceExcludingVatMinor;
+  const shown = confirmed !== null && net !== undefined;
+  return (
+    <span
+      aria-busy={confirmed?.updating === true}
+      aria-hidden={!shown}
+      className={`min-h-[1lh] basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary) transition-opacity ${confirmed?.updating === true ? "opacity-60" : ""}`}
+      data-sf-your-price={shown ? priceState(confirmed) : undefined}
+    >
+      {shown && (
+        <>
+          {cs.product.yourPrice} {formatCheckoutPrice(net, money)} {cs.product.excludingVat}
+        </>
+      )}
+    </span>
+  );
+};
+
 export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean }) => {
   const cs = useDictionary();
   const money = useMoney();
@@ -228,12 +264,27 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
   const verified =
     quote?.enabled !== true ||
     (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged);
+  // While a changed cart is re-quoted, a line keeps the prices OntOS last confirmed for it, marked as updating (the
+  // summary's rule, useServerTotals): never blank, never presented as confirmed. A new line has no confirmed price.
+  const lastQuote = quote?.status === "checking" ? quote.lastQuote : null;
+  const lastConfirmedLines =
+    lastQuote?.canCheckout === true && !lastQuote.priceChanged ? lastQuote.cart.lines : [];
+  const confirmedLine = (line: CartLine): { line: CartLine; updating: boolean } | null => {
+    if (verified) {
+      return { line, updating: false };
+    }
+    const last = lastConfirmedLines.find(
+      (candidate) => cartLineKey(candidate) === cartLineKey(line),
+    );
+    return last === undefined ? null : { line: last, updating: true };
+  };
   const linePrice = (line: CartLine) => {
     if (line.cut !== undefined && line.cutQuote === undefined) {
       return cs.cart.priceCheckNote;
     }
-    const total = getLineTotal(line);
-    return verified && total !== null ? formatCheckoutPrice(total, money) : "—";
+    const confirmed = confirmedLine(line);
+    const total = confirmed === null ? null : getLineTotal(confirmed.line);
+    return total === null ? "—" : formatCheckoutPrice(total, money);
   };
   const tableStyle: CSSProperties & { "--sf-cart-max-quantity-characters": number } = {
     "--sf-cart-max-quantity-characters": Math.max(
@@ -303,23 +354,9 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                         {line.variantLabel}
                       </span>
                     )}
-                    {line.cut === undefined &&
-                      line.yourPrice &&
-                      line.priceExcludingVatMinor !== undefined && (
-                        <span
-                          aria-hidden={!verified}
-                          className="min-h-[1lh] basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary)"
-                          data-sf-your-price={verified ? "" : undefined}
-                        >
-                          {verified && (
-                            <>
-                              {cs.product.yourPrice}{" "}
-                              {formatCheckoutPrice(line.priceExcludingVatMinor, money)}{" "}
-                              {cs.product.excludingVat}
-                            </>
-                          )}
-                        </span>
-                      )}
+                    {line.cut === undefined && line.yourPrice && (
+                      <YourPrice confirmed={confirmedLine(line)} />
+                    )}
                     {quote?.status === "ready" &&
                       quote.lineIssues(line.productId, line.variantId).map((issue) => (
                         <span
@@ -345,10 +382,19 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                 )}
               </Table.Cell>
               <Table.Cell align="end" style={{ width: "var(--sf-cart-price-width)" }}>
-                <div className="sf-cart-row-content min-w-0 justify-end @max-sf-cart-wide/sf-cart:justify-start @max-sf-cart-wide/sf-cart:text-left">
-                  <strong className="whitespace-normal font-(weight:--sf-cart-price-weight)">
+                <div
+                  aria-busy={confirmedLine(line)?.updating === true}
+                  className="sf-cart-row-content min-w-0 justify-end @max-sf-cart-wide/sf-cart:justify-start @max-sf-cart-wide/sf-cart:text-left"
+                  data-sf-line-price={priceState(confirmedLine(line))}
+                >
+                  <strong
+                    className={`whitespace-normal font-(weight:--sf-cart-price-weight) transition-opacity ${confirmedLine(line)?.updating === true ? "opacity-60" : ""}`}
+                  >
                     {linePrice(line)}
                   </strong>
+                  {confirmedLine(line)?.updating === true && (
+                    <span className="sr-only">{cs.checkout.totalsNote.updating}</span>
+                  )}
                 </div>
               </Table.Cell>
               <Table.Cell align="end" style={{ width: "var(--sf-cart-remove-width)" }}>
