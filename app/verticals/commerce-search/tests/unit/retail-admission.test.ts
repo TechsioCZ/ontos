@@ -25,6 +25,7 @@ import { STOREFRONT_SEARCH_READ_TTL_SECONDS } from '@app/shared-contracts';
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
@@ -382,8 +383,10 @@ it.effect('uses the earliest exclusive boundary and rejects a window that closes
 it.effect('preserves explicit denials and discards all provider diagnostics at both calls', () =>
   Effect.gen(function* ownerFailures() {
     yield* TestClock.setTime(epoch);
+    // Only Customer Context's denial of the profile is the shopper's own refusal; one that refuses the storefront
+    // workload's call stays the storefront's 403 below.
     expect(yield* Effect.flip(fixture({ signedIn: () => ok({ outcome: 'DENIED' }) }).admit)).toBeInstanceOf(
-      ReadPermissionDenied,
+      SignedInSelectionDenied,
     );
     for (const [failure, expected] of [
       [{ _tag: 'Forbidden', reason: selection.discoveryProof }, ReadPermissionDenied],

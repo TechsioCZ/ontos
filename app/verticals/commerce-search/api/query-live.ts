@@ -11,6 +11,7 @@ import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../s
 import type { DiscoveryContext } from '../src/query/context.ts';
 import { resolveLaneListing } from '../src/query/listing-facets.ts';
 import type { ReadLaneFacets } from '../src/query/listing-facets.ts';
+import type { SignedInSelectionDenied } from '../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
 import { storefrontGroupRoutineReads } from '../src/query/group-readers.ts';
@@ -108,18 +109,19 @@ const resultCount = (response: DiscoveryResponse): number => {
 
 /**
  * The public answer of a storefront read. Pipeline failures become the generated retryable 503 or
- * the 400 problem; their reasons never carry request text, refs, counts or stages.
+ * the 400 problem; their reasons never carry request text, refs, counts or stages. Customer Context's denial of the
+ * selected Retail profile passes as the read's one declared domain refusal.
  */
 export const answerStorefrontQuery = <S extends Schema.Top, R>(
   query: Effect.Effect<
     DiscoveryResponse,
-    QueryInvalid | InstanceType<typeof QueryUnavailable> | ReadPermissionDenied,
+    QueryInvalid | InstanceType<typeof QueryUnavailable> | ReadPermissionDenied | SignedInSelectionDenied,
     R
   >,
   responseSchema: S,
 ): Effect.Effect<
   ReadHandlerResult<S['Type']>,
-  ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied,
+  ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied | SignedInSelectionDenied,
   R
 > =>
   query.pipe(

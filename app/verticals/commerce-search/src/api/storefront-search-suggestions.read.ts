@@ -25,6 +25,7 @@ import { runSuggestions } from '../query/suggestions.ts';
 import { storefrontGroupReaders } from '../query/group-readers.ts';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import type { CompanyAdmission } from '../services/company-admission.ts';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 
@@ -135,6 +136,7 @@ export const storefrontSearchSuggestionsRead = defineRead(
     },
     accessKind: 'detail',
     calls: storefrontSearchSuggestionsCalls,
+    domainErrorSchema: SignedInSelectionDenied,
     entrypoint: storefrontSearchSuggestionsEntrypoint,
     evidencePolicy: {
       captureMode: 'none',

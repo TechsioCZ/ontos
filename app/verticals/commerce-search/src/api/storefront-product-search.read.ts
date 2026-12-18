@@ -25,6 +25,7 @@ import { runProductListing } from '../query/listing.ts';
 import { retailPricingCall } from '../requirements/query-calls.ts';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import type { CompanyAdmission } from '../services/company-admission.ts';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { admitStorefrontRetail, withRetailPricing } from '../services/retail-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 
@@ -148,6 +149,7 @@ export const storefrontProductSearchRead = defineRead(
     },
     accessKind: 'detail',
     calls: storefrontProductSearchCalls,
+    domainErrorSchema: SignedInSelectionDenied,
     entrypoint: storefrontProductSearchEntrypoint,
     evidencePolicy: {
       captureMode: 'none',

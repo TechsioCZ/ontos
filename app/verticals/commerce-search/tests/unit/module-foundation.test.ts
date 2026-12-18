@@ -5,7 +5,6 @@ import {
   OntosMcpHidden,
   ReadHandlerUnavailable,
   ReadInputValidationError,
-  ReadPermissionDenied,
   ReadRuntime,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
@@ -33,6 +32,7 @@ import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
@@ -1672,7 +1672,8 @@ describe('storefront reads on the discovery pipeline', () => {
         if (value.outcome === 'ADMITTED') {
           expect(yield* read).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
         } else {
-          expect(yield* Effect.flip(read)).toBeInstanceOf(ReadPermissionDenied);
+          // Customer Context's denial is the shopper's own refusal, typed apart from the storefront's 403.
+          expect(yield* Effect.flip(read)).toBeInstanceOf(SignedInSelectionDenied);
         }
         expect(steps).toEqual([
           {

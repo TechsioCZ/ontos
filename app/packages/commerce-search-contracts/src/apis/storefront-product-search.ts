@@ -17,6 +17,7 @@ import {
   StorefrontRetailSelectionSchema,
   oneSignedInAudience,
 } from '../domain/company-selection.ts';
+import { StorefrontProductSearchDomainPolicyProblemSchema } from './storefront-product-search-domain-policy-problem.ts';
 import { RetailPriceCohortSchema } from '../domain/retail-price-order.ts';
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
@@ -181,6 +182,9 @@ export const StorefrontProductSearchResponseSchema = Schema.Union([
   results,
 ]);
 
+export type { StorefrontProductSearchDomainPolicyProblem } from './storefront-product-search-domain-policy-problem.ts';
+export { StorefrontProductSearchDomainPolicyProblemSchema } from './storefront-product-search-domain-policy-problem.ts';
+
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const storefrontProductSearchOperation = moduleOperation({
   kind: 'read',
@@ -238,6 +242,7 @@ export const StorefrontProductSearchApi = HttpApi.make('StorefrontProductSearchA
           StorefrontProductSearchNotFoundProblemSchema,
           StorefrontProductSearchPolicyConflictProblemSchema,
           StorefrontProductSearchPolicyProblemSchema,
+          StorefrontProductSearchDomainPolicyProblemSchema,
           StorefrontProductSearchUnavailableProblemSchema,
           StorefrontProductSearchInternalProblemSchema,
         ],

@@ -60,7 +60,7 @@ import { inGroupTransaction } from './group-readers.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
 import { timeGuestPhase } from './guest-timing.ts';
 import { invalidCoreQuery } from './order.ts';
-import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
+import { authorizeRetailPublication, readRetailInventory, retailReleaseWithoutProducts } from './retail-publication.ts';
 import { releaseCurrent, sameIdentity, StorefrontReleaseGuard, verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
@@ -731,9 +731,11 @@ const resolveFreshSelector = Effect.fnUntraced(function* resolveFreshSelector(
   return { kind: 'revision' as const, revisionId: active.revisionId };
 });
 
+/** `products` is whether the question asks for a Product group, so whether a Retail shopper's Products are disclosed. */
 const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublication(
   bound: DiscoveryQueryBinding,
   context: QueryContext,
+  products: boolean,
 ) {
   const { configuration, discovery: original, expectedState, requestedMarketId } = bound;
   const configurationSelector = copyObservation(bound.configurationSelector);
@@ -765,7 +767,8 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable));
   const admission = context.retail;
-  const retail = yield* admission === undefined
+  // Assortment decides Products only: a question that asks for none discloses none of the lane.
+  const retail = yield* admission === undefined || !products
     ? Effect.void
     : Effect.gen(function* admitPublication() {
         const projection = yield* CoreSearchProjectionStore;
@@ -788,6 +791,11 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         }
         return yield* authorizeRetailPublication(admission, copyObservation(inventory));
       });
+  /**
+   * A shopper's release is its own, never the Guest's coverage: with Products, Assortment discloses the whole lane again
+   * and must approve exactly what the page was read under; without, Customer Context's admission of this request.
+   */
+  const renewRetail = retail?.renew ?? (admission === undefined ? undefined : retailReleaseWithoutProducts(admission));
   const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
@@ -911,7 +919,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         },
         () => Effect.provideContext(reread(reads), environment),
         fenceRecheckIdentity,
-        retail?.renew,
+        renewRetail,
       );
     const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
     const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
@@ -967,7 +975,11 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
   readGroups: () => Effect.Effect<A, E, R>,
 ) {
   const configuration = copyConfiguration(binding.configuration);
-  const { discovery, identity, unit, verify } = yield* prepareBoundPublication({ ...binding, configuration }, context);
+  const { discovery, identity, unit, verify } = yield* prepareBoundPublication(
+    { ...binding, configuration },
+    context,
+    false,
+  );
   const { scope } = context;
   yield* validateBoundProfile(discovery, configuration, binding.profileMetrics, scope);
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
@@ -1195,7 +1207,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     return yield* unavailable();
   }
   const emitContinuation = bound.emitContinuation && intent.kind !== 'suggestions';
-  const publication = yield* prepareBoundPublication({ ...bound, configuration }, context);
+  const publication = yield* prepareBoundPublication({ ...bound, configuration }, context, true);
   const { discovery, identity, readAt, rereadIdentity, retail, unit, verify } = publication;
   const initialTerms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
   const structured = yield* validateBoundProfile(

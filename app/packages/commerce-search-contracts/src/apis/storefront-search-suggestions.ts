@@ -9,6 +9,7 @@ import {
   StorefrontRetailSelectionSchema,
   oneSignedInAudience,
 } from '../domain/company-selection.ts';
+import { StorefrontSearchSuggestionsDomainPolicyProblemSchema } from './storefront-search-suggestions-domain-policy-problem.ts';
 import {
   StorefrontSuggestionsRequestSchema,
   StorefrontSuggestionsResponseSchema,
@@ -22,6 +23,9 @@ export const StorefrontSearchSuggestionsRequestSchema = Schema.Struct({
 }).check(oneSignedInAudience);
 export type StorefrontSearchSuggestionsRequest = typeof StorefrontSearchSuggestionsRequestSchema.Type;
 export const StorefrontSearchSuggestionsResponseSchema = StorefrontSuggestionsResponseSchema;
+
+export type { StorefrontSearchSuggestionsDomainPolicyProblem } from './storefront-search-suggestions-domain-policy-problem.ts';
+export { StorefrontSearchSuggestionsDomainPolicyProblemSchema } from './storefront-search-suggestions-domain-policy-problem.ts';
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const storefrontSearchSuggestionsOperation = moduleOperation({
@@ -79,6 +83,7 @@ export const StorefrontSearchSuggestionsApi = HttpApi.make('StorefrontSearchSugg
         StorefrontSearchSuggestionsNotFoundProblemSchema,
         StorefrontSearchSuggestionsPolicyConflictProblemSchema,
         StorefrontSearchSuggestionsPolicyProblemSchema,
+        StorefrontSearchSuggestionsDomainPolicyProblemSchema,
         StorefrontSearchSuggestionsUnavailableProblemSchema,
         StorefrontSearchSuggestionsInternalProblemSchema,
       ],

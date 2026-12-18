@@ -29,6 +29,7 @@ import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Schema } from 'effect';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../query/outcome.ts';
 import { storefrontEdgeRelay } from './guest-admission.ts';
 
@@ -53,6 +54,8 @@ type RetailPricingCall = Pick<
   'call'
 >['call'];
 type RetailFailure = InstanceType<typeof QueryUnavailable> | ReadPermissionDenied;
+/** Admission adds the shopper's own refusal to the storefront's: Customer Context denied the selected profile. */
+type AdmissionFailure = RetailFailure | SignedInSelectionDenied;
 
 export interface RetailDisclosure {
   readonly approvedResourceIds: readonly string[];
@@ -208,12 +211,14 @@ const pricingFor = (
 /**
  * The relay is a storefront client, not the customer. Only CCC can bind the proof to a current public Retail subject.
  * The admission is fresh on every request of every storefront read, so a revoked profile is refused on the next one.
+ * Only CCC's denial of the profile is the shopper's refusal; a relay Search does not admit and a call CCC refuses the
+ * storefront workload stay the storefront's.
  */
 export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRetail')(function* admit(
   languageTag: string,
   { discoveryProof, marketId }: StorefrontRetailSelection,
   { call, scope }: RetailRunContext,
-): Effect.fn.Return<RetailAdmission, RetailFailure> {
+): Effect.fn.Return<RetailAdmission, AdmissionFailure> {
   const relay = storefrontEdgeRelay(scope);
   // A reusable search assertion is Guest-only, even on first use with a matching correlation.
   if (
@@ -237,7 +242,7 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     tenantId: scope.tenantId,
   }).pipe(Effect.flatMap(ownerAnswer));
   if (answer.outcome !== 'ADMITTED') {
-    return yield* answer.outcome === 'DENIED' ? denied() : unavailable();
+    return yield* answer.outcome === 'DENIED' ? new SignedInSelectionDenied() : unavailable();
   }
   const context = yield* readAdmission(answer.context).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),

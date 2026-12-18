@@ -288,3 +288,21 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     stamp,
   };
 });
+
+/**
+ * The release of a Retail question that asks for no Product: Assortment, which decides Products only, is not asked,
+ * and Categories and Content are public. It stands while Customer Context's admission of this request does; the
+ * release still rechecks the publication it was read from.
+ */
+export const retailReleaseWithoutProducts = ({ context }: RetailAdmission) =>
+  Effect.fnUntraced(function* releaseWithoutProducts(refs: DiscoveryReleaseEvidence['productRefs']) {
+    const now = yield* DateTime.now;
+    if (
+      refs.length > 0 ||
+      DateTime.isLessThan(now, context.evaluatedAt) ||
+      !DateTime.isLessThan(now, context.nextApplicabilityBoundary)
+    ) {
+      return yield* unavailableCoreQuery();
+    }
+    return context.nextApplicabilityBoundary;
+  });

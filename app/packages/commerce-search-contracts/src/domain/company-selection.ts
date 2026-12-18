@@ -26,6 +26,14 @@ export type StorefrontCompanySelection = typeof StorefrontCompanySelectionSchema
 export const StorefrontRetailSelectionSchema = Schema.Struct({ discoveryProof, marketId });
 export type StorefrontRetailSelection = typeof StorefrontRetailSelectionSchema.Type;
 
+/**
+ * The reason of a storefront read's one domain refusal: Customer Context denied, on Search's own admission of this
+ * request, the Retail profile the proof selects. Revoked, never granted and of another tenant are not told apart. Only
+ * this refusal is the shopper's own; Search's `403` stays the storefront's: a missing grant, a relay Search does not
+ * admit, or an owner that refuses the storefront workload.
+ */
+export const SignedInSelectionDeniedReasonSchema = Schema.Literal('SIGNED_IN_SELECTION_DENIED');
+
 /** One audience per request: a Retail shopper or a buyer acting for one company, never both. */
 export const oneSignedInAudience = Schema.makeFilter(
   ({ b2b, retail }: { readonly b2b?: unknown; readonly retail?: unknown }) =>
